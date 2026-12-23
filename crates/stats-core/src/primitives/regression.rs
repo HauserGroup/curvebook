@@ -113,18 +113,29 @@ pub fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
     let mut cur_step = base_step;
     let max_dist = (50.0 * se).max(20.0 * base_step);
     let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
+    let mut any_eval_ok = false;
+    let mut last_eval_failed = false;
     for _ in 0..32 {
         let cand = prev_x + dir * cur_step;
         if (cand - b0).abs() > max_dist {
-            return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
+            return if !any_eval_ok {
+                f64::NAN
+            } else if dir < 0.0 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
         }
         let Some(fc) = eval_diff(cand) else {
+            last_eval_failed = true;
             cur_step *= 0.5;
             if cur_step < 1e-10 * base_step {
                 return f64::NAN;
             }
             continue;
         };
+        any_eval_ok = true;
+        last_eval_failed = false;
         if fc <= 0.0 {
             let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
             let opts = RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: brent_tol, max_iters: 128 };
@@ -148,6 +159,9 @@ pub fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
         prev_f = fc;
         cur_step *= 1.6;
     }
+    if !any_eval_ok || last_eval_failed {
+        return f64::NAN;
+    }
     if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
 }
 
@@ -156,6 +170,29 @@ mod tests {
     use curvebook_math::linalg::DenseMatrix;
 
     use super::{compute_vifs, solve_profile_ci_bound};
+
+    #[test]
+    fn solve_profile_ci_bound_returns_nan_when_evaluations_fail() {
+        // CB-1607: When every profile refit fails, the endpoint is not computable (NaN), not unbounded (+/-Inf).
+        let lo = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, -1.0, |_| None);
+        let hi = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, 1.0, |_| None);
+        assert!(lo.is_nan(), "expected NaN lower bound when all profile evals fail, got {lo}");
+        assert!(hi.is_nan(), "expected NaN upper bound when all profile evals fail, got {hi}");
+
+        // Also NaN if the first evaluation succeeds and all subsequent halvings fail without crossing or reaching max_dist.
+        let mut calls = 0_usize;
+        let partial_hi = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, 1.0, |_| {
+            calls += 1;
+            if calls == 1 { Some(0.5) } else { None }
+        });
+        assert!(partial_hi.is_nan(), "expected NaN when search terminates on repeated eval failures, got {partial_hi}");
+
+        // Genuinely flat likelihood above threshold all the way to max_dist still returns +/-Inf.
+        let flat_lo = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, -1.0, |_| Some(1.0));
+        let flat_hi = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, 1.0, |_| Some(1.0));
+        assert_eq!(flat_lo, f64::NEG_INFINITY);
+        assert_eq!(flat_hi, f64::INFINITY);
+    }
 
     #[test]
     fn compute_vifs_and_solve_profile_ci_bound_match_analytical_identities() {

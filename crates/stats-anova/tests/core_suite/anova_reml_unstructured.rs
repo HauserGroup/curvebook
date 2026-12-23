@@ -728,3 +728,44 @@ fn three_way_rm_unstructured_reml_warns_on_all_missing_within_subject_row_timepo
         assert!(tab.footnotes.iter().any(|f| f.contains("Week 3")), "expected dropped timepoint 'Week 3' in {tab_id} footnotes: {:?}", tab.footnotes);
     }
 }
+
+#[test]
+fn unstructured_reml_rank_deficient_fallback_caps_df_and_drops_reml_labels() {
+    // 4 subjects x 5 timepoints: n_clusters (4) < t_obs (5) triggers non-REML shrinkage fallback.
+    let mut ct = ColumnTable::new(ColumnDesignHint::default(), 5, 4).unwrap();
+    let mut y = Vec::new();
+    let mut c_ids = Vec::new();
+    let mut t_ids = Vec::new();
+    for s in 0..4_usize {
+        for t in 0..5_usize {
+            let v = 10.0 + (s as f64) * 2.5 + (t as f64) * 1.4 + (((s * 5 + t * 3) % 4) as f64) * 0.2;
+            ct.data_sets[t].cells[s][0] = Cell::number(v);
+            y.push(v);
+            c_ids.push(s);
+            t_ids.push(t);
+        }
+    }
+    let labels: Vec<String> = (1..=5).map(|i| format!("T{i}")).collect();
+    let fit = fit_unstructured_rm_reml(&sum_contrast_one_way_matrix(&t_ids, 5), &y, &c_ids, &t_ids, &labels, &[("Time", 1, 4)]).unwrap();
+    assert!(!fit.converged, "non-REML shrinkage fallback must not report converged=true");
+    assert_eq!(fit.iterations, 0);
+    assert!(fit.fixed_terms[0].den_df.is_some_and(|d| d <= 3.0), "den_df must be capped at between-subject df <= 3, got {:?}", fit.fixed_terms[0].den_df);
+    assert!(fit.reml_log_lik.is_nan() && fit.aic.is_nan() && fit.bic.is_nan(), "non-REML fallback must report NaN logLik/AIC/BIC");
+    assert!(fit.satterthwaite_df[0].is_nan() && fit.kenward_roger_df[0].is_nan(), "non-REML fallback must report NaN KR/Sat df");
+
+    let sh = DataSheet::new("un-fallback", "Unstructured Fallback", TableArchetype::Column(ct)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            residual_covariance: ResidualCovariance::Unstructured,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        }),
+    )
+    .unwrap();
+    let rm_tab = tab_by_id(&rs, "rm-one-way-anova");
+    assert!(rm_tab.title.contains("Shrinkage fallback"), "title must disclose shrinkage fallback: {}", rm_tab.title);
+    assert!(!rm_tab.title.contains("Mixed-effects REML"), "title must not claim Mixed-effects REML: {}", rm_tab.title);
+    assert!(rs.scalars.iter().all(|s| s.key != "REML AIC" && s.key != "Kenward-Roger df"), "must omit REML AIC/KR scalars on fallback: {:?}", rs.scalars);
+    let cl = rs.checklist.iter().find(|c| c.assumption == "Unstructured covariance REML").expect("unstructured checklist");
+    assert!(cl.explanation.contains("CompoundSymmetry"), "checklist should recommend CompoundSymmetry: {}", cl.explanation);
+}

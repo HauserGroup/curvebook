@@ -176,3 +176,150 @@ fn parametric_one_way_anova_emits_single_small_sample_checklist_note() {
         assert_eq!(small_n_count, 1, "method={method:?} emitted {small_n_count} small-sample checklist entries");
     }
 }
+
+#[test]
+fn games_howell_reduced_order_model_uses_exact_ols_cell_weights() {
+    use curvebook_doc::{Cell, DataSheet, FactorialAnovaSpec, GroupedTable, ResultCell, SubcolumnMode, TableArchetype};
+
+    // 2x2 additive OLS model (`max_interaction_order = 1`): B1 cells have tiny variance while B2
+    // cells have huge variance. Under the additive model, the A1 vs A2 simple effect within B1
+    // equals the pooled main effect of A, so its variance depends on B2's cells too (SE ≈ 4.45).
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    g.row_titles = vec![String::from("B1"), String::from("B2")];
+    g.data_sets[0].title = String::from("A1");
+    g.data_sets[1].title = String::from("A2");
+    let vals: [[[f64; 3]; 2]; 2] = [
+        [[4.9, 5.0, 5.1], [4.9, 5.0, 5.1]],
+        [[-7.0, 8.0, 14.0], [1.0, 12.0, 23.0]],
+    ];
+    for r in 0..2 {
+        for c in 0..2 {
+            for s in 0..3 {
+                g.data_sets[c].cells[r][s] = Cell::number(vals[r][c][s]);
+            }
+        }
+    }
+    let sh = DataSheet::new("gh-additive", "GH Additive", TableArchetype::Grouped(g)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            max_interaction_order: 1,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::GamesHowell, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab = rs
+        .tabs
+        .iter()
+        .find(|t| t.id.contains("simple") && t.row_labels.iter().any(|l| l.contains("B1")))
+        .expect("simple-effects tab containing B1");
+    let b1_idx = tab.row_labels.iter().position(|l| l.contains("B1")).expect("B1 row");
+    let se_col = tab.column_headers.iter().position(|h| h.contains("SE")).expect("SE column");
+    let p_col = tab.column_headers.iter().position(|h| h.contains("P")).expect("P column");
+    let se = match &tab.rows[b1_idx][se_col] {
+        ResultCell::Number { value, .. } => *value,
+        other => panic!("expected numeric SE, got {other:?}"),
+    };
+    let p_val = match &tab.rows[b1_idx][p_col] {
+        ResultCell::PValue { raw, .. } => *raw,
+        ResultCell::Number { value, .. } => *value,
+        other => panic!("expected P value, got {other:?}"),
+    };
+    // oracle: exact analytical closed-form heteroscedastic OLS cell-weight SE = sqrt((0.01 + 0.01 + 117 + 121) / 12).
+    assert!((se - 4.4488).abs() < 0.2, "expected exact OLS heteroscedastic SE ≈ 4.45, got {se}");
+    assert!(p_val > 0.3, "expected non-significant P > 0.3, got {p_val}");
+}
+
+#[test]
+fn scheffe_two_level_simple_effects_reports_sidak_footnote() {
+    use curvebook_doc::{Cell, DataSheet, FactorialAnovaSpec, GroupedTable, SubcolumnMode, TableArchetype};
+
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 3).unwrap();
+    g.row_titles = vec![String::from("R1"), String::from("R2"), String::from("R3")];
+    g.data_sets[0].title = String::from("C1");
+    g.data_sets[1].title = String::from("C2");
+    for r in 0..3 {
+        for c in 0..2 {
+            for s in 0..4 {
+                g.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0 + (s as f64) * 0.4);
+            }
+        }
+    }
+    let sh = DataSheet::new("scheffe-2lvl", "Scheffe 2lvl", TableArchetype::Grouped(g)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab = tab_by_id(&rs, "multiple-comparisons-simple-b-within-a");
+    let notes = tab.footnotes.join(" ");
+    assert!(notes.contains("Correction: Sidak"), "expected Sidak correction footnote, got: {notes}");
+    assert!(!notes.contains("Correction: Scheffe"), "must not claim Scheffe when replaced by Sidak: {notes}");
+}
+
+#[test]
+fn three_way_rm_discloses_reduced_interaction_order_and_rejects_formula() {
+    use curvebook_doc::{
+        Cell, ChecklistStatus, DataSheet, FactorialAnovaSpec, GroupedTable, RepeatedMeasuresDesign, SubcolumnMode, TableArchetype,
+        ThreeWayColumnGrouping,
+    };
+    use curvebook_stats_core::error::StatsError;
+
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(4), 4, 2).unwrap();
+    g.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: String::from("Drug"),
+        factor_1_levels: [String::from("Ctrl"), String::from("Active")],
+        factor_2_name: String::from("Sex"),
+        factor_2_levels: [String::from("F"), String::from("M")],
+    });
+    g.row_factor_title = String::from("Time");
+    g.row_titles = vec![String::from("T1"), String::from("T2")];
+    for r in 0..2 {
+        for c in 0..4 {
+            for s in 0..4 {
+                let v = 10.0 + (r as f64) * 2.0 + (c as f64) * 1.5 + (s as f64) * 0.7 + (((r + c + s) % 3) as f64) * 0.1;
+                g.data_sets[c].cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    let sh = DataSheet::new("rm3-order", "RM3 Order", TableArchetype::Grouped(g)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            three_way_rm_factors: Some([false, false, true]),
+            max_interaction_order: 2,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let cl = rs.checklist.iter().find(|c| c.assumption == "Three-way RM interaction order").expect("order disclosure checklist");
+    assert_eq!(cl.status, ChecklistStatus::Warn);
+    let anova_tab = tab_by_id(&rs, "factorial-anova");
+    assert!(
+        anova_tab.footnotes.iter().any(|f| f.contains("full three-way factorial model")),
+        "expected full three-way disclosure footnote: {:?}",
+        anova_tab.footnotes
+    );
+
+    let err = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            three_way_rm_factors: Some([false, false, true]),
+            formula: Some(curvebook_doc::ModelFormulaSpec {
+                include_intercept: true,
+                terms: vec![curvebook_doc::FormulaTerm::Main(0)],
+            }),
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .expect_err("custom formula must be rejected on classical 3-way RM ANOVA");
+    assert!(matches!(err, StatsError::IncompatibleAnalysisSpec { .. }), "got {err:?}");
+}

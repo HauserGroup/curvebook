@@ -639,6 +639,15 @@ pub fn compute_cld_from_result_sheet(
     group_means_override: Option<&[(usize, f64)]>,
     options: CldOptions,
 ) -> Result<CldResult, StatsError> {
+    if let Some(ov) = options.alpha_override
+        && let Some(mult) = sheet.analysis.kind.multiplicity_spec()
+        && mult.method == MultiplicityMethod::TwoStageBkyFdr
+        && (ov - mult.threshold).abs() > 1e-12
+    {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "Two-stage Benjamini-Krieger-Yekutieli FDR q values are valid only at the configured Q; re-run the analysis at the desired Q instead of overriding alpha_override",
+        });
+    }
     let allow_diff = !matches!(sheet.analysis.kind, AnalysisKind::Survival(_));
     compute_cld_from_records_inner(&sheet.pairwise_comparisons, group_means_override, allow_diff, options)
 }
@@ -743,7 +752,7 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
 
     let fdr = spec_is_fdr || sheet.pairwise_comparisons.iter().any(|r| r.is_fdr_q);
     let (threshold, is_fdr) = if let Some(ov) = alpha_override.filter(|a| a.is_finite() && *a > 0.0 && *a < 1.0) {
-        (clean_cld_threshold(ov), false)
+        (clean_cld_threshold(ov), fdr)
     } else if fdr && spec_threshold.is_finite() && spec_threshold > 0.0 && spec_threshold < 1.0 {
         (clean_cld_threshold(spec_threshold), true)
     } else {
@@ -829,5 +838,16 @@ mod tests {
                 assert_eq!(meta_r.subject, "Groups");
             }
         }
+
+        // CB-1606: Overriding cutoff on an FDR sheet keeps is_fdr = true (`Q = 0.01`, not `alpha = 0.01`).
+        let cap_bh = format_cld_caption(&s_fdr, Some(0.01));
+        assert!(cap_bh.contains("Q = 0.01"), "FDR override must stay captioned as Q: {cap_bh}");
+        assert!(!cap_bh.contains("\u{03b1} = 0.01"), "FDR override must not use alpha: {cap_bh}");
+
+        // CB-1606: Two-stage BKY FDR refuses a different alpha_override because stored q values depend on Q.
+        let s_bky = make_sheet(OneWayMethod::OrdinaryAnova, MultiplicityMethod::TwoStageBkyFdr, 0.05, ConfidenceLevel::DEFAULT_95);
+        let err_bky = compute_cld_from_result_sheet(&s_bky, None, CldOptions { alpha_override: Some(0.01), ..CldOptions::default() })
+            .expect_err("two-stage BKY must reject mismatched Q override");
+        assert!(matches!(err_bky, StatsError::IncompatibleAnalysisSpec { .. }));
     }
 }

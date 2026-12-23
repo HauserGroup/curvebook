@@ -151,6 +151,11 @@ fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) 
             }
         }
     }
+    if fac_spec.formula.is_some() {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "full factorial model (formula = None) for classical balanced three-way RM ANOVA on MultipleVariablesTable",
+        });
+    }
     let (rm3, rm3_post_hoc) = fit_rm_three_way_anova_with_posthoc(
         &subject_data,
         [data.factor_names[0].as_str(), data.factor_names[1].as_str(), data.factor_names[2].as_str()],
@@ -164,6 +169,21 @@ fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) 
         RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt corrected",
     };
     let estimator_desc = format!("Classical balanced three-way RM ANOVA ({corr_lbl}; subject ID: {subj_col_title})");
+    let mut est_note = format!("Estimator: {estimator_desc}.");
+    if fac_spec.max_interaction_order < 3 {
+        let order_msg = format!(
+            "Classical balanced three-way RM ANOVA fits the full three-way factorial model including the three-way interaction (requested max_interaction_order = {} was overridden).",
+            fac_spec.max_interaction_order
+        );
+        est_note.push(' ');
+        est_note.push_str(&order_msg);
+        out.checklist.push(checklist_item(
+            "Three-way RM interaction order",
+            ChecklistStatus::Warn,
+            Some(format!("requested order = {}, fitted = 3 (full model)", fac_spec.max_interaction_order)),
+            order_msg,
+        ));
+    }
     out.checklist.push(checklist_item(
         "Repeated-measures estimator",
         ChecklistStatus::Info,
@@ -178,7 +198,7 @@ fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) 
         observations: data,
         post_hoc: FactorialPostHocContext::RmThreeWay(rm3_post_hoc),
         aux_tabs: sph_tab.into_iter().collect(),
-        estimator_note: Some(format!("Estimator: {estimator_desc}.")),
+        estimator_note: Some(est_note),
         factor_source_indices,
         source_factor_radices,
         accounting,

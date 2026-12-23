@@ -387,7 +387,7 @@ pub(crate) fn run_rm_grouped_reml(
                 col_ids: &col_ids,
                 factor_levels: &factor_levels,
             })?;
-            let (terms, ms_e, df_r, core) = emit_unstructured_rm_reml(
+            let (terms, ms_e, df_r, core, is_non_reml_fallback) = emit_unstructured_rm_reml(
                 out,
                 &RemlFitDesignRef {
                     x_mat: &x_mat,
@@ -410,20 +410,45 @@ pub(crate) fn run_rm_grouped_reml(
                     item.explanation.push_str(&note);
                 }
             }
-            let df_lbl = match fac_spec.df_method {
-                MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
-                MixedModelDfMethod::Satterthwaite => "Satterthwaite",
+            let (desc, est_expl) = if is_non_reml_fallback {
+                (
+                    String::from("Regularized SPD shrinkage fallback (unstructured REML skipped; conservative between-subject df)"),
+                    String::from(
+                        "Unstructured REML was skipped due to insufficient subjects or residual df; fitted regularized SPD moment fallback with conservative between-subject denominator df.",
+                    ),
+                )
+            } else {
+                let df_lbl = match fac_spec.df_method {
+                    MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
+                    MixedModelDfMethod::Satterthwaite => "Satterthwaite",
+                };
+                (
+                    format!("Linear mixed-effects REML (Unstructured, {df_lbl} df)"),
+                    format!("Fitted unstructured covariance REML with {df_lbl} degrees of freedom."),
+                )
             };
-            let desc = format!("Linear mixed-effects REML (Unstructured, {df_lbl} df)");
             out.checklist.push(checklist_item(
                 "Repeated-measures estimator",
-                ChecklistStatus::Info,
+                if is_non_reml_fallback { ChecklistStatus::Warn } else { ChecklistStatus::Info },
                 Some(desc.clone()),
-                format!("Fitted unstructured covariance REML with {df_lbl} degrees of freedom."),
+                est_expl,
             ));
             (terms, ms_e, df_r, core, desc)
         }
         ResidualCovariance::Ar1 => {
+            // CB-1611: AR(1) autocorrelation requires a single ordered within-subject axis.
+            // Flattening two or more within-subject factors into a 1D index makes lag-1 pairs
+            // depend on arbitrary column order.
+            let multi_within = if is_three_way {
+                effective_three_way_rm_factors(fac_spec).iter().filter(|&&f| f).count() > 1
+            } else {
+                fac_spec.repeated_measures == RepeatedMeasuresDesign::BothFactorsMatched
+            };
+            if multi_within {
+                return Err(StatsError::IncompatibleAnalysisSpec {
+                    expected: "a single within-subject (ordered time) factor for AR(1) residual covariance; use CompoundSymmetry or Unstructured when multiple factors are repeated within subjects",
+                });
+            }
             let declared_factor_levels = if is_three_way {
                 let grouping = grouped.three_way_grouping.as_ref();
                 let raw_f1 = grouping.map_or_else(|| [String::from("A1"), String::from("A2")], |g| g.factor_1_levels.clone()).to_vec();
@@ -567,6 +592,16 @@ pub(crate) fn run_rm_grouped_reml(
     };
 
     let ym = SummaryMoments::from_slice(&y_vec)?;
+    // CB-1616: Determine balance from actual cell counts (not only missing-cell flags) so unequal
+    // group sizes (e.g. 3 subjects in one group vs 5 in another) are accurately flagged unbalanced.
+    let expected_cells: usize = factor_levels.iter().map(Vec::len).product();
+    let mut cell_counts: std::collections::BTreeMap<&[usize], usize> = std::collections::BTreeMap::new();
+    for cell in &obs_cells {
+        *cell_counts.entry(cell.as_slice()).or_insert(0) += 1;
+    }
+    let min_cell_n = cell_counts.values().copied().min().unwrap_or(0);
+    let max_cell_n = cell_counts.values().copied().max().unwrap_or(0);
+    let unbalanced = has_missing || cell_counts.len() < expected_cells || min_cell_n != max_cell_n;
     let res = FactorialAnovaResult {
         terms: fixed_terms,
         ss_residual: sigma2_e * df_residual,
@@ -576,7 +611,7 @@ pub(crate) fn run_rm_grouped_reml(
         ss_total: ym.css,
         df_total: (n_obs - 1) as f64,
         total_n: n_obs,
-        unbalanced: has_missing,
+        unbalanced,
         ss_type: SumOfSquaresType::TypeIII,
     };
     let data = FactorialObservations { factor_names, factor_levels: factor_levels.clone(), rows: obs };

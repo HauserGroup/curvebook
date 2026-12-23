@@ -114,9 +114,13 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     };
 
     let title = if nested_spec.two_group_t_test { "Nested t test" } else { "Nested one-way ANOVA" };
+    let df_lbl = match nested_spec.df_method {
+        MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
+        MixedModelDfMethod::Satterthwaite => "Satterthwaite",
+    };
     out.tabs.push(
         TabBuilder::new("nested-anova", title, ResultTabKind::AnovaTable)
-            .headers(["SS", "df", "MS", "F", "P value"])
+            .headers(["SS", "df", "MS", "F", "P value", "Denom df"])
             .row(
                 "Among groups",
                 [
@@ -125,6 +129,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
                     num_cell(res.ms_groups),
                     num_cell(res.f_among_groups),
                     p_cell_at_alpha(res.p_among_groups, p_fmt, alpha),
+                    num_cell(active_df2),
                 ],
             )
             .row(
@@ -135,12 +140,16 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
                     num_cell(res.ms_subclusters),
                     num_cell(res.f_among_subclusters),
                     p_cell_at_alpha(res.p_among_subclusters, p_fmt, alpha),
+                    num_cell(res.df2_error),
                 ],
             )
             .row(
                 "Error (technical replicates)",
-                [num_cell(res.ss_error), num_cell(res.df2_error), num_cell(res.ms_error), ResultCell::Empty, ResultCell::Empty],
+                [num_cell(res.ss_error), num_cell(res.df2_error), num_cell(res.ms_error), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty],
             )
+            .footnote(format!(
+                "SS, df, and MS report the classical hierarchical decomposition; 'Among groups' F and P value are computed from the REML mixed-effects model with {df_lbl} denominator df = {active_df2:.2} (and may differ from MS_groups / MS_subclusters when subcluster variance is near zero or subcluster sizes are unbalanced)."
+            ))
             .build(),
     );
 
@@ -216,7 +225,13 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
         Some(format!("ICC = {:.3}, {df_lbl} df = {:.2}", res.icc_subclusters, active_df2)),
         "Nested REML prevents pseudoreplication by separating biological-unit variance from technical replicate variance.",
     ));
-    out.checklist.push(append_reml_boundary_checklist(reml_converged, reml_at_boundary, res.variance_subclusters, res.variance_error));
+    out.checklist.push(append_reml_boundary_checklist(
+        reml_converged,
+        reml_at_boundary,
+        res.variance_subclusters,
+        res.variance_error,
+        curvebook_doc::RemlZeroVariancePolicy::BoundAtZero,
+    ));
     let ignored_total: usize = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
     let unit_ns: Vec<usize> = selected_groups
         .iter()

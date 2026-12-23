@@ -1229,10 +1229,10 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
     let (sigma_init, ols_var) = unstructured_ols_pairwise_init(&prep.blocks, prep.p_eff, t_obs, prep.n_obs)?;
     let (sigma_scaled, converged, iterations, fallback_reason) = if n_clusters == 1 {
         let diag = scale_dense(&DenseMatrix::identity(t_obs)?, ols_var.max(1e-8))?;
-        (diag, true, 0, Some(UnstructuredFallbackReason::SingleSubject))
+        (diag, false, 0, Some(UnstructuredFallbackReason::SingleSubject))
     } else if n_clusters < t_obs || (prep.n_obs - prep.p_eff) < k_params {
         let shr = unstructured_shrink_spd(&sigma_init, 1e-3, ols_var)?;
-        (shr, true, 0, Some(UnstructuredFallbackReason::SmallSampleRankDeficient))
+        (shr, false, 0, Some(UnstructuredFallbackReason::SmallSampleRankDeficient))
     } else {
         let (em_sig, em_iters) = unstructured_em_warm_start(&prep.blocks, sigma_init, prep.p_eff, ols_var, 20)?;
         let (bfgs_sig, bfgs_conv, bfgs_iters) = unstructured_bfgs_optimize(&prep.blocks, em_sig, prep.p_eff, 220)?;
@@ -1254,17 +1254,32 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
         }
     };
 
+    let is_non_reml_fallback = iterations == 0
+        && matches!(fallback_reason, Some(UnstructuredFallbackReason::SingleSubject | UnstructuredFallbackReason::SmallSampleRankDeficient));
     let st_final = unstructured_eval_state(&sigma_scaled, &prep.blocks, prep.p_eff)?;
-    let fisher = if matches!(fallback_reason, Some(UnstructuredFallbackReason::SingleSubject | UnstructuredFallbackReason::SmallSampleRankDeficient))
-    {
+    let fisher = if is_non_reml_fallback {
         OwnedRemlFisherMats { info_e: DenseMatrix::zeros(0, 0)?, w_info_inv: None, m_mats: Vec::new(), q_term: RemlFisherQ::None }
     } else {
         unstructured_build_fisher_mats(&prep.blocks, &sigma_scaled, &st_final.phi, prep.p_eff)?
     };
     let mean_diag_scaled: f64 = (0..t_obs).map(|i| sigma_scaled.get(i, i).unwrap_or(1.0)).sum::<f64>() / (t_obs as f64);
 
-    let ((mut fixed_terms, satterthwaite_df, kenward_roger_df), mut core) =
-        eval_reml_wald_terms_for_df(&st_final.phi, &st_final.beta, mean_diag_scaled, &fisher, &prep.reduced_terms, n_minus_p, df_method)?;
+    // CB-1612: When REML optimization was skipped (rank-deficient shrinkage or single-subject
+    // fallback), cap denominator df at the between-subject count `max(n_clusters - 1, 1)` rather
+    // than `N - p` (which treats repeated measurements as independent), and mark Satterthwaite /
+    // Kenward-Roger df and REML AIC/BIC as unavailable (`NaN`).
+    let wald_df_cap = if is_non_reml_fallback {
+        let between_df = if n_clusters > 1 { (n_clusters - 1) as f64 } else { 1.0 };
+        between_df.min(n_minus_p)
+    } else {
+        n_minus_p
+    };
+    let ((mut fixed_terms, mut satterthwaite_df, mut kenward_roger_df), mut core) =
+        eval_reml_wald_terms_for_df(&st_final.phi, &st_final.beta, mean_diag_scaled, &fisher, &prep.reduced_terms, wald_df_cap, df_method)?;
+    if is_non_reml_fallback {
+        satterthwaite_df.fill(f64::NAN);
+        kenward_roger_df.fill(f64::NAN);
+    }
     core.y_scale = prep.y_scale;
     core.col_map = prep.col_map;
 
@@ -1281,9 +1296,14 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
     let cov_scaled: Vec<Vec<f64>> = (0..t_obs).map(|i| (0..t_obs).map(|j| sigma_scaled.get(i, j).unwrap_or(0.0)).collect()).collect();
     let correlation_matrix = unstructured_corr_from_cov(&cov_scaled);
     let covariance_matrix: Vec<Vec<f64>> = cov_scaled.into_iter().map(|row| row.into_iter().map(|v| v * var_scale).collect()).collect();
-    let reml_log_lik = st_final.ll - n_minus_p * prep.y_scale.ln();
-    let n_cov_params = if fallback_reason == Some(UnstructuredFallbackReason::SingleSubject) { 1 } else { k_params };
-    let (aic, bic) = reml_aic_bic(reml_log_lik, n_minus_p, prep.p_eff, n_cov_params);
+    let (reml_log_lik, aic, bic) = if is_non_reml_fallback {
+        (f64::NAN, f64::NAN, f64::NAN)
+    } else {
+        let ll = st_final.ll - n_minus_p * prep.y_scale.ln();
+        let n_cov_params = if fallback_reason == Some(UnstructuredFallbackReason::SingleSubject) { 1 } else { k_params };
+        let (a, b) = reml_aic_bic(ll, n_minus_p, prep.p_eff, n_cov_params);
+        (ll, a, b)
+    };
 
     let res = UnstructuredRemlResult {
         timepoint_labels: prep.active_labels,
@@ -1306,39 +1326,3 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
 #[cfg(test)]
 #[path = "reml_unstructured_tests.rs"]
 mod reml_unstructured_tests;
-#[cfg(test)]
-mod tests {
-    use super::{UnstructuredClusterBlock, unstructured_eval_ll_only, unstructured_eval_state};
-    use curvebook_math::linalg::DenseMatrix;
-    #[test]
-    fn unstructured_eval_ll_only_matches_full_eval_state_across_missingness_patterns() {
-        // 3x3 SPD covariance matrix with non-trivial off-diagonal correlations.
-        let sigma = DenseMatrix::from_row_major(3, 3, vec![2.4, 0.9, 0.35, 0.9, 1.8, 0.65, 0.35, 0.65, 1.3]).unwrap();
-        // Mix of full [0, 1, 2], partial [0, 2], partial [1, 2], and repeated [0, 1, 2] clusters.
-        let blocks = vec![
-            UnstructuredClusterBlock {
-                x_c: DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap(),
-                y_c: vec![2.1, 3.4, 4.9],
-                tps: vec![0, 1, 2],
-            },
-            UnstructuredClusterBlock {
-                x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 1.0, 2.0]).unwrap(),
-                y_c: vec![1.7, 4.2],
-                tps: vec![0, 2],
-            },
-            UnstructuredClusterBlock {
-                x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 1.0, 1.0, 2.0]).unwrap(),
-                y_c: vec![3.0, 4.6],
-                tps: vec![1, 2],
-            },
-            UnstructuredClusterBlock {
-                x_c: DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap(),
-                y_c: vec![2.5, 3.8, 5.3],
-                tps: vec![0, 1, 2],
-            },
-        ];
-        let full = unstructured_eval_state(&sigma, &blocks, 2).unwrap();
-        let fast = unstructured_eval_ll_only(&sigma, &blocks, 2).unwrap();
-        assert!((fast - full.ll).abs() <= 1e-12 * (1.0 + full.ll.abs()), "ll_only={fast} vs full={}", full.ll);
-    }
-}

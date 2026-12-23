@@ -395,6 +395,60 @@ pub fn compute_hosmer_lemeshow_bins(y: &[f64], probs: &[f64], g_groups: usize) -
     out
 }
 
+/// Observation variance weighting rule for out-of-sample Linear GLM prediction intervals.
+///
+/// Under weighted least squares (`Var(Y_i) = sigma^2 / w_i`), the prediction variance for a new
+/// observation with weight `w_new` is `MSE / w_new + x_new^T Cov(beta) x_new` (Weisberg 2014).
+#[derive(Debug, Clone, Copy)]
+pub enum OosPredictionWeight<'a> {
+    /// Unweighted OLS (`w_new = 1`).
+    Unit,
+    /// Explicit per-row positive weights supplied for each out-of-sample row (`None` omits the PI).
+    Explicit(&'a [Option<f64>]),
+    /// Analytical variance weighting scheme implied by the fitted mean or first continuous predictor.
+    Scheme {
+        /// Configured GLM analytical weighting scheme.
+        scheme: curvebook_doc::WeightingScheme,
+        /// First continuous predictor values per out-of-sample row (required for `InverseX` / `InverseX2`).
+        x_first: Option<&'a [f64]>,
+    },
+}
+
+fn resolve_oos_new_weight(rule: OosPredictionWeight<'_>, row: usize, fit: f64) -> Option<f64> {
+    match rule {
+        OosPredictionWeight::Unit => Some(1.0),
+        OosPredictionWeight::Explicit(ws) => ws.get(row).copied().flatten().filter(|w| w.is_finite() && *w > 0.0),
+        OosPredictionWeight::Scheme { scheme, x_first } => match scheme {
+            curvebook_doc::WeightingScheme::None => Some(1.0),
+            curvebook_doc::WeightingScheme::RelativeSquare => (fit.is_finite() && fit != 0.0).then(|| 1.0 / (fit * fit)).filter(|w| w.is_finite() && *w > 0.0),
+            curvebook_doc::WeightingScheme::Relative => (fit.is_finite() && fit != 0.0).then(|| 1.0 / fit.abs()).filter(|w| w.is_finite() && *w > 0.0),
+            curvebook_doc::WeightingScheme::GeneralPowerY(k) => {
+                if !k.is_finite() {
+                    None
+                } else if k == 0.0 {
+                    Some(1.0)
+                } else if fit.is_finite() && fit != 0.0 {
+                    let w = fit.abs().powf(-k);
+                    (w.is_finite() && w > 0.0).then_some(w)
+                } else {
+                    None
+                }
+            }
+            curvebook_doc::WeightingScheme::InverseX => x_first
+                .and_then(|xs| xs.get(row).copied())
+                .filter(|x| x.is_finite() && *x != 0.0)
+                .map(|x| 1.0 / x.abs())
+                .filter(|w| w.is_finite() && *w > 0.0),
+            curvebook_doc::WeightingScheme::InverseX2 => x_first
+                .and_then(|xs| xs.get(row).copied())
+                .filter(|x| x.is_finite() && *x != 0.0)
+                .map(|x| 1.0 / (x * x))
+                .filter(|w| w.is_finite() && *w > 0.0),
+            curvebook_doc::WeightingScheme::ObservedSd => None,
+        },
+    }
+}
+
 /// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and
 /// prediction intervals (for a new observation at unit weight).
 ///
@@ -407,6 +461,23 @@ pub fn predict_linear_oos(
     mse: f64,
     df_resid: f64,
     confidence: ConfidenceLevel,
+) -> Result<Vec<LinearOosPrediction>, StatsError> {
+    predict_linear_oos_weighted(x_new, beta, cov_beta, mse, df_resid, confidence, OosPredictionWeight::Unit)
+}
+
+/// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and
+/// prediction intervals accounting for WLS observation weighting (`Var(Y_new) = MSE / w_new`).
+///
+/// Rows whose new-observation weight is unknown or non-positive retain valid `fit`, `se_fit`, and
+/// `ci` while leaving `pi` as `(NaN, NaN)` rather than silently assuming unit weight (CB-1581).
+pub fn predict_linear_oos_weighted(
+    x_new: &DenseMatrix,
+    beta: &[f64],
+    cov_beta: &[Vec<f64>],
+    mse: f64,
+    df_resid: f64,
+    confidence: ConfidenceLevel,
+    weight_rule: OosPredictionWeight<'_>,
 ) -> Result<Vec<LinearOosPrediction>, StatsError> {
     let p = x_new.ncols();
     if beta.len() != p {
@@ -459,12 +530,22 @@ pub fn predict_linear_oos(
         }
         let vf = var_fit.max(0.0);
         let se_fit = vf.sqrt();
-        let se_pred = (mse.max(0.0) + vf).sqrt();
+        let pi = if let Some(w_new) = resolve_oos_new_weight(weight_rule, r, fit) {
+            let var_new = mse.max(0.0) / w_new;
+            if var_new.is_finite() {
+                let se_pred = (var_new + vf).sqrt();
+                (fit - t_crit * se_pred, fit + t_crit * se_pred)
+            } else {
+                (f64::NAN, f64::NAN)
+            }
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         out.push(LinearOosPrediction {
             fit,
             se_fit,
             ci: (fit - t_crit * se_fit, fit + t_crit * se_fit),
-            pi: (fit - t_crit * se_pred, fit + t_crit * se_pred),
+            pi,
         });
     }
     Ok(out)

@@ -76,25 +76,34 @@ pub(crate) fn run_rm_one_way_reml(
         term_slices: &term_slices,
         df_method: anova_spec.df_method,
     };
-    let (fixed_terms, sigma2_e, df_resid, reml_core, model_desc) = match anova_spec.residual_covariance {
+    let (fixed_terms, sigma2_e, df_resid, reml_core, model_desc, is_non_reml_fallback) = match anova_spec.residual_covariance {
         ResidualCovariance::Unstructured => {
-            let (terms, ms_e, df_r, core) = emit_unstructured_rm_reml(out, &reml_design, &scan.cond_ids, &cond_labels)?;
-            (terms, ms_e, df_r, core, "unstructured repeated-measures residual covariance")
+            let (terms, ms_e, df_r, core, non_reml) = emit_unstructured_rm_reml(out, &reml_design, &scan.cond_ids, &cond_labels)?;
+            let desc = if non_reml {
+                "regularized SPD shrinkage fallback (unstructured REML skipped)"
+            } else {
+                "unstructured repeated-measures residual covariance"
+            };
+            (terms, ms_e, df_r, core, desc, non_reml)
         }
         ResidualCovariance::Ar1 => {
             let (terms, ms_e, df_r, core) = emit_ar1_rm_reml(out, &reml_design, &scan.cond_ids, &cond_labels)?;
-            (terms, ms_e, df_r, core, "first-order autoregressive AR(1) repeated-measures residual covariance")
+            (terms, ms_e, df_r, core, "first-order autoregressive AR(1) repeated-measures residual covariance", false)
         }
         ResidualCovariance::CompoundSymmetry => {
             let (terms, ms_e, _, _, core) = emit_random_intercept_reml(out, &reml_design, p_fmt, confidence.alpha())?;
-            (terms, ms_e, (n_obs - k) as f64, core, "random-intercept compound-symmetry REML")
+            (terms, ms_e, (n_obs - k) as f64, core, "random-intercept compound-symmetry REML", false)
         }
     };
 
     let trt_term = fixed_terms.first().ok_or(StatsError::EmptyInput)?;
-    let denom_df = match anova_spec.df_method {
-        MixedModelDfMethod::KenwardRoger => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Kenward-Roger df", df_resid),
-        MixedModelDfMethod::Satterthwaite => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Satterthwaite df", df_resid),
+    let denom_df = if is_non_reml_fallback {
+        trt_term.den_df.unwrap_or(df_resid)
+    } else {
+        match anova_spec.df_method {
+            MixedModelDfMethod::KenwardRoger => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Kenward-Roger df", df_resid),
+            MixedModelDfMethod::Satterthwaite => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Satterthwaite df", df_resid),
+        }
     };
     let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. });
     let sph_corr = anova_spec.effective_sphericity_correction();
@@ -108,6 +117,7 @@ pub(crate) fn run_rm_one_way_reml(
             denom_df,
             compute_effect_sizes: anova_spec.compute_effect_sizes,
             is_lognormal,
+            is_non_reml_fallback,
             unapplied_sphericity_under_cs,
             confidence,
             p_fmt,
@@ -407,25 +417,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                     "Lognormal RM one-way ANOVA evaluated on natural-log-transformed strictly positive observations ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
                 );
             }
-            match sph_corr {
-                RmSphericityCorrection::GreenhouseGeisser => {
-                    let df1 = (rm.df_treatment * rm.sphericity.greenhouse_geisser_eps).max(1.0);
-                    let df2 = (rm.df_residual * rm.sphericity.greenhouse_geisser_eps).max(1.0);
-                    rm_tab.push_footnote(format!(
-                        "Primary omnibus P value uses Geisser-Greenhouse sphericity correction (epsilon_GG = {:.4}, adjusted df = {:.3}, {:.3}).",
-                        rm.sphericity.greenhouse_geisser_eps, df1, df2
-                    ));
-                }
-                RmSphericityCorrection::HuynhFeldt => {
-                    let df1 = (rm.df_treatment * rm.sphericity.huynh_feldt_eps).max(1.0);
-                    let df2 = (rm.df_residual * rm.sphericity.huynh_feldt_eps).max(1.0);
-                    rm_tab.push_footnote(format!(
-                        "Primary omnibus P value uses Huynh-Feldt (1976) sphericity correction (epsilon_HF = {:.4}, adjusted df = {:.3}, {:.3}).",
-                        rm.sphericity.huynh_feldt_eps, df1, df2
-                    ));
-                }
-                RmSphericityCorrection::None => {}
-            }
+            push_rm_sphericity_footnote(&mut rm_tab, sph_corr, &rm);
             out.tabs.push(rm_tab.build());
 
             // Group summaries from complete blocks for multiplicity.
@@ -607,7 +599,8 @@ fn run_grouped_run_blocked_anova_sheet(
     }
     let ref_cond = anova_spec.multiplicity.effective_control_column().and_then(|cc| indices.iter().position(|&idx| idx == cc)).unwrap_or(0);
     let rb = run_blocked_comparison(&cond_labels, &runs, ref_cond, confidence)?;
-    let p_eff = match anova_spec.effective_sphericity_correction() {
+    let sph_corr = anova_spec.effective_sphericity_correction();
+    let p_eff = match sph_corr {
         RmSphericityCorrection::None => rb.anova.p_uncorrected,
         RmSphericityCorrection::GreenhouseGeisser => rb.anova.p_greenhouse_geisser,
         RmSphericityCorrection::HuynhFeldt => rb.anova.p_huynh_feldt,
@@ -621,7 +614,7 @@ fn run_grouped_run_blocked_anova_sheet(
     push_scalar(out, "Technical replicates summarized", None, rb.technical_replicates_total as f64);
     push_scalar(out, "Partial eta squared", None, rb.anova.partial_eta_squared);
 
-    let rm_tab = TabBuilder::new("rm-one-way-anova", "Run-blocked one-way ANOVA", ResultTabKind::AnovaTable)
+    let mut rm_tab = TabBuilder::new("rm-one-way-anova", "Run-blocked one-way ANOVA", ResultTabKind::AnovaTable)
         .headers(["SS", "df", "MS", "F", "P value", "G-G P", "H-F P"])
         .row(
             "Condition (within runs)",
@@ -676,31 +669,104 @@ fn run_grouped_run_blocked_anova_sheet(
             rb.technical_replicates_total,
             rb.n_runs,
             rb.contributing_runs.join(", ")
-        ))
-        .build();
-    out.tabs.push(rm_tab);
+        ));
+    // CB-1536: Disclose which sphericity correction drives the headline P value scalar.
+    push_rm_sphericity_footnote(&mut rm_tab, sph_corr, &rb.anova);
+    out.tabs.push(rm_tab.build());
 
+    // CB-1610: Honor the user's requested multiplicity correction on within-run contrasts
+    // (or label clearly as unadjusted when MultiplicityMethod::None / LinearTrend).
+    let mult_method = anova_spec.multiplicity.method;
     let pct = confidence.percent();
+    let mut adj_details: Option<Vec<curvebook_stats_core::multiplicity::PairwiseComparisonDetail>> = None;
+    let mut mult_note: Option<String> = None;
+    if mult_method == MultiplicityMethod::LinearTrend {
+        append_rm_subject_linear_trend(out, &rb.run_cell_means, rb.anova.ss_total, p_fmt, confidence.alpha())?;
+    } else if mult_method != MultiplicityMethod::None {
+        if mult_method == MultiplicityMethod::DunnRankSum {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "parametric post-hoc procedure for run-blocked within-run contrasts (Dunn's rank-sum test applies to Kruskal-Wallis / Friedman)",
+            });
+        }
+        let levels: Vec<(usize, String)> = indices.iter().enumerate().map(|(pos, &col)| (col, cond_labels[pos].clone())).collect();
+        let level_means: Vec<Option<f64>> = (0..indices.len())
+            .map(|pos| {
+                let col_vals: Vec<f64> = rb.run_cell_means.iter().map(|row| row[pos]).collect();
+                SummaryMoments::from_slice(&col_vals).ok().map(|m| m.mean)
+            })
+            .collect();
+        let inv_n = 1.0 / (rb.n_runs as f64);
+        let pairs: Vec<(usize, usize, crate::posthoc::ContrastEstimate)> = rb
+            .contrasts
+            .iter()
+            .map(|c| {
+                (
+                    c.condition_index,
+                    ref_cond,
+                    crate::posthoc::ContrastEstimate {
+                        diff: c.pooled_estimate,
+                        se: c.se_block,
+                        df: c.df_block,
+                        ctrl_var_pair: Some((inv_n, inv_n)),
+                        cov_vectors: None,
+                    },
+                )
+            })
+            .collect();
+        let mut mapped_mult = anova_spec.multiplicity.clone();
+        mapped_mult.report_confidence_intervals = true;
+        if matches!(mapped_mult.method, MultiplicityMethod::Dunnett { .. }) {
+            mapped_mult = mapped_mult.with_control_column(ref_cond);
+        }
+        let (details, note) = compare_contrast_family(ContrastFamilyEval {
+            levels: &levels,
+            level_means: &level_means,
+            mult_spec: &mapped_mult,
+            confidence,
+            n_slices: 1,
+            pairs,
+        })?;
+        out.pairwise_comparisons.extend(details.iter().map(curvebook_stats_core::multiplicity::PairwiseComparisonDetail::to_record));
+        adj_details = Some(details);
+        mult_note = note;
+    }
+
+    let sig_alpha = anova_spec.multiplicity.effective_significance_alpha(confidence.alpha());
+    let has_simultaneous_ci = adj_details.as_ref().is_some_and(|ds| ds.iter().all(|d| d.ci.is_some()))
+        && !matches!(mult_method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd | MultiplicityMethod::LinearTrend);
+    let is_fdr = adj_details.as_ref().is_some_and(|ds| ds.iter().any(|d| d.is_fdr_q));
+    let p_header = if is_fdr {
+        String::from("FDR q")
+    } else if adj_details.is_some() && mult_method != MultiplicityMethod::FisherLsd {
+        String::from("Adjusted P")
+    } else {
+        String::from("P value (unadjusted)")
+    };
     let mut contrast_headers = vec![
         String::from("Pooled within-run diff"),
         String::from("SE (block)"),
-        format!("{pct}% CI (block)"),
-        String::from("P value"),
-        String::from("N runs"),
+        format!("{pct}% CI (marginal, block)"),
     ];
+    if has_simultaneous_ci {
+        contrast_headers.push(format!("{pct}% CI (simultaneous)"));
+    }
+    contrast_headers.push(p_header);
+    contrast_headers.push(String::from("N runs"));
     for run_lbl in &rb.contributing_runs {
         contrast_headers.push(format!("{run_lbl} diff"));
     }
     let mut contrast_tab = TabBuilder::new("run-blocked-contrasts", "Within-run contrasts (pooled and per-run)", ResultTabKind::MultipleComparisons)
         .headers(contrast_headers);
-    for c in &rb.contrasts {
-        let mut row = vec![
-            num_cell(c.pooled_estimate),
-            num_cell(c.se_block),
-            ci_cell(c.ci_block.0, c.ci_block.1),
-            p_cell_at_alpha(c.p_value_block, p_fmt, confidence.alpha()),
-            count_cell(rb.n_runs),
-        ];
+    for (i, c) in rb.contrasts.iter().enumerate() {
+        let adj = adj_details.as_ref().and_then(|ds| ds.get(i));
+        let p_val = adj.map_or(c.p_value_block, |d| d.adjusted_p_or_q);
+        let mut row = vec![num_cell(c.pooled_estimate), num_cell(c.se_block), ci_cell(c.ci_block.0, c.ci_block.1)];
+        if has_simultaneous_ci {
+            let (sim_lo, sim_hi) = adj.and_then(|d| d.ci).unwrap_or(c.ci_block);
+            row.push(ci_cell(sim_lo, sim_hi));
+        }
+        row.push(p_cell_at_alpha(p_val, p_fmt, sig_alpha));
+        row.push(count_cell(rb.n_runs));
         for (_, d_r) in &c.run_contrasts {
             row.push(num_cell(*d_r));
         }
@@ -708,12 +774,30 @@ fn run_grouped_run_blocked_anova_sheet(
     }
     let omitted_note =
         if rb.omitted_runs.is_empty() { String::new() } else { format!(" Omitted incomplete run(s): {}.", rb.omitted_runs.join(", ")) };
+    let adj_note = match &adj_details {
+        Some(ds) if mult_method != MultiplicityMethod::FisherLsd => {
+            let ci_kind = if has_simultaneous_ci { "simultaneous" } else { "marginal (unadjusted)" };
+            format!(
+                " Multiplicity correction: {mult_method:?} across m = {} within-run contrast(s) against {}; reported {pct}% CIs are {ci_kind}.",
+                ds.len(),
+                cond_labels[ref_cond]
+            )
+        }
+        Some(_) => format!(
+            " Fisher's unprotected LSD applied across m = {} within-run contrast(s); P values and {pct}% CIs are unadjusted.",
+            rb.contrasts.len()
+        ),
+        None => format!(" Within-run contrast P values and {pct}% block CIs are unadjusted (multiplicity method: {mult_method:?})."),
+    };
     contrast_tab.push_footnote(format!(
-        "Unit of inference: n = {} independent runs ({}; {} technical replicates collapsed to one summary mean per run and condition). Individual run contrasts are shown beside the pooled within-run estimate and {pct}% block CI.{omitted_note}",
+        "Unit of inference: n = {} independent runs ({}; {} technical replicates collapsed to one summary mean per run and condition). Individual run contrasts are shown beside the pooled within-run estimate and {pct}% block CI.{adj_note}{omitted_note}",
         rb.n_runs,
         rb.contributing_runs.join(", "),
         rb.technical_replicates_total
     ));
+    if let Some(extra) = mult_note {
+        contrast_tab.push_footnote(extra);
+    }
     out.tabs.push(contrast_tab.build());
 
     out.observation_accounting = Some(ObservationAccounting {
@@ -742,18 +826,50 @@ fn run_grouped_run_blocked_anova_sheet(
     Ok(out.clone())
 }
 
+fn push_rm_sphericity_footnote(rm_tab: &mut TabBuilder, sph_corr: RmSphericityCorrection, rm: &crate::results::RmOneWayAnovaResult) {
+    match sph_corr {
+        RmSphericityCorrection::GreenhouseGeisser => {
+            let df1 = (rm.df_treatment * rm.sphericity.greenhouse_geisser_eps).max(1.0);
+            let df2 = (rm.df_residual * rm.sphericity.greenhouse_geisser_eps).max(1.0);
+            rm_tab.push_footnote(format!(
+                "Primary omnibus P value uses Geisser-Greenhouse sphericity correction (epsilon_GG = {:.4}, adjusted df = {:.3}, {:.3}).",
+                rm.sphericity.greenhouse_geisser_eps, df1, df2
+            ));
+        }
+        RmSphericityCorrection::HuynhFeldt => {
+            let df1 = (rm.df_treatment * rm.sphericity.huynh_feldt_eps).max(1.0);
+            let df2 = (rm.df_residual * rm.sphericity.huynh_feldt_eps).max(1.0);
+            rm_tab.push_footnote(format!(
+                "Primary omnibus P value uses Huynh-Feldt (1976) sphericity correction (epsilon_HF = {:.4}, adjusted df = {:.3}, {:.3}).",
+                rm.sphericity.huynh_feldt_eps, df1, df2
+            ));
+        }
+        RmSphericityCorrection::None => {}
+    }
+}
+
 struct RmOneWayRemlSummaryOpts {
     sigma2_e: f64,
     denom_df: f64,
     compute_effect_sizes: bool,
     is_lognormal: bool,
+    is_non_reml_fallback: bool,
     unapplied_sphericity_under_cs: Option<RmSphericityCorrection>,
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
 }
 
 fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::results::FactorialAnovaTerm, opts: RmOneWayRemlSummaryOpts) {
-    let RmOneWayRemlSummaryOpts { sigma2_e, denom_df, compute_effect_sizes, is_lognormal, unapplied_sphericity_under_cs, confidence, p_fmt } = opts;
+    let RmOneWayRemlSummaryOpts {
+        sigma2_e,
+        denom_df,
+        compute_effect_sizes,
+        is_lognormal,
+        is_non_reml_fallback,
+        unapplied_sphericity_under_cs,
+        confidence,
+        p_fmt,
+    } = opts;
     if let Some(f_trt) = trt_term.f_statistic {
         push_scalar(out, "F (treatment)", None, f_trt);
     }
@@ -783,11 +899,26 @@ fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::r
         row_trt.push(opt_num_cell(trt_term.partial_eta_squared));
         row_res.push(ResultCell::Empty);
     }
-    let rm_title = if is_lognormal { "Lognormal RM one-way ANOVA (Mixed-effects REML)" } else { "RM one-way ANOVA (Mixed-effects REML)" };
+    let (rm_title, resid_lbl) = if is_non_reml_fallback {
+        let t = if is_lognormal {
+            "Lognormal RM one-way ANOVA (Shrinkage fallback; REML not fitted)"
+        } else {
+            "RM one-way ANOVA (Shrinkage fallback; REML not fitted)"
+        };
+        (t, "Residual (shrinkage fallback)")
+    } else {
+        let t = if is_lognormal { "Lognormal RM one-way ANOVA (Mixed-effects REML)" } else { "RM one-way ANOVA (Mixed-effects REML)" };
+        (t, "Residual (REML)")
+    };
     let mut rm_tab = TabBuilder::new("rm-one-way-anova", rm_title, ResultTabKind::AnovaTable)
         .headers(headers)
         .row("Treatment (between columns)", row_trt)
-        .row("Residual (REML)", row_res);
+        .row(resid_lbl, row_res);
+    if is_non_reml_fallback {
+        rm_tab.push_footnote(format!(
+            "Unstructured REML did not run because subject count or residual df was insufficient; F and P value use the regularized SPD moment fallback with conservative between-subject denominator df = {denom_df:.2}."
+        ));
+    }
     if is_lognormal {
         rm_tab.push_footnote(
             "Lognormal RM mixed-effects REML evaluated on ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
@@ -838,6 +969,7 @@ mod tests {
                 denom_df: 10.0,
                 compute_effect_sizes: true,
                 is_lognormal: false,
+                is_non_reml_fallback: false,
                 unapplied_sphericity_under_cs: None,
                 confidence: ConfidenceLevel::DEFAULT_95,
                 p_fmt: PValueFormat::default(),

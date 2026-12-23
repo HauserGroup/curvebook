@@ -6,8 +6,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistStatus, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec, PValueFormat, ResultCell, ResultSheet,
-    ResultTabKind,
+    AnalysisKind, AnalysisSpec, ChecklistStatus, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec, PValueFormat, ResultCell,
+    ResultSheet, ResultTabKind, WeightingScheme,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{chi2_sf, f_sf};
@@ -17,7 +17,10 @@ mod families;
 
 use super::design::{GlmDesignMatrix, build_glm_design_with_factors};
 use super::{GlmTermEstimate, MultipleLinearResult};
-use crate::glm_ext::{GlmRowDiagnostics, LinearRegressionOptions, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos};
+use crate::glm_ext::{
+    GlmRowDiagnostics, LinearRegressionOptions, OosPredictionWeight, drop_matrix_columns, multiple_linear_regression_weighted,
+    predict_linear_oos_weighted,
+};
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
     count_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
@@ -359,6 +362,54 @@ fn append_linear_nested_comparison(
     Ok(())
 }
 
+fn append_linear_oos_predictions(
+    out: &mut ResultSheet,
+    res: &crate::regression::MultipleLinearResult,
+    design: &GlmDesignMatrix,
+    glm_spec: &GlmSpec,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let Some(oos_x) = &design.oos_x_mat else {
+        return Ok(());
+    };
+    let beta_vec: Vec<f64> = res.terms.iter().map(|t| t.estimate).collect();
+    let weight_rule = match glm_spec.weights {
+        GlmWeightSpec::None | GlmWeightSpec::Scheme(WeightingScheme::None) => OosPredictionWeight::Unit,
+        GlmWeightSpec::Column(_) => OosPredictionWeight::Explicit(design.oos_explicit_weights.as_deref().unwrap_or(&[])),
+        GlmWeightSpec::Scheme(scheme) => OosPredictionWeight::Scheme { scheme, x_first: design.oos_first_cont_x.as_deref() },
+    };
+    let preds = predict_linear_oos_weighted(
+        oos_x,
+        &beta_vec,
+        &res.cov_beta,
+        res.residual_sd * res.residual_sd,
+        res.df_residual,
+        confidence,
+        weight_rule,
+    )?;
+    let pct = confidence.percent();
+    let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample linear GLM predictions", ResultTabKind::InterpolatedUnknowns)
+        .headers([String::from("Predicted Y"), String::from("SE (fit)"), format!("{pct}% CI"), format!("{pct}% PI")]);
+    for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
+        oos_tab.push_row(lbl.clone(), [num_cell(pr.fit), num_cell(pr.se_fit), finite_ci_cell(pr.ci.0, pr.ci.1), finite_ci_cell(pr.pi.0, pr.pi.1)]);
+    }
+    match glm_spec.weights {
+        GlmWeightSpec::None | GlmWeightSpec::Scheme(WeightingScheme::None) => {}
+        GlmWeightSpec::Column(_) => {
+            oos_tab.push_footnote(
+                "Weighted prediction intervals use each out-of-sample row's explicit positive weight (Var = MSE / w_new + Var_fit); rows without a positive weight omit the prediction interval.",
+            );
+        }
+        GlmWeightSpec::Scheme(scheme) => {
+            oos_tab.push_footnote(format!(
+                "Weighted prediction intervals incorporate the model's {scheme:?} variance weighting evaluated at each out-of-sample point (Var = MSE / w_new + Var_fit); rows where w_new is undefined omit the prediction interval."
+            ));
+        }
+    }
+    out.tabs.push(oos_tab.build());
+    Ok(())
+}
+
 fn populate_linear_glm_sheet(
     out: &mut ResultSheet,
     design: GlmDesignMatrix,
@@ -539,18 +590,7 @@ fn populate_linear_glm_sheet(
         append_linear_nested_comparison(out, res, &red_ext.core, p_fmt, confidence.alpha())?;
     }
 
-    if let Some(oos_x) = &design.oos_x_mat {
-        let beta_vec: Vec<f64> = res.terms.iter().map(|t| t.estimate).collect();
-        let preds = predict_linear_oos(oos_x, &beta_vec, &res.cov_beta, res.residual_sd * res.residual_sd, res.df_residual, confidence)?;
-        let pct = confidence.percent();
-        let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample linear GLM predictions", ResultTabKind::InterpolatedUnknowns)
-            .headers([String::from("Predicted Y"), String::from("SE (fit)"), format!("{pct}% CI"), format!("{pct}% PI")]);
-        for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
-            oos_tab
-                .push_row(lbl.clone(), [num_cell(pr.fit), num_cell(pr.se_fit), finite_ci_cell(pr.ci.0, pr.ci.1), finite_ci_cell(pr.pi.0, pr.pi.1)]);
-        }
-        out.tabs.push(oos_tab.build());
-    }
+    append_linear_oos_predictions(out, res, &design, glm_spec, confidence)?;
 
     if !aliased_names.is_empty() {
         out.checklist.push(checklist_item(

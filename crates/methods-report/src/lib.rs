@@ -12,6 +12,7 @@
 mod accounting;
 mod describe;
 mod describe_groups;
+mod describe_model_comparison;
 mod describe_models;
 mod describe_regression;
 mod render;

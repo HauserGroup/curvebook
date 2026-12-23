@@ -14,6 +14,32 @@ use curvebook_stats_core::multiplicity::{
     ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab_with_spec, try_adjust_p_values, zero_se_stat_p,
 };
 
+pub(crate) fn push_pairwise_outputs_with_effective_method(
+    out: &mut ResultSheet,
+    details: &[PairwiseComparisonDetail],
+    tab_meta: (&str, &str),
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+    effective_method_override: Option<MultiplicityMethod>,
+    extra_footnote: Option<String>,
+) {
+    let (tab_id, title) = tab_meta;
+    if details.is_empty() {
+        return;
+    }
+    let mut effective_spec = effective_multiplicity_spec_for_tab(&out.analysis.kind);
+    if let (Some(spec), Some(method_override)) = (effective_spec.as_mut(), effective_method_override) {
+        spec.method = method_override;
+    }
+    let mut tab = build_multiplicity_tab_with_spec(details, title, p_fmt, confidence, out.analysis.show_significance_stars, effective_spec.as_ref());
+    tab.id = tab_id.to_owned();
+    if let Some(note) = extra_footnote {
+        tab.footnotes.push(note);
+    }
+    out.tabs.push(tab);
+    out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
+}
+
 pub(crate) fn push_pairwise_outputs_with_footnote(
     out: &mut ResultSheet,
     details: &[PairwiseComparisonDetail],
@@ -23,17 +49,7 @@ pub(crate) fn push_pairwise_outputs_with_footnote(
     confidence: ConfidenceLevel,
     extra_footnote: Option<String>,
 ) {
-    if details.is_empty() {
-        return;
-    }
-    let effective_spec = effective_multiplicity_spec_for_tab(&out.analysis.kind);
-    let mut tab = build_multiplicity_tab_with_spec(details, title, p_fmt, confidence, out.analysis.show_significance_stars, effective_spec.as_ref());
-    tab.id = tab_id.to_owned();
-    if let Some(note) = extra_footnote {
-        tab.footnotes.push(note);
-    }
-    out.tabs.push(tab);
-    out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
+    push_pairwise_outputs_with_effective_method(out, details, (tab_id, title), p_fmt, confidence, None, extra_footnote);
 }
 
 /// Resolve the multiplicity procedure that actually executes for a [`curvebook_doc::OneWayAnovaSpec`],
@@ -1078,10 +1094,8 @@ pub(crate) fn run_simple_effects_for_pair(
                 df: it.est.df,
             })
             .collect();
-        let eff_proc = match MultiplicityProcedure::from(cfg.mult_spec.method) {
-            MultiplicityProcedure::Scheffe => MultiplicityProcedure::Sidak,
-            other => other,
-        };
+        let scheffe_replaced_with_sidak = cfg.mult_spec.method == MultiplicityMethod::Scheffe;
+        let eff_proc = if scheffe_replaced_with_sidak { MultiplicityProcedure::Sidak } else { MultiplicityProcedure::from(cfg.mult_spec.method) };
         let sig_alpha = cfg.mult_spec.effective_significance_alpha(ci_alpha);
         let combined = compare_independent_contrast_family_with_memo(
             &slice_refs,
@@ -1091,12 +1105,18 @@ pub(crate) fn run_simple_effects_for_pair(
             cfg.mult_spec.report_confidence_intervals,
             crit_memo,
         )?;
-        let note = if combined.len() >= 2 && !matches!(cfg.mult_spec.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
+        let note = if scheffe_replaced_with_sidak {
+            Some(format!(
+                "Scheffe correction was replaced with Sidak for 2-level simple effects (1 df per slice), adjusted across all {} simple-effect comparisons.",
+                combined.len()
+            ))
+        } else if combined.len() >= 2 && !matches!(cfg.mult_spec.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
             Some(format!("Multiplicity adjusted across all {} simple-effect comparisons.", combined.len()))
         } else {
             None
         };
-        push_pairwise_outputs_with_footnote(out, &combined, cfg.tab_id, cfg.title, cfg.p_fmt, cfg.confidence, note);
+        let method_override = scheffe_replaced_with_sidak.then_some(MultiplicityMethod::Sidak);
+        push_pairwise_outputs_with_effective_method(out, &combined, (cfg.tab_id, cfg.title), cfg.p_fmt, cfg.confidence, method_override, note);
         return Ok(());
     }
 

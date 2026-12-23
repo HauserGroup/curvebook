@@ -508,43 +508,210 @@ fn baptista_pike_anchor_log_or(ctx: NoncentralHypergeomCtx, alpha: f64, or_pt: f
     (p_best >= alpha).then_some(best_u)
 }
 
+fn noncentral_hypergeom_jump_u(ctx: NoncentralHypergeomCtx, x: u64) -> Option<f64> {
+    if x == ctx.a_obs {
+        return None;
+    }
+    let delta = noncentral_hypergeom_delta_u64(x, ctx.a_obs);
+    let lw_diff = noncentral_hypergeom_lw_diff(ctx.a_obs, delta, ctx.margins, 0.0).ok()?;
+    let denom = (x as f64) - (ctx.a_obs as f64);
+    let u = -lw_diff / denom;
+    u.is_finite().then_some(u)
+}
+
+/// Binary-search the first `x in [lo, hi)` where `noncentral_hypergeom_jump_u(ctx, x)` fails `pred`.
+fn baptista_pike_jump_partition(ctx: NoncentralHypergeomCtx, lo: u64, hi: u64, pred: impl Fn(f64) -> bool) -> u64 {
+    let mut l = lo;
+    let mut r = hi;
+    while l < r {
+        let mid = l + (r - l) / 2;
+        if noncentral_hypergeom_jump_u(ctx, mid).is_some_and(&pred) {
+            l = mid + 1;
+        } else {
+            r = mid;
+        }
+    }
+    l
+}
+
+/// Count how many opposite-tail outcomes can still be included in the two-sided Fisher-exact sum
+/// at any `u'` at or beyond `u` (`u' <= u` on the lower branch, `u' >= u` on the upper branch).
+fn baptista_pike_opposite_tail_count(ctx: NoncentralHypergeomCtx, u: f64, lower_branch: bool) -> u64 {
+    if lower_branch {
+        if ctx.a_obs <= ctx.lo {
+            return 0;
+        }
+        baptista_pike_jump_partition(ctx, ctx.lo, ctx.a_obs, |uj| uj <= u).saturating_sub(ctx.lo)
+    } else {
+        if ctx.a_obs >= ctx.hi {
+            return 0;
+        }
+        let split = baptista_pike_jump_partition(ctx, ctx.a_obs + 1, ctx.hi + 1, |uj| uj < u);
+        (ctx.hi + 1).saturating_sub(split)
+    }
+}
+
+/// Refine a continuous root of `p(u) - alpha = 0` inside a jump-free bracket `(u_lo, u_hi)`.
+fn baptista_pike_brent_refine(ctx: NoncentralHypergeomCtx, alpha: f64, sigma_u: f64, u_lo: f64, u_hi: f64) -> Option<f64> {
+    let abs_tol = (1e-11 * sigma_u.min(1.0)).max(1e-15);
+    brent_root(
+        |u| match eval_noncentral_hypergeom(ctx, u, false) {
+            Ok((p, _)) => p - alpha,
+            Err(_) => f64::NAN,
+        },
+        u_lo,
+        u_hi,
+        RootOptions { rel_tol: 1e-10, abs_tol, max_iters: 100 },
+    )
+    .ok()
+}
+
+fn baptista_pike_find_outer_barrier(ctx: NoncentralHypergeomCtx, alpha: f64, u_center: f64, sigma_u: f64, lower_branch: bool) -> Option<f64> {
+    let mut step = (4.0 * sigma_u).clamp_or_lo(1e-7, 1.0);
+    let mut u_prev = u_center;
+    for _ in 0..48 {
+        let u_out = if lower_branch { (u_center - step).max(-700.0) } else { (u_center + step).min(700.0) };
+        if u_out == u_prev {
+            break;
+        }
+        let (p_out, mean_out) = eval_noncentral_hypergeom(ctx, u_out, true).ok()?;
+        let on_outer_side = if lower_branch { mean_out < ctx.a_obs as f64 } else { mean_out > ctx.a_obs as f64 };
+        let opp_cnt = baptista_pike_opposite_tail_count(ctx, u_out, lower_branch);
+        if on_outer_side && p_out < alpha && ((opp_cnt as f64) + 1.0) * p_out < alpha {
+            return Some(u_out);
+        }
+        u_prev = u_out;
+        if u_out.abs() >= 700.0 {
+            return (p_out < alpha).then_some(u_out);
+        }
+        step *= 2.0;
+    }
+    None
+}
+
+fn baptista_pike_tighten_jump_window(
+    ctx: NoncentralHypergeomCtx,
+    alpha: f64,
+    u_far: f64,
+    x_lo: u64,
+    x_hi: u64,
+    lower_branch: bool,
+) -> Option<(u64, u64, f64)> {
+    let mut barrier_u = u_far;
+    let (mut bl, mut br) = (x_lo, x_hi);
+    while bl < br {
+        let mid = bl + (br - bl) / 2;
+        let Some(uj) = noncentral_hypergeom_jump_u(ctx, mid) else {
+            break;
+        };
+        let (p_m, mean_m) = eval_noncentral_hypergeom(ctx, uj, true).ok()?;
+        let rejected_beyond = if lower_branch {
+            let opp = mid.saturating_sub(ctx.lo) + 1;
+            mean_m < ctx.a_obs as f64 && ((opp as f64) + 1.0) * p_m < alpha
+        } else {
+            let opp = ctx.hi.saturating_sub(mid) + 1;
+            mean_m > ctx.a_obs as f64 && ((opp as f64) + 1.0) * p_m < alpha
+        };
+        if rejected_beyond {
+            barrier_u = uj;
+            if lower_branch {
+                bl = mid + 1;
+            } else {
+                br = mid;
+            }
+        } else if lower_branch {
+            br = mid;
+        } else {
+            bl = mid + 1;
+        }
+    }
+    if lower_branch { Some((bl, x_hi, barrier_u)) } else { Some((x_lo, br, barrier_u)) }
+}
+
+fn baptista_pike_scan_jump_segments(
+    ctx: NoncentralHypergeomCtx,
+    alpha: f64,
+    sigma_u: f64,
+    u_bounds: (f64, f64),
+    x_bounds: (u64, u64),
+    lower_branch: bool,
+) -> Option<f64> {
+    let (u_center, barrier_u) = u_bounds;
+    let (x_lo, x_hi) = x_bounds;
+    let n_jumps = x_hi.saturating_sub(x_lo);
+    let mut seg_outer = barrier_u;
+    for step_idx in 0..=n_jumps {
+        let seg_inner = if step_idx < n_jumps {
+            let x_cur = if lower_branch { x_lo + step_idx } else { x_hi - 1 - step_idx };
+            noncentral_hypergeom_jump_u(ctx, x_cur)?
+        } else {
+            u_center
+        };
+        let (seg_left, seg_right) = if lower_branch { (seg_outer, seg_inner) } else { (seg_inner, seg_outer) };
+        let gap = seg_right - seg_left;
+        if gap > 0.0 {
+            let eps_l = (1e-9 * (1.0 + seg_left.abs())).min(0.25 * gap);
+            let eps_r = (1e-9 * (1.0 + seg_right.abs())).min(0.25 * gap);
+            let u_l = if (!lower_branch && step_idx == n_jumps) || (lower_branch && step_idx == 0) { seg_left } else { seg_left + eps_l };
+            let u_r = if (lower_branch && step_idx == n_jumps) || (!lower_branch && step_idx == 0) { seg_right } else { seg_right - eps_r };
+            let (u_near_outer, u_near_inner) = if lower_branch { (u_l, u_r) } else { (u_r, u_l) };
+            if step_idx > 0 {
+                let (p_outer, _) = eval_noncentral_hypergeom(ctx, u_near_outer, false).ok()?;
+                if p_outer >= alpha {
+                    return Some(seg_outer);
+                }
+            }
+            let (p_inner, _) = eval_noncentral_hypergeom(ctx, u_near_inner, false).ok()?;
+            if p_inner >= alpha {
+                return baptista_pike_brent_refine(ctx, alpha, sigma_u, u_l, u_r);
+            }
+        }
+        seg_outer = seg_inner;
+    }
+    None
+}
+
+/// Solve the outermost accepted log-OR on one branch (`lower_branch` => `inf { u <= u_center : p(u) >= alpha }`,
+/// `!lower_branch` => `sup { u >= u_center : p(u) >= alpha }`) for the Baptista–Pike (1977) exact
+/// conditional odds-ratio confidence interval.
+///
+/// Because Fisher's two-sided probability-ordering *P* value `p(u)` is piecewise smooth with
+/// discontinuities only at `u_jump(x) = -(lw(x) - lw(a_obs)) / (x - a_obs)` and has no interior
+/// local maxima between consecutive jump points (by log-concavity of `P(k < X < a_obs | u)`),
+/// scanning jump intervals from the guaranteed outer rejection barrier inward finds the exact
+/// outermost accepted root or jump discontinuity without stopping at an inner root.
 fn baptista_pike_solve_side(ctx: NoncentralHypergeomCtx, alpha: f64, u_center: f64, lower_branch: bool) -> Option<f64> {
     let a_obs = ctx.a_obs;
     let b_obs = ctx.margins.r1 - a_obs;
     let c_obs = ctx.margins.c1 - a_obs;
     let d_obs = ctx.margins.r2 - c_obs;
     let sigma_u = (1.0 / (a_obs.max(1) as f64) + 1.0 / (b_obs.max(1) as f64) + 1.0 / (c_obs.max(1) as f64) + 1.0 / (d_obs.max(1) as f64)).sqrt();
-    let mut u_in = u_center;
-    let mut step = (4.0 * sigma_u).clamp_or_lo(1e-7, 1.0);
-    let mut bracket = None;
-    for _ in 0..48 {
-        let u_out = if lower_branch { (u_center - step).max(-700.0) } else { (u_center + step).min(700.0) };
-        if u_out == u_in {
-            break;
-        }
-        let (p_out, _) = eval_noncentral_hypergeom(ctx, u_out, false).ok()?;
-        if p_out < alpha {
-            bracket = Some(if lower_branch { (u_out, u_in) } else { (u_in, u_out) });
-            break;
-        }
-        u_in = u_out;
-        if u_out.abs() >= 700.0 {
-            break;
-        }
-        step *= 2.0;
+    let u_far = baptista_pike_find_outer_barrier(ctx, alpha, u_center, sigma_u, lower_branch)?;
+
+    const MAX_EXACT_JUMP_SCAN: u64 = 4_096;
+    let (mut x_lo, mut x_hi) = if lower_branch {
+        (
+            baptista_pike_jump_partition(ctx, ctx.lo, ctx.a_obs, |uj| uj <= u_far),
+            baptista_pike_jump_partition(ctx, ctx.lo, ctx.a_obs, |uj| uj < u_center),
+        )
+    } else {
+        (
+            baptista_pike_jump_partition(ctx, ctx.a_obs + 1, ctx.hi + 1, |uj| uj <= u_center),
+            baptista_pike_jump_partition(ctx, ctx.a_obs + 1, ctx.hi + 1, |uj| uj < u_far),
+        )
+    };
+    let mut barrier_u = u_far;
+    if x_hi.saturating_sub(x_lo) > MAX_EXACT_JUMP_SCAN {
+        (x_lo, x_hi, barrier_u) = baptista_pike_tighten_jump_window(ctx, alpha, u_far, x_lo, x_hi, lower_branch)?;
     }
-    let (u_a, u_b) = bracket?;
-    let abs_tol = (1e-11 * sigma_u.min(1.0)).max(1e-15);
-    let u_root = brent_root(
-        |u| match eval_noncentral_hypergeom(ctx, u, false) {
-            Ok((p, _)) => p - alpha,
-            Err(_) => f64::NAN,
-        },
-        u_a,
-        u_b,
-        RootOptions { rel_tol: 1e-10, abs_tol, max_iters: 100 },
-    )
-    .ok()?;
+
+    let u_root = if x_hi.saturating_sub(x_lo) > MAX_EXACT_JUMP_SCAN {
+        let (u_l, u_r) = if lower_branch { (barrier_u, u_center) } else { (u_center, barrier_u) };
+        baptista_pike_brent_refine(ctx, alpha, sigma_u, u_l, u_r)?
+    } else {
+        baptista_pike_scan_jump_segments(ctx, alpha, sigma_u, (u_center, barrier_u), (x_lo, x_hi), lower_branch)?
+    };
+
     let val = u_root.exp();
     (val.is_finite() && val >= 0.0).then_some(val)
 }

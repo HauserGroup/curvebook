@@ -308,6 +308,11 @@ pub(super) fn populate_poisson_glm_sheet(
         params_tab
             .push_footnote("Poisson IRLS did not converge within maximum iterations; parameter estimates and Wald statistics may be unreliable.");
     }
+    if !res.converged && res.terms.iter().any(|t| !t.se.is_finite()) {
+        params_tab.push_footnote(
+            "Zero-count boundary separation caused singular Fisher information; standard errors, Wald statistics, P values, and confidence intervals are unavailable.",
+        );
+    }
     if glm_spec.ci_method == RegressionCiMethod::ProfileLikelihood && !bundle.used_profile_ci {
         params_tab.push_footnote("Profile-likelihood CIs require a converged canonical or quasi-Poisson fit; asymptotic Wald CIs reported instead.");
     }

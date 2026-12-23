@@ -1114,6 +1114,70 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     let md_dem = generate_methods_report(&doc, &SheetId::new("r-dem"), ReportFormat::Markdown)?;
     assert!(md_dem.contains("Dahlberg") && md_dem.contains("SD_X = 0.75") && md_dem.contains("lambda = 9"), "{md_dem}");
 
+    // CB-1531: Multi-dataset Deming duplicate-pair repeatability lists each dataset's SD_X, SD_Y, lambda.
+    let spec_dem2 = AnalysisSpec::new(
+        "r-dem2",
+        "ds-xy",
+        AnalysisKind::LinearRegression(LinearRegressionSpec {
+            deming_model_ii: true,
+            deming_error_from_duplicates: true,
+            ..LinearRegressionSpec::default()
+        }),
+    )?;
+    let mut rs_dem2 = ResultSheet::new(spec_dem2)?;
+    rs_dem2.status = ResultStatus::UpToDate;
+    for (ds_i, (sx, sy, l)) in [(0_usize, (0.75, 0.25, 9.0)), (1_usize, (0.5, 1.0, 0.25))] {
+        rs_dem2.scalars.push(ResultScalarEntry { key: String::from("DemingRepeatabilitySdX"), value: sx, units: None, data_set_index: Some(ds_i) });
+        rs_dem2.scalars.push(ResultScalarEntry { key: String::from("DemingRepeatabilitySdY"), value: sy, units: None, data_set_index: Some(ds_i) });
+        rs_dem2.scalars.push(ResultScalarEntry { key: String::from("DemingLambda"), value: l, units: None, data_set_index: Some(ds_i) });
+    }
+    doc.add_result_sheet(rs_dem2)?;
+    let md_dem2 = generate_methods_report(&doc, &SheetId::new("r-dem2"), ReportFormat::Markdown)?;
+    assert!(
+        md_dem2.contains("data set 1: SD_X = 0.75, SD_Y = 0.25, lambda = 9")
+            && md_dem2.contains("data set 2: SD_X = 0.5, SD_Y = 1, lambda = 0.25"),
+        "expected per-dataset Deming repeatability parameters: {md_dem2}"
+    );
+
+    // CB-1555: Grouped factorial ANOVA with 2 filled rows, 1 blank third row, 3 columns, and
+    // Dunnett { control_column: 2 } with control_factor = None:
+    // - Uncomputed sheet must omit guessed control clause (never name BlankRowC).
+    // - Computed sheet must report the actual resolved column control `Col3`, never `BlankRowC`.
+    let mut gt_ctrl = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 3)?;
+    gt_ctrl.row_titles = vec![String::from("RowA"), String::from("RowB"), String::from("BlankRowC")];
+    gt_ctrl.data_sets[0].title = String::from("Col1");
+    gt_ctrl.data_sets[1].title = String::from("Col2");
+    gt_ctrl.data_sets[2].title = String::from("Col3");
+    for r in 0..2 {
+        for c in 0..3 {
+            gt_ctrl.data_sets[c].cells[r][0] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0);
+            gt_ctrl.data_sets[c].cells[r][1] = Cell::number(10.5 + (r as f64) * 2.0 + (c as f64) * 3.0);
+        }
+    }
+    let ds_grp_ctrl = DataSheet::new("ds-grp-ctrl", "Grouped Ctrl", TableArchetype::Grouped(gt_ctrl))?;
+    doc.add_data_sheet(ds_grp_ctrl.clone())?;
+    let spec_fac_none = AnalysisSpec::new(
+        "r-fac-none",
+        "ds-grp-ctrl",
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            control_factor: None,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 2 }, ..MultiplicitySpec::default() },
+            ..curvebook_doc::FactorialAnovaSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_fac_none.clone())?)?;
+    let md_fac_none = generate_methods_report(&doc, &SheetId::new("r-fac-none"), ReportFormat::Markdown)?;
+    assert!(!md_fac_none.contains("BlankRowC"), "must not misidentify BlankRowC when uncomputed: {md_fac_none}");
+    assert!(!md_fac_none.contains("Control row-factor level"), "must omit guessed control clause when uncomputed: {md_fac_none}");
+    let spec_fac_run = AnalysisSpec::new("r-fac-run", "ds-grp-ctrl", spec_fac_none.kind.clone())?;
+    doc.add_result_sheet(curvebook_stats::run_analysis(&ds_grp_ctrl, &spec_fac_run)?)?;
+    let md_fac_run = generate_methods_report(&doc, &SheetId::new("r-fac-run"), ReportFormat::Markdown)?;
+    assert!(!md_fac_run.contains("BlankRowC"), "computed report must not misidentify BlankRowC: {md_fac_run}");
+    assert!(
+        md_fac_run.contains("Control column-factor level for post-hoc comparisons: `Col3`."),
+        "computed report must name resolved column control Col3: {md_fac_run}"
+    );
+
     // 3. Contingency Clopper-Pearson diagnostic CIs.
     use curvebook_doc::ContingencySpec;
     let spec_cp = AnalysisSpec::new(

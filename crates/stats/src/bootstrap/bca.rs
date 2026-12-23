@@ -147,8 +147,10 @@ pub fn bca_two_sample_jackknife_acceleration(jack_a: &[f64], jack_b: &[f64]) -> 
 }
 
 /// Compute exact BCa bias correction `z_0` and adjusted quantile levels `(alpha_1, alpha_2)`
-/// given `prop_less = count(theta*_b < theta_hat) / B`, jackknife `acceleration`, and nominal
-/// `confidence` (Efron 1987, eq. 1.7-1.9; DiCiccio & Efron 1996).
+/// given `prop_less` (the mid-p tie-symmetric proportion `(count(theta*_b < theta_hat) + 0.5 *
+/// count(theta*_b == theta_hat)) / B`, reducing to `count(theta*_b < theta_hat) / B` when ties
+/// are absent), jackknife `acceleration`, and nominal `confidence` (Efron 1987, eq. 1.7-1.9;
+/// DiCiccio & Efron 1996).
 ///
 /// Returns [`StatsError::ZeroVariance`] when `prop_less <= 0.0` or `prop_less >= 1.0` (e.g.
 /// constant data where `z_0 = Phi^{-1}(prop_less)` would be infinite).

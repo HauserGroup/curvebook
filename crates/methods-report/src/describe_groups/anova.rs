@@ -691,7 +691,7 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         {
             append_mv_factorial_control_clause(&mut runs, s, mv);
         } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
-            append_grouped_factorial_control_clause(&mut runs, s.control_factor, ctrl_idx, source_ds);
+            append_grouped_factorial_control_clause(&mut runs, s.control_factor, ctrl_idx, res, source_ds);
         } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
             let factor_desc = match s.control_factor {
                 Some(0) => "row-factor",
@@ -704,24 +704,72 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
     para(runs)
 }
 
-fn append_grouped_factorial_control_clause(runs: &mut Vec<TextRun>, control_factor: Option<usize>, ctrl_idx: usize, source_ds: Option<&DataSheet>) {
-    let resolved_factor = match control_factor {
-        Some(f) => Some(f),
-        None => match source_ds.map(|ds| &ds.archetype) {
-            Some(TableArchetype::Grouped(g)) => {
-                if g.row_count() >= 2 && ctrl_idx < g.row_count() {
-                    Some(0)
-                } else if g.data_sets.len() >= 2 && ctrl_idx < g.data_sets.len() {
-                    Some(1)
-                } else {
-                    None
-                }
+fn extract_executed_factorial_control_target(res: &ResultSheet) -> Option<(usize, String)> {
+    if !res.is_computed_readable() {
+        return None;
+    }
+    for tab in &res.tabs {
+        let target_f = if tab.id == "multiple-comparisons-factor-a" {
+            Some(0)
+        } else if tab.id == "multiple-comparisons-factor-b" {
+            Some(1)
+        } else if let Some(rest) = tab.id.strip_prefix("multiple-comparisons-factor-") {
+            rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
+        } else if let Some(rest) = tab.id.strip_prefix("multiple-comparisons-family-factor-") {
+            rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
+        } else if let Some(rest) = tab.id.strip_prefix("multiple-comparisons-per-slice-factor-") {
+            rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
+        } else {
+            None
+        };
+        let Some(f_idx) = target_f else {
+            continue;
+        };
+        for note in &tab.footnotes {
+            if let Some(after) = note.split_once("against control level `").map(|(_, r)| r)
+                && let Some((lbl, _)) = after.rsplit_once("` (index ")
+            {
+                return Some((f_idx, lbl.to_owned()));
             }
-            _ => None,
-        },
-    };
-    match resolved_factor {
-        Some(0) => {
+            if let Some(after) = note.split_once(" against `").map(|(_, r)| r)
+                && let Some((lbl, _)) = after.rsplit_once('`')
+            {
+                return Some((f_idx, lbl.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+fn append_grouped_factorial_control_clause(
+    runs: &mut Vec<TextRun>,
+    control_factor: Option<usize>,
+    ctrl_idx: usize,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+) {
+    // CB-1555: Prefer the exact resolved factor & control label recorded on the computed result
+    // sheet (after dropping blank rows and applying 3-way factor order). When uncomputed and
+    // `control_factor` is `None`, emit no clause rather than guessing from raw table dimensions.
+    let is_three_way = matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
+    if let Some((target_f, ctrl_lbl)) = extract_executed_factorial_control_target(res) {
+        if is_three_way {
+            match target_f {
+                2 => push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, "."),
+                f => push_labeled_code(runs, &format!(" Control factor-{} level for post-hoc comparisons: ", f + 1), ctrl_lbl, "."),
+            }
+        } else {
+            match target_f {
+                0 => push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, "."),
+                1 => push_labeled_code(runs, " Control column-factor level for post-hoc comparisons: ", ctrl_lbl, "."),
+                f => push_labeled_code(runs, &format!(" Control factor-{} level for post-hoc comparisons: ", f + 1), ctrl_lbl, "."),
+            }
+        }
+        return;
+    }
+
+    match control_factor {
+        Some(0) if !is_three_way => {
             let ctrl_lbl = match source_ds.map(|ds| &ds.archetype) {
                 Some(TableArchetype::Grouped(g)) => {
                     g.row_titles.get(ctrl_idx).filter(|t| !t.trim().is_empty()).cloned().unwrap_or_else(|| format!("Row {}", ctrl_idx + 1))
@@ -730,7 +778,9 @@ fn append_grouped_factorial_control_clause(runs: &mut Vec<TextRun>, control_fact
             };
             push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, ".");
         }
-        Some(1) => push_labeled_code(runs, " Control column-factor level for post-hoc comparisons: ", column_title_at(source_ds, ctrl_idx), "."),
+        Some(1) if !is_three_way => {
+            push_labeled_code(runs, " Control column-factor level for post-hoc comparisons: ", column_title_at(source_ds, ctrl_idx), ".");
+        }
         Some(f) => runs.push(plain(format!(" Control level {} targeted factor {}.", ctrl_idx + 1, f + 1))),
         None => {}
     }
