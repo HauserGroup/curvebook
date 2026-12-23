@@ -43,66 +43,6 @@ pub struct GreedyHessianReduction {
     pub steps: Vec<(usize, f64, f64)>,
 }
 
-/// Assemble the converged objective Hessian `H in R^{K x K}` from the weighted Jacobian `J_w`:
-/// `H = 2 J_w^T J_w` under weighted least squares, or `H = J_w^T J_w` (exact Fisher information)
-/// under Poisson deviance regression (§2.5.1).
-///
-/// Columns are normalized by their overflow-safe Euclidean norms (`col_norm2`) before forming
-/// off-diagonal inner products so extreme-unit cross-products (`||J_a|| > 1e154`, `||J_b|| < 1e-100`)
-/// do not overflow intermediates while preserving exact raw Hessian magnitudes.
-pub fn assemble_objective_hessian(j_mat: &DenseMatrix, is_poisson: bool) -> Result<DenseMatrix, FitError> {
-    let n = j_mat.nrows();
-    let k = j_mat.ncols();
-    let scale = if is_poisson { 1.0 } else { 2.0 };
-    let col_norms: Vec<f64> = (0..k).map(|c| j_mat.col_norm2(c)).collect();
-    let mut mat = DenseMatrix::zeros(k, k)?;
-    for (a, &na) in col_norms.iter().enumerate() {
-        let diag = if na.is_finite() {
-            scale * na * na
-        } else {
-            let mut acc = NeumaierSum::new();
-            for i in 0..n {
-                let ja = j_mat.get(i, a).unwrap_or(0.0);
-                acc.add(ja * ja);
-            }
-            scale * acc.total()
-        };
-        if let Some(slot) = mat.get_mut(a, a) {
-            *slot = diag;
-        }
-        for (b, &nb) in col_norms.iter().enumerate().skip(a + 1) {
-            let val = if na.is_finite() && nb.is_finite() {
-                if na == 0.0 || nb == 0.0 {
-                    0.0
-                } else {
-                    let mut acc = NeumaierSum::new();
-                    for i in 0..n {
-                        let ja = j_mat.get(i, a).unwrap_or(0.0) / na;
-                        let jb = j_mat.get(i, b).unwrap_or(0.0) / nb;
-                        acc.add(ja * jb);
-                    }
-                    ((scale * acc.total()) * na) * nb
-                }
-            } else {
-                let mut acc = NeumaierSum::new();
-                for i in 0..n {
-                    let ja = j_mat.get(i, a).unwrap_or(0.0);
-                    let jb = j_mat.get(i, b).unwrap_or(0.0);
-                    acc.add(ja * jb);
-                }
-                scale * acc.total()
-            };
-            if let Some(slot) = mat.get_mut(a, b) {
-                *slot = val;
-            }
-            if let Some(slot) = mat.get_mut(b, a) {
-                *slot = val;
-            }
-        }
-    }
-    Ok(mat)
-}
-
 /// Compute the 2-norm / spectral condition number `kappa(H) = sigma_max(H) / sigma_min(H)` of a
 /// symmetric square matrix `H` via SVD (Golub & Van Loan 2013).
 ///
@@ -164,39 +104,6 @@ pub(crate) fn submatrix_columns(j_mat: &DenseMatrix, cols: &[usize]) -> Result<D
     Ok(DenseMatrix::from_row_major(rows, k, data)?)
 }
 
-/// Symmetrically equilibrate a Hessian matrix `H` to correlation scale `D^{-1/2} H D^{-1/2}`
-/// (`D_jj = H_jj`; Golub & Van Loan 2013, §3.5.2) so condition-number checks are invariant to
-/// parameter/predictor unit rescaling. Returns `(H_eq, bad_indices)` where `bad_indices` lists
-/// any indices with non-positive or non-finite diagonal entries (or non-finite row entries).
-fn equilibrate_hessian_for_reduction(h: &DenseMatrix) -> Result<(DenseMatrix, Vec<usize>), FitError> {
-    let k = h.nrows();
-    let mut bad = Vec::new();
-    let mut sqrt_d = vec![0.0_f64; k];
-    for (i, sd) in sqrt_d.iter_mut().enumerate() {
-        let d = h.get(i, i).unwrap_or(f64::NAN);
-        let row_finite = (0..k).all(|j| h.get(i, j).is_some_and(f64::is_finite));
-        if !row_finite || !d.is_finite() || d <= 0.0 {
-            bad.push(i);
-        } else {
-            *sd = d.sqrt();
-        }
-    }
-    let mut mat = DenseMatrix::zeros(k, k)?;
-    for (i, &si) in sqrt_d.iter().enumerate() {
-        if si <= 0.0 {
-            continue;
-        }
-        for (j, &sj) in sqrt_d.iter().enumerate() {
-            if sj > 0.0
-                && let Some(slot) = mat.get_mut(i, j)
-            {
-                *slot = if i == j { 1.0 } else { (h.get(i, j).unwrap_or(0.0) / si) / sj };
-            }
-        }
-    }
-    Ok((mat, bad))
-}
-
 /// Equilibrate a weighted Jacobian `J` directly by its overflow-safe column 2-norms
 /// (`J_eq[:, c] = J[:, c] / ||J[:, c]||_2`) and form the correlation-scale Gram matrix
 /// `H_eq = J_eq^T J_eq` without squaring raw Jacobian entries (Golub & Van Loan 2013, §3.5.2).
@@ -255,26 +162,6 @@ fn equilibrate_jacobian_for_reduction(j_mat: &DenseMatrix) -> Result<(DenseMatri
 /// or data units (`|J_ij| >= 1.34e154` or `|J_ij| <= 1e-162`).
 pub fn greedy_hessian_reduction_from_jacobian(j_mat: &DenseMatrix, threshold: f64) -> Result<GreedyHessianReduction, FitError> {
     let (h_eq, diag_order, bad_diags) = equilibrate_jacobian_for_reduction(j_mat)?;
-    greedy_reduce_equilibrated(&h_eq, &diag_order, bad_diags, threshold)
-}
-
-/// Greedily delete rows/columns from symmetrically equilibrated Hessian `H_eq = D^{-1/2} H D^{-1/2}`
-/// until `kappa(H_eq) <= threshold` (§2.5.1; Golub & Van Loan 2013).
-///
-/// Correlation-scale equilibration (`D_jj = H_jj`) ensures unit choice (such as molar `Km = 1e-6`,
-/// slow rate constants `K = 1e-4 s^-1`, or large `X` scales) never triggers false `"Unstable"`
-/// classifications while true collinearity and zero/vanishing sensitivity (`H_jj <= 0`) are caught.
-/// At each step where `kappa(H_eq_active) > threshold`, chooses `k* = argmin_k kappa(H_eq_{-k,-k})`
-/// (for large `K > 32`, uses the maximum nullspace/smallest-singular-vector loading to avoid
-/// `O(K^5)` SVD blowup), breaking ties deterministically by smallest diagonal entry `H[k, k]`,
-/// then highest index.
-pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<GreedyHessianReduction, FitError> {
-    let k = h.nrows();
-    if k != h.ncols() {
-        return Err(FitError::InvalidParameter { name: "hessian", reason: format!("Hessian must be square, got {}x{}", h.nrows(), h.ncols()) });
-    }
-    let (h_eq, bad_diags) = equilibrate_hessian_for_reduction(h)?;
-    let diag_order: Vec<f64> = (0..k).map(|i| h.get(i, i).map_or(-1.0, |d| if d.is_finite() { d.abs() } else { -1.0 })).collect();
     greedy_reduce_equilibrated(&h_eq, &diag_order, bad_diags, threshold)
 }
 

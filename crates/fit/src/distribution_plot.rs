@@ -214,7 +214,13 @@ fn eval_continuous_point(family: TheoreticalDistributionFamily, p: &[f64], x: f6
             if x < 0.0 {
                 (0.0, 0.0, 1.0)
             } else if x == 0.0 {
-                let pdf = if df1 > 2.0 { 0.0 } else { f_pdf(0.0, df1, df2).ok().filter(|v| v.is_finite()).unwrap_or(0.0) };
+                let pdf = if df1 > 2.0 {
+                    0.0
+                } else if (df1 - 2.0).abs() <= 1e-12 {
+                    1.0
+                } else {
+                    f_pdf(0.0, df1, df2).ok().filter(|v| v.is_finite()).unwrap_or(0.0)
+                };
                 (pdf, 0.0, 1.0)
             } else {
                 let pdf = f_pdf(x, df1, df2).ok().filter(|v| v.is_finite()).unwrap_or(0.0);
@@ -404,6 +410,14 @@ fn build_shaded_regions(
             };
             vec![ShadedDistributionSeries { label: "Between".to_owned(), data_set_index: 1, y: masked, area }]
         }
+    }
+}
+
+fn has_singular_density_at_zero(family: TheoreticalDistributionFamily, p: &[f64]) -> bool {
+    match (family, p) {
+        (TheoreticalDistributionFamily::ChiSquare, &[df]) => df < 2.0 - 1e-12,
+        (TheoreticalDistributionFamily::FisherF, &[df1, _]) => df1 < 2.0 - 1e-12,
+        _ => false,
     }
 }
 
@@ -598,8 +612,12 @@ pub fn evaluate_theoretical_distribution(
         let mut ys = Vec::with_capacity(n_pts);
         let mut cdfs = Vec::with_capacity(n_pts);
         let mut sfs = Vec::with_capacity(n_pts);
+        let skip_zero_pole = !spec.cumulative && has_singular_density_at_zero(spec.family, &resolved_parameters);
         for i in 0..n_pts {
             let xi = if i == segments { x_max } else { x_min + span * ((i as f64) / (segments as f64)) };
+            if skip_zero_pole && xi == 0.0 {
+                continue;
+            }
             let (pdf, cdf, sf) = eval_continuous_point(spec.family, &resolved_parameters, xi);
             xs.push(xi);
             ys.push(if spec.cumulative { cdf } else { pdf });
@@ -885,5 +903,96 @@ mod tests {
         let tail_plot = evaluate_theoretical_distribution(&tail_spec, &HookContext::default(), None, Some(500.0), 100).expect("explicit upper bound");
         assert_eq!(tail_plot.x.first().copied(), Some(0.0));
         assert_eq!(tail_plot.x.last().copied(), Some(500.0));
+    }
+
+    #[test]
+    fn singular_zero_pole_densities_omit_zero_while_finite_df_two_and_cdf_keep_zero() {
+        // Chi-square(df=1) and F(1, 10) densities diverge at X=0 and must not emit a false 0.0 point.
+        let chi1 = evaluate_theoretical_distribution(
+            &TheoreticalDistributionSpec {
+                family: TheoreticalDistributionFamily::ChiSquare,
+                parameters: vec![1.0],
+                parameter_hooks: Vec::new(),
+                cumulative: false,
+                tail_shade: DistributionTailShade::None,
+            },
+            &HookContext::default(),
+            None,
+            None,
+            100,
+        )
+        .expect("chi2 df=1 pdf");
+        assert!(chi1.x[0] > 0.0, "chi2(df=1) pdf must omit X=0, got x[0]={}", chi1.x[0]);
+        assert!(chi1.y[0] > chi1.y[1] && chi1.y[0].is_finite(), "chi2(df=1) must decrease from x[0]: {:?}", &chi1.y[..3]);
+
+        let f1 = evaluate_theoretical_distribution(
+            &TheoreticalDistributionSpec {
+                family: TheoreticalDistributionFamily::FisherF,
+                parameters: vec![1.0, 10.0],
+                parameter_hooks: Vec::new(),
+                cumulative: false,
+                tail_shade: DistributionTailShade::None,
+            },
+            &HookContext::default(),
+            None,
+            None,
+            100,
+        )
+        .expect("F(1,10) pdf");
+        assert!(f1.x[0] > 0.0, "F(1,10) pdf must omit X=0, got x[0]={}", f1.x[0]);
+        assert!(f1.y[0] > f1.y[1] && f1.y[0].is_finite(), "F(1,10) must decrease from x[0]: {:?}", &f1.y[..3]);
+
+        // Chi-square(df=2) and F(2, 10) have exact finite densities at X=0 (0.5 and 1.0).
+        let chi2 = evaluate_theoretical_distribution(
+            &TheoreticalDistributionSpec {
+                family: TheoreticalDistributionFamily::ChiSquare,
+                parameters: vec![2.0],
+                parameter_hooks: Vec::new(),
+                cumulative: false,
+                tail_shade: DistributionTailShade::None,
+            },
+            &HookContext::default(),
+            None,
+            None,
+            100,
+        )
+        .expect("chi2 df=2 pdf");
+        assert_eq!(chi2.x[0], 0.0);
+        assert!((chi2.y[0] - 0.5).abs() < 1e-12);
+
+        let f2 = evaluate_theoretical_distribution(
+            &TheoreticalDistributionSpec {
+                family: TheoreticalDistributionFamily::FisherF,
+                parameters: vec![2.0, 10.0],
+                parameter_hooks: Vec::new(),
+                cumulative: false,
+                tail_shade: DistributionTailShade::None,
+            },
+            &HookContext::default(),
+            None,
+            None,
+            100,
+        )
+        .expect("F(2,10) pdf");
+        assert_eq!(f2.x[0], 0.0);
+        assert!((f2.y[0] - 1.0).abs() < 1e-12);
+
+        // CDF for Chi-square(df=1) is finite at X=0 (CDF(0) = 0.0) and retains X=0.
+        let chi1_cdf = evaluate_theoretical_distribution(
+            &TheoreticalDistributionSpec {
+                family: TheoreticalDistributionFamily::ChiSquare,
+                parameters: vec![1.0],
+                parameter_hooks: Vec::new(),
+                cumulative: true,
+                tail_shade: DistributionTailShade::None,
+            },
+            &HookContext::default(),
+            None,
+            None,
+            100,
+        )
+        .expect("chi2 df=1 cdf");
+        assert_eq!(chi1_cdf.x[0], 0.0);
+        assert_eq!(chi1_cdf.y[0], 0.0);
     }
 }

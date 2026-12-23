@@ -177,16 +177,30 @@ fn scan_mv_fit_column_audit_counts_excluded_and_non_numeric_across_roles() {
 }
 
 #[test]
-fn grouped_extraction_filters_non_finite_row_numeric_spacing_to_title_or_index() {
-    // NaN / ±Inf entries in `row_numeric_spacing` must fall back to row titles or row index.
+fn grouped_extraction_omits_non_numeric_rows_when_numeric_titles_exist_and_falls_back_when_none_do() {
+    // When at least one row has a finite numeric spacing or numeric row title, non-numeric rows
+    // (such as "control" or "Vehicle") are omitted and recorded in accounting instead of receiving
+    // their row index as X.
     let mut g = curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 4).unwrap();
     g.row_numeric_spacing = Some(vec![Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(42.5)]);
     g.row_titles = vec!["10 mg".to_owned(), "control".to_owned(), "20 mg".to_owned(), "99 mg".to_owned()];
     for (row, y) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
         g.data_sets[0].cells[row][0] = Cell::number(y);
     }
-    let sheet = DataSheet::new(SheetId::new("grp-spacing"), "Grouped Spacing", TableArchetype::Grouped(g)).unwrap();
-    let series = extract_datasets_from_sheet(&sheet, &[]).unwrap();
-    let xs: Vec<f64> = series[0].points.iter().map(|p| p.x0()).collect();
-    assert_eq!(xs, vec![10.0, 1.0, 20.0, 42.5]);
+    let extracted = extract_from_grouped_with_accounting(&g, &[]).unwrap();
+    let xs: Vec<f64> = extracted.datasets[0].points.iter().map(|p| p.x0()).collect();
+    assert_eq!(xs, vec![10.0, 20.0, 42.5]);
+    assert_eq!(extracted.accounting.omitted_non_numeric, 1);
+
+    // When NO row has finite numeric spacing or a numeric title, row indices (0, 1, 2, ...) remain the fallback.
+    let mut g_ord = curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 3).unwrap();
+    g_ord.row_numeric_spacing = Some(vec![Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY)]);
+    g_ord.row_titles = vec!["Low".to_owned(), "Medium".to_owned(), "High".to_owned()];
+    for (row, y) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        g_ord.data_sets[0].cells[row][0] = Cell::number(y);
+    }
+    let extracted_ord = extract_from_grouped_with_accounting(&g_ord, &[]).unwrap();
+    let xs_ord: Vec<f64> = extracted_ord.datasets[0].points.iter().map(|p| p.x0()).collect();
+    assert_eq!(xs_ord, vec![0.0, 1.0, 2.0]);
+    assert_eq!(extracted_ord.accounting.omitted_non_numeric, 0);
 }

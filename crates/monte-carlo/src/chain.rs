@@ -1,4 +1,10 @@
 //! Downstream analysis-chain discovery, topological ordering, scratch-document assembly, and scalar extraction.
+//!
+//! # References
+//! - Metropolis, N., & Ulam, S. (1949). The Monte Carlo method. *Journal of the American
+//!   Statistical Association*, 44(247), 335–341. <https://doi.org/10.1080/01621459.1949.10483310>
+//! - Motulsky, H. J., & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear
+//!   and Nonlinear Regression: A Practical Guide to Curve Fitting*. Oxford University Press.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -246,6 +252,7 @@ pub(super) fn resolve_tracked_scalars(
     doc: &ProjectDocument,
     mc: &MonteCarloSpec,
     chain_ids: &[SheetId],
+    source_ds: &DataSheet,
 ) -> Result<Vec<ResolvedTrackedScalar>, MonteCarloExecError> {
     if !mc.tracked_scalars.is_empty() {
         let mut out = Vec::with_capacity(mc.tracked_scalars.len());
@@ -300,29 +307,30 @@ pub(super) fn resolve_tracked_scalars(
         }
     }
 
-    Ok(vec![
-        ResolvedTrackedScalar {
-            label: String::from("Simulated Mean"),
-            target_sheet_id: None,
-            parameter_key: String::from("Simulated Mean"),
-            data_set_index: None,
-            builtin_fallback: Some(BuiltinSimSummary::Mean),
-        },
-        ResolvedTrackedScalar {
+    let mut defaults = vec![ResolvedTrackedScalar {
+        label: String::from("Simulated Mean"),
+        target_sheet_id: None,
+        parameter_key: String::from("Simulated Mean"),
+        data_set_index: None,
+        builtin_fallback: Some(BuiltinSimSummary::Mean),
+    }];
+    if collect_active_finite_numbers(source_ds).len() >= 2 {
+        defaults.push(ResolvedTrackedScalar {
             label: String::from("Simulated SD"),
             target_sheet_id: None,
             parameter_key: String::from("Simulated SD"),
             data_set_index: None,
             builtin_fallback: Some(BuiltinSimSummary::Sd),
-        },
-        ResolvedTrackedScalar {
-            label: String::from("Simulated Median"),
-            target_sheet_id: None,
-            parameter_key: String::from("Simulated Median"),
-            data_set_index: None,
-            builtin_fallback: Some(BuiltinSimSummary::Median),
-        },
-    ])
+        });
+    }
+    defaults.push(ResolvedTrackedScalar {
+        label: String::from("Simulated Median"),
+        target_sheet_id: None,
+        parameter_key: String::from("Simulated Median"),
+        data_set_index: None,
+        builtin_fallback: Some(BuiltinSimSummary::Median),
+    });
+    Ok(defaults)
 }
 
 pub(super) fn is_fit_flagged_or_unconverged(rs: &ResultSheet) -> bool {
@@ -445,7 +453,7 @@ fn collect_columns_numbers(cols: &[DataSetColumn], out: &mut Vec<f64>) {
 fn extract_builtin_summary(stats: &DistSummary, kind: BuiltinSimSummary) -> Option<f64> {
     match kind {
         BuiltinSimSummary::Mean => Some(stats.mean),
-        BuiltinSimSummary::Sd => stats.sd.or(Some(0.0)),
+        BuiltinSimSummary::Sd => stats.sd,
         BuiltinSimSummary::Median => Some(stats.median),
     }
 }

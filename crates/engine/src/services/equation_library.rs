@@ -983,4 +983,52 @@ Ratio = \\
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn cloned_concentration_builtins_evaluate_at_zero_concentration() {
+        use curvebook_fit::{CompiledDslModel, ParametricModel, get_builtin_model};
+
+        let concentration_ids = [
+            "agonist_vs_response_3pl",
+            "agonist_vs_response_4pl",
+            "agonist_vs_response_normalized",
+            "agonist_vs_response_normalized_var",
+            "agonist_vs_response_5pl",
+            "biphasic_dose_response_conc",
+            "agonist_vs_response_ecf",
+            "operational_model_agonist_conc",
+            "operational_model_depletion_conc",
+            "inhibitor_vs_response_3pl",
+            "inhibitor_vs_response_4pl",
+            "inhibitor_vs_response_normalized",
+            "inhibitor_vs_response_normalized_var",
+        ];
+        for id in concentration_ids {
+            let entry = clone_builtin_equation_template(id, None, None).unwrap_or_else(|e| panic!("clone {id}: {e:?}"));
+            let cloned = CompiledDslModel::compile(&entry.id, &entry.dsl_source).unwrap_or_else(|e| panic!("compile {id}: {e:?}"));
+            let builtin = get_builtin_model(id).unwrap_or_else(|| panic!("missing builtin {id}"));
+            let params: Vec<f64> = builtin
+                .param_names()
+                .iter()
+                .map(|name| match name.as_str() {
+                    "Bottom" => 5.0,
+                    "Top" | "Emax" => 100.0,
+                    "Basal" => 10.0,
+                    "EC50" | "IC50" | "EC50_1" | "ECF" | "KA" | "KB" => 2.0,
+                    "EC50_2" => 20.0,
+                    "HillSlope" | "nH1" | "nH2" | "n" => 1.5,
+                    "F" => 50.0,
+                    "Frac" => 0.4,
+                    "Tau" => 3.0,
+                    _ => 1.0,
+                })
+                .collect();
+            let y_builtin = builtin.eval(&[0.0], &params, 0).unwrap_or_else(|| panic!("{id} builtin eval(0)"));
+            let y_cloned = cloned.eval(&[0.0], &params, 0).unwrap_or_else(|| panic!("{id} cloned eval(0) returned None"));
+            assert!(
+                (y_cloned - y_builtin).abs() <= 1e-10 * y_builtin.abs().max(1.0),
+                "{id} at X=0: cloned={y_cloned} vs builtin={y_builtin}"
+            );
+        }
+    }
 }

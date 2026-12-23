@@ -804,6 +804,17 @@ fn populate_xy_column(
 
 fn extract_from_grouped_with_accounting(g: &curvebook_doc::GroupedTable, selected_data_sets: &[usize]) -> Result<ExtractedFitData, FitError> {
     let indices = resolve_selected_indices(g.data_sets.len(), selected_data_sets)?;
+    let row_count = g.row_count();
+    let resolved_row_xs: Vec<Option<f64>> = (0..row_count)
+        .map(|row| {
+            g.row_numeric_spacing
+                .as_ref()
+                .and_then(|v| v.get(row).copied().flatten())
+                .filter(|v| v.is_finite())
+                .or_else(|| g.row_titles.get(row).and_then(|t| parse_leading_number(t)))
+        })
+        .collect();
+    let has_any_numeric_row_x = resolved_row_xs.iter().any(Option::is_some);
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
     let mut ignored_non_numeric = Vec::new();
     let mut series_list = Vec::with_capacity(indices.len());
@@ -814,19 +825,39 @@ fn extract_from_grouped_with_accounting(g: &curvebook_doc::GroupedTable, selecte
         let mut points = Vec::new();
         let mut ds_non_num = 0_usize;
         for (row, subcells) in ds.cells.iter().enumerate() {
-            let x_val = g
-                .row_numeric_spacing
-                .as_ref()
-                .and_then(|v| v.get(row).copied().flatten())
-                .filter(|v| v.is_finite())
-                .or_else(|| g.row_titles.get(row).and_then(|t| parse_leading_number(t)))
-                .unwrap_or(row as f64);
             let y_excl_count = subcells.iter().filter(|c| c.excluded).count();
             let y_non_num_count = subcells.iter().filter(|c| is_ignored_non_numeric_cell(c)).count();
             let y_has_entry = subcells.iter().any(|c| c.excluded || !c.is_empty());
             accounting.excluded_cells += y_excl_count;
             accounting.ignored_non_numeric_cells += y_non_num_count;
             ds_non_num += y_non_num_count;
+            let x_val = match resolved_row_xs.get(row).copied().flatten() {
+                Some(x) => x,
+                None if !has_any_numeric_row_x => row as f64,
+                None => {
+                    let title_non_empty = g.row_titles.get(row).is_some_and(|t| !t.trim().is_empty());
+                    let spacing_non_finite =
+                        g.row_numeric_spacing.as_ref().and_then(|v| v.get(row).copied().flatten()).is_some_and(|v| !v.is_finite());
+                    let x_non_num = title_non_empty || spacing_non_finite;
+                    if g.subcolumn_mode.is_pre_summarized() {
+                        if y_has_entry {
+                            record_omitted_row_reason(&mut accounting, y_excl_count > 0, x_non_num || y_non_num_count > 0, false);
+                        }
+                    } else {
+                        for cell in subcells {
+                            if cell.excluded || !cell.is_empty() {
+                                record_omitted_row_reason(
+                                    &mut accounting,
+                                    cell.excluded,
+                                    x_non_num || is_ignored_non_numeric_cell(cell),
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
             if g.subcolumn_mode.supports_parametric_moments() {
                 let pt_opt = curvebook_doc::SummarizedPoint::reconstruct(g.subcolumn_mode, subcells)
                     .map_err(|e| FitError::InvalidParameter { name: "pre_summarized_y", reason: e.to_string() })?;

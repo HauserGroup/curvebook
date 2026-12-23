@@ -20,8 +20,8 @@ use curvebook_doc::{
 use curvebook_fit::diagnostics::{compare_models_aicc, compute_covariance_diagnostics, compute_information_criteria};
 use curvebook_fit::{
     DatasetSeries, FitIdentifiability, FitStatus, HookContext, ModelComparisonOutcome, ModelComparisonQuestionRequest, NonlinearFitResult,
-    ParameterNote, SolverConfig, assemble_objective_hessian, compare_models_question, evaluate_fit_flags, get_builtin_model,
-    greedy_hessian_reduction, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
+    ParameterNote, SolverConfig, compare_models_question, evaluate_fit_flags, get_builtin_model, greedy_hessian_reduction_from_jacobian,
+    hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::linalg::DenseMatrix;
@@ -49,20 +49,24 @@ fn r18_2_greedy_hessian_identifiability_and_three_modes_r_oracle() {
 
     oracles.assert_assertion(case_id, "kappa_threshold", hessian_kappa_threshold());
 
-    let j_unit: Vec<f64> = xs.iter().flat_map(|&x| [x, 1.0, x * x]).collect();
-    let h_unit = assemble_objective_hessian(&DenseMatrix::from_row_major(xs.len(), 3, j_unit).unwrap(), false).unwrap();
-    let red_unit = greedy_hessian_reduction(&h_unit, hessian_kappa_threshold()).unwrap();
-    let j_scaled: Vec<f64> = xs.iter().flat_map(|&x| [x, 1.0, 1e-6 * x * x]).collect();
-    let h_scaled = assemble_objective_hessian(&DenseMatrix::from_row_major(xs.len(), 3, j_scaled).unwrap(), false).unwrap();
+    let j_unit = DenseMatrix::from_row_major(xs.len(), 3, xs.iter().flat_map(|&x| [x, 1.0, x * x]).collect()).unwrap();
+    let red_unit = greedy_hessian_reduction_from_jacobian(&j_unit, hessian_kappa_threshold()).unwrap();
+    let j_scaled = DenseMatrix::from_row_major(xs.len(), 3, xs.iter().flat_map(|&x| [x, 1.0, 1e-6 * x * x]).collect()).unwrap();
+    let mut h_scaled = DenseMatrix::zeros(3, 3).unwrap();
+    for a in 0..3 {
+        for b in 0..3 {
+            let dot: f64 = (0..xs.len()).map(|i| j_scaled.get(i, a).unwrap() * j_scaled.get(i, b).unwrap()).sum();
+            h_scaled.set(a, b, 2.0 * dot).unwrap();
+        }
+    }
     oracles.assert_assertion(case_id, "kappa_full", hessian_condition_number(&h_scaled).unwrap());
-    let red_scaled = greedy_hessian_reduction(&h_scaled, hessian_kappa_threshold()).unwrap();
+    let red_scaled = greedy_hessian_reduction_from_jacobian(&j_scaled, hessian_kappa_threshold()).unwrap();
     assert_eq!(red_unit.unstable_indices, red_scaled.unstable_indices);
     assert!(red_scaled.unstable_indices.is_empty(), "pure unit rescaling must not trigger false instability (AUD-03-05)");
     assert_approx_eq(red_unit.final_kappa, red_scaled.final_kappa, 1e-6, 1e-9, "scale-invariant kappa");
 
-    let j_col: Vec<f64> = xs.iter().flat_map(|&x| [x, 1.0, x + 1.0 + 1e-5 * x * x]).collect();
-    let h_col = assemble_objective_hessian(&DenseMatrix::from_row_major(xs.len(), 3, j_col).unwrap(), false).unwrap();
-    let red = greedy_hessian_reduction(&h_col, hessian_kappa_threshold()).unwrap();
+    let j_col = DenseMatrix::from_row_major(xs.len(), 3, xs.iter().flat_map(|&x| [x, 1.0, x + 1.0 + 1e-5 * x * x]).collect()).unwrap();
+    let red = greedy_hessian_reduction_from_jacobian(&j_col, hessian_kappa_threshold()).unwrap();
     assert_eq!(red.unstable_indices, vec![2], "greedy reduction must drop C (index 2)");
     assert_eq!(red.stable_indices, vec![0, 1], "A and B must remain well-conditioned");
     oracles.assert_assertion(case_id, "final_kappa", red.final_kappa);
@@ -165,14 +169,17 @@ fn aud_03_04_05_06_greedy_cov_masking_large_k_and_rank_deficient_nan() {
         assert!(p.se.is_finite() && p.se > 0.0 && matches!((p.ci_lower, p.ci_upper), (CiBound::Finite(_), CiBound::Finite(_))));
     }
 
-    // AUD-03-05: zero diagonal column dropped immediately and large K > 32 executes via single-SVD pivot.
-    let mut h_big = DenseMatrix::zeros(40, 40).unwrap();
+    // AUD-03-05: zero column dropped immediately and large K > 32 executes via single-SVD pivot.
+    let mut j_big = DenseMatrix::zeros(40, 40).unwrap();
     for i in 0..40 {
-        h_big.set(i, i, if i == 5 { 0.0 } else { 1.0 }).unwrap();
+        if i != 5 {
+            j_big.set(i, i, 1.0).unwrap();
+        }
     }
-    h_big.set(10, 11, 1.0).unwrap();
-    h_big.set(11, 10, 1.0).unwrap();
-    let red_big = greedy_hessian_reduction(&h_big, hessian_kappa_threshold()).unwrap();
+    // Make column 11 identical to column 10 so they are perfectly collinear.
+    j_big.set(11, 11, 0.0).unwrap();
+    j_big.set(10, 11, 1.0).unwrap();
+    let red_big = greedy_hessian_reduction_from_jacobian(&j_big, hessian_kappa_threshold()).unwrap();
     assert!(red_big.unstable_indices.contains(&5) && (red_big.unstable_indices.contains(&10) || red_big.unstable_indices.contains(&11)));
     assert_eq!(red_big.stable_indices.len(), 38);
 

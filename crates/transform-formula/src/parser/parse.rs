@@ -192,10 +192,12 @@ impl Parser {
                 let rhs = self.parse_expr(13)?;
                 Ok(Expr::Unary { op: UnaryOp::Not, expr: Box::new(rhs) })
             }
-            TokenKind::Ident(ref name) if name.eq_ignore_ascii_case("not") && !matches!(self.peek_next_kind(), Some(TokenKind::LParen)) => {
+            TokenKind::Ident(ref name) if name.eq_ignore_ascii_case("not") => {
                 self.advance();
                 // Word-form `not` binds looser than comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=` at bp 5..8)
-                // and tighter than logical `and` (bp 3..4) and `or` (bp 1..2).
+                // and tighter than logical `and` (bp 3..4) and `or` (bp 1..2). Treating `not (` uniformly as
+                // the prefix operator ensures `NOT (A + B) > 10` parses as `NOT ((A + B) > 10)` while
+                // `not(X)` continues to evaluate as `UnaryOp::Not(X)`.
                 let rhs = self.parse_expr(5)?;
                 Ok(Expr::Unary { op: UnaryOp::Not, expr: Box::new(rhs) })
             }

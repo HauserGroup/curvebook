@@ -85,10 +85,10 @@ pub use contrasts::{
 };
 pub use fit::{fit_nonlinear, fit_nonlinear_cancellable};
 pub use identifiability::{
-    FitFlagOutcome, GreedyHessianReduction, assemble_objective_hessian, evaluate_fit_flags, greedy_hessian_reduction,
-    greedy_hessian_reduction_from_jacobian, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
+    FitFlagOutcome, GreedyHessianReduction, evaluate_fit_flags, greedy_hessian_reduction_from_jacobian, hessian_condition_number,
+    hessian_kappa_threshold, is_fit_well_defined,
 };
-pub(crate) use layout::try_alloc_square_f64_matrix;
+pub(crate) use layout::{find_param_index, try_alloc_square_f64_matrix};
 pub use layout::{MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS};
 pub use results::{
     FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, LikelihoodCriteriaAvailability, ModelComparisonOutcome,

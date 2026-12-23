@@ -88,7 +88,7 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("exponential_growth", &[], || {
         Box::new(ExponentialGrowth {
             meta: ModelMeta::new("exponential_growth", "Exponential growth", EquationCategory::Exponential, &["Y0", "k"]),
-            emit_doubling_time: false,
+            emit_doubling_time: true,
         })
     }),
     BuiltinEquationSpec::new("log_exponential_growth", &[], || Box::new(LogExponentialGrowth)),
@@ -101,7 +101,7 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("malthusian_growth", &["exponential_growth_malthusian"], || {
         Box::new(ExponentialGrowth {
             meta: ModelMeta::new("malthusian_growth", "Malthusian growth", EquationCategory::Growth, &["Y0", "k"]),
-            emit_doubling_time: false,
+            emit_doubling_time: true,
         })
     }),
     // Radiobiology

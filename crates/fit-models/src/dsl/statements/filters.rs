@@ -531,13 +531,13 @@ impl EqItem {
     }
 
     /// Return `(target_expr, subtract_from_y)` for the resolved equation kind without cloning `Expr`.
-    pub(in crate::dsl) fn target_expr_for_kind(&self, kind: DslEquationKind) -> Option<(&Expr, bool)> {
+    pub(in crate::dsl) fn target_expr_for_kind(&self, kind: DslEquationKind, eq_items: &[Self], local_indices: &[usize]) -> Option<(&Expr, bool)> {
         match (kind, self) {
             (DslEquationKind::OdeFirstOrder, Self::TargetOde { rhs, .. }) => Some((rhs, false)),
             (DslEquationKind::Implicit, Self::TargetImplicitDiff { diff, .. }) => Some((diff, false)),
             (DslEquationKind::Implicit, Self::TargetExplicit { expr, .. }) => Some((expr, true)),
-            (DslEquationKind::Implicit | DslEquationKind::Explicit, Self::TargetBare { expr, .. }) => Some((expr, false)),
-            (DslEquationKind::Explicit, Self::TargetExplicit { expr, .. }) => Some((expr, false)),
+            (DslEquationKind::Implicit, Self::TargetBare { expr, .. }) => Some((expr, !branch_target_depends_on_y(eq_items, local_indices, expr))),
+            (DslEquationKind::Explicit, Self::TargetBare { expr, .. } | Self::TargetExplicit { expr, .. }) => Some((expr, false)),
             _ => None,
         }
     }
@@ -1326,7 +1326,7 @@ pub(in crate::dsl) fn resolve_equation_branches(
     let mut body_stmts = Vec::with_capacity(pending_branches.len());
     let mut ode_init_branches = Vec::new();
     for b in pending_branches {
-        if eq_items[b.item_idx].target_expr_for_kind(final_kind).is_some() {
+        if eq_items[b.item_idx].target_expr_for_kind(final_kind, &eq_items, &b.local_indices).is_some() {
             if has_ode && let Some((init_loc_len, init_idx)) = b.init_sel {
                 let (t0, init_local_indices, resolved_init_idx) =
                     resolve_ode_init_for_class(&eq_items, &class_locals[b.class_idx][..init_loc_len], init_idx, &all_local_names)?;

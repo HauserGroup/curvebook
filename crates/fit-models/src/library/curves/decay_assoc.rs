@@ -84,6 +84,19 @@ impl ParametricModel for TwoPhaseDecay {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(0.0), Some(100.0)), (Some(0.0), None), (Some(0.0), None)]
     }
+    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
+        let mut out = Vec::new();
+        if params.len() >= 5 {
+            push_finite_scalar(&mut out, "Span", params[0] - params[1]);
+            if params[3].is_finite() && params[3] > 0.0 {
+                push_finite_scalar(&mut out, "HalfLifeFast", core::f64::consts::LN_2 / params[3]);
+            }
+            if params[4].is_finite() && params[4] > 0.0 {
+                push_finite_scalar(&mut out, "HalfLifeSlow", core::f64::consts::LN_2 / params[4]);
+            }
+        }
+        out
+    }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let y0 = ctx.val("Y0", "Y_0");
         let p = ctx.val("Plateau", "\\text{Plateau}");

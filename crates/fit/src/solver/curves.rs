@@ -9,7 +9,7 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
-use curvebook_doc::{CiBound, CurveSamplePoint, FitMethod, FittedCurveOverlay, WeightingScheme};
+use curvebook_doc::{CiBound, CurveSamplePoint, FitMethod, FittedCurveOverlay, ReplicateFitMode, WeightingScheme};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::NeumaierSum;
@@ -623,7 +623,12 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         UnknownResponse::Replicate { row, subcol, .. } => (row, Some(subcol)),
     };
     let y_target = target.response.value();
-    let observations = target.replicate_mean_count.map_or(1, NonZeroUsize::get) as f64;
+    let is_row_means_mode = solver.replicate_fit_mode == ReplicateFitMode::RowMeansOnly && solver.method != FitMethod::PoissonDeviance;
+    let withhold_row_means_single_rep_pred =
+        is_row_means_mode && (replicate_subcolumn.is_some() || target.replicate_mean_count.is_some_and(|c| c.get() == 1));
+    // In non-Poisson `RowMeansOnly` mode, `sigma` is already the SD of a row mean; treat an
+    // unknown row mean as 1 row-mean observation rather than dividing variance by `m` a second time.
+    let observations = if is_row_means_mode { 1.0 } else { target.replicate_mean_count.map_or(1, NonZeroUsize::get) as f64 };
     let has_explicit_weights = ds.points.iter().any(|pt| pt.explicit_weight.is_some());
     let model_ds_idx = layout.model_ds_index(ds_local_idx);
     let xb = dataset_x_bounds(ds);
@@ -724,7 +729,9 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         };
         let has_pred_variance = solver.method == FitMethod::PoissonDeviance
             || new_observation_inv_weight(solver.weighting, x_hat, y_target, has_explicit_weights).is_some();
-        let pred_bounds = if has_pred_variance {
+        let pred_bounds = if withhold_row_means_single_rep_pred {
+            (CiBound::Unavailable, CiBound::Unavailable)
+        } else if has_pred_variance {
             let pred_lo_val = |x: f64, sample: Option<(f64, f64)>| -> f64 {
                 let Some((y, quad)) = sample else {
                     return f64::NAN;
@@ -766,6 +773,13 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
     let mut note = extrapolation_note_for_x(&xb, x_hat, plateau_hint);
     if note.is_none() && in_range_flips > 1 {
         note = Some("Non-monotone fitted curve: multiple X roots exist inside measured standard range".to_owned());
+    }
+    if withhold_row_means_single_rep_pred {
+        let rm_note = "Calibration interval withheld for single replicate in RowMeansOnly mode (residual SD reflects row means, not single-replicate scatter; use IndividualReplicates mode or a multi-replicate unknown row mean)";
+        note = Some(match note {
+            Some(existing) => format!("{existing}; {rm_note}"),
+            None => rm_note.to_owned(),
+        });
     }
 
     InterpolatedUnknown {

@@ -17,7 +17,7 @@ use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_mod
 use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable, preprocess_datasets};
 use crate::solver::identifiability::is_fit_well_defined;
 use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
-use crate::solver::layout::check_fit_abort;
+use crate::solver::layout::{check_fit_abort, find_param_index, find_rule_for_param, find_rule_for_param_mut};
 use crate::solver::results::{InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig};
 use curvebook_fit_models::error::{FitError, FitStatus};
 use curvebook_fit_models::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
@@ -130,7 +130,7 @@ fn resolve_nested_roles_for_relation<'a>(
 fn filter_config_rules_for_alt_model(config: &SolverConfig, alt_model: &dyn ParametricModel) -> SolverConfig {
     let alt_params = alt_model.param_names();
     let mut alt_config = config.clone();
-    let has_param = |name: &str| alt_params.iter().any(|p| p.eq_ignore_ascii_case(name));
+    let has_param = |name: &str| find_param_index(alt_params, name).is_some();
     alt_config.parameter_rules.retain(|rule| has_param(&rule.name));
     alt_config.relational_constraints.retain(|c| has_param(&c.lhs_param) && has_param(&c.rhs_param));
     alt_config
@@ -549,8 +549,8 @@ fn is_constant_scope(scope: &ParameterScope) -> bool {
     )
 }
 
-fn upsert_param_scope(rules: &mut Vec<ParameterRule>, canonical_name: &str, scope: ParameterScope, clear_bounds: bool) {
-    if let Some(rule) = rules.iter_mut().find(|r| r.name.eq_ignore_ascii_case(canonical_name)) {
+fn upsert_param_scope(rules: &mut Vec<ParameterRule>, param_names: &[String], canonical_name: &str, scope: ParameterScope, clear_bounds: bool) {
+    if let Some(rule) = find_rule_for_param_mut(rules, param_names, canonical_name) {
         rule.scope = scope;
         if clear_bounds {
             rule.lower_bound = None;
@@ -563,10 +563,14 @@ fn upsert_param_scope(rules: &mut Vec<ParameterRule>, canonical_name: &str, scop
 }
 
 fn resolve_canonical_param_name<'a>(model: &'a dyn ParametricModel, requested: &str) -> Result<&'a str, FitError> {
-    model.param_names().iter().find(|p| p.eq_ignore_ascii_case(requested)).map(String::as_str).ok_or_else(|| FitError::InvalidParameter {
-        name: "comparison_question",
-        reason: format!("Parameter `{requested}` is not defined on equation `{}`", model.id()),
-    })
+    let param_names = model.param_names();
+    find_param_index(param_names, requested)
+        .and_then(|idx| param_names.get(idx))
+        .map(String::as_str)
+        .ok_or_else(|| FitError::InvalidParameter {
+            name: "comparison_question",
+            reason: format!("Parameter `{requested}` is not defined on equation `{}`", model.id()),
+        })
 }
 
 fn compare_fitted_pair(
@@ -627,14 +631,15 @@ fn compare_fitted_pair(
 }
 
 fn is_fixed_parameter_for_model(
+    param_names: &[String],
     pname: &str,
     p_idx: usize,
     explicit_rules: &[ParameterRule],
     default_rules: &[ParameterRule],
     default_bounds: &[(Option<f64>, Option<f64>)],
 ) -> bool {
-    let explicit = explicit_rules.iter().find(|r| r.name.eq_ignore_ascii_case(pname));
-    let def_rule = default_rules.iter().find(|r| r.name.eq_ignore_ascii_case(pname));
+    let explicit = find_rule_for_param(explicit_rules, param_names, pname);
+    let def_rule = find_rule_for_param(default_rules, param_names, pname);
     let effective_scope = explicit.map(|r| &r.scope).or_else(|| def_rule.map(|r| &r.scope));
     if effective_scope.is_some_and(is_constant_scope) {
         return true;
@@ -742,9 +747,10 @@ pub fn compare_models_question_cancellable(
             }
             let mut null_config = base_config.clone();
             let mut alt_config = base_config.clone();
+            let param_names = primary_model.param_names();
             for &name in &canonical_names {
-                upsert_param_scope(&mut null_config.parameter_rules, name, ParameterScope::SharedGlobal, false);
-                upsert_param_scope(&mut alt_config.parameter_rules, name, ParameterScope::Local, false);
+                upsert_param_scope(&mut null_config.parameter_rules, param_names, name, ParameterScope::SharedGlobal, false);
+                upsert_param_scope(&mut alt_config.parameter_rules, param_names, name, ParameterScope::Local, false);
             }
             let fit_null = fit_nonlinear_cancellable(primary_model, datasets, hooks, &null_config, cancelled)?;
             let fit_alt = fit_nonlinear_cancellable(primary_model, datasets, hooks, &alt_config, cancelled)?;
@@ -763,10 +769,11 @@ pub fn compare_models_question_cancellable(
             let default_bounds = primary_model.default_bounds();
             let mut null_config = base_config.clone();
             let mut alt_config = base_config.clone();
-            for (p_idx, pname) in primary_model.param_names().iter().enumerate() {
-                if !is_fixed_parameter_for_model(pname.as_str(), p_idx, &config.parameter_rules, &default_rules, &default_bounds) {
-                    upsert_param_scope(&mut null_config.parameter_rules, pname.as_str(), ParameterScope::SharedGlobal, false);
-                    upsert_param_scope(&mut alt_config.parameter_rules, pname.as_str(), ParameterScope::Local, false);
+            let param_names = primary_model.param_names();
+            for (p_idx, pname) in param_names.iter().enumerate() {
+                if !is_fixed_parameter_for_model(param_names, pname.as_str(), p_idx, &config.parameter_rules, &default_rules, &default_bounds) {
+                    upsert_param_scope(&mut null_config.parameter_rules, param_names, pname.as_str(), ParameterScope::SharedGlobal, false);
+                    upsert_param_scope(&mut alt_config.parameter_rules, param_names, pname.as_str(), ParameterScope::Local, false);
                 }
             }
             let fit_null = fit_nonlinear_cancellable(primary_model, datasets, hooks, &null_config, cancelled)?;
@@ -787,11 +794,12 @@ pub fn compare_models_question_cancellable(
                     reason: format!("Theoretical parameter value must be finite, got {theoretical_value}"),
                 });
             }
+            let param_names = primary_model.param_names();
             let canonical = resolve_canonical_param_name(primary_model, param)?;
             let mut null_config = base_config.clone();
-            upsert_param_scope(&mut null_config.parameter_rules, canonical, ParameterScope::Constant(*theoretical_value), true);
+            upsert_param_scope(&mut null_config.parameter_rules, param_names, canonical, ParameterScope::Constant(*theoretical_value), true);
             let mut alt_config = base_config.clone();
-            if let Some(existing) = alt_config.parameter_rules.iter_mut().find(|r| r.name.eq_ignore_ascii_case(canonical)) {
+            if let Some(existing) = find_rule_for_param_mut(&mut alt_config.parameter_rules, param_names, canonical) {
                 if is_constant_scope(&existing.scope) {
                     existing.scope = ParameterScope::Local;
                 }
@@ -985,6 +993,9 @@ pub enum HorizontalLineClassification {
     /// Gaussian likelihood-based null-model comparison (`Extra-SS F`, `LRT`, and `Delta AICc`)
     /// is withheld under fixed-weight `WeightingSource::PredictedY` IRLS (`R30.11`).
     NotApplicableInPredictedYIrls,
+    /// Comparison against a horizontal line could not be evaluated (e.g., zero residual degrees of
+    /// freedom or non-nested null model with neither a finite *P* value nor a finite `ΔAICc`).
+    NotTestable,
 }
 
 /// Per-dataset diagnostic entry comparing a fitted curve against `Y = Mean`.
@@ -1080,19 +1091,19 @@ fn format_diag_delta_aicc(delta: Option<f64>) -> String {
     }
 }
 
-struct PrimaryHorizontalSummary {
-    data_set_index: usize,
-    label: String,
-    primary_ambiguous: bool,
-    primary_ss: f64,
-    primary_k: usize,
-    primary_df: usize,
-    primary_n_obs: usize,
-    primary_aicc: Option<f64>,
-    primary_poisson_ll: Option<f64>,
+pub(super) struct PrimaryHorizontalSummary {
+    pub(super) data_set_index: usize,
+    pub(super) label: String,
+    pub(super) primary_ambiguous: bool,
+    pub(super) primary_ss: f64,
+    pub(super) primary_k: usize,
+    pub(super) primary_df: usize,
+    pub(super) primary_n_obs: usize,
+    pub(super) primary_aicc: Option<f64>,
+    pub(super) primary_poisson_ll: Option<f64>,
 }
 
-fn classify_vs_horizontal(
+pub(super) fn classify_vs_horizontal(
     primary: PrimaryHorizontalSummary,
     horiz_fit: &NonlinearFitResult,
     method: FitMethod,
@@ -1182,7 +1193,26 @@ fn classify_vs_horizontal(
         _ => delta_aicc.is_some_and(|d| d >= 0.0),
     };
 
-    let (classification, summary) = if horiz_preferred_or_not_rejected {
+    let has_p = p_value.is_some_and(f64::is_finite);
+    let has_delta_aicc = delta_aicc.is_some_and(f64::is_finite);
+
+    let (classification, summary) = if !has_p && !has_delta_aicc {
+        let reason = if primary_df == 0 {
+            "zero residual degrees of freedom"
+        } else if horiz_fit.df <= primary_df {
+            "horizontal null model is not nested in the primary model"
+        } else {
+            "neither P value nor ΔAICc is estimable"
+        };
+        (
+            HorizontalLineClassification::NotTestable,
+            format!(
+                "Horizontal-line comparison not testable ({reason}; P = {}, ΔAICc = {})",
+                format_diag_p_value(p_value),
+                format_diag_delta_aicc(delta_aicc)
+            ),
+        )
+    } else if horiz_preferred_or_not_rejected {
         (
             HorizontalLineClassification::NotDistinguishableFromHorizontalLine,
             format!(
@@ -1361,30 +1391,7 @@ pub fn compare_vs_horizontal_line(
         }
         out
     } else {
-        let horiz_fit = fit_nonlinear(&null_model, active_datasets, hooks, &horiz_cfg)?;
-        let label = match active_datasets {
-            [only] => only.label.clone(),
-            _ => String::from("Pooled datasets"),
-        };
-        let ds_idx = active_datasets.first().map_or(0, |d| d.data_set_index);
-        let entry = classify_vs_horizontal(
-            PrimaryHorizontalSummary {
-                data_set_index: ds_idx,
-                label,
-                primary_ambiguous: primary_fit.covariance.ambiguous
-                    || matches!(primary_fit.identifiability, curvebook_fit_models::error::FitIdentifiability::Ambiguous { .. }),
-                primary_ss: primary_fit.weighted_ss,
-                primary_k: primary_fit.k_free,
-                primary_df: primary_fit.df,
-                primary_n_obs: primary_fit.n_obs,
-                primary_aicc: primary_fit.aic_c,
-                primary_poisson_ll: None,
-            },
-            &horiz_fit,
-            primary_fit.fit_method,
-            alpha,
-        );
-        vec![entry]
+        vec![comparison_horizontal::compare_pooled_vs_horizontal(primary_fit, active_datasets, hooks, config, &horiz_cfg, alpha)?]
     };
 
     Ok(comparison_horizontal::finalize_horizontal_line_report(primary_fit, per_dataset, alpha))

@@ -1,4 +1,14 @@
 //! Deterministic bootstrap and multinomial resampling kernels for Monte Carlo simulation.
+//!
+//! # References
+//! - Efron, B., & Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Monographs on
+//!   Statistics and Applied Probability, 57. Chapman & Hall/CRC.
+//!   <https://doi.org/10.1201/9780429246593>
+//! - Kachitvichyanukul, V., & Schmeiser, B. W. (1988). Binomial random variate generation.
+//!   *Communications of the ACM*, 31(2), 216–222. <https://doi.org/10.1145/42372.42381>
+//! - Neumaier, A. (1974). Rundungsfehleranalyse einiger Verfahren zur Summation endlicher Summen.
+//!   *Zeitschrift für Angewandte Mathematik und Mechanik*, 54(1), 39–51.
+//!   <https://doi.org/10.1002/zamm.19740540106>
 
 use std::sync::atomic::AtomicBool;
 
@@ -6,6 +16,44 @@ use curvebook_doc::{Cell, DataSetColumn, DataSheet, MultipleVariablesTable, Repe
 use curvebook_math::{DeterministicRng, SafeClamp};
 
 use super::{BootstrapDesignContext, MonteCarloExecError, check_cancelled};
+
+pub(super) fn validate_bootstrap_source_table(template: &DataSheet) -> Result<(), MonteCarloExecError> {
+    match &template.archetype {
+        TableArchetype::PartsOfWhole(pow) => {
+            for col in &pow.data_sets {
+                validate_multinomial_cols(std::slice::from_ref(col), "Parts-of-whole")?;
+            }
+            Ok(())
+        }
+        TableArchetype::Contingency(cont) => validate_multinomial_cols(&cont.data_sets, "Contingency"),
+        TableArchetype::Xy(_)
+        | TableArchetype::Column(_)
+        | TableArchetype::Grouped(_)
+        | TableArchetype::Survival(_)
+        | TableArchetype::MultipleVariables(_)
+        | TableArchetype::Nested(_) => Ok(()),
+    }
+}
+
+fn validate_multinomial_cols(cols: &[DataSetColumn], table_label: &str) -> Result<(), MonteCarloExecError> {
+    for col in cols {
+        for row in &col.cells {
+            if let Some(v) = row.first().and_then(Cell::active_number) {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(MonteCarloExecError::Domain(format!(
+                        "{table_label} bootstrap requires non-negative integer counts (found {v})"
+                    )));
+                }
+                if v.fract() != 0.0 {
+                    return Err(MonteCarloExecError::Domain(format!(
+                        "{table_label} bootstrap requires non-negative integer counts (found non-integer value {v}); fractions or percentages cannot be resampled as multinomial counts"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn bootstrap_resample_datasheet(
     template: &DataSheet,
@@ -40,7 +88,8 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
     if n == 0 {
         return Err(String::from("cannot bootstrap empty XY table"));
     }
-    let orig_x: curvebook_doc::SharedVec<Vec<Cell>> = if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. }) {
+    let is_generated = matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. });
+    let orig_x: curvebook_doc::SharedVec<Vec<Cell>> = if is_generated {
         let mat: curvebook_doc::SharedVec<Vec<Cell>> = (0..n).map(|r| vec![xy.materialized_x_cell_at(r)]).collect();
         xy.x_cells = mat.clone();
         xy.x_mode = curvebook_doc::XColumnMode::Numbers { subcolumn_mode: curvebook_doc::SubcolumnMode::Single };
@@ -48,10 +97,24 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
     } else {
         xy.x_cells.clone()
     };
+    let has_y = |r: usize| {
+        xy.data_sets.iter().any(|ds_col| ds_col.cells.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty())))
+    };
+    let has_x = |r: usize| orig_x.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty()));
+    let mut active_rows: Vec<usize> = if is_generated {
+        (0..n).filter(|&r| has_y(r)).collect()
+    } else {
+        (0..n).filter(|&r| has_x(r) && has_y(r)).collect()
+    };
+    if active_rows.is_empty() && !is_generated {
+        active_rows = (0..n).filter(|&r| has_y(r)).collect();
+    }
+    if active_rows.is_empty() {
+        return Err(String::from("cannot bootstrap empty XY table"));
+    }
     let orig_titles = xy.row_titles.clone();
     let orig_sets: Vec<_> = xy.data_sets.iter().map(|c| c.cells.clone()).collect();
-    let picks = sample_bootstrap_indices(rng, n);
-    for (dst_r, &src_r) in picks.iter().enumerate() {
+    for (dst_r, src_r) in sample_bootstrap_pairs(rng, &active_rows) {
         if let (Some(dst), Some(src)) = (xy.x_cells.get_mut(dst_r), orig_x.get(src_r)) {
             *dst = src.clone();
         }
@@ -212,8 +275,10 @@ pub(super) fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> 
 fn resample_multinomial_cols(
     rng: &mut DeterministicRng,
     cols: &mut [DataSetColumn],
+    table_label: &str,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(), MonteCarloExecError> {
+    validate_multinomial_cols(cols, table_label)?;
     // O(k) multinomial count resampling via sequential binomial conditional draws.
     let mut coords: Vec<(usize, usize)> = Vec::new();
     let mut weights: Vec<f64> = Vec::new();
@@ -283,7 +348,7 @@ fn resample_contingency_table(
     cont: &mut curvebook_doc::ContingencyTable,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(), MonteCarloExecError> {
-    resample_multinomial_cols(rng, &mut cont.data_sets, cancelled)
+    resample_multinomial_cols(rng, &mut cont.data_sets, "Contingency", cancelled)
 }
 
 fn resample_parts_of_whole_table(
@@ -292,7 +357,7 @@ fn resample_parts_of_whole_table(
     cancelled: Option<&AtomicBool>,
 ) -> Result<(), MonteCarloExecError> {
     for col in &mut pow.data_sets {
-        resample_multinomial_cols(rng, std::slice::from_mut(col), cancelled)?;
+        resample_multinomial_cols(rng, std::slice::from_mut(col), "Parts-of-whole", cancelled)?;
     }
     Ok(())
 }
@@ -302,10 +367,20 @@ fn resample_survival_table(rng: &mut DeterministicRng, surv: &mut curvebook_doc:
     if n == 0 {
         return Err(String::from("cannot bootstrap empty Survival table"));
     }
+    let has_time = |r: usize| surv.times.get(r).is_some_and(|c| !c.excluded && !c.is_empty());
+    let has_cohort = |r: usize| {
+        surv.cohorts.iter().any(|cohort| cohort.cells.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty())))
+    };
+    let mut active_rows: Vec<usize> = (0..n).filter(|&r| has_time(r) && has_cohort(r)).collect();
+    if active_rows.is_empty() {
+        active_rows = (0..n).filter(|&r| has_time(r)).collect();
+    }
+    if active_rows.is_empty() {
+        return Err(String::from("cannot bootstrap empty Survival table"));
+    }
     let orig_times = surv.times.clone();
     let orig_cohorts: Vec<_> = surv.cohorts.iter().map(|c| c.cells.clone()).collect();
-    let picks = sample_bootstrap_indices(rng, n);
-    for (dst_r, &src_r) in picks.iter().enumerate() {
+    for (dst_r, src_r) in sample_bootstrap_pairs(rng, &active_rows) {
         if let (Some(dst), Some(src)) = (surv.times.get_mut(dst_r), orig_times.get(src_r)) {
             *dst = src.clone();
         }
@@ -323,10 +398,15 @@ fn resample_mv_table(rng: &mut DeterministicRng, mv: &mut MultipleVariablesTable
     if n == 0 {
         return Err(String::from("cannot bootstrap empty MultipleVariables table"));
     }
+    let active_rows: Vec<usize> = (0..n)
+        .filter(|&r| mv.variables.iter().any(|v| v.cells.get(r).is_some_and(|c| !c.excluded && !c.is_empty())))
+        .collect();
+    if active_rows.is_empty() {
+        return Err(String::from("cannot bootstrap empty MultipleVariables table"));
+    }
     let orig_titles = mv.row_titles.clone();
     let orig_vars: Vec<_> = mv.variables.iter().map(|v| v.cells.clone()).collect();
-    let picks = sample_bootstrap_indices(rng, n);
-    for (dst_r, &src_r) in picks.iter().enumerate() {
+    for (dst_r, src_r) in sample_bootstrap_pairs(rng, &active_rows) {
         if let (Some(dst), Some(src)) = (mv.row_titles.get_mut(dst_r), orig_titles.get(src_r)) {
             *dst = src.clone();
         }
