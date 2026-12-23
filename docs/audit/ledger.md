@@ -321,6 +321,55 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - All production changes in `apps/curvebook`, `ui-os`, `ui-kit`, `ui-nav` and `i18n/src` were read for all four passes. `ui-state` did not exist in this commit. Added tests were read for what they assert, except `apps/curvebook/src/tests.rs`, which was only skimmed.
 - Windows and Linux code was checked by reading only. All five findings were confirmed in the current code; none was run.
 
+#### Area: main interface crate (`b1afc5be`)
+
+### CB-1564 — Replace All under a decimal-comma locale turns numbers into text or multiplies them by 1,000
+- **Severity:** P1
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/find_replace.rs` (`apply_find_replace_on_active_sheet`, `cell_raw_find_text`)
+- **Evidence:** The text being edited is `v.to_string()`, which always uses a decimal point. This range now sends the edited text with the locale's decimal separator, so the engine reads `.` as a thousands separator. A temporary probe with a decimal-comma setting replaced `1` with `2`: 1.5 became the text "2.5", 0.1 became the text "0.2", and 1.234 became the number 2234. Before this range no separator was sent and the default, a point, was correct. Find Previous (`app_modals/unsaved_find.rs`) searches locale-formatted text instead, so it and Find Next disagree on what matches.
+- **Trigger / Impact:** Any Replace All that touches a decimal number in such a locale. Values change silently or drop out of analyses as text. Undo restores them.
+- **Suggested Fix:** Format numeric cells with the locale's separator before matching and replacing, and use one shared matcher for Next, Previous and Replace All. Test 1.5 and 1.234 under a decimal-comma locale.
+
+### CB-1565 — Moving a layout panel forward or backward leaves the selection on a different panel
+- **Severity:** P2
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs` (forward and backward actions); `crates/ui-egui/src/egui_shell/canvas_view/context_menus.rs` (`LayoutCtxAction::Reorder`); `crates/ui-egui/src/egui_shell/trailing_studio/page_layout_grid.rs`
+- **Evidence:** `layout.reorderPanel` moves the item to a new index, but none of the callers updates `selected_panel_index`. This range added that correction for reordered graph annotations and for deleted layout panels, not for reordered panels. The gap itself is older.
+- **Trigger / Impact:** With two panels, select the first, click Forward, then Delete: the other panel is deleted. Undo restores it.
+- **Suggested Fix:** Set the selection to the moved item's new index for all reorder actions.
+
+### CB-1566 — "Reset Defaults" in the import wizard makes a loaded CSV file parse as tab-separated
+- **Severity:** P2
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/steps.rs` (`reset_wizard_defaults` and its test)
+- **Evidence:** The reset keeps the file and its text but takes the delimiter, decimal separator and header rows from `ImportState::default()`. Detected values are set only while a file loads (`import_state/source_load.rs`). The new test expects a tab for the text `A,B\n1,2\n`, so it locks the fault in.
+- **Trigger / Impact:** Load a comma-separated file and click Reset Defaults: the table collapses into one column until the user sets the delimiter again. Decimal-comma files lose that setting too.
+- **Suggested Fix:** Run the same detection after a reset as on load, and correct the test.
+
+### CB-1567 — Styling points from an unplotted column can style another series
+- **Severity:** P2
+- **Location:** `crates/ui-egui/src/modal_predicates.rs` (`resolve_format_points_targets_for_graph`, `sync_format_points_fallback_targets`); `crates/ui-egui/src/egui_shell/data_grid/multi_archetype/context_menus.rs` (`grid.ctx.style_points`)
+- **Evidence:** The context menu now correctly finds no points for an unplotted column, but it still opens the dialog. On OK, an empty list triggers a fallback that uses the column number as the series number, limited to the last series (`graph_target_for_coord`). Brushed points also use the column number.
+- **Trigger / Impact:** A graph plots columns 1 and 3. Right-click a cell in column 2, choose the command, set a style and press OK: the style goes to column 3's series.
+- **Suggested Fix:** Disable the menu item with a reason when the column is not plotted, and use the new source-and-column lookup in the fallback for both cases.
+
+### CB-1568 — Plate values written back to the import text box cannot be read again under a decimal-comma locale
+- **Severity:** P2
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/mod.rs` (`sync_reshape_drafts_from_app`); `crates/ui-egui/src/egui_shell/intents/executors/modals.rs` (plate paste); parser in `crates/ui-egui/src/import_state/reshape.rs`
+- **Evidence:** The box is filled with decimal points joined by `", "`, and each edit parses the whole box with a comma as decimal separator. In a temporary probe, `1.5, NA, 3` was rejected ("invalid plate numeric token `1.5,`") and `1.234, 2.345, 7` was read as 1234, 2345 and 7. This range localised the neighbouring X minimum and maximum but not these values; the line itself is older.
+- **Trigger / Impact:** In such a locale, paste a plate and correct one well in the box. Usually the edit is refused. If every value is a whole number or has exactly three decimals, the three-decimal values become 1,000 times too large.
+- **Suggested Fix:** Write both drafts with the locale's decimal separator and `; ` between values, and test that the text reads back to the same numbers.
+
+### CB-1569 — Floating notes on data and result sheets show constants from the first Info sheet
+- **Severity:** P3
+- **Location:** `crates/ui-egui/src/egui_shell/center_stage/floating_notes.rs` (`render_floating_note_body_and_resize`)
+- **Evidence:** The owner is looked up with `doc.info_sheet(sheet_id)`, which finds nothing unless the note is on an Info sheet, and the resolver then uses the first Info sheet in the project. `paired_info_sheet_id` already gives the right sheet for tables and results, and graph text uses it.
+- **Trigger / Impact:** In a project with two Info sheets, a note with `{{info:Dose}}` on a table paired with the second sheet shows the first sheet's value.
+- **Suggested Fix:** Fall back to `doc.paired_info_sheet_id(sheet_id)` when the note is not on an Info sheet.
+
+#### Coverage: main interface crate
+- The production changes in `crates/ui-egui/src` were read for all four passes. `plate_editor.rs` and `info_view.rs` were read for added lines only, since most of their change was moved code. Separate test files were not reviewed.
+- CB-1564 and CB-1568 were reproduced with temporary probe tests, since removed. The others were confirmed by reading.
+- With this area, every changed production area of `70a9bb6d..770073d4` has been reviewed, within the limits given in each coverage note.
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
