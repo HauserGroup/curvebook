@@ -35,6 +35,28 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 
 _Line numbers in this wave refer to `770073d4`. Scope: every non-moved line added or changed in `70a9bb6d..770073d4` (chiefly the #588 remediation commit `b1afc5be`, plus `594f3acd`, `770073d4`, and the `harfrust`/`vello_cpu` bumps), including a check of each wave-1 finding (`CB-1335`–`CB-1377`) that #588 marks as remediated; an incomplete fix is recorded as a new finding. Findings are appended here as each area is verified._
 
+_Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Findings below were re-checked at `ba7c061d` and use its line numbers._
+
+#### Remediation check of `CB-1335`–`CB-1377`
+
+- Fixed (`CB-1337`, `CB-1341` UI part, `CB-1346`–`CB-1348`, `CB-1359`–`CB-1362`, `CB-1364`, `CB-1367`–`CB-1369`, `CB-1372`, `CB-1374`, `CB-1376`, `CB-1377`): established by one reviewer reading the code at `770073d4`, without a second check.
+- Incomplete: `CB-1363` (see `CB-1502`) and `CB-1375` (see `CB-1503`).
+- Still to check: `CB-1335`, `CB-1336`, `CB-1338`–`CB-1340`, `CB-1342`–`CB-1345`, `CB-1349`–`CB-1358`, `CB-1365`, `CB-1366`, `CB-1370`, `CB-1371`, `CB-1373`.
+
+### CB-1502 — Incomplete fix of CB-1363: the retired `file.saveAs` and `file.openUnpackedDir` spellings remain in seven hard-coded lists
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/menus/mod.rs:36,42,114,117`; `crates/ui-egui/src/control_io/host_routing/command_routes.rs:199,203`; `crates/ui-egui/src/egui_shell/inspect_bridge/shell_frame.rs:579`; `crates/ui-state/src/dialogs_canvas/notices.rs:52`; `apps/curvebook/src/desktop_host/file_ops.rs:662,667`; `apps/curvebook/src/desktop_host/runtime.rs:399,403`
+- **Evidence:** The fix made `file.save_as` and `file.open_unpacked_dir` the only registered IDs, but kept both spellings in every match list. No production code emits the camelCase forms, and `UI_COMMANDS` does not contain them. The requested single mapping was not added.
+- **Trigger / Impact:** Dead branches, and each new list must still repeat two spellings by hand; a list that names only one silently breaks an entry point, which is the drift the original finding described.
+- **Suggested Fix:** Delete the camelCase spellings, or normalise them once where external command IDs enter and match only the registered ID afterwards.
+
+### CB-1503 — Incomplete fix of CB-1375: contingency CI indicators stay English, and the Analyze picker's disabled reason is a button label
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/contingency.rs:112-116,149`; `crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs:158`
+- **Evidence:** The section title, its tooltip and the chip tooltip `"Read-only indicator: computed automatically for 2×2 tables."` are still English literals. The picker's "Search box is empty" reason was replaced by `tr(locale, "nav.search_clear")`, whose text is "Clear search": the action's own name, not why it is unavailable.
+- **Trigger / Impact:** Non-English users see English text in the contingency dialog, and in every locale the disabled Clear button explains itself with its own label.
+- **Suggested Fix:** Add catalogue keys for the contingency strings and for an "empty search" reason, and look them up with `tr`.
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
