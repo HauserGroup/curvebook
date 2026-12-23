@@ -1340,3 +1340,7 @@ _CB-1530 and CB-1533–CB-1535 were reproduced at `ba7c061d` with temporary engi
 - Read as sound: Working-Hotelling multipliers, Clopper-Pearson intervals, Huynh-Feldt epsilon and degrees of freedom, Dahlberg SD, the Deming lambda convention and jackknife, and the independence of the new R oracles.
 - Remediation read as fixed: CB-1429, CB-1431–CB-1433, CB-1438, CB-1439, CB-1441, CB-1444–CB-1447, CB-1451, CB-1453, CB-1456, CB-1462, CB-1463, CB-1465, CB-1470, CB-1473, CB-1474, CB-1476, CB-1479–CB-1482, CB-1493. Incomplete: CB-1430, CB-1440, CB-1443 (above). These verdicts come from reading.
 - With this area the four passes over `66bcaf8d..ba7c061d` are complete.
+
+### Audit wave: whole sections at `ba7c061d` (Passes 1–4)
+
+_Scope: all current production code in each section, not only recent changes. Sections are taken in order of risk: numerical code first, then saving and loading, then the engine and interface. Findings are added as each section is verified. "Reproduced" means the behaviour was observed by running code; everything else was confirmed by reading._
