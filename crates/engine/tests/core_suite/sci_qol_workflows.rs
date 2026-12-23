@@ -304,9 +304,18 @@ fn row_edits_remap_factorial_dunnett_baseline_window_and_refuse_split_baseline()
     ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "g1", "titles": ["Vehicle", "Low", "High"] }));
     ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "g1", "titles": ["C1", "C2"] }));
     let grouped_vals = [
-        (0, 0, 0, 1.0), (0, 0, 1, 1.2), (0, 1, 0, 1.5), (0, 1, 1, 1.7),
-        (1, 0, 0, 4.0), (1, 0, 1, 4.3), (1, 1, 0, 4.8), (1, 1, 1, 5.0),
-        (2, 0, 0, 9.0), (2, 0, 1, 9.4), (2, 1, 0, 9.8), (2, 1, 1, 10.1),
+        (0, 0, 0, 1.0),
+        (0, 0, 1, 1.2),
+        (0, 1, 0, 1.5),
+        (0, 1, 1, 1.7),
+        (1, 0, 0, 4.0),
+        (1, 0, 1, 4.3),
+        (1, 1, 0, 4.8),
+        (1, 1, 1, 5.0),
+        (2, 0, 0, 9.0),
+        (2, 0, 1, 9.4),
+        (2, 1, 0, 9.8),
+        (2, 1, 1, 10.1),
     ];
     for (r, c, sc, v) in grouped_vals {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": sc, "value": v }));
@@ -364,8 +373,10 @@ fn row_edits_remap_factorial_dunnett_baseline_window_and_refuse_split_baseline()
 
     ok_cmd(&mut s_base, "table.insertRows", json!({ "sheet_id": "c1", "at_row": 0, "count": 1 }));
     let res_base = s_base.document().result_sheet(&SheetId::new("res-base")).unwrap();
-    if let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_kind: Some(BaselineKind::RowRangeMean { start_row, end_row }), .. }) =
-        &res_base.analysis.kind
+    if let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+        baseline_kind: Some(BaselineKind::RowRangeMean { start_row, end_row }),
+        ..
+    }) = &res_base.analysis.kind
     {
         assert_eq!((*start_row, *end_row), (1, 3));
     } else {
@@ -435,11 +446,7 @@ fn grouped_insert_column_preserves_dunnett_row_control_preselected_pairs_and_bra
     );
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr-1", "data_sheet_id": "g1" }));
     for (a, b) in [(0, 1), (2, 3), (4, 5)] {
-        ok_cmd(
-            &mut s,
-            "graph.addComparisonBrackets",
-            json!({ "sheet_id": "gr-1", "result_sheet_id": "res-cells", "group_a": a, "group_b": b }),
-        );
+        ok_cmd(&mut s, "graph.addComparisonBrackets", json!({ "sheet_id": "gr-1", "result_sheet_id": "res-cells", "group_a": a, "group_b": b }));
     }
 
     // Insert a blank column at 0.
@@ -455,7 +462,8 @@ fn grouped_insert_column_preserves_dunnett_row_control_preselected_pairs_and_bra
     assert!(dunnett_rs.pairwise_comparisons.iter().all(|c| c.label_a.contains("Low") || c.label_b.contains("Low")));
 
     // CB-1554: All 3 brackets survive and remap from (0,1),(2,3),(4,5) -> (1,2),(4,5),(7,8).
-    let brackets: Vec<(usize, usize)> = s.document().graph_sheet(&SheetId::new("gr-1")).unwrap().spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
+    let brackets: Vec<(usize, usize)> =
+        s.document().graph_sheet(&SheetId::new("gr-1")).unwrap().spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
     assert_eq!(brackets, vec![(1, 2), (4, 5), (7, 8)]);
 
     // Fill the new column 0 so all 3 columns are active.
@@ -504,11 +512,7 @@ fn transform_chain_and_default_two_group_remap_across_column_and_row_edits() {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": r, "col": 2, "value": c }));
     }
     ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "tx-log", "source_sheet_id": "t1", "kind": "math", "y_transform": "log10" }));
-    ok_cmd(
-        &mut s,
-        "stats.run",
-        json!({ "sheet_id": "res-t", "source_sheet_id": "tx-log", "kind": "unpaired_t", "selected_data_sets": [1, 2] }),
-    );
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-t", "source_sheet_id": "tx-log", "kind": "unpaired_t", "selected_data_sets": [1, 2] }));
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr-tx", "data_sheet_id": "tx-log" }));
     {
         let mut doc = s.document().clone();
@@ -521,15 +525,7 @@ fn transform_chain_and_default_two_group_remap_across_column_and_row_edits() {
         });
         s = Session::from_document(doc);
     }
-    let p_before = s
-        .document()
-        .result_sheet(&SheetId::new("res-t"))
-        .unwrap()
-        .scalars
-        .iter()
-        .find(|sc| sc.key == "PValue")
-        .unwrap()
-        .value;
+    let p_before = s.document().result_sheet(&SheetId::new("res-t")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").unwrap().value;
 
     ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "t1", "at_col": 0, "title": "New" }));
     let res_t = s.document().result_sheet(&SheetId::new("res-t")).unwrap();
@@ -555,15 +551,7 @@ fn transform_chain_and_default_two_group_remap_across_column_and_row_edits() {
         ok_cmd(&mut s2, "table.setCell", json!({ "sheet_id": "c2", "row": r, "col": 1, "value": b }));
     }
     ok_cmd(&mut s2, "stats.run", json!({ "sheet_id": "res-def", "source_sheet_id": "c2", "kind": "unpaired_t" }));
-    let p_def_before = s2
-        .document()
-        .result_sheet(&SheetId::new("res-def"))
-        .unwrap()
-        .scalars
-        .iter()
-        .find(|sc| sc.key == "PValue")
-        .unwrap()
-        .value;
+    let p_def_before = s2.document().result_sheet(&SheetId::new("res-def")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").unwrap().value;
 
     ok_cmd(&mut s2, "table.insertColumn", json!({ "sheet_id": "c2", "at_col": 0, "title": "New" }));
     for (r, v) in [100.0, 200.0, 300.0, 400.0].into_iter().enumerate() {
@@ -584,9 +572,18 @@ fn set_categorical_order_remaps_mv_factorial_dunnett_and_preselected_pairs() {
     ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "cols": 3, "rows": 12 }));
     ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "mv1", "titles": ["Dose", "Sex", "Y"] }));
     let rows = [
-        ("Vehicle", "M", 1.0), ("Vehicle", "M", 1.2), ("Vehicle", "F", 1.5), ("Vehicle", "F", 1.7),
-        ("Low", "M", 4.0), ("Low", "M", 4.2), ("Low", "F", 4.6), ("Low", "F", 4.8),
-        ("High", "M", 9.0), ("High", "M", 9.3), ("High", "F", 9.7), ("High", "F", 9.9),
+        ("Vehicle", "M", 1.0),
+        ("Vehicle", "M", 1.2),
+        ("Vehicle", "F", 1.5),
+        ("Vehicle", "F", 1.7),
+        ("Low", "M", 4.0),
+        ("Low", "M", 4.2),
+        ("Low", "F", 4.6),
+        ("Low", "F", 4.8),
+        ("High", "M", 9.0),
+        ("High", "M", 9.3),
+        ("High", "F", 9.7),
+        ("High", "F", 9.9),
     ];
     for (r, (dose, sex, y)) in rows.into_iter().enumerate() {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 0, "value": dose }));
@@ -662,17 +659,10 @@ fn grouped_append_and_duplicate_column_remap_preselected_pairs_and_brackets() {
     // cell stride `row * cols + col` and must still remap preselected_pairs and graph brackets
     // while extending matching graph series.
     let mut s = Session::new();
-    ok_cmd(
-        &mut s,
-        "sheet.createData",
-        json!({ "sheet_id": "g1", "title": "Grouped", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 }),
-    );
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "g1", "title": "Grouped", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 }));
     ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "g1", "titles": ["C1", "C2"] }));
     ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "g1", "titles": ["Vehicle", "Low"] }));
-    let vals = [
-        [(1.0, 1.2), (2.0, 2.3)],
-        [(5.0, 5.4), (7.0, 7.3)],
-    ];
+    let vals = [[(1.0, 1.2), (2.0, 2.3)], [(5.0, 5.4), (7.0, 7.3)]];
     for (r, row) in vals.iter().enumerate() {
         for (c, (v0, v1)) in row.iter().enumerate() {
             ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": 0, "value": v0 }));
@@ -694,11 +684,7 @@ fn grouped_append_and_duplicate_column_remap_preselected_pairs_and_brackets() {
     );
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr1", "data_sheet_id": "g1" }));
     for (a, b) in [(0, 2), (1, 3)] {
-        ok_cmd(
-            &mut s,
-            "graph.addComparisonBrackets",
-            json!({ "sheet_id": "gr1", "result_sheet_id": "res-pre", "group_a": a, "group_b": b }),
-        );
+        ok_cmd(&mut s, "graph.addComparisonBrackets", json!({ "sheet_id": "gr1", "result_sheet_id": "res-pre", "group_a": a, "group_b": b }));
     }
 
     // 1) Append column at the end via default `at_col: None` (cols: 2 -> 3).

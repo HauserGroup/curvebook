@@ -22,8 +22,8 @@ pub(crate) use self::col_plan::ConversionColPlan;
 use self::impact::{ConversionImpact, build_enriched_conversion_preview, plan_conversion_impacts, preserve_mappable_incoming_links};
 use self::remap_analysis::analysis_references_sheet;
 pub(crate) use self::remap_analysis::{SourceRemapMeta, remap_analysis_spec_for_conversion};
-pub(crate) use self::remap_graph::{GraphRemapContext, remap_graph_spec_for_conversion};
 use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
+pub(crate) use self::remap_graph::{GraphRemapContext, remap_graph_spec_for_conversion};
 pub(crate) use self::remap_rows::{RowMap, remap_dependents_for_row_edit, remap_mv_categorical_level_order_dependents};
 use super::super::Ctx;
 use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id};
@@ -190,8 +190,7 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
 }
 
 fn is_identity_col_plan(plan: &ConversionColPlan) -> bool {
-    plan.cols.len() == plan.converted_col_count
-        && plan.cols.iter().enumerate().all(|(i, t)| matches!(t, ColMapTarget::Exact(new_c) if *new_c == i))
+    plan.cols.len() == plan.converted_col_count && plan.cols.iter().enumerate().all(|(i, t)| matches!(t, ColMapTarget::Exact(new_c) if *new_c == i))
 }
 
 fn transform_output_source_columns(spec: &AnalysisSpec, total_input_cols: usize) -> Option<Vec<usize>> {
@@ -230,10 +229,7 @@ fn transform_output_source_columns(spec: &AnalysisSpec, total_input_cols: usize)
                 };
                 if is_paired || !explicit_baseline_cols.is_empty() {
                     Some(
-                        selected
-                            .into_iter()
-                            .filter(|&col| !(is_paired && col.is_multiple_of(2)) && !explicit_baseline_cols.contains(&col))
-                            .collect(),
+                        selected.into_iter().filter(|&col| !(is_paired && col.is_multiple_of(2)) && !explicit_baseline_cols.contains(&col)).collect(),
                     )
                 } else if !spec.selected_data_sets.is_empty() {
                     Some(selected)
@@ -241,9 +237,9 @@ fn transform_output_source_columns(spec: &AnalysisSpec, total_input_cols: usize)
                     Some((0..total_input_cols).collect())
                 }
             }
-            TransformAnalysisSpec::SelectAndTransform { .. }
-            | TransformAnalysisSpec::Transpose { .. }
-            | TransformAnalysisSpec::Simulate { .. } => None,
+            TransformAnalysisSpec::SelectAndTransform { .. } | TransformAnalysisSpec::Transpose { .. } | TransformAnalysisSpec::Simulate { .. } => {
+                None
+            }
         },
         AnalysisKind::CurveCalculus(_) | AnalysisKind::FractionOfTotal(_) => Some(selected),
         AnalysisKind::OutlierDetection(_) => Some((0..total_input_cols).collect()),
@@ -340,11 +336,8 @@ fn remap_result_and_graph_dependents(
             }
         }
 
-        let graph_ctx = GraphRemapContext {
-            converted_bounds: curr_bounds.as_ref(),
-            result_sheets: &doc.result_sheets,
-            source_row_count: curr_meta.row_count,
-        };
+        let graph_ctx =
+            GraphRemapContext { converted_bounds: curr_bounds.as_ref(), result_sheets: &doc.result_sheets, source_row_count: curr_meta.row_count };
         for gs in &mut doc.graph_sheets {
             if graph_references_sheet(&gs.spec, &curr_id) {
                 remap_graph_spec_for_conversion(&mut gs.spec, &curr_id, &curr_plan, &graph_ctx, &mut warnings, &gs.id);

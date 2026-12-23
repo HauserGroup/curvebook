@@ -38,11 +38,7 @@ pub(super) fn default_params_for_equation(equation_id: &str, preset: &crate::i18
         "sine" => "Amplitude=1, Frequency=1, Phase=0, Baseline=0",
         _ => "Bottom=0, Top=100, LogEC50=-6, HillSlope=1",
     };
-    if preset.decimal_separator == '.' {
-        en.to_owned()
-    } else {
-        en.replace('.', &preset.decimal_separator.to_string())
-    }
+    if preset.decimal_separator == '.' { en.to_owned() } else { en.replace('.', &preset.decimal_separator.to_string()) }
 }
 
 pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {

@@ -307,11 +307,7 @@ fn format_grid_labels(labels: &[String]) -> String {
             let needs_quote = lbl.contains(',')
                 || lbl.contains('"')
                 || (!lbl.is_empty() && (lbl.starts_with(char::is_whitespace) || lbl.ends_with(char::is_whitespace)));
-            if needs_quote {
-                format!("\"{}\"", lbl.replace('"', "\"\""))
-            } else {
-                lbl.clone()
-            }
+            if needs_quote { format!("\"{}\"", lbl.replace('"', "\"\"")) } else { lbl.clone() }
         })
         .collect::<Vec<_>>()
         .join(", ")

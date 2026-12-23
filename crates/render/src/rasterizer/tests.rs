@@ -1065,7 +1065,11 @@ fn small_text_snapping_aligns_subpixel_y_preserves_pan_and_skips_rotated_or_larg
         for x in 0..(140 - 17) {
             let idx0 = (y * 140 + x) * 4;
             let idx17 = (y * 140 + (x + 17)) * 4;
-            assert_eq!(vp_0.as_rgba_bytes().get(idx0..idx0 + 4), vp_17.as_rgba_bytes().get(idx17..idx17 + 4), "whole-pixel pan mismatch at ({x}, {y})");
+            assert_eq!(
+                vp_0.as_rgba_bytes().get(idx0..idx0 + 4),
+                vp_17.as_rgba_bytes().get(idx17..idx17 + 4),
+                "whole-pixel pan mismatch at ({x}, {y})"
+            );
         }
     }
 }

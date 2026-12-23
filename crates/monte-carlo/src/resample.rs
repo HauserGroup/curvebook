@@ -40,9 +40,7 @@ fn validate_multinomial_cols(cols: &[DataSetColumn], table_label: &str) -> Resul
         for row in &col.cells {
             if let Some(v) = row.first().and_then(Cell::active_number) {
                 if !v.is_finite() || v < 0.0 {
-                    return Err(MonteCarloExecError::Domain(format!(
-                        "{table_label} bootstrap requires non-negative integer counts (found {v})"
-                    )));
+                    return Err(MonteCarloExecError::Domain(format!("{table_label} bootstrap requires non-negative integer counts (found {v})")));
                 }
                 if v.fract() != 0.0 {
                     return Err(MonteCarloExecError::Domain(format!(
@@ -97,15 +95,10 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
     } else {
         xy.x_cells.clone()
     };
-    let has_y = |r: usize| {
-        xy.data_sets.iter().any(|ds_col| ds_col.cells.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty())))
-    };
+    let has_y = |r: usize| xy.data_sets.iter().any(|ds_col| ds_col.cells.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty())));
     let has_x = |r: usize| orig_x.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty()));
-    let mut active_rows: Vec<usize> = if is_generated {
-        (0..n).filter(|&r| has_y(r)).collect()
-    } else {
-        (0..n).filter(|&r| has_x(r) && has_y(r)).collect()
-    };
+    let mut active_rows: Vec<usize> =
+        if is_generated { (0..n).filter(|&r| has_y(r)).collect() } else { (0..n).filter(|&r| has_x(r) && has_y(r)).collect() };
     if active_rows.is_empty() && !is_generated {
         active_rows = (0..n).filter(|&r| has_y(r)).collect();
     }
@@ -368,9 +361,8 @@ fn resample_survival_table(rng: &mut DeterministicRng, surv: &mut curvebook_doc:
         return Err(String::from("cannot bootstrap empty Survival table"));
     }
     let has_time = |r: usize| surv.times.get(r).is_some_and(|c| !c.excluded && !c.is_empty());
-    let has_cohort = |r: usize| {
-        surv.cohorts.iter().any(|cohort| cohort.cells.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty())))
-    };
+    let has_cohort =
+        |r: usize| surv.cohorts.iter().any(|cohort| cohort.cells.get(r).is_some_and(|row| row.iter().any(|c| !c.excluded && !c.is_empty())));
     let mut active_rows: Vec<usize> = (0..n).filter(|&r| has_time(r) && has_cohort(r)).collect();
     if active_rows.is_empty() {
         active_rows = (0..n).filter(|&r| has_time(r)).collect();
@@ -398,9 +390,8 @@ fn resample_mv_table(rng: &mut DeterministicRng, mv: &mut MultipleVariablesTable
     if n == 0 {
         return Err(String::from("cannot bootstrap empty MultipleVariables table"));
     }
-    let active_rows: Vec<usize> = (0..n)
-        .filter(|&r| mv.variables.iter().any(|v| v.cells.get(r).is_some_and(|c| !c.excluded && !c.is_empty())))
-        .collect();
+    let active_rows: Vec<usize> =
+        (0..n).filter(|&r| mv.variables.iter().any(|v| v.cells.get(r).is_some_and(|c| !c.excluded && !c.is_empty()))).collect();
     if active_rows.is_empty() {
         return Err(String::from("cannot bootstrap empty MultipleVariables table"));
     }

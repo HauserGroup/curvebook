@@ -9,18 +9,15 @@ fn compiled_design_matrix_numerical_rank_distinguishes_full_rank_and_collinear()
     let x_collinear = [5.0, 7.0, 9.0, 11.0, 13.0]; // 2 * x1 + 3
     let zeros = [0.0; 5];
 
-    let full_preds =
-        [FormulaPredictorColumn::Continuous { name: "x1", values: &x1 }, FormulaPredictorColumn::Continuous { name: "x2", values: &x2 }];
+    let full_preds = [FormulaPredictorColumn::Continuous { name: "x1", values: &x1 }, FormulaPredictorColumn::Continuous { name: "x2", values: &x2 }];
     let full_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] };
     // oracle: exact linear-algebraic rank of full-rank, collinear, intercept-only, and zero design matrices
     let full = compile_formula_design(&full_preds, &full_formula, CategoricalCoding::ReferenceFirst).expect("full rank compile");
     assert_eq!(full.matrix.ncols(), 3);
     assert_eq!(full.numerical_rank().expect("full rank svd"), 3);
 
-    let collinear_preds = [
-        FormulaPredictorColumn::Continuous { name: "x1", values: &x1 },
-        FormulaPredictorColumn::Continuous { name: "x_lin", values: &x_collinear },
-    ];
+    let collinear_preds =
+        [FormulaPredictorColumn::Continuous { name: "x1", values: &x1 }, FormulaPredictorColumn::Continuous { name: "x_lin", values: &x_collinear }];
     let collinear = compile_formula_design(&collinear_preds, &full_formula, CategoricalCoding::ReferenceFirst).expect("collinear compile");
     assert_eq!(collinear.matrix.ncols(), 3);
     assert_eq!(collinear.numerical_rank().expect("collinear svd"), 2);
@@ -49,8 +46,7 @@ fn interaction_without_continuous_main_effect_fits_separate_group_slopes() {
     ];
     let full_formula =
         ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Interaction2(0, 1)] };
-    let nested_formula =
-        ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Interaction2(0, 1)] };
+    let nested_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Interaction2(0, 1)] };
 
     for coding in [CategoricalCoding::SumToZero, CategoricalCoding::ReferenceFirst, CategoricalCoding::ReferenceFirstNoInterceptFull] {
         let full_dm = compile_formula_design(&preds, &full_formula, coding).expect("full design");

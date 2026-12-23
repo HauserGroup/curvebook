@@ -809,11 +809,8 @@ fn compile_log_dose_response(
     if !variable_slope {
         check_fixed_param_matches(eq_id, parameters, SLOPE_NAMES, 1.0)?;
     }
-    let (bottom, top) = if normalized {
-        (0.0, 100.0)
-    } else {
-        (param(parameters, BOTTOM_NAMES).unwrap_or(0.0), param(parameters, TOP_NAMES).unwrap_or(100.0))
-    };
+    let (bottom, top) =
+        if normalized { (0.0, 100.0) } else { (param(parameters, BOTTOM_NAMES).unwrap_or(0.0), param(parameters, TOP_NAMES).unwrap_or(100.0)) };
     let log_c50 = if is_inhibition {
         param(parameters, &["logic50", "log_ic50", "logec50", "log_ec50"]).unwrap_or(0.0)
     } else {

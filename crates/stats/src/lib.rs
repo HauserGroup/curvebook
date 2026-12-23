@@ -124,10 +124,7 @@ pub fn run_analysis_cancellable(
         AnalysisKind::Survival(_) | AnalysisKind::CompetingRisks(_) => {
             return curvebook_stats_survival::run_survival_and_cif_analysis_cancellable(sheet, spec, cancelled);
         }
-        AnalysisKind::OneWayAnova(_)
-        | AnalysisKind::FactorialAnova(_)
-        | AnalysisKind::NestedComparison(_)
-        | AnalysisKind::Ancova(_) => {
+        AnalysisKind::OneWayAnova(_) | AnalysisKind::FactorialAnova(_) | AnalysisKind::NestedComparison(_) | AnalysisKind::Ancova(_) => {
             return anova::run_anova_analysis(sheet, spec).map_err(CancellableStatsError::from);
         }
         AnalysisKind::Transform(_)

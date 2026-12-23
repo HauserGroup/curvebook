@@ -272,9 +272,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | FormatError::CsvParse { .. }
             | FormatError::XmlParse { .. } => ErrorCode::CorruptData,
             FormatError::Doc(inner) => expected_doc_code(inner),
-            FormatError::LeaseContention { .. } | FormatError::ReadOnlyTarget { .. } | FormatError::ModifiedExternally { .. } => {
-                ErrorCode::Conflict
-            }
+            FormatError::LeaseContention { .. } | FormatError::ReadOnlyTarget { .. } | FormatError::ModifiedExternally { .. } => ErrorCode::Conflict,
             FormatError::UnsupportedZip64 { .. }
             | FormatError::UnsupportedCompression { .. }
             | FormatError::InvalidArchiveKind { .. }

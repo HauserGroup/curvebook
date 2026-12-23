@@ -116,10 +116,7 @@ pub(super) fn render_contingency_design(
 
     let locale = tokens.locale;
     form.ui.add_space(6.0);
-    form.section_title_with_tooltip(
-        tr(locale, "stats.contingency.ci.section"),
-        tr(locale, "stats.contingency.ci.section_tooltip"),
-    );
+    form.section_title_with_tooltip(tr(locale, "stats.contingency.ci.section"), tr(locale, "stats.contingency.ci.section_tooltip"));
     let or_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike");
     let rr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios, "Koopman");
     let arr_ci_en = r6_contingency_ci_selector(

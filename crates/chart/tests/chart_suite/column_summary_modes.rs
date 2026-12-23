@@ -759,9 +759,7 @@ fn categorical_summary_omits_bars_below_axis_min_and_breaks_lines_across_axis_ga
         AxisSegment { min: Some(90.0), max: Some(100.0), scale: AxisScale::Linear, length_share: 0.55, ..AxisSegment::default() },
     ];
     let sc_line = compile_graph(&gs_line, &doc_gap).unwrap();
-    let has_connecting_line = sc_line
-        .primitives
-        .iter()
-        .any(|p| matches!(p, ScenePrimitive::Path { fill: None, stroke: Some(st), .. } if st.color == line_col));
+    let has_connecting_line =
+        sc_line.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: None, stroke: Some(st), .. } if st.color == line_col));
     assert!(!has_connecting_line, "connecting line must not bridge across unmapped middle group B in broken-axis gap");
 }

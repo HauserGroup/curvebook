@@ -744,11 +744,7 @@ fn run_grouped_run_blocked_anova_sheet(
     } else {
         String::from("P value (unadjusted)")
     };
-    let mut contrast_headers = vec![
-        String::from("Pooled within-run diff"),
-        String::from("SE (block)"),
-        format!("{pct}% CI (marginal, block)"),
-    ];
+    let mut contrast_headers = vec![String::from("Pooled within-run diff"), String::from("SE (block)"), format!("{pct}% CI (marginal, block)")];
     if has_simultaneous_ci {
         contrast_headers.push(format!("{pct}% CI (simultaneous)"));
     }

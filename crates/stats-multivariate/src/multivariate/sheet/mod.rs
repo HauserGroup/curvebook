@@ -284,15 +284,11 @@ fn append_kmeans_descriptive_anova_tab(out: &mut ResultSheet, anova_rows: &[supe
 
 fn append_kmeans_sweep_curve_tab(out: &mut ResultSheet, sweep_results: &[KMeansResult], dist_metric: ClusterDistance, dist_label: &str) {
     let s_labels: Vec<String> = sweep_results.iter().map(|r| format!("k = {}", r.k)).collect();
-    let s_rows: Vec<Vec<ResultCell>> =
-        sweep_results.iter().map(|r| vec![count_cell(r.k), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
+    let s_rows: Vec<Vec<ResultCell>> = sweep_results.iter().map(|r| vec![count_cell(r.k), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
     let (disp_col, curve_title) = if dist_metric == ClusterDistance::Euclidean {
         (String::from("WCSS"), String::from("Candidate-k elbow (WCSS) & silhouette curve"))
     } else {
-        (
-            format!("Total within-cluster {dist_label} dissimilarity"),
-            format!("Candidate-k elbow ({dist_label} dissimilarity) & silhouette curve"),
-        )
+        (format!("Total within-cluster {dist_label} dissimilarity"), format!("Candidate-k elbow ({dist_label} dissimilarity) & silhouette curve"))
     };
     let mut sweep_tab = build_tab(
         "kmeans-sweep-curve",
@@ -338,11 +334,7 @@ fn select_kmeans_solution(
         .iter()
         .filter(|r| n < 3 || r.k < n)
         .max_by(|a, b| {
-            if (a.mean_silhouette - b.mean_silhouette).abs() <= 1.0e-12 {
-                b.k.cmp(&a.k)
-            } else {
-                a.mean_silhouette.total_cmp(&b.mean_silhouette)
-            }
+            if (a.mean_silhouette - b.mean_silhouette).abs() <= 1.0e-12 { b.k.cmp(&a.k) } else { a.mean_silhouette.total_cmp(&b.mean_silhouette) }
         })
         .or_else(|| sweep_results.first())
     {

@@ -126,9 +126,7 @@ pub(crate) fn append_reml_boundary_checklist(
             RemlZeroVariancePolicy::DropZeroRandomTerm => {
                 "Per DropZeroRandomTerm policy, the zero-variance random-intercept term was dropped and reduced OLS fixed-effects df were applied."
             }
-            RemlZeroVariancePolicy::LegacyFallback => {
-                "Per LegacyFallback policy, the analysis fell back to ordinary OLS fixed-effects ANOVA."
-            }
+            RemlZeroVariancePolicy::LegacyFallback => "Per LegacyFallback policy, the analysis fell back to ordinary OLS fixed-effects ANOVA.",
             RemlZeroVariancePolicy::BoundAtZero | RemlZeroVariancePolicy::Unbounded => {
                 "Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification."
             }
@@ -137,7 +135,9 @@ pub(crate) fn append_reml_boundary_checklist(
             "REML convergence and variance boundaries",
             ChecklistStatus::Warn,
             metric,
-            format!("Singular mixed-model fit: random-intercept variance estimate lies on the zero non-negativity boundary (sigma^2_random = 0). {action}"),
+            format!(
+                "Singular mixed-model fit: random-intercept variance estimate lies on the zero non-negativity boundary (sigma^2_random = 0). {action}"
+            ),
         )
     } else {
         checklist_item(
@@ -237,9 +237,7 @@ pub(crate) fn emit_multi_vc_rm_reml_with_policy(
             RemlZeroVariancePolicy::DropZeroRandomTerm => {
                 "Per DropZeroRandomTerm policy, the zero-variance random term(s) were dropped and the reduced mixed model was refitted."
             }
-            RemlZeroVariancePolicy::LegacyFallback => {
-                "Per LegacyFallback policy, the analysis fell back to ordinary OLS fixed-effects ANOVA."
-            }
+            RemlZeroVariancePolicy::LegacyFallback => "Per LegacyFallback policy, the analysis fell back to ordinary OLS fixed-effects ANOVA.",
             RemlZeroVariancePolicy::BoundAtZero | RemlZeroVariancePolicy::Unbounded => {
                 "Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification."
             }
@@ -372,20 +370,8 @@ pub(crate) fn emit_unstructured_rm_reml(
         )
     };
 
-    out.tabs.push(build_matrix_tab(
-        "unstructured-reml-covariance",
-        cov_title,
-        &ures.timepoint_labels,
-        &ures.covariance_matrix,
-        footnotes.clone(),
-    ));
-    out.tabs.push(build_matrix_tab(
-        "unstructured-reml-correlation",
-        corr_title,
-        &ures.timepoint_labels,
-        &ures.correlation_matrix,
-        footnotes,
-    ));
+    out.tabs.push(build_matrix_tab("unstructured-reml-covariance", cov_title, &ures.timepoint_labels, &ures.covariance_matrix, footnotes.clone()));
+    out.tabs.push(build_matrix_tab("unstructured-reml-correlation", corr_title, &ures.timepoint_labels, &ures.correlation_matrix, footnotes));
 
     let status = if ures.fallback_reason.is_some() || !dropped_labels.is_empty() { ChecklistStatus::Warn } else { ChecklistStatus::Info };
     out.checklist.push(checklist_item("Unstructured covariance REML", status, Some(metric_str), explanation));

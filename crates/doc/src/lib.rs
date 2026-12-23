@@ -176,11 +176,11 @@ pub use profile::{
     ColumnProfile, ColumnProfileKind, ColumnProfileSeverity, SheetColumnProfiles, profile_data_column, profile_data_sheet, profile_x_column,
     sheet_populated_row_count,
 };
-pub use project_checks::MAX_LINKED_REGIONS_PER_SHEET;
 pub use project::{
     AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex,
     collect_graph_spec_deps, collect_layout_spec_deps,
 };
+pub use project_checks::MAX_LINKED_REGIONS_PER_SHEET;
 pub use remap::{
     pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
     remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,

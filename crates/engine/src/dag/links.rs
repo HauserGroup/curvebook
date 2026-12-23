@@ -543,9 +543,7 @@ fn resolve_refresh_source<'a>(
                     }))
                 }
                 Ok(None) => Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
-                Err(err) if err.code == ErrorCode::IoError => {
-                    Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message })
-                }
+                Err(err) if err.code == ErrorCode::IoError => Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message }),
                 Err(err) => Err(err),
             }
         }

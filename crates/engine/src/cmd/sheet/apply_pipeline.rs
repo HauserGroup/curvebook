@@ -500,11 +500,8 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             };
             if let Some(gs) = doc.graph_sheet_mut(&created_graph_id) {
                 gs.spec.point_overrides.clear();
-                let graph_ctx = GraphRemapContext {
-                    converted_bounds: None,
-                    result_sheets: &doc_results_snapshot,
-                    source_row_count: donor_meta.row_count,
-                };
+                let graph_ctx =
+                    GraphRemapContext { converted_bounds: None, result_sheets: &doc_results_snapshot, source_row_count: donor_meta.row_count };
                 remap_graph_spec_for_conversion(&mut gs.spec, &target_data_id, &col_plan, &graph_ctx, &mut warnings, &created_graph_id);
 
                 // Extend series when the target structured table has more datasets than the donor.

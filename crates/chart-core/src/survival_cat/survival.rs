@@ -459,14 +459,7 @@ fn build_km_from_survival_table(
                     let ci_hi = p.ci_upper.filter(|v| v.is_finite()).unwrap_or(p.y);
                     let se = lookup_step_greenwood_se(&computed_steps, p.x, ci_lo, ci_hi, res.analysis.confidence_level);
                     let at_risk = sorted_obs_times.len().saturating_sub(sorted_obs_times.partition_point(|&t| t < p.x));
-                    KmPointStep {
-                        time: p.x,
-                        survival: p.y,
-                        greenwood_se: se,
-                        ci_lower: ci_lo,
-                        ci_upper: ci_hi,
-                        n_at_risk_before: at_risk,
-                    }
+                    KmPointStep { time: p.x, survival: p.y, greenwood_se: se, ci_lower: ci_lo, ci_upper: ci_hi, n_at_risk_before: at_risk }
                 })
                 .collect();
             if !steps.is_empty() {

@@ -1211,7 +1211,9 @@ fn actual_print_size_zoom_uses_screen_ppi_over_72_and_dispatches_via_command() {
 
 #[test]
 fn cb_1512_keyboard_undo_flushes_pending_canvas_nudge_and_blocks_redo() {
-    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphAnnotation, GraphSheet, ProjectDocument, RectPt as DocRectPt, TableArchetype};
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, DataSheet, GraphAnnotation, GraphSheet, ProjectDocument, RectPt as DocRectPt, TableArchetype,
+    };
     use serde_json::json;
 
     use super::nudge::{CanvasNudgeState, CanvasNudgeTarget};
@@ -1298,8 +1300,8 @@ fn cb_1565_layout_reorder_panel_tracks_selected_panel_and_remaps_siblings() {
     };
     use serde_json::json;
 
-    use crate::egui_shell::control_bridge::commit_settled_pending_intents;
     use crate::egui_shell::PendingUiIntents;
+    use crate::egui_shell::control_bridge::commit_settled_pending_intents;
 
     let mut doc = ProjectDocument::new("Reorder").unwrap();
     let ds = DataSheet::new("ds-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap())).unwrap();

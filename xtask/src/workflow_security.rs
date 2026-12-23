@@ -337,7 +337,9 @@ const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 
 fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Vec<TelemetryViolation>) {
     let kind = if rel == RELEASE_WORKFLOW { "release workflow" } else { "workflow" };
-    if st.jobs.is_empty() && let Some(&(line, _)) = st.workflow_secret_refs.first() {
+    if st.jobs.is_empty()
+        && let Some(&(line, _)) = st.workflow_secret_refs.first()
+    {
         push_v(violations, 4, rel, line, format!("{kind} references secrets at workflow level without a protected job environment"));
     }
     for (job_name, job) in &st.jobs {

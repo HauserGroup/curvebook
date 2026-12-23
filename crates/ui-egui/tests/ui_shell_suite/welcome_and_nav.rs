@@ -885,8 +885,17 @@ fn r1_s10_07_locale_set_syncs_all_grid_parsing_and_compositor() -> TestRes {
     check_seps(&app, ',')?;
 
     let dec_sep = app.grid.tool.decimal_separator.to_string();
-    exec(&mut app, "table.paste", json!({ "sheet_id": "ds-1", "text": "3,75", "start_row": 0, "start_col": 0, "delimiter": "\t", "decimal_separator": dec_sep, "propagate_title_header": false }))?;
-    let val = app.document().data_sheet(&SheetId::new("ds-1")).and_then(|ds| ds.cell(CellCoord::new(0, 0, 0))).and_then(Cell::active_number).ok_or("expected numeric from '3,75'")?;
+    exec(
+        &mut app,
+        "table.paste",
+        json!({ "sheet_id": "ds-1", "text": "3,75", "start_row": 0, "start_col": 0, "delimiter": "\t", "decimal_separator": dec_sep, "propagate_title_header": false }),
+    )?;
+    let val = app
+        .document()
+        .data_sheet(&SheetId::new("ds-1"))
+        .and_then(|ds| ds.cell(CellCoord::new(0, 0, 0)))
+        .and_then(Cell::active_number)
+        .ok_or("expected numeric from '3,75'")?;
     ensure((val - 3.75).abs() < 1e-9, format!("expected 3.75, got {val}"))?;
     ensure(format_cell_display(&Cell::number(1.25), &app.locale_preset) == "1,25", "de-DE display format mismatch")?;
 

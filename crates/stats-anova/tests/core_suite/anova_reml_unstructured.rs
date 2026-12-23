@@ -749,7 +749,11 @@ fn unstructured_reml_rank_deficient_fallback_caps_df_and_drops_reml_labels() {
     let fit = fit_unstructured_rm_reml(&sum_contrast_one_way_matrix(&t_ids, 5), &y, &c_ids, &t_ids, &labels, &[("Time", 1, 4)]).unwrap();
     assert!(!fit.converged, "non-REML shrinkage fallback must not report converged=true");
     assert_eq!(fit.iterations, 0);
-    assert!(fit.fixed_terms[0].den_df.is_some_and(|d| d <= 3.0), "den_df must be capped at between-subject df <= 3, got {:?}", fit.fixed_terms[0].den_df);
+    assert!(
+        fit.fixed_terms[0].den_df.is_some_and(|d| d <= 3.0),
+        "den_df must be capped at between-subject df <= 3, got {:?}",
+        fit.fixed_terms[0].den_df
+    );
     assert!(fit.reml_log_lik.is_nan() && fit.aic.is_nan() && fit.bic.is_nan(), "non-REML fallback must report NaN logLik/AIC/BIC");
     assert!(fit.satterthwaite_df[0].is_nan() && fit.kenward_roger_df[0].is_nan(), "non-REML fallback must report NaN KR/Sat df");
 
@@ -765,7 +769,11 @@ fn unstructured_reml_rank_deficient_fallback_caps_df_and_drops_reml_labels() {
     let rm_tab = tab_by_id(&rs, "rm-one-way-anova");
     assert!(rm_tab.title.contains("Shrinkage fallback"), "title must disclose shrinkage fallback: {}", rm_tab.title);
     assert!(!rm_tab.title.contains("Mixed-effects REML"), "title must not claim Mixed-effects REML: {}", rm_tab.title);
-    assert!(rs.scalars.iter().all(|s| s.key != "REML AIC" && s.key != "Kenward-Roger df"), "must omit REML AIC/KR scalars on fallback: {:?}", rs.scalars);
+    assert!(
+        rs.scalars.iter().all(|s| s.key != "REML AIC" && s.key != "Kenward-Roger df"),
+        "must omit REML AIC/KR scalars on fallback: {:?}",
+        rs.scalars
+    );
     let cl = rs.checklist.iter().find(|c| c.assumption == "Unstructured covariance REML").expect("unstructured checklist");
     assert!(cl.explanation.contains("CompoundSymmetry"), "checklist should recommend CompoundSymmetry: {}", cl.explanation);
 }

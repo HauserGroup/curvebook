@@ -1102,19 +1102,20 @@ impl DesktopHostRuntime {
                 win.allow_archive_byte_reuse = archive_bytes_match_doc;
                 win.refresh_cached_file_identity();
                 win.sync_journal_document_path();
-                let checkpoint_err = if archive_bytes_match_doc && let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
-                    if win.recovery_journal.is_some() {
-                        // Overwrite any prior-project `snapshot.cbj` / `ops.journal` in this active
-                        // recovery dir so a crash or clean-close restart never resurrects it.
-                        win.checkpoint_recovery_journal_from_saved_file(&archive_path).err()
+                let checkpoint_err =
+                    if archive_bytes_match_doc && let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
+                        if win.recovery_journal.is_some() {
+                            // Overwrite any prior-project `snapshot.cbj` / `ops.journal` in this active
+                            // recovery dir so a crash or clean-close restart never resurrects it.
+                            win.checkpoint_recovery_journal_from_saved_file(&archive_path).err()
+                        } else {
+                            win.deferred_journal_seed = true;
+                            win.last_checkpoint_mutation_seq = None;
+                            None
+                        }
                     } else {
-                        win.deferred_journal_seed = true;
-                        win.last_checkpoint_mutation_seq = None;
-                        None
-                    }
-                } else {
-                    win.checkpoint_recovery_journal().err()
-                };
+                        win.checkpoint_recovery_journal().err()
+                    };
                 if let Some(err) = checkpoint_err {
                     let warn = curvebook_format::ImportWarning::new(
                         curvebook_format::ImportWarningKind::MissingMetadata,

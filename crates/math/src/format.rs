@@ -290,11 +290,7 @@ pub fn format_checklist_p_value(p: f64) -> String {
 /// `"P > 0.9999"`), omitting `=` whenever `formatted_p` starts with `<` or `>` (`CB-1546`).
 #[must_use]
 pub fn format_p_clause_from_str(label: &str, formatted_p: &str) -> String {
-    if formatted_p.starts_with('<') || formatted_p.starts_with('>') {
-        format!("{label} {formatted_p}")
-    } else {
-        format!("{label} = {formatted_p}")
-    }
+    if formatted_p.starts_with('<') || formatted_p.starts_with('>') { format!("{label} {formatted_p}") } else { format!("{label} = {formatted_p}") }
 }
 
 /// Format a checklist *P*-value clause (`"P = 0.0423"`, `"P < 0.0001"`, or `"P > 0.9999"`),

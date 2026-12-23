@@ -17,17 +17,11 @@ pub(crate) fn resolve_graph_series_index_for_column(
     source_sheet_id: &SheetId,
     data_set_index: usize,
 ) -> Option<usize> {
-    graph
-        .spec
-        .series
-        .iter()
-        .position(|s| s.source_sheet_id == *source_sheet_id && s.data_set_index == data_set_index)
-        .or_else(|| {
-            (*source_sheet_id == graph.spec.primary_source_sheet_id
-                && !graph.spec.series.iter().any(|s| s.source_sheet_id == *source_sheet_id))
+    graph.spec.series.iter().position(|s| s.source_sheet_id == *source_sheet_id && s.data_set_index == data_set_index).or_else(|| {
+        (*source_sheet_id == graph.spec.primary_source_sheet_id && !graph.spec.series.iter().any(|s| s.source_sheet_id == *source_sheet_id))
             .then(|| graph.spec.series.iter().position(|s| s.data_set_index == data_set_index))
             .flatten()
-        })
+    })
 }
 
 #[must_use]
@@ -73,12 +67,8 @@ pub(crate) fn resolve_format_points_targets_for_graph(app: &crate::UiApp, graph_
         return out;
     }
     if !app.grid.selected_rows.is_empty() {
-        let Some(first_series_idx) = graph
-            .spec
-            .series
-            .iter()
-            .position(|s| s.source_sheet_id == ds.id)
-            .or_else(|| (!graph.spec.series.is_empty()).then_some(0))
+        let Some(first_series_idx) =
+            graph.spec.series.iter().position(|s| s.source_sheet_id == ds.id).or_else(|| (!graph.spec.series.is_empty()).then_some(0))
         else {
             return Vec::new();
         };

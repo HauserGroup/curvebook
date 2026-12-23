@@ -356,15 +356,8 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
                     let Some(cell) = ds.archetype.data_cell(curvebook_doc::CellCoord::new(r, c, s)) else {
                         continue;
                     };
-                    if crate::egui_shell::intents::match_cell_for_find(
-                        cell,
-                        query_cmp,
-                        match_case,
-                        match_entire_cell,
-                        can_match_num,
-                        locale_preset,
-                    )
-                    .is_some()
+                    if crate::egui_shell::intents::match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset)
+                        .is_some()
                     {
                         return Some(MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) });
                     }
@@ -383,15 +376,8 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
                     let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
                         continue;
                     };
-                    if crate::egui_shell::intents::match_cell_for_find(
-                        cell,
-                        query_cmp,
-                        match_case,
-                        match_entire_cell,
-                        can_match_num,
-                        locale_preset,
-                    )
-                    .is_some()
+                    if crate::egui_shell::intents::match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset)
+                        .is_some()
                     {
                         return Some(MatchTarget::XCell { row: r, subcol: xs });
                     }

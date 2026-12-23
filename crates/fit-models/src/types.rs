@@ -846,12 +846,7 @@ fn extract_from_grouped_with_accounting(g: &curvebook_doc::GroupedTable, selecte
                     } else {
                         for cell in subcells {
                             if cell.excluded || !cell.is_empty() {
-                                record_omitted_row_reason(
-                                    &mut accounting,
-                                    cell.excluded,
-                                    x_non_num || is_ignored_non_numeric_cell(cell),
-                                    false,
-                                );
+                                record_omitted_row_reason(&mut accounting, cell.excluded, x_non_num || is_ignored_non_numeric_cell(cell), false);
                             }
                         }
                     }

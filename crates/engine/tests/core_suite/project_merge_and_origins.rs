@@ -1045,25 +1045,21 @@ fn external_donor_clone_and_apply_pipeline_isolate_unmapped_host_collisions_and_
 
     // Minimal valid 1x1 PNG payload.
     let png_bytes: Vec<u8> = vec![
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-        0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63,
-        0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60,
-        0x82,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01,
+        0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
     let asset_id = content_addressed_asset_id(&png_bytes);
-    let img_asset = ProjectImageAsset {
-        asset_id: asset_id.clone(),
-        media_type: ImageMimeKind::Png,
-        pixel_size: (1, 1),
-        bytes: png_bytes,
-    };
+    let img_asset = ProjectImageAsset { asset_id: asset_id.clone(), media_type: ImageMimeKind::Png, pixel_size: (1, 1), bytes: png_bytes };
 
     // Build donor document containing `data-1`, `data-2`, an overlay graph referencing BOTH,
     // an embedded image on the graph, and a layout referencing both the graph and `data-2`.
     let mut donor = ProjectDocument::new("Donor").unwrap();
     donor.upsert_image_asset(img_asset).unwrap();
-    let d1 = DataSheet::new("data-1", "Donor D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
-    let d2 = DataSheet::new("data-2", "Donor D2", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    let d1 =
+        DataSheet::new("data-1", "Donor D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    let d2 =
+        DataSheet::new("data-2", "Donor D2", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
     let mut gspec = GraphSpec::default_for_data_sheet(&d1);
     let mut extra_series = gspec.series[0].clone();
     extra_series.source_sheet_id = SheetId::new("data-2");
@@ -1119,8 +1115,10 @@ fn external_donor_clone_and_apply_pipeline_isolate_unmapped_host_collisions_and_
     // Host project also holds `data-1` and `data-2` (unrelated sheets!).
     let build_host = || {
         let mut host = ProjectDocument::new("Host").unwrap();
-        let h1 = DataSheet::new("data-1", "Host D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
-        let h2 = DataSheet::new("data-2", "Host D2", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+        let h1 = DataSheet::new("data-1", "Host D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap()))
+            .unwrap();
+        let h2 = DataSheet::new("data-2", "Host D2", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap()))
+            .unwrap();
         host.add_data_sheet(h1).unwrap();
         host.add_data_sheet(h2).unwrap();
         Session::from_document(host)
@@ -1149,11 +1147,7 @@ fn external_donor_clone_and_apply_pipeline_isolate_unmapped_host_collisions_and_
     let cloned_data_id = SheetId::new(clone_out.payload["sheet_id"].as_str().unwrap());
     let cloned_graph = sess_clone.document().graph_sheet(&cloned_graph_id).unwrap();
     assert_eq!(cloned_graph.spec.series[0].source_sheet_id, cloned_data_id);
-    assert_ne!(
-        cloned_graph.spec.series[1].source_sheet_id.as_str(),
-        "data-2",
-        "cloned graph must NOT bind to host project's unrelated data-2"
-    );
+    assert_ne!(cloned_graph.spec.series[1].source_sheet_id.as_str(), "data-2", "cloned graph must NOT bind to host project's unrelated data-2");
     assert!(cloned_graph.spec.series[1].source_sheet_id.as_str().starts_with("unlinked-data-2"));
     let cloned_layout_id = SheetId::new(clone_out.payload["layout_sheet_ids"][0].as_str().unwrap());
     let cloned_layout = sess_clone.document().layout_sheet(&cloned_layout_id).unwrap();
@@ -1167,10 +1161,7 @@ fn external_donor_clone_and_apply_pipeline_isolate_unmapped_host_collisions_and_
         })
         .unwrap();
     assert!(layout_table_src.starts_with("unlinked-data-2"));
-    assert!(
-        sess_clone.document().image_asset(&asset_id).is_some(),
-        "clonePipeline from external donor must copy referenced embedded image asset"
-    );
+    assert!(sess_clone.document().image_asset(&asset_id).is_some(), "clonePipeline from external donor must copy referenced embedded image asset");
 
     // 2. `sheet.applyPipeline` from external donor onto host's `data-2` must map donor `data-1` -> host `data-2`
     // while simultaneously isolating donor's unmapped `data-2` -> `unlinked-data-2-*`, warn, and copy image assets.
@@ -1201,8 +1192,5 @@ fn external_donor_clone_and_apply_pipeline_isolate_unmapped_host_collisions_and_
         "donor unmapped data-2 must be isolated, got {}",
         applied_graph.spec.series[1].source_sheet_id
     );
-    assert!(
-        sess_apply.document().image_asset(&asset_id).is_some(),
-        "applyPipeline from external donor must copy referenced embedded image asset"
-    );
+    assert!(sess_apply.document().image_asset(&asset_id).is_some(), "applyPipeline from external donor must copy referenced embedded image asset");
 }

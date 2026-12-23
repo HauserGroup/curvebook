@@ -1030,11 +1030,7 @@ fn rm_reml_unequal_group_sizes_reports_unbalanced_checklist() {
         }),
     )
     .unwrap();
-    let cl = rs
-        .checklist
-        .iter()
-        .find(|c| c.assumption == "Cell balance & sums of squares")
-        .expect("Cell balance checklist item");
+    let cl = rs.checklist.iter().find(|c| c.assumption == "Cell balance & sums of squares").expect("Cell balance checklist item");
     assert!(
         !cl.explanation.contains("Balanced cell sizes"),
         "unequal group sizes (3 vs 5 subjects) must not be labeled balanced: {}",

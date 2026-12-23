@@ -313,7 +313,11 @@ fn pooled_shared_horizontal_comparison_uses_nested_shared_mean_null() {
     let partial_horiz = compare_vs_horizontal_line(&partial_fit, &ds, &HookContext::default(), &partial_cfg).expect("partial horiz");
     let p_diag = &partial_horiz.per_dataset[0];
     assert_eq!(p_diag.classification, HorizontalLineClassification::DistinctFromHorizontalLine, "{p_diag:?}");
-    assert!(p_diag.summary.contains("A = 3.5000") && p_diag.summary.contains("B = 7.5000"), "summary should list both dataset means: {}", p_diag.summary);
+    assert!(
+        p_diag.summary.contains("A = 3.5000") && p_diag.summary.contains("B = 7.5000"),
+        "summary should list both dataset means: {}",
+        p_diag.summary
+    );
     assert!((p_diag.horizontal_mean - 5.5).abs() < 1e-9, "expected average of dataset means 5.5, got {}", p_diag.horizontal_mean);
 }
 

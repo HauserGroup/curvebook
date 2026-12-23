@@ -307,10 +307,11 @@ fn render_source_input(form: &mut FormCtx<'_>, pw: &PowerWizardState, state: &Po
     let source_id = Id::unique(("power_retro_source", state.retrodesign_open_generation));
     let draft_key = Id::unique(("power_retro_source_draft", state.retrodesign_open_generation));
     let is_focused = form.ui.ctx().memory(|m| m.has_focus(source_id));
-    let mut stored = form.ui.ctx().data(|d| d.get_temp::<RetroSourceDraft>(draft_key)).unwrap_or_else(|| RetroSourceDraft {
-        raw: pw.assumed_effect_source.clone().unwrap_or_default(),
-        synced: pw.assumed_effect_source.clone(),
-    });
+    let mut stored = form
+        .ui
+        .ctx()
+        .data(|d| d.get_temp::<RetroSourceDraft>(draft_key))
+        .unwrap_or_else(|| RetroSourceDraft { raw: pw.assumed_effect_source.clone().unwrap_or_default(), synced: pw.assumed_effect_source.clone() });
     if !is_focused && stored.synced != pw.assumed_effect_source {
         stored.raw = pw.assumed_effect_source.clone().unwrap_or_default();
         stored.synced = pw.assumed_effect_source.clone();
@@ -665,11 +666,8 @@ fn render_retrodesign_companion_graph(
     form.ui.painter().text(Pos2::new(plot.left(), readout_y), Align2::LEFT_CENTER, &readout, small_font.clone(), tokens.text_strong);
 
     // Axis ticks & labels (neutral tick ink per V2.4 & figure-design.md)
-    let top_exag_tick = if sweep_exag_clipped || planned_exag_clipped {
-        format!("\u{2265}{y_exag_max:.0}\u{00d7}")
-    } else {
-        format!("{y_exag_max:.0}\u{00d7}")
-    };
+    let top_exag_tick =
+        if sweep_exag_clipped || planned_exag_clipped { format!("\u{2265}{y_exag_max:.0}\u{00d7}") } else { format!("{y_exag_max:.0}\u{00d7}") };
     form.ui.painter().text(Pos2::new(plot.left() - 6.0, plot.top()), Align2::RIGHT_TOP, top_exag_tick, small_font.clone(), tokens.text_muted);
     form.ui.painter().text(Pos2::new(plot.left() - 6.0, y_ref_1), Align2::RIGHT_CENTER, "1\u{00d7}", small_font.clone(), tokens.text_muted);
     form.ui.painter().text(Pos2::new(plot.right() + 6.0, plot.top()), Align2::LEFT_TOP, "50%", small_font.clone(), tokens.text_muted);

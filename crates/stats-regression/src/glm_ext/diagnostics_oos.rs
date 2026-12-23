@@ -445,8 +445,12 @@ fn resolve_oos_new_weight(rule: OosPredictionWeight<'_>, row: usize, fit: f64) -
         OosPredictionWeight::Explicit(ws) => ws.get(row).copied().flatten().filter(|w| w.is_finite() && *w > 0.0),
         OosPredictionWeight::Scheme { scheme, x_first } => match scheme {
             curvebook_doc::WeightingScheme::None => Some(1.0),
-            curvebook_doc::WeightingScheme::RelativeSquare => (fit.is_finite() && fit != 0.0).then(|| 1.0 / (fit * fit)).filter(|w| w.is_finite() && *w > 0.0),
-            curvebook_doc::WeightingScheme::Relative => (fit.is_finite() && fit != 0.0).then(|| 1.0 / fit.abs()).filter(|w| w.is_finite() && *w > 0.0),
+            curvebook_doc::WeightingScheme::RelativeSquare => {
+                (fit.is_finite() && fit != 0.0).then(|| 1.0 / (fit * fit)).filter(|w| w.is_finite() && *w > 0.0)
+            }
+            curvebook_doc::WeightingScheme::Relative => {
+                (fit.is_finite() && fit != 0.0).then(|| 1.0 / fit.abs()).filter(|w| w.is_finite() && *w > 0.0)
+            }
             curvebook_doc::WeightingScheme::GeneralPowerY(k) => {
                 if !k.is_finite() {
                     None
@@ -566,12 +570,7 @@ pub fn predict_linear_oos_weighted(
         } else {
             (f64::NAN, f64::NAN)
         };
-        out.push(LinearOosPrediction {
-            fit,
-            se_fit,
-            ci: (fit - t_crit * se_fit, fit + t_crit * se_fit),
-            pi,
-        });
+        out.push(LinearOosPrediction { fit, se_fit, ci: (fit - t_crit * se_fit, fit + t_crit * se_fit), pi });
     }
     Ok(out)
 }

@@ -540,9 +540,8 @@ fn import_row_exclusion_predicate_supports_unicode_headers_aggregates_and_indepe
 fn dot_decimal_paste_under_comma_locale_overrides_with_warning_while_ambiguous_keeps_locale() {
     use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
 
-    let make_sheet = || {
-        DataSheet::new("d1", "Paste", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 1).unwrap())).unwrap()
-    };
+    let make_sheet =
+        || DataSheet::new("d1", "Paste", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 1).unwrap())).unwrap();
     let spec = clip(Ifs::default(), Ips::default());
 
     // 1. Unambiguous dot-decimal block under comma-decimal locale: must parse as dot decimals with a warning,
@@ -594,7 +593,11 @@ fn dot_decimal_paste_under_comma_locale_overrides_with_warning_while_ambiguous_k
     apply_import_link_pipeline(
         &mut ds_quoted,
         &clip(Ifs { parse_asterisk_exclusions: true, ..Default::default() }, Ips::default()),
-        ImportSourcePayload::DelimitedText { text: "\"a\"\"b\nc\"\t12.345.678\t\"9,5*\"\n9.000\t1,25\tctrl*", delimiter: '\t', decimal_separator: ',' },
+        ImportSourcePayload::DelimitedText {
+            text: "\"a\"\"b\nc\"\t12.345.678\t\"9,5*\"\n9.000\t1,25\tctrl*",
+            delimiter: '\t',
+            decimal_separator: ',',
+        },
         &ImportPipelineOptions::default(),
         None,
     )

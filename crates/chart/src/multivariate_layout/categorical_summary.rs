@@ -391,7 +391,12 @@ fn build_categorical_slots(
     (slots, data_lo, data_hi)
 }
 
-fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataObject, line_centers: &[Option<(usize, f64, f64)>], clip_rect: RectPt) {
+fn emit_categorical_connecting_line(
+    scene: &mut ChartScene,
+    gdo: &GraphicalDataObject,
+    line_centers: &[Option<(usize, f64, f64)>],
+    clip_rect: RectPt,
+) {
     let line_stroke_opt = match gdo {
         GraphicalDataObject::ScatterAndLine { line: Some(ls), .. } if ls.stroke_width_pt.is_finite() && ls.stroke_width_pt > 0.0 => {
             Some(solid_stroke(ls.color, ls.stroke_width_pt, ls.dash_style))

@@ -245,8 +245,8 @@ pub(super) fn apply_find_replace_on_active_sheet(
                         break;
                     };
                     if let Some(raw) = match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, &locale_preset) {
-                        let next_value = replace_all
-                            .then(|| replace_matched_cell_text(&raw, find_query, query_cmp, replace_with, match_case, match_entire_cell));
+                        let next_value =
+                            replace_all.then(|| replace_matched_cell_text(&raw, find_query, query_cmp, replace_with, match_case, match_entire_cell));
                         matches.push(FindCellMatch {
                             pos_key: (r, false, 0, xs),
                             target: FindCellTarget::XCell { row: r, subcol: xs },
@@ -264,8 +264,8 @@ pub(super) fn apply_find_replace_on_active_sheet(
                         continue;
                     };
                     if let Some(raw) = match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, &locale_preset) {
-                        let next_value = replace_all
-                            .then(|| replace_matched_cell_text(&raw, find_query, query_cmp, replace_with, match_case, match_entire_cell));
+                        let next_value =
+                            replace_all.then(|| replace_matched_cell_text(&raw, find_query, query_cmp, replace_with, match_case, match_entire_cell));
                         matches.push(FindCellMatch {
                             pos_key: (r, true, c, s),
                             target: FindCellTarget::DataCell { coord },
@@ -390,8 +390,14 @@ mod tests {
         // Shared matcher finds locale-formatted "1,5" and "1,234" under decimal-comma locale.
         let ds_before = app.document().data_sheet(&SheetId::new("ds-fr")).expect("sheet");
         let can_num = query_can_match_number("1,5", &app.locale_preset);
-        assert!(match_cell_for_find(ds_before.archetype.data_cell(CellCoord::new(0, 0, 0)).unwrap(), "1,5", false, false, can_num, &app.locale_preset).is_some());
-        assert!(match_cell_for_find(ds_before.archetype.data_cell(CellCoord::new(0, 0, 0)).unwrap(), "1.5", false, false, true, &app.locale_preset).is_none());
+        assert!(
+            match_cell_for_find(ds_before.archetype.data_cell(CellCoord::new(0, 0, 0)).unwrap(), "1,5", false, false, can_num, &app.locale_preset)
+                .is_some()
+        );
+        assert!(
+            match_cell_for_find(ds_before.archetype.data_cell(CellCoord::new(0, 0, 0)).unwrap(), "1.5", false, false, true, &app.locale_preset)
+                .is_none()
+        );
 
         apply_find_replace_on_active_sheet(&mut app, true, "1", "2", false, false).expect("replace all");
 

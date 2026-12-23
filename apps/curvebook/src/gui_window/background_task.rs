@@ -43,8 +43,7 @@ pub(crate) enum BackgroundOffloadPolicy {
 /// effects are never admitted to rollback-only async execution.
 #[must_use]
 pub(crate) fn background_offload_policy_for(command_id: &str, params: &serde_json::Value) -> BackgroundOffloadPolicy {
-    let has_external_donor =
-        params.get("donor_path").and_then(serde_json::Value::as_str).is_some_and(|p| !p.trim().is_empty());
+    let has_external_donor = params.get("donor_path").and_then(serde_json::Value::as_str).is_some_and(|p| !p.trim().is_empty());
     let is_heavy_family = matches!(
         command_id,
         "analysis.run"
@@ -421,8 +420,7 @@ impl CurveBookNativeApp {
         });
         match spawned {
             Ok(join_handle) => {
-                self.background.pending_donor_load =
-                    Some(PendingDonorLoad { window_id, target, path: trimmed, rx, join_handle: Some(join_handle) });
+                self.background.pending_donor_load = Some(PendingDonorLoad { window_id, target, path: trimmed, rx, join_handle: Some(join_handle) });
                 ctx.request_repaint_after(Duration::from_millis(16));
                 true
             }

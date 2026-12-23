@@ -80,7 +80,10 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
         &["biphasic_dose_response"],
         "Y = Bottom + (Top - Bottom) * (Frac / (1 + 10^((LogEC50_1 - X) * nH1)) + (1 - Frac) / (1 + 10^((LogEC50_2 - X) * nH2)))",
     ),
-    row(&["biphasic_dose_response_conc"], "Y = Bottom + (Top - Bottom) * (Frac / (1 + (X / EC50_1)^(-nH1)) + (1 - Frac) / (1 + (X / EC50_2)^(-nH2)))"),
+    row(
+        &["biphasic_dose_response_conc"],
+        "Y = Bottom + (Top - Bottom) * (Frac / (1 + (X / EC50_1)^(-nH1)) + (1 - Frac) / (1 + (X / EC50_2)^(-nH2)))",
+    ),
     row(&["log_agonist_vs_response_ecf"], "Y = Bottom + (Top - Bottom) / (1 + ((100 - F) / F) * 10^((LogECF - X) * HillSlope))"),
     row(&["agonist_vs_response_ecf"], "Y = Bottom + (Top - Bottom) / (1 + ((100 - F) / F) * (X / ECF)^(-HillSlope))"),
     row(

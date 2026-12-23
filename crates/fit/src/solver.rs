@@ -88,8 +88,8 @@ pub use identifiability::{
     FitFlagOutcome, GreedyHessianReduction, evaluate_fit_flags, greedy_hessian_reduction_from_jacobian, hessian_condition_number,
     hessian_kappa_threshold, is_fit_well_defined,
 };
-pub(crate) use layout::{find_param_index, try_alloc_square_f64_matrix};
 pub use layout::{MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS};
+pub(crate) use layout::{find_param_index, try_alloc_square_f64_matrix};
 pub use results::{
     FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, LikelihoodCriteriaAvailability, ModelComparisonOutcome,
     ModelComparisonResult, NonlinearFitResult, PoissonNonlinearGof, SolverConfig,

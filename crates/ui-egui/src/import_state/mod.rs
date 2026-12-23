@@ -27,8 +27,8 @@ pub use delimited::{
     UnstackGroupOrder, UnstackedCellGrid, canonical_encoding_id, encoding_display_label, normalize_text_for_encoding,
     parse_delimited_records_bounded, resolve_unstack_value_col, slice_delimited_preview_prefix, unstack_cell_grid,
 };
-pub use preview_infer::{datasheet_to_preview_table, table_kind_param_name};
 pub(crate) use preview_infer::detect_delimited_header_rows;
+pub use preview_infer::{datasheet_to_preview_table, table_kind_param_name};
 pub use reshape::{
     ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateStatusKind,
     PlateValuesSourceMode, open_plate_map_editor_from_import_preview,

@@ -516,7 +516,16 @@ fn every_cloned_builtin_formula_matches_builtin_at_zero_and_positive_x() {
     let sample_pts: Vec<DataPoint> = [0.0, 0.5, 1.0, 2.0, 5.0, 10.0]
         .into_iter()
         .enumerate()
-        .map(|(row, x)| DataPoint { x: vec![x], y: 10.0 + 15.0 * x / (2.0 + x), sd: None, n: None, explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row })
+        .map(|(row, x)| DataPoint {
+            x: vec![x],
+            y: 10.0 + 15.0 * x / (2.0 + x),
+            sd: None,
+            n: None,
+            explicit_weight: None,
+            source_subcolumn: 0,
+            data_set_index: 0,
+            row,
+        })
         .collect();
 
     for meta in list_builtin_equations() {
@@ -557,25 +566,13 @@ fn every_cloned_builtin_formula_matches_builtin_at_zero_and_positive_x() {
                 let y_dsl_zero = cloned.eval(&[0.0], &dsl_p, ds_idx).unwrap_or_else(|| {
                     panic!("cloned formula for `{}` (ds={ds_idx}) returned None at X = 0 while built-in returned {y_bi_zero}", meta.id)
                 });
-                assert_approx_eq(
-                    y_dsl_zero,
-                    y_bi_zero,
-                    1e-9,
-                    1e-9,
-                    &format!("cloned `{}` (ds={ds_idx}) mismatch at X = 0", meta.id),
-                );
+                assert_approx_eq(y_dsl_zero, y_bi_zero, 1e-9, 1e-9, &format!("cloned `{}` (ds={ds_idx}) mismatch at X = 0", meta.id));
             }
             if let Some(y_bi_pos) = model.eval(&[2.5], &p, ds_idx) {
                 let y_dsl_pos = cloned.eval(&[2.5], &dsl_p, ds_idx).unwrap_or_else(|| {
                     panic!("cloned formula for `{}` (ds={ds_idx}) returned None at X = 2.5 while built-in returned {y_bi_pos}", meta.id)
                 });
-                assert_approx_eq(
-                    y_dsl_pos,
-                    y_bi_pos,
-                    1e-8,
-                    1e-8,
-                    &format!("cloned `{}` (ds={ds_idx}) mismatch at X = 2.5", meta.id),
-                );
+                assert_approx_eq(y_dsl_pos, y_bi_pos, 1e-8, 1e-8, &format!("cloned `{}` (ds={ds_idx}) mismatch at X = 2.5", meta.id));
             }
         }
     }
@@ -634,11 +631,8 @@ fn builtin_derived_transforms_match_formula_table_entries_and_beta_growth_name()
         let Some(transforms_text) = formula.dsl_transforms else {
             continue;
         };
-        let expected_names: Vec<&str> = transforms_text
-            .lines()
-            .filter_map(|line| line.split_once('=').map(|(lhs, _)| lhs.trim()))
-            .filter(|n| !n.is_empty())
-            .collect();
+        let expected_names: Vec<&str> =
+            transforms_text.lines().filter_map(|line| line.split_once('=').map(|(lhs, _)| lhs.trim())).filter(|n| !n.is_empty()).collect();
         // Provide positive finite parameters so all positive-domain transforms (HalfLife, DoublingTime, EC50) emit.
         let params: Vec<f64> = (0..model.param_names().len()).map(|i| 1.0 + 0.5 * (i as f64)).collect();
         let actual: Vec<String> = model.derived_transforms(&params).into_iter().map(|d| d.name).collect();

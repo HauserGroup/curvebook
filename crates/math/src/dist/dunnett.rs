@@ -535,10 +535,7 @@ mod tests {
             let got = dunnett_two_sided_p(d, f64::INFINITY, 1.0, &treatments).unwrap();
             let expected = ref_gaussian_sf(d, ratio, m);
             let rel_err = (got - expected).abs() / expected;
-            assert!(
-                rel_err < 1e-8,
-                "unbalanced Dunnett df=inf ratio={ratio} m={m} d={d}: got={got:e}, ref={expected:e}, rel_err={rel_err:e}"
-            );
+            assert!(rel_err < 1e-8, "unbalanced Dunnett df=inf ratio={ratio} m={m} d={d}: got={got:e}, ref={expected:e}, rel_err={rel_err:e}");
         }
 
         // Finite-df unbalanced cases (n_control=2 vs n_t=1200, df=2399, d=3.5; and n_control=10 vs n_t=1000, df=3006, d=4.0).

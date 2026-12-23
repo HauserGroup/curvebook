@@ -354,11 +354,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
     .unwrap();
     let res = run_analysis(&sheet, &spec).unwrap();
     let cmp_tab = tab_by_id(&res, "cox-nested-comparison").expect("cox-nested-comparison tab");
-    assert!(
-        cmp_tab.footnotes.iter().any(|f| f.contains("not nested")),
-        "expected non-nested footnote, got {:?}",
-        cmp_tab.footnotes
-    );
+    assert!(cmp_tab.footnotes.iter().any(|f| f.contains("not nested")), "expected non-nested footnote, got {:?}", cmp_tab.footnotes);
     assert!(scalar_val(&res, "cox_nested_lrt_p").is_none(), "non-nested Cox LRT P must not be emitted");
 
     // 2. CB-1627: Single distinct event time (all events at t=5) makes Schoenfeld variance singular -> NaN (not 0 / P=1).
@@ -397,10 +393,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
     assert!(scalar_val(&s_res, "Global Schoenfeld P").is_none(), "singular Schoenfeld global P must be omitted");
     let ph_tab = tab_by_id(&s_res, "cox-ph").expect("cox-ph tab");
     for row in &ph_tab.rows {
-        assert!(
-            matches!(row.last(), Some(ResultCell::Empty)),
-            "singular Schoenfeld P cell must be empty: {row:?}"
-        );
+        assert!(matches!(row.last(), Some(ResultCell::Empty)), "singular Schoenfeld P cell must be empty: {row:?}");
     }
 
     // 3. CB-1629: KM hazard-ratio tab footnote explicitly identifies Group A and Group B direction.

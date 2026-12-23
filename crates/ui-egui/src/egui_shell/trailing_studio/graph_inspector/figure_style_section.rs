@@ -386,12 +386,8 @@ mod tests {
         xy_gs.initialized = true;
         xy_gs.spec.kind = GraphKind::Xy;
 
-        let col_ds = DataSheet::new(
-            "ds-col",
-            "Col",
-            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap()),
-        )
-        .unwrap();
+        let col_ds =
+            DataSheet::new("ds-col", "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap())).unwrap();
         let mut col_gs = GraphSheet::new_uninitialized_for_data("g-col", &col_ds).unwrap();
         col_gs.initialized = true;
         col_gs.spec.kind = GraphKind::Column;

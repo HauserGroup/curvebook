@@ -524,10 +524,7 @@ fn column_table_multivariate_pca_preserves_row_pairing_in_bootstrap() {
     let fot_spec = AnalysisSpec::new(
         "res-fot-row",
         "ds-pca",
-        AnalysisKind::FractionOfTotal(curvebook_doc::FractionOfTotalSpec {
-            denominator: FractionDenominator::RowTotal,
-            ..Default::default()
-        }),
+        AnalysisKind::FractionOfTotal(curvebook_doc::FractionOfTotalSpec { denominator: FractionDenominator::RowTotal, ..Default::default() }),
     )
     .unwrap();
     let desc_spec = AnalysisSpec::new("res-desc", "ds-pca", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();

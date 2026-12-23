@@ -397,9 +397,7 @@ fn collect_parameter_summary_rows(
     let unstable_as_text = !matches!(ident_mode, Some(IdentifiabilityMode::IdentifyAmbiguousFits | IdentifiabilityMode::ReportAll));
     let mut rows_data: Vec<ParamSummaryRow> = Vec::new();
     let find_param_entry = |ds_index: usize, allow_shared: bool| {
-        let matches_ds = |p: &crate::solver::FittedParameterSummary| {
-            p.dataset_index == Some(ds_index) || (allow_shared && p.dataset_index.is_none())
-        };
+        let matches_ds = |p: &crate::solver::FittedParameterSummary| p.dataset_index == Some(ds_index) || (allow_shared && p.dataset_index.is_none());
         if let Some(exact) = fit.parameters.iter().find(|p| p.name == target_param && matches_ds(p)) {
             return Some(exact);
         }

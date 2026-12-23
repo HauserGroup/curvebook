@@ -24,10 +24,7 @@ fn rewrites_bracketed_bare_and_col_refs_preserving_literals_and_info() {
 
     // Ambiguous case-insensitive fallback: when two distinct renames differ only by case, `dOsE` is not rewritten.
     let map_ambiguous = [("Dose", "ConcA"), ("DOSE", "ConcB")];
-    assert_eq!(
-        rewrite_formula_column_refs("[Dose] + [DOSE] + [dOsE]", &map_ambiguous).as_deref(),
-        Some("[ConcA] + [ConcB] + [dOsE]")
-    );
+    assert_eq!(rewrite_formula_column_refs("[Dose] + [DOSE] + [dOsE]", &map_ambiguous).as_deref(), Some("[ConcA] + [ConcB] + [dOsE]"));
 }
 
 #[test]

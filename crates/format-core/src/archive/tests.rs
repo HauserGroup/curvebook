@@ -1276,10 +1276,10 @@ fn archive_open_normalize_prunes_dangling_axis_link_group_members_with_warning()
 
 #[test]
 fn validate_archive_entry_limits_enforces_entry_count_and_byte_budgets() {
-    use std::borrow::Cow;
     use super::io::{ArchiveEntry, validate_archive_entry_limits};
     use crate::FormatError;
     use crate::zip::ZipLimits;
+    use std::borrow::Cow;
 
     let limits = ZipLimits { max_entries: 2, max_entry_uncompressed_bytes: 8, max_total_uncompressed_bytes: 12 };
     let ok_entries = [
@@ -1328,11 +1328,7 @@ fn ragged_linked_region_owned_cells_over_10k_and_100k_save_and_reopen() {
             id: String::from("link-1"),
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(rows - 1, 2, 0)),
             owned_cells: Some(owned.clone()),
-            spec: ImportLinkSpec {
-                source: LinkSource::Clipboard,
-                filter: ImportFilterSpec::default(),
-                placement: ImportPlacementSpec::default(),
-            },
+            spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
             provenance_summary: String::from("ragged csv"),
             source_digest: None,
             record_source_constants: false,
@@ -1352,11 +1348,7 @@ fn ragged_linked_region_owned_cells_over_10k_and_100k_save_and_reopen() {
             id: format!("r-{idx}"),
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
             owned_cells: None,
-            spec: ImportLinkSpec {
-                source: LinkSource::Clipboard,
-                filter: ImportFilterSpec::default(),
-                placement: ImportPlacementSpec::default(),
-            },
+            spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
             provenance_summary: String::from("r"),
             source_digest: None,
             record_source_constants: false,
@@ -1430,8 +1422,5 @@ fn save_and_validate_limits_reject_manifest_exceeding_max_manifest_bytes() {
         matches!(validate_archive_save_limits(&doc), Err(FormatError::ZipBomb { .. })),
         "validate_archive_save_limits must reject >4 MiB manifest.json"
     );
-    assert!(
-        matches!(save_project_bytes(&doc), Err(FormatError::ZipBomb { .. })),
-        "save_project_bytes must reject >4 MiB manifest.json"
-    );
+    assert!(matches!(save_project_bytes(&doc), Err(FormatError::ZipBomb { .. })), "save_project_bytes must reject >4 MiB manifest.json");
 }

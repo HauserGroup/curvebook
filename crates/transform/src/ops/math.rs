@@ -1394,7 +1394,9 @@ impl MathTransformState<'_> {
         let reverses = row_cells
             .iter()
             .take(3)
-            .find_map(|c| c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter)))
+            .find_map(|c| {
+                c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter))
+            })
             .is_some_and(|d| d < 0.0);
         let [c0, c1, c2, ..] = row_cells else {
             return false;

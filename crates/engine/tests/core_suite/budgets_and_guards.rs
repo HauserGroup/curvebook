@@ -751,10 +751,8 @@ mod cell_and_payload_budgets {
 
         let reopened = curvebook_format::open_project_unpacked_dir(&unpacked_path)?;
         assert_eq!(reopened.title, "External Checkout");
-        let cell_val = reopened
-            .data_sheet(&SheetId::new("d1"))
-            .and_then(|ds| ds.cell(CellCoord::new(0, 0, 0)))
-            .and_then(curvebook_doc::Cell::active_number);
+        let cell_val =
+            reopened.data_sheet(&SheetId::new("d1")).and_then(|ds| ds.cell(CellCoord::new(0, 0, 0))).and_then(curvebook_doc::Cell::active_number);
         assert_eq!(cell_val, Some(999.0));
         Ok(())
     }

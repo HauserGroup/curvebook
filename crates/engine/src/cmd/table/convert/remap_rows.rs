@@ -71,11 +71,7 @@ impl RowMap {
                     min_new = min_new.min(mapped);
                     max_new = max_new.max(mapped);
                 }
-                if max_new.saturating_sub(min_new) == end_row.saturating_sub(start_row) {
-                    Some((min_new, max_new))
-                } else {
-                    None
-                }
+                if max_new.saturating_sub(min_new) == end_row.saturating_sub(start_row) { Some((min_new, max_new)) } else { None }
             }
         }
     }
@@ -227,12 +223,7 @@ pub(crate) fn validate_row_edit_preserves_analysis_windows(
     Ok(())
 }
 
-fn remap_grouped_graph_comparisons_for_row_edit(
-    doc: &mut ProjectDocument,
-    target_sheet_id: &SheetId,
-    col_count: usize,
-    row_map: &RowMap,
-) {
+fn remap_grouped_graph_comparisons_for_row_edit(doc: &mut ProjectDocument, target_sheet_id: &SheetId, col_count: usize, row_map: &RowMap) {
     let old_rows = row_map.old_row_count();
     let new_rows = row_map.new_row_count();
     if col_count == 0 {
@@ -360,11 +351,13 @@ pub(crate) fn remap_dependents_for_row_edit(
                             }
                             if !spec.preselected_pairs.is_empty() && curr_cols > 0 {
                                 for (a, b) in &mut spec.preselected_pairs {
-                                    if let Some(na) = row_map.map_row(*a / curr_cols).and_then(|nr| nr.checked_mul(curr_cols)?.checked_add(*a % curr_cols))
+                                    if let Some(na) =
+                                        row_map.map_row(*a / curr_cols).and_then(|nr| nr.checked_mul(curr_cols)?.checked_add(*a % curr_cols))
                                     {
                                         *a = na;
                                     }
-                                    if let Some(nb) = row_map.map_row(*b / curr_cols).and_then(|nr| nr.checked_mul(curr_cols)?.checked_add(*b % curr_cols))
+                                    if let Some(nb) =
+                                        row_map.map_row(*b / curr_cols).and_then(|nr| nr.checked_mul(curr_cols)?.checked_add(*b % curr_cols))
                                     {
                                         *b = nb;
                                     }
@@ -378,10 +371,14 @@ pub(crate) fn remap_dependents_for_row_edit(
                             }
                             if !spec.preselected_pairs.is_empty() && old_rows > 0 {
                                 for (a, b) in &mut spec.preselected_pairs {
-                                    if let Some(na) = row_map.map_row(*a % old_rows).and_then(|nr| (*a / old_rows).checked_mul(new_rows)?.checked_add(nr)) {
+                                    if let Some(na) =
+                                        row_map.map_row(*a % old_rows).and_then(|nr| (*a / old_rows).checked_mul(new_rows)?.checked_add(nr))
+                                    {
                                         *a = na;
                                     }
-                                    if let Some(nb) = row_map.map_row(*b % old_rows).and_then(|nr| (*b / old_rows).checked_mul(new_rows)?.checked_add(nr)) {
+                                    if let Some(nb) =
+                                        row_map.map_row(*b % old_rows).and_then(|nr| (*b / old_rows).checked_mul(new_rows)?.checked_add(nr))
+                                    {
                                         *b = nb;
                                     }
                                 }

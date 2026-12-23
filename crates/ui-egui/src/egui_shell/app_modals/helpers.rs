@@ -112,13 +112,7 @@ pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn
     app_button_with_role(ui, meta, entry, role, primary, tokens)
 }
 
-pub(super) fn app_button_with_tooltip(
-    ui: &mut Ui,
-    meta: &mut FrameInspectMeta,
-    entry: AppBtn<'_>,
-    tokens: &Tokens,
-    tooltip: &str,
-) -> Response {
+pub(super) fn app_button_with_tooltip(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens, tooltip: &str) -> Response {
     let (label, enabled) = (entry.label, entry.enabled);
     let resp = app_button(ui, meta, entry, tokens);
     super::super::form_ctx::FormCtx::modal(ui, tokens, meta).attach_button_tooltip(resp, label, enabled, tooltip)

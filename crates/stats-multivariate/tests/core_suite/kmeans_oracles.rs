@@ -455,7 +455,11 @@ fn clustering_constant_anova_descriptive_cosine_unsquared_marriott_frey_gap_skip
     )
     .unwrap();
     let anova_tab = tab_by_id(&rs_cos, "kmeans-anova");
-    assert!(!anova_tab.column_headers.iter().any(|h| h.contains("P value")), "kmeans-anova must omit invalid post-selection P value: {:?}", anova_tab.column_headers);
+    assert!(
+        !anova_tab.column_headers.iter().any(|h| h.contains("P value")),
+        "kmeans-anova must omit invalid post-selection P value: {:?}",
+        anova_tab.column_headers
+    );
     assert!(anova_tab.footnotes.iter().any(|f| f.contains("Descriptive only")));
     assert!(rs_cos.checklist.iter().any(|c| c.assumption == "Post-selection cluster ANOVA"));
 

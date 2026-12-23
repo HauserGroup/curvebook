@@ -362,11 +362,8 @@ fn case_distinct_parameter_rules_and_relational_constraints_do_not_collide() {
     use crate::solver::{SolverConfig, fit_nonlinear};
 
     // Logistic growth with case-distinct parameters `K` (carrying capacity) and `k` (rate).
-    let model = CompiledDslModel::compile(
-        "logistic_case_test",
-        "Y = K*Y0/((K-Y0)*exp(-k*X)+Y0)\n# Inits: K=80, Y0=4, k=0.4",
-    )
-    .expect("compile logistic");
+    let model =
+        CompiledDslModel::compile("logistic_case_test", "Y = K*Y0/((K-Y0)*exp(-k*X)+Y0)\n# Inits: K=80, Y0=4, k=0.4").expect("compile logistic");
     let xs = [0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0];
     let ys: Vec<f64> = xs.iter().map(|&x| 100.0 * 5.0 / ((100.0 - 5.0) * (-0.5 * x).exp() + 5.0)).collect();
     let ds = vec![DatasetSeries {
@@ -440,12 +437,7 @@ fn case_distinct_parameter_rules_and_relational_constraints_do_not_collide() {
     assert!((both_rate_k.estimate - 0.5).abs() < 1e-4);
 
     // 4. Relational constraint `Y0 > k` must target `k`, not `K`.
-    let rel = [RelationalConstraint {
-        lhs_param: "Y0".to_owned(),
-        op: RelationalConstraintOp::GreaterThan,
-        rhs_param: "k".to_owned(),
-        margin: 0.0,
-    }];
+    let rel = [RelationalConstraint { lhs_param: "Y0".to_owned(), op: RelationalConstraintOp::GreaterThan, rhs_param: "k".to_owned(), margin: 0.0 }];
     let layout = ParameterLayout::build_with_constraints(&model, &ds, &HookContext::default(), &[], &rel).expect("Y0 > k layout");
     let y0_slot = layout.free_slots.iter().position(|s| s.name == "Y0").expect("Y0");
     let k_slot = layout.free_slots.iter().position(|s| s.name == "k").expect("k");

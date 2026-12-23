@@ -91,8 +91,7 @@ fn has_logistic_separation(x: &DenseMatrix, y_binary: &[f64], dir: &[f64], has_i
             return false;
         }
         let tol = 1.0e-12 * max_abs;
-        (min_1 >= -tol && max_0 <= tol && (max_1 > tol || min_0 < -tol))
-            || (min_0 >= -tol && max_1 <= tol && (max_0 > tol || min_1 < -tol))
+        (min_1 >= -tol && max_0 <= tol && (max_1 > tol || min_0 < -tol)) || (min_0 >= -tol && max_1 <= tol && (max_0 > tol || min_1 < -tol))
     }
 }
 

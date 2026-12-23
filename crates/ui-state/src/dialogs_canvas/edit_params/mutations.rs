@@ -521,11 +521,8 @@ impl EditAnalysisParametersState {
                 } else {
                     OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }
                 };
-                a.sphericity_correction = Some(if gg {
-                    curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
-                } else {
-                    curvebook_doc::RmSphericityCorrection::None
-                });
+                a.sphericity_correction =
+                    Some(if gg { curvebook_doc::RmSphericityCorrection::GreenhouseGeisser } else { curvebook_doc::RmSphericityCorrection::None });
                 Ok(true)
             }
             _ => Ok(false),

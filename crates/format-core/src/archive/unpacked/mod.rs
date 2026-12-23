@@ -702,9 +702,7 @@ mod guard_tests {
         use curvebook_doc::ProjectDocument;
         use curvebook_platform::{AtomicWriteGuard, acquire_path_write_lock};
 
-        use super::{
-            capture_unpacked_project_fingerprint, open_project_unpacked_dir, save_project_unpacked_dir_guarded,
-        };
+        use super::{capture_unpacked_project_fingerprint, open_project_unpacked_dir, save_project_unpacked_dir_guarded};
 
         let base = std::env::temp_dir().join(format!("cb_unpacked_guarded_lock_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

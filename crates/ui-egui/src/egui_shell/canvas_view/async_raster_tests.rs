@@ -253,14 +253,7 @@ fn cb_1575_partial_patch_budget_uses_per_canvas_full_render_ms_and_resets_rate()
     let app = UiApp::new();
     let paper = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0));
     let view_affine_bits = view_affine.map(f64::to_bits);
-    let geom = ViewportGeometry {
-        visible_rect: paper,
-        width_px: w_px,
-        height_px: h_px,
-        dpi: 72,
-        view_affine,
-        doc_rect: [0.0, 0.0, 320.0, 240.0],
-    };
+    let geom = ViewportGeometry { visible_rect: paper, width_px: w_px, height_px: h_px, dpi: 72, view_affine, doc_rect: [0.0, 0.0, 320.0, 240.0] };
     let req_key = RasterRequestKey {
         sheet_id: sid.clone(),
         mutation_seq: 2,
@@ -272,11 +265,8 @@ fn cb_1575_partial_patch_budget_uses_per_canvas_full_render_ms_and_resets_rate()
     };
 
     // Seed texture & committed scene with a fast full_render_ms = 1.0 ms (not synchronous_raster).
-    let tex_handle = ctx.load_texture(
-        "cb1575_tex",
-        egui::ColorImage::filled([w_px as usize, h_px as usize], egui::Color32::WHITE),
-        egui::TextureOptions::LINEAR,
-    );
+    let tex_handle =
+        ctx.load_texture("cb1575_tex", egui::ColorImage::filled([w_px as usize, h_px as usize], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
     let tex_id = tex_handle.id();
     ctx.data_mut(|d| d.insert_temp(canvas_texture_slot_id("main"), tex_handle));
 
@@ -298,7 +288,8 @@ fn cb_1575_partial_patch_budget_uses_per_canvas_full_render_ms_and_resets_rate()
     let mut state = make_state();
     let mut patched_slow = false;
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(paper), ..Default::default() }, |ui| {
-        let spec = CompositeSceneSpec { scene: &next, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() };
+        let spec =
+            CompositeSceneSpec { scene: &next, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() };
         patched_slow = try_apply_dirty_rect_patch(ui, &app, &spec, &geom, &req_key, &mut state);
     });
     out.textures_delta.clear();
@@ -310,7 +301,8 @@ fn cb_1575_partial_patch_budget_uses_per_canvas_full_render_ms_and_resets_rate()
     let mut state_fast = make_state();
     let mut patched_fast = false;
     let mut out2 = ctx.run_ui(egui::RawInput { screen_rect: Some(paper), ..Default::default() }, |ui| {
-        let spec = CompositeSceneSpec { scene: &next, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() };
+        let spec =
+            CompositeSceneSpec { scene: &next, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() };
         patched_fast = try_apply_dirty_rect_patch(ui, &app, &spec, &geom, &req_key, &mut state_fast);
     });
     out2.textures_delta.clear();

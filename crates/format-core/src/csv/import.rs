@@ -205,8 +205,7 @@ fn csv_column_and_field_limits(
     };
     let max_cols = col_prefix_limit.saturating_add(data_col_limit).saturating_add(usize::from(has_filter_col));
     let header_slack = header_rows.saturating_mul(max_cols).min(65_536);
-    let max_fields =
-        max_cells.saturating_add(max_cells.min(MAX_ROWS).saturating_mul(field_prefix_cols)).saturating_add(header_slack).max(4_096);
+    let max_fields = max_cells.saturating_add(max_cells.min(MAX_ROWS).saturating_mul(field_prefix_cols)).saturating_add(header_slack).max(4_096);
     (max_cols, max_fields)
 }
 
@@ -296,10 +295,7 @@ pub fn import_csv_sheets_with_filter(
             let c_end = c_end_req.min(max_raw_cols.saturating_sub(1));
             let target_width = c_end.saturating_sub(c_start).saturating_add(1);
             if active_rows.len().checked_mul(target_width).is_none_or(|n| n > max_fields) {
-                return Err(FormatError::CsvParse {
-                    line: 1,
-                    reason: format!("delimited field count exceeds limit {max_fields}"),
-                });
+                return Err(FormatError::CsvParse { line: 1, reason: format!("delimited field count exceeds limit {max_fields}") });
             }
         }
     }
@@ -584,15 +580,8 @@ fn import_csv_to_datasheet_with_context(
             return Err(FormatError::Doc(curvebook_doc::DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: x_sub }));
         }
     }
-    let (max_cols, max_fields) = csv_column_and_field_limits(
-        target_kind,
-        subcolumn_mode,
-        explicit_x_subcolumn_mode,
-        opts.has_row_titles,
-        opts.header_rows,
-        false,
-        max_cells,
-    );
+    let (max_cols, max_fields) =
+        csv_column_and_field_limits(target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, opts.header_rows, false, max_cells);
     let records = parse_delimited_records_with_quotes_and_limits(input, opts, max_cols, max_fields)?;
 
     let header_count = opts.header_rows.min(records.len());
@@ -881,7 +870,7 @@ mod tests {
 
     #[test]
     fn csv_col_window_charges_padded_width_to_field_budget_and_xy_field_budget_is_bounded() {
-        use super::{csv_column_and_field_limits, MAX_IMPORT_CELLS};
+        use super::{MAX_IMPORT_CELLS, csv_column_and_field_limits};
         use crate::FormatError;
 
         // CB-1558: XY field budget stays near 11M (not 522M) while column limit still reserves MAX_SUBCOLUMNS.

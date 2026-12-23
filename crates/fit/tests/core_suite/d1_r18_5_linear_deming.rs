@@ -441,13 +441,9 @@ fn deming_from_duplicates_accounts_for_incomplete_specimens_and_computes_auc_on_
 
     // 6 specimens: row 5 lacks its second Y replicate. Only rows 0..5 should be fitted,
     // accounting must report 5 analyzed and 1 omitted (missing), and AUC must match the 5 fitted means.
-    let mut xy = XyTable::new_with_x_mode(
-        XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) },
-        SubcolumnMode::RawReplicates(2),
-        1,
-        6,
-    )
-    .unwrap();
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::RawReplicates(2), 1, 6)
+            .unwrap();
     let specimens: [(f64, f64, f64, Option<f64>); 6] = [
         (0.9, 1.1, 1.9, Some(2.1)),
         (1.9, 2.1, 3.8, Some(4.2)),
@@ -548,11 +544,8 @@ fn row_means_mode_interpolation_intervals_and_follow_on_note() {
 
     // Linear RowMeansOnly: collapses 3-replicate unknown row to row mean with calibration interval,
     // and withholds calibration interval for the 1-replicate unknown row.
-    let lin_rm = LinearRegressionSpec {
-        replicate_fit_mode: ReplicateFitMode::RowMeansOnly,
-        interpolate_unknowns: true,
-        ..LinearRegressionSpec::default()
-    };
+    let lin_rm =
+        LinearRegressionSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, interpolate_unknowns: true, ..LinearRegressionSpec::default() };
     let lin_spec = AnalysisSpec::new("res-lin-rm", "xy-rm-interp", AnalysisKind::LinearRegression(lin_rm)).unwrap();
     let lin_res = execute_linear_analysis(&lin_spec, &lin_rm, &sheet).unwrap();
     let lin_tab = lin_res.tabs.iter().find(|t| t.id == "linear_interpolated").expect("linear_interpolated tab");

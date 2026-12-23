@@ -478,25 +478,13 @@ where
             && ev.eu_thousands_hits == 0;
         if unambiguous_dot_block {
             let thousands = (ev.us_thousands_hits > 0 && delimiter != ',').then_some(',');
-            return ResolvedNumberSeparators {
-                decimal_separator: '.',
-                thousands_separator: thousands,
-                overrode_comma_decimal_to_dot: true,
-            };
+            return ResolvedNumberSeparators { decimal_separator: '.', thousands_separator: thousands, overrode_comma_decimal_to_dot: true };
         }
         let thousands = (inferred_dec == ',').then_some(inferred_thousands).flatten().or(Some('.'));
-        return ResolvedNumberSeparators {
-            decimal_separator: ',',
-            thousands_separator: thousands,
-            overrode_comma_decimal_to_dot: false,
-        };
+        return ResolvedNumberSeparators { decimal_separator: ',', thousands_separator: thousands, overrode_comma_decimal_to_dot: false };
     }
     let thousands = if inferred_dec == requested_decimal { inferred_thousands } else { None };
-    ResolvedNumberSeparators {
-        decimal_separator: requested_decimal,
-        thousands_separator: thousands,
-        overrode_comma_decimal_to_dot: false,
-    }
+    ResolvedNumberSeparators { decimal_separator: requested_decimal, thousands_separator: thousands, overrode_comma_decimal_to_dot: false }
 }
 
 fn split_numeric_sign(raw: &str) -> Option<(bool, &str)> {

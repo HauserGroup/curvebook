@@ -490,12 +490,14 @@ fn duplicate_sheet_and_relink_preserve_legacy_unverified_link_typed_cells() {
     // 1. `sheet.duplicate` copies `legacy_unverified_links` so manually typed cells inside the
     //    legacy link bounding box survive recalculation on the duplicate.
     let mut doc = ProjectDocument::new("Legacy Dup").unwrap();
-    let mut src = DataSheet::new("src", "Source", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    let mut src =
+        DataSheet::new("src", "Source", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
     src.set_cell(CellCoord::new(0, 0, 0), Cell::number(10.0)).unwrap();
     src.set_cell(CellCoord::new(1, 0, 0), Cell::number(20.0)).unwrap();
     doc.add_data_sheet(src).unwrap();
 
-    let mut dst = DataSheet::new("dst", "Dest", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap())).unwrap();
+    let mut dst =
+        DataSheet::new("dst", "Dest", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap())).unwrap();
     dst.set_cell(CellCoord::new(0, 0, 0), Cell::number(10.0)).unwrap();
     dst.set_cell(CellCoord::new(1, 0, 0), Cell::number(20.0)).unwrap();
     dst.set_cell(CellCoord::new(2, 0, 0), Cell::number(999.0)).unwrap();
@@ -534,7 +536,8 @@ fn duplicate_sheet_and_relink_preserve_legacy_unverified_link_typed_cells() {
     fs::write(&csv_b, "30\n40\n").unwrap();
 
     let mut ext_doc = ProjectDocument::new("Legacy Relink").unwrap();
-    let mut ext_ds = DataSheet::new("ext", "Ext", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap())).unwrap();
+    let mut ext_ds =
+        DataSheet::new("ext", "Ext", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap())).unwrap();
     ext_ds.set_cell(CellCoord::new(0, 0, 0), Cell::number(10.0)).unwrap();
     ext_ds.set_cell(CellCoord::new(1, 0, 0), Cell::number(20.0)).unwrap();
     ext_ds.set_cell(CellCoord::new(2, 0, 0), Cell::number(999.0)).unwrap();

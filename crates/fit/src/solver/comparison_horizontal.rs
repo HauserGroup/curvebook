@@ -33,10 +33,8 @@ pub(super) fn compare_pooled_vs_horizontal(
     alpha: f64,
 ) -> Result<HorizontalLineDatasetDiagnostic, FitError> {
     let null_model = HorizontalLineModel;
-    let has_per_ds_constant = config
-        .parameter_rules
-        .iter()
-        .any(|r| matches!(r.scope, ParameterScope::PerDatasetConstant(_) | ParameterScope::ColumnTitleConstant));
+    let has_per_ds_constant =
+        config.parameter_rules.iter().any(|r| matches!(r.scope, ParameterScope::PerDatasetConstant(_) | ParameterScope::ColumnTitleConstant));
     let all_free_shared = active_datasets.len() > 1
         && !has_per_ds_constant
         && !primary_fit.parameters.is_empty()

@@ -517,15 +517,7 @@ fn clone_family_into_doc(
     };
     let layout_ids = if req.clone_layouts {
         if let Some(ext_doc) = ext_doc_opt {
-            clone_downstream_layouts_from_slice(
-                doc,
-                &ext_doc.layout_sheets,
-                &id_map,
-                isolation_map.as_ref(),
-                &mut reserved,
-                id_prefix,
-                title_naming,
-            )?
+            clone_downstream_layouts_from_slice(doc, &ext_doc.layout_sheets, &id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
         } else {
             clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, title_naming)?
         }

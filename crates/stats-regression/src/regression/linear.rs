@@ -175,9 +175,8 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
     // CB-1544: Treat constant responses (exact equality or deviations strictly within a few ULPs
     // of the weighted response magnitude) as zero total variation rather than rescaling ULP noise
     // in `y - ybar_w` into spurious R^2 = 1, F = Inf, P = 0.
-    let constant_response = has_intercept
-        && (y.first().is_some_and(|&y0| y.iter().all(|&yi| yi == y0))
-            || (max_w_y > 0.0 && max_w_dev <= 16.0 * f64::EPSILON * max_w_y));
+    let constant_response =
+        has_intercept && (y.first().is_some_and(|&y0| y.iter().all(|&yi| yi == y0)) || (max_w_y > 0.0 && max_w_dev <= 16.0 * f64::EPSILON * max_w_y));
     let (max_w_dev_eff, ss_total_eff) = if constant_response { (0.0, 0.0) } else { (max_w_dev, ss_total) };
     let need_scaled_ss = !ss_total_eff.is_finite()
         || !rss.is_finite()
@@ -244,7 +243,19 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
         (0.0, 1.0)
     };
 
-    Ok(LinearFitSummary { ratio_scale, mse_r, ss_total: ss_total_eff, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val })
+    Ok(LinearFitSummary {
+        ratio_scale,
+        mse_r,
+        ss_total: ss_total_eff,
+        ss_reg,
+        residual_sd,
+        exact_fit,
+        df_model_f,
+        r_squared,
+        adj_r2,
+        f_stat,
+        f_p_val,
+    })
 }
 
 pub(crate) struct LinearRegressionCore {

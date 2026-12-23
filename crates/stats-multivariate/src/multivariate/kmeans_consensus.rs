@@ -1583,10 +1583,8 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
     let extract_ext =
         |f: fn(&KMeansValidityIndices) -> Option<f64>| -> Vec<(usize, Option<f64>)> { extended_metrics.iter().map(|m| (m.k, f(m))).collect() };
     // CB-1626: Vote Marriott on scale-invariant k^2 * det(W) / det(T) = k^2 / rubin to prevent underflow.
-    let marriot_rel: Vec<(usize, Option<f64>)> = extended_metrics
-        .iter()
-        .map(|m| (m.k, m.rubin.and_then(|r| (r > 0.0).then(|| (m.k as f64).powi(2) / r)).and_then(finite_opt)))
-        .collect();
+    let marriot_rel: Vec<(usize, Option<f64>)> =
+        extended_metrics.iter().map(|m| (m.k, m.rubin.and_then(|r| (r > 0.0).then(|| (m.k as f64).powi(2) / r)).and_then(finite_opt))).collect();
     let index_votes = vec![
         vote_max_first_drop(&extract_ext(|m| m.ball_hall), "Ball-Hall", eff_min, eff_max),
         vote_argmax(&extract_cand(|m| m.calinski_harabasz), "Calinski-Harabasz"),

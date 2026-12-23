@@ -509,9 +509,8 @@ fn render_bracket_label_mode_controls(
         BracketLabelMode::Custom(s) => Some(s.as_str()),
         _ => None,
     });
-    let all_same_custom = first_custom.filter(|first| {
-        bracket_count > 0 && gs.spec.comparisons.iter().all(|b| matches!(&b.label_mode, BracketLabelMode::Custom(s) if s == first))
-    });
+    let all_same_custom = first_custom
+        .filter(|first| bracket_count > 0 && gs.spec.comparisons.iter().all(|b| matches!(&b.label_mode, BracketLabelMode::Custom(s) if s == first)));
     let is_mixed = bracket_count > 0 && !all_stars && !all_numeric && all_same_custom.is_none();
 
     let entry = state.graph_inspector.bracket_custom_labels.entry(gs.id.clone()).or_default();
@@ -854,12 +853,8 @@ mod tests {
     #[test]
     fn cb_1519_bracket_custom_draft_isolated_per_graph_and_non_destructive_on_blur() {
         let mut doc = ProjectDocument::new("Brackets").unwrap();
-        let ds = DataSheet::new(
-            "ds-1",
-            "Groups",
-            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap()),
-        )
-        .unwrap();
+        let ds =
+            DataSheet::new("ds-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap())).unwrap();
         let mut g1 = GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
         g1.initialized = true;
         g1.spec.comparisons = vec![

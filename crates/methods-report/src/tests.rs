@@ -1134,8 +1134,7 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     doc.add_result_sheet(rs_dem2)?;
     let md_dem2 = generate_methods_report(&doc, &SheetId::new("r-dem2"), ReportFormat::Markdown)?;
     assert!(
-        md_dem2.contains("data set 1: SD_X = 0.75, SD_Y = 0.25, lambda = 9")
-            && md_dem2.contains("data set 2: SD_X = 0.5, SD_Y = 1, lambda = 0.25"),
+        md_dem2.contains("data set 1: SD_X = 0.75, SD_Y = 0.25, lambda = 9") && md_dem2.contains("data set 2: SD_X = 0.5, SD_Y = 1, lambda = 0.25"),
         "expected per-dataset Deming repeatability parameters: {md_dem2}"
     );
 

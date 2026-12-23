@@ -340,11 +340,7 @@ fn append_linear_nested_comparison(
     let df1 = red.df_residual - full.df_residual;
     let df2 = full.df_residual;
     let delta_aicc = full.aicc - red.aicc;
-    let is_nested = if df1 > 0.0 {
-        curvebook_stats_core::primitives::regression::is_column_space_nested(full_x, red_x)?
-    } else {
-        false
-    };
+    let is_nested = if df1 > 0.0 { curvebook_stats_core::primitives::regression::is_column_space_nested(full_x, red_x)? } else { false };
     let rss_tol = 1e-6 * red.rss.abs().max(full.rss.abs()).max(1.0);
     let rss_order_ok = red.rss.is_finite() && full.rss.is_finite() && red.rss + rss_tol >= full.rss;
     let (f_val, p_val) = if df1 > 0.0 && df2 > 0.0 && full.rss > 0.0 && is_nested && rss_order_ok {
@@ -401,18 +397,15 @@ fn append_linear_oos_predictions(
         GlmWeightSpec::Column(_) => OosPredictionWeight::Explicit(design.oos_explicit_weights.as_deref().unwrap_or(&[])),
         GlmWeightSpec::Scheme(scheme) => OosPredictionWeight::Scheme { scheme, x_first: design.oos_first_cont_x.as_deref() },
     };
-    let preds = predict_linear_oos_weighted(
-        oos_x,
-        &beta_vec,
-        &res.cov_beta,
-        res.residual_sd * res.residual_sd,
-        res.df_residual,
-        confidence,
-        weight_rule,
-    )?;
+    let preds =
+        predict_linear_oos_weighted(oos_x, &beta_vec, &res.cov_beta, res.residual_sd * res.residual_sd, res.df_residual, confidence, weight_rule)?;
     let pct = confidence.percent();
-    let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample linear GLM predictions", ResultTabKind::InterpolatedUnknowns)
-        .headers([String::from("Predicted Y"), String::from("SE (fit)"), format!("{pct}% CI"), format!("{pct}% PI")]);
+    let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample linear GLM predictions", ResultTabKind::InterpolatedUnknowns).headers([
+        String::from("Predicted Y"),
+        String::from("SE (fit)"),
+        format!("{pct}% CI"),
+        format!("{pct}% PI"),
+    ]);
     for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
         oos_tab.push_row(lbl.clone(), [num_cell(pr.fit), num_cell(pr.se_fit), finite_ci_cell(pr.ci.0, pr.ci.1), finite_ci_cell(pr.pi.0, pr.pi.1)]);
     }

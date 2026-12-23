@@ -141,11 +141,7 @@ pub(crate) fn find_param_index(param_names: &[String], requested: &str) -> Optio
 
 /// Find the rule matching canonical parameter `canonical_name` in `rules`, preserving
 /// case-sensitive distinctions whenever `param_names` contains case-folding siblings.
-pub(crate) fn find_rule_for_param<'a>(
-    rules: &'a [ParameterRule],
-    param_names: &[String],
-    canonical_name: &str,
-) -> Option<&'a ParameterRule> {
+pub(crate) fn find_rule_for_param<'a>(rules: &'a [ParameterRule], param_names: &[String], canonical_name: &str) -> Option<&'a ParameterRule> {
     if let Some(exact) = rules.iter().find(|r| r.name == canonical_name) {
         return Some(exact);
     }

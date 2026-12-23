@@ -726,7 +726,8 @@ mod tests {
 
         let mut nl = NonlinearFitSpec::new("michaelis_menten");
         nl.parameter_contrasts = Some(CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, ..CurveParameterContrastSpec::default() });
-        let mut spec = AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("xy-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        let mut spec =
+            AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("xy-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
         spec.selected_data_sets = vec![1, 2, 3];
 
         let entries = fit_dataset_entries_for_contrasts(Some(&doc), &spec);
@@ -736,8 +737,10 @@ mod tests {
         assert_eq!(resolve_contrast_control_column(CurveContrastFamily::VsControl { control_dataset_index: 2 }, &entries), 2);
 
         // Verify the rendered control combobox reports source column index 2 and label "Drug2".
-        nl.parameter_contrasts =
-            Some(CurveParameterContrastSpec { family: CurveContrastFamily::VsControl { control_dataset_index: 2 }, ..CurveParameterContrastSpec::default() });
+        nl.parameter_contrasts = Some(CurveParameterContrastSpec {
+            family: CurveContrastFamily::VsControl { control_dataset_index: 2 },
+            ..CurveParameterContrastSpec::default()
+        });
         spec.kind = AnalysisKind::NonlinearRegression(Box::new(nl.clone()));
         let params = vec![String::from("Vmax"), String::from("Km")];
         let preset = crate::i18n::LocalePreset::for_locale("en");

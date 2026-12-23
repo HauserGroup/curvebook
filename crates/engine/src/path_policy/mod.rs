@@ -727,8 +727,8 @@ impl ExternalPathPolicy {
                     let dir = wg.create_dir_all_and_open(raw_path).map_err(|err| map_write_platform_err(err, raw_path))?;
                     let expected_fingerprint = expected_unpacked_fingerprint(dir.display_root(), guard);
                     let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint);
-                    let saved = save_project_unpacked_dir_in_guarded(doc, &dir, &atomic_guard)
-                        .map_err(|err| map_unpacked_save_format_err(err, raw_path))?;
+                    let saved =
+                        save_project_unpacked_dir_in_guarded(doc, &dir, &atomic_guard).map_err(|err| map_unpacked_save_format_err(err, raw_path))?;
                     let archive_bytes = pre_serialized.unwrap_or_default();
                     Ok(SavedProjectViaPolicy {
                         used_unpacked: true,

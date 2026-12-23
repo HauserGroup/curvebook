@@ -170,10 +170,8 @@ pub(super) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultS
                         _ => {}
                     }
                 }
-                let complete: Vec<(Option<usize>, f64, f64, f64)> = per_ds
-                    .into_iter()
-                    .filter_map(|(ds_idx, p)| Some((ds_idx, p.sd_x?, p.sd_y?, p.lambda?)))
-                    .collect();
+                let complete: Vec<(Option<usize>, f64, f64, f64)> =
+                    per_ds.into_iter().filter_map(|(ds_idx, p)| Some((ds_idx, p.sd_x?, p.sd_y?, p.lambda?))).collect();
                 match complete.as_slice() {
                     [(_, sx, sy, l)] => format!(
                         "{base}; SD_X = {}, SD_Y = {}, lambda = {})",

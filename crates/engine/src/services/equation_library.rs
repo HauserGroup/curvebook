@@ -1025,10 +1025,7 @@ Ratio = \\
                 .collect();
             let y_builtin = builtin.eval(&[0.0], &params, 0).unwrap_or_else(|| panic!("{id} builtin eval(0)"));
             let y_cloned = cloned.eval(&[0.0], &params, 0).unwrap_or_else(|| panic!("{id} cloned eval(0) returned None"));
-            assert!(
-                (y_cloned - y_builtin).abs() <= 1e-10 * y_builtin.abs().max(1.0),
-                "{id} at X=0: cloned={y_cloned} vs builtin={y_builtin}"
-            );
+            assert!((y_cloned - y_builtin).abs() <= 1e-10 * y_builtin.abs().max(1.0), "{id} at X=0: cloned={y_cloned} vs builtin={y_builtin}");
         }
     }
 }

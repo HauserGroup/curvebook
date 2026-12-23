@@ -404,10 +404,9 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     let active_model: &dyn ParametricModel = centered.as_ref().map_or(model, |c| &c.ctx.model);
     let active_layout: &ParameterLayout = centered.as_ref().map_or(&ds_layout, |c| &c.c_layout);
     let init_u: Vec<f64> = match (seed_override, centered.as_ref()) {
-        (Some(seed), Some(c)) => c
-            .ctx
-            .raw_to_centered_theta(seed)
-            .map_or_else(|| active_layout.u_init(), |theta_c| active_layout.theta_to_u(&theta_c)),
+        (Some(seed), Some(c)) => {
+            c.ctx.raw_to_centered_theta(seed).map_or_else(|| active_layout.u_init(), |theta_c| active_layout.theta_to_u(&theta_c))
+        }
         (Some(seed), None) => active_layout.theta_to_u(seed),
         (None, _) => active_layout.u_init(),
     };

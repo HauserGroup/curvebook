@@ -12,8 +12,8 @@ use std::borrow::Cow;
 use std::io::Read as _;
 use std::sync::OnceLock;
 
-use curvebook_doc::{SheetSection, TableKind};
 pub use curvebook_doc::{ResolvedNumberSeparators, resolve_delimited_number_separators};
+use curvebook_doc::{SheetSection, TableKind};
 use curvebook_format::CsvOptions;
 use curvebook_math::{AxisScale, PValueFormat};
 use curvebook_text::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label, format_pvalue_label_at_alpha};

@@ -246,9 +246,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         if let Some(remaining) = defer_remaining {
             let delay = Duration::try_from_secs_f64(remaining).unwrap_or(Duration::from_millis(100));
             ui.ctx().request_repaint_after(delay);
-            let stale_entry = ui.ctx().data_mut(|d| {
-                d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_stale_entry(sheet_id)
-            });
+            let stale_entry = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_stale_entry(sheet_id));
             if let Some((stale_tex_id, scene_size_pt, has_warnings)) = stale_entry {
                 let paper_rect = fit_scene_into_thumb_rect(rect, scene_size_pt.0, scene_size_pt.1);
                 let painter = ui.painter_at(paper_rect);
@@ -349,9 +347,9 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     }
 
     // Reuse the previous texture for this `sheet_id` while the background worker renders (`CB-1203`).
-    let stale_tex_id = ui.ctx().data_mut(|d| {
-        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_stale_entry(sheet_id).map(|(tex_id, _, _)| tex_id)
-    });
+    let stale_tex_id = ui
+        .ctx()
+        .data_mut(|d| d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_stale_entry(sheet_id).map(|(tex_id, _, _)| tex_id));
     if let Some(stale_tex_id) = stale_tex_id {
         painter.image(stale_tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
     } else {

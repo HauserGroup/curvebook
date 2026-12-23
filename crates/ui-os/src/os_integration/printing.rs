@@ -310,11 +310,7 @@ pub(super) fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(
 pub(super) type XdgPortalAsyncLaunch = (OsAdapterStatus, std::thread::JoinHandle<Option<OsAdapterStatus>>);
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn launch_xdg_open_print_preview(
-    stage_dir: &mut Option<StageDirGuard>,
-    pdf_path: &std::path::Path,
-    title: &str,
-) -> Result<OsAdapterStatus, String> {
+fn launch_xdg_open_print_preview(stage_dir: &mut Option<StageDirGuard>, pdf_path: &std::path::Path, title: &str) -> Result<OsAdapterStatus, String> {
     let candidate = OsCommandCandidate { program: String::from("xdg-open"), args: vec![pdf_path.to_string_lossy().into_owned()] };
     // Use `discard_output()` so detached viewers launched by `xdg-open` do not inherit captured
     // pipes (preventing idle-timeout kills and post-close SIGPIPE).

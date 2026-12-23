@@ -564,13 +564,10 @@ fn upsert_param_scope(rules: &mut Vec<ParameterRule>, param_names: &[String], ca
 
 fn resolve_canonical_param_name<'a>(model: &'a dyn ParametricModel, requested: &str) -> Result<&'a str, FitError> {
     let param_names = model.param_names();
-    find_param_index(param_names, requested)
-        .and_then(|idx| param_names.get(idx))
-        .map(String::as_str)
-        .ok_or_else(|| FitError::InvalidParameter {
-            name: "comparison_question",
-            reason: format!("Parameter `{requested}` is not defined on equation `{}`", model.id()),
-        })
+    find_param_index(param_names, requested).and_then(|idx| param_names.get(idx)).map(String::as_str).ok_or_else(|| FitError::InvalidParameter {
+        name: "comparison_question",
+        reason: format!("Parameter `{requested}` is not defined on equation `{}`", model.id()),
+    })
 }
 
 fn compare_fitted_pair(

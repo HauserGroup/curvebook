@@ -379,15 +379,8 @@ fn case_mismatched_sheet_and_scoped_defined_names_keep_stable_source_constants()
     for _ in 0..3 {
         link.refresh();
     }
-    let source_file_count = link
-        .session
-        .document()
-        .info_sheet(&info_id)
-        .unwrap()
-        .constants
-        .iter()
-        .filter(|c| c.name.starts_with("Source File"))
-        .count();
+    let source_file_count =
+        link.session.document().info_sheet(&info_id).unwrap().constants.iter().filter(|c| c.name.starts_with("Source File")).count();
     assert_eq!(source_file_count, 1, "repeated refreshes of case-mismatched sheet name must keep 1 Source File pair");
 
     // Two links to same defined name scoped to different sheets must keep distinct pairs.
@@ -442,16 +435,8 @@ fn unreadable_external_link_warns_and_allows_other_links_to_refresh() {
     let mut s = Session::new();
     s.execute("sheet.createData", json!({ "sheet_id": "d-bad", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
     s.execute("sheet.createData", json!({ "sheet_id": "d-good", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
-    s.execute(
-        "table.pasteLink",
-        json!({ "target_sheet_id": "d-bad", "source_path": bad_csv.display().to_string() }),
-    )
-    .unwrap();
-    s.execute(
-        "table.pasteLink",
-        json!({ "target_sheet_id": "d-good", "source_path": good_csv.display().to_string() }),
-    )
-    .unwrap();
+    s.execute("table.pasteLink", json!({ "target_sheet_id": "d-bad", "source_path": bad_csv.display().to_string() })).unwrap();
+    s.execute("table.pasteLink", json!({ "target_sheet_id": "d-good", "source_path": good_csv.display().to_string() })).unwrap();
 
     // Update good_csv and make bad_csv unreadable (Unix mode 000) or exclusively locked (Windows).
     fs::write(&good_csv, "77\n88\n").unwrap();
@@ -498,10 +483,7 @@ fn paste_link_rejects_mismatched_internal_source_kind() {
 
     // Shorthand: `analyzable_result` pointing at a DataSheet must be rejected.
     let err1 = s
-        .execute(
-            "table.pasteLink",
-            json!({ "target_sheet_id": "dst-data", "source_sheet_id": "src-data", "source_kind": "analyzable_result" }),
-        )
+        .execute("table.pasteLink", json!({ "target_sheet_id": "dst-data", "source_sheet_id": "src-data", "source_kind": "analyzable_result" }))
         .expect_err("DataSheet with analyzable_result source_kind must fail");
     assert_eq!(err1.code, ErrorCode::BadInput);
 
@@ -530,10 +512,7 @@ fn paste_link_rejects_mismatched_internal_source_kind() {
 
     // `data` pointing at a ResultSheet must be rejected.
     let err3 = s
-        .execute(
-            "table.pasteLink",
-            json!({ "target_sheet_id": "dst-data", "source_sheet_id": "res-desc", "source_kind": "data" }),
-        )
+        .execute("table.pasteLink", json!({ "target_sheet_id": "dst-data", "source_sheet_id": "res-desc", "source_kind": "data" }))
         .expect_err("ResultSheet with data source_kind must fail");
     assert_eq!(err3.code, ErrorCode::BadInput);
 }

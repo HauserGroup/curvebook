@@ -318,10 +318,7 @@ pub(in crate::cmd) fn plan_external_donor_isolation_remap(
             ));
             remap.insert(ref_id, isolated);
         } else {
-            warnings.push(format!(
-                "external donor reference `{}` is outside the cloned family and remains unlinked",
-                ref_id.as_str()
-            ));
+            warnings.push(format!("external donor reference `{}` is outside the cloned family and remains unlinked", ref_id.as_str()));
         }
     }
     Ok((remap, warnings))

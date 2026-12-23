@@ -210,9 +210,17 @@ fn plan_interaction2(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Interaction3Plan {
-    Kronecker { full_a: bool, full_b: bool, full_c: bool },
+    Kronecker {
+        full_a: bool,
+        full_b: bool,
+        full_c: bool,
+    },
     /// Two categorical factors collapsed to `k1*k2 - 1` cell contrasts crossed with one continuous column.
-    PairCellContrastsWithCont { cat_first: usize, cat_second: usize, cont_idx: usize },
+    PairCellContrastsWithCont {
+        cat_first: usize,
+        cat_second: usize,
+        cont_idx: usize,
+    },
     /// Three categorical factors with no lower-order terms under an intercept (`k1*k2*k3 - 1` cell contrasts).
     TripleCellContrasts,
     /// Interaction involving a constant (`< 2`-level) categorical factor produces zero columns.
@@ -274,9 +282,7 @@ fn plan_interaction3(
                 (true, true, false) => Ok(Interaction3Plan::Kronecker { full_a: true, full_b: false, full_c: false }),
                 (true, false, true) => Ok(Interaction3Plan::Kronecker { full_a: false, full_b: true, full_c: false }),
                 (false, true, true) => Ok(Interaction3Plan::Kronecker { full_a: false, full_b: false, full_c: true }),
-                (false, false, false)
-                    if !formula_has_main(formula, a) && !formula_has_main(formula, b) && !formula_has_main(formula, c) =>
-                {
+                (false, false, false) if !formula_has_main(formula, a) && !formula_has_main(formula, b) && !formula_has_main(formula, c) => {
                     if formula.include_intercept {
                         Ok(Interaction3Plan::TripleCellContrasts)
                     } else if coding == CategoricalCoding::ReferenceFirst {
@@ -657,11 +663,7 @@ pub fn compile_formula_design(
                         let e2 = encode_single_column(ps[cat_second], coding, true)?;
                         let ec = encode_single_column(ps[cont_idx], coding, false)?;
                         let pair_contrasts = reduce_cell_indicators_to_contrasts(kronecker_columns(&e1, &e2)?, coding);
-                        if pair_contrasts.is_empty() || ec.is_empty() {
-                            Vec::new()
-                        } else {
-                            kronecker_columns(&pair_contrasts, &ec)?
-                        }
+                        if pair_contrasts.is_empty() || ec.is_empty() { Vec::new() } else { kronecker_columns(&pair_contrasts, &ec)? }
                     }
                     Interaction3Plan::TripleCellContrasts => {
                         let ea = encode_single_column(pa, coding, true)?;

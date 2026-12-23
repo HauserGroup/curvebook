@@ -448,8 +448,7 @@ pub(crate) fn validate_mv_title_edits_no_formula_collision(
         let new_trimmed = proposed_titles.get(orig_col).map_or("", |s| s.trim());
         let old_lower = old_trimmed.to_lowercase();
         let matches_old = old_trimmed == ref_trimmed
-            || (old_lower == ref_trimmed.to_lowercase()
-                && old_titles.iter().filter(|t| t.trim().to_lowercase() == old_lower).count() == 1);
+            || (old_lower == ref_trimmed.to_lowercase() && old_titles.iter().filter(|t| t.trim().to_lowercase() == old_lower).count() == 1);
         let is_rewritten_by_propagate = !old_trimmed.is_empty()
             && !new_trimmed.is_empty()
             && matches_old

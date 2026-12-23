@@ -14,9 +14,9 @@ use curvebook_doc::result_builder::{
     TabBuilder, append_observation_accounting_checklist, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell,
 };
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CellValue, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, DataSheet, DemingErrorSpec,
-    FittedCurveOverlay, LinearRegressionSpec, ObservationAccounting, ReplicateFitMode, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode,
+    AnalysisKind, AnalysisSpec, CellValue, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, DataSheet, DemingErrorSpec, FittedCurveOverlay,
+    LinearRegressionSpec, ObservationAccounting, ReplicateFitMode, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind,
+    SubcolumnMode, TableArchetype, XColumnMode,
 };
 
 use curvebook_math::format_adaptive_scalar;

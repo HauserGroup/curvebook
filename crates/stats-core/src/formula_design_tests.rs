@@ -40,8 +40,7 @@ fn validate_formula_design_budget_enforces_exact_cap_and_rejects_overflow() {
 
     // CB-1605: Without Main(x), `g + g:x` expands `g` to full indicators (4 cols) in `g:x`:
     // Intercept (1) + g (3) + g:x (4*1) = 8 columns.
-    let nested_slope_formula =
-        ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Interaction2(0, 1)] };
+    let nested_slope_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Interaction2(0, 1)] };
     assert_eq!(validate_formula_design_budget(&preds, &nested_slope_formula, CategoricalCoding::ReferenceFirst, 4).expect("nested slope budget"), 8);
 
     // Exact cap: MAX_FORMULA_DESIGN_COLS + 1 levels -> MAX_FORMULA_DESIGN_COLS reference columns.
@@ -55,8 +54,8 @@ fn validate_formula_design_budget_enforces_exact_cap_and_rejects_overflow() {
 
     // One column over cap (adding intercept) must fail with formula_design_columns.
     let over_cap = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0)] };
-    let err = validate_formula_design_budget(&cap_pred, &over_cap, CategoricalCoding::ReferenceFirst, 1)
-        .expect_err("over-cap formula must be rejected");
+    let err =
+        validate_formula_design_budget(&cap_pred, &over_cap, CategoricalCoding::ReferenceFirst, 1).expect_err("over-cap formula must be rejected");
     assert!(matches!(err, StatsError::InvalidParameter { name: "formula_design_columns", .. }));
 
     // Matrix element budget exceeded must fail with matrix_elements.

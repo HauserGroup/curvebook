@@ -374,10 +374,7 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     } else {
         r1_sphericity_or_reml_control(parametric_rm)
     };
-    let is_rm_method = matches!(
-        rc.anova.method,
-        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }
-    );
+    let is_rm_method = matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. });
     let eff_sphericity = rc.anova.effective_sphericity_correction();
     let gg_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
     let assume_sph_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::None && !reml_active;

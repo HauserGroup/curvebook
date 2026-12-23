@@ -1,8 +1,8 @@
 use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GroupedTable, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
 
 use super::gallery::{
-    dispatch_sample_by_index, dispatch_sample_creation, dispatch_sample_creation_from,
-    ensure_clone_source_default, format_clone_pipeline_summary, info_override_capability, sync_clone_replicates_for_source,
+    dispatch_sample_by_index, dispatch_sample_creation, dispatch_sample_creation_from, ensure_clone_source_default, format_clone_pipeline_summary,
+    info_override_capability, sync_clone_replicates_for_source,
 };
 use super::hero_recent::dispatch_welcome_primary_action;
 use super::*;

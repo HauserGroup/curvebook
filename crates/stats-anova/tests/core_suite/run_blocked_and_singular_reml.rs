@@ -424,12 +424,7 @@ fn run_blocked_emits_sphericity_footnote_and_honors_multiplicity_method() {
     for (c, name) in ["Ctrl", "T1", "T2", "T3"].iter().enumerate() {
         g.data_sets[c].title = (*name).to_owned();
     }
-    let means = [
-        [10.0, 12.1, 13.8, 16.0],
-        [12.0, 14.3, 15.2, 18.4],
-        [9.0, 11.4, 12.9, 15.1],
-        [11.0, 13.0, 14.7, 17.5],
-    ];
+    let means = [[10.0, 12.1, 13.8, 16.0], [12.0, 14.3, 15.2, 18.4], [9.0, 11.4, 12.9, 15.1], [11.0, 13.0, 14.7, 17.5]];
     for (r, row) in means.iter().enumerate() {
         for (c, &m) in row.iter().enumerate() {
             g.data_sets[c].cells[r][0] = Cell::number(m - 0.15);
@@ -470,11 +465,8 @@ fn run_blocked_emits_sphericity_footnote_and_honors_multiplicity_method() {
     let tab_dun = tab_by_id(&rs_dun, "run-blocked-contrasts");
 
     let extract_p = |tab: &curvebook_doc::ResultTab| -> Vec<f64> {
-        let p_col = tab
-            .column_headers
-            .iter()
-            .position(|h| h.contains("P value") || h.contains("Adjusted P") || h.contains("FDR q"))
-            .expect("P column");
+        let p_col =
+            tab.column_headers.iter().position(|h| h.contains("P value") || h.contains("Adjusted P") || h.contains("FDR q")).expect("P column");
         tab.rows
             .iter()
             .map(|r| match &r[p_col] {
@@ -525,10 +517,9 @@ fn singular_reml_checklist_reflects_drop_and_legacy_fallback_policies() {
     let sh = DataSheet::new("rm2-sing-pol", "Singular RM2 Policy", TableArchetype::Grouped(g)).unwrap();
 
     for rm_design in [RepeatedMeasuresDesign::ColumnFactorMatched, RepeatedMeasuresDesign::BothFactorsMatched] {
-        for (policy, expected_phrase) in [
-            (RemlZeroVariancePolicy::DropZeroRandomTerm, "dropped"),
-            (RemlZeroVariancePolicy::LegacyFallback, "fallback"),
-        ] {
+        for (policy, expected_phrase) in
+            [(RemlZeroVariancePolicy::DropZeroRandomTerm, "dropped"), (RemlZeroVariancePolicy::LegacyFallback, "fallback")]
+        {
             let rs = run_kind(
                 &sh,
                 AnalysisKind::FactorialAnova(FactorialAnovaSpec {
@@ -539,11 +530,7 @@ fn singular_reml_checklist_reflects_drop_and_legacy_fallback_policies() {
                 }),
             )
             .unwrap();
-            let cl = rs
-                .checklist
-                .iter()
-                .find(|c| c.assumption == "REML convergence and variance boundaries")
-                .expect("REML boundary checklist item");
+            let cl = rs.checklist.iter().find(|c| c.assumption == "REML convergence and variance boundaries").expect("REML boundary checklist item");
             assert!(
                 !cl.explanation.contains("retained without automatic simplification"),
                 "design={rm_design:?} policy={policy:?} must not claim boundary term was retained: {}",

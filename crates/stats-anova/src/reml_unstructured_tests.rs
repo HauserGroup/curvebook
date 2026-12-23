@@ -108,16 +108,8 @@ fn unstructured_eval_ll_only_matches_full_eval_state_across_missingness_patterns
             y_c: vec![2.1, 3.4, 4.9],
             tps: vec![0, 1, 2],
         },
-        UnstructuredClusterBlock {
-            x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 1.0, 2.0]).unwrap(),
-            y_c: vec![1.7, 4.2],
-            tps: vec![0, 2],
-        },
-        UnstructuredClusterBlock {
-            x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 1.0, 1.0, 2.0]).unwrap(),
-            y_c: vec![3.0, 4.6],
-            tps: vec![1, 2],
-        },
+        UnstructuredClusterBlock { x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 1.0, 2.0]).unwrap(), y_c: vec![1.7, 4.2], tps: vec![0, 2] },
+        UnstructuredClusterBlock { x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 1.0, 1.0, 2.0]).unwrap(), y_c: vec![3.0, 4.6], tps: vec![1, 2] },
         UnstructuredClusterBlock {
             x_c: DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap(),
             y_c: vec![2.5, 3.8, 5.3],

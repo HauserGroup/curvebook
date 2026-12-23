@@ -188,10 +188,7 @@ fn games_howell_reduced_order_model_uses_exact_ols_cell_weights() {
     g.row_titles = vec![String::from("B1"), String::from("B2")];
     g.data_sets[0].title = String::from("A1");
     g.data_sets[1].title = String::from("A2");
-    let vals: [[[f64; 3]; 2]; 2] = [
-        [[4.9, 5.0, 5.1], [4.9, 5.0, 5.1]],
-        [[-7.0, 8.0, 14.0], [1.0, 12.0, 23.0]],
-    ];
+    let vals: [[[f64; 3]; 2]; 2] = [[[4.9, 5.0, 5.1], [4.9, 5.0, 5.1]], [[-7.0, 8.0, 14.0], [1.0, 12.0, 23.0]]];
     for r in 0..2 {
         for c in 0..2 {
             for s in 0..3 {
@@ -209,11 +206,8 @@ fn games_howell_reduced_order_model_uses_exact_ols_cell_weights() {
         }),
     )
     .unwrap();
-    let tab = rs
-        .tabs
-        .iter()
-        .find(|t| t.id.contains("simple") && t.row_labels.iter().any(|l| l.contains("B1")))
-        .expect("simple-effects tab containing B1");
+    let tab =
+        rs.tabs.iter().find(|t| t.id.contains("simple") && t.row_labels.iter().any(|l| l.contains("B1"))).expect("simple-effects tab containing B1");
     let b1_idx = tab.row_labels.iter().position(|l| l.contains("B1")).expect("B1 row");
     let se_col = tab.column_headers.iter().position(|h| h.contains("SE")).expect("SE column");
     let p_col = tab.column_headers.iter().position(|h| h.contains("P")).expect("P column");
@@ -313,10 +307,7 @@ fn three_way_rm_discloses_reduced_interaction_order_and_rejects_formula() {
             three_way: true,
             repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
             three_way_rm_factors: Some([false, false, true]),
-            formula: Some(curvebook_doc::ModelFormulaSpec {
-                include_intercept: true,
-                terms: vec![curvebook_doc::FormulaTerm::Main(0)],
-            }),
+            formula: Some(curvebook_doc::ModelFormulaSpec { include_intercept: true, terms: vec![curvebook_doc::FormulaTerm::Main(0)] }),
             ..FactorialAnovaSpec::default()
         }),
     )
@@ -326,7 +317,9 @@ fn three_way_rm_discloses_reduced_interaction_order_and_rejects_formula() {
 
 #[test]
 fn swap_direction_preserves_vs_inside_level_names_and_friedman_marks_asymptotic_p() {
-    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GroupedTable, RuntimePValueMethod, SubcolumnMode, TableArchetype};
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GroupedTable, RuntimePValueMethod, SubcolumnMode, TableArchetype,
+    };
 
     // 1. CB-1618: Swapping direction with level names containing `" vs. "` must not scramble labels.
     let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();

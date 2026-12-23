@@ -10,10 +10,9 @@ use curvebook_doc::{
     AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, DataSheet, DocError, FittedCurveOverlay, FloatingNote, GraphSheet,
     ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_LINKED_REGIONS_PER_SHEET, MAX_PROJECT_IMAGE_ASSET_BYTES,
     MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting,
-    PairwiseComparisonRecord,
-    PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry,
-    ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode, validate_project_cells,
-    validate_title_with_mode,
+    PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode,
+    validate_project_cells, validate_title_with_mode,
 };
 
 use crate::error::FormatError;

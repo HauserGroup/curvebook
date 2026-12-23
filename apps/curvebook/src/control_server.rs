@@ -60,13 +60,7 @@ pub(crate) fn write_control_token_file(path: &Path, auth: &ControlAuth) -> Resul
     curvebook_platform::private_fs::write_private_secret_file(path, auth.as_str().as_bytes()).map_err(|err| err.to_string())
 }
 
-fn maybe_persist_changed_control_prefs(
-    baseline_id: u64,
-    app: &UiApp,
-    ctx: &ControlPostRequestContext<'_>,
-    app_paths: &AppPaths,
-    no_prefs: bool,
-) {
+fn maybe_persist_changed_control_prefs(baseline_id: u64, app: &UiApp, ctx: &ControlPostRequestContext<'_>, app_paths: &AppPaths, no_prefs: bool) {
     if no_prefs {
         return;
     }
