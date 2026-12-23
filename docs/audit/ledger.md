@@ -155,6 +155,83 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - No defect found in: axis-segment splitting for bars, boxes, violins and confidence bands; forest plot intervals and pooled diamonds; Greenwood standard errors rebuilt from the number-at-risk table; tail shading; EMF text spacing and blending; raster image bounds guards; PDF image reuse; SVG primitive budget; snapping guides; curve hit-testing under clips.
 - CB-1538 was reproduced with a temporary probe test, since removed. The others were confirmed by reading.
 
+#### Area: statistics crates (`b1afc5be`)
+
+### CB-1544 — Multiple linear regression on a constant response can report R² = 1 and P = 0
+- **Severity:** P1
+- **Location:** `crates/stats-regression/src/regression/linear.rs` (`compute_linear_fit_summary`, `need_scaled_ss`)
+- **Evidence:** The scaled branch meant for underflow is entered when `max_w_dev > 0.0 && !ss_total.is_normal()`. Zero is not a normal number, so an exact zero total sum of squares also enters it. When the rounded mean of a constant response differs from it by one unit in the last place, every deviation is that same rounding error. The scaled branch divides by it and treats it as real variation. A temporary probe ran `multiple_linear_regression` with an intercept and X = 1..n on 11 constant values and n = 3 to 12: 17 of 110 designs returned R² = 1 with F from 1e89 to infinity and P at or near 0. Examples: Y = 0.1 with n = 3, 6 and 12; Y = 7.4 with n = 3; Y = 98.6 with n = 6.
+- **Trigger / Impact:** A response that never varies is reported as perfectly and very significantly explained by the predictors. The correct result is R² = 0, F = 0, P = 1, or not defined.
+- **Suggested Fix:** Enter the scaled branch only for real underflow or overflow: a non-zero largest deviation whose square is not normal. Treat the total as zero when the largest deviation is within a few rounding units of the largest weighted response. Test constant responses, including 0.1 × 3, 0.7 × 6 and 7.4 × 12.
+
+### CB-1545 — The Cox score-statistic failure test never runs the Cox fit
+- **Severity:** P3
+- **Location:** `crates/stats-survival/src/survival/cox_tests.rs` (`solve_quad_form_failure_propagates_nan_score_stat`); `crates/stats-survival/src/survival/cox.rs` (`score_chi2`, `score_p`)
+- **Evidence:** The test calls `solve_quad_form`, applies its own `unwrap_or(f64::NAN)` and asserts that the result is NaN. The fallback in `cox.rs` and the `score_p` guard are never executed.
+- **Trigger / Impact:** Putting back the old zero fallback in `cox.rs`, which reported chi-square 0 and P = 1, would still pass this test.
+- **Suggested Fix:** Move the score statistic and its P value into a helper that `cox.rs` calls, and test that helper with a failing solve.
+
+### CB-1546 — The P-value clause formatter is copied across the statistics crates
+- **Severity:** P3
+- **Location:** `format_checklist_p_clause` in `crates/stats-anova/src/lib.rs`, `crates/stats-regression/src/lib.rs` and `crates/stats-survival/src/lib.rs`; inline versions in `crates/stats` and `crates/stats-categorical`
+- **Evidence:** The three functions have the same body. `crates/stats` and `crates/stats-categorical` repeat the rule inline, and some of those copies check only for `<`, not `>`. `format_diag_p_eq` in `crates/chart` is another copy.
+- **Trigger / Impact:** No wrong output found. A change to how bounds are written has to be repeated in every copy.
+- **Suggested Fix:** Put one clause helper beside `format_checklist_p_value` in `crates/math/src/format.rs` and use it everywhere.
+
+### CB-1547 — Two unused ANOVA effect-size fields are kept alive by a discard statement
+- **Severity:** P3
+- **Location:** `crates/stats-anova/src/effect_sizes.rs` (`NormalizedAnovaSs`)
+- **Evidence:** `let _ = (norm.ss_error, norm.ss_total);` is the only read of those fields and exists only to silence the unused-field lint.
+- **Trigger / Impact:** No numerical effect; it hides dead code.
+- **Suggested Fix:** Remove both fields and the statement.
+
+#### Coverage: statistics crates
+- Production changes in `stats`, `stats-core`, `stats-anova`, `stats-categorical`, `stats-power`, `stats-regression`, `stats-survival` and `stats-multivariate` were read for all four passes. Changed tests in `stats` and `stats-anova` were only sampled. No oracle values were regenerated.
+- New pooled code in `stats` uses `sd` where it used `ss_within`. The two agree, because `SummarizedPoint` always builds `ss_within` as `df_within * sd²`.
+- `crates/math` and `crates/monte-carlo` were read earlier in this wave with no findings.
+- CB-1544 was reproduced with a temporary probe test, since removed. The others were confirmed by reading.
+
+#### Area: curve fitting and transforms (`b1afc5be`)
+
+### CB-1548 — The Hougaard skewness diagnostic becomes meaningless for every parameter when one estimate is close to zero
+- **Severity:** P2
+- **Location:** `crates/fit/src/diagnostics.rs` (`compute_hougaard_skewness_into`, `steps`); warning in `crates/fit/src/result/checklist.rs`
+- **Evidence:** The finite-difference step changed from `1e-4 * max(|t|, 1)` to about `2^-12 * |t|`. For a location parameter near zero the step is far too small for the size of the predictions, so rounding noise is divided by a tiny squared step and then spread to every parameter. A temporary probe used a sigmoid with Top = 100, 21 points and sigma = 3, and read the skewness of Bottom and LogEC50. Bottom = 2 gave -0.011 and 0.012. Bottom = 1e-4 gave 0.08 and -10. Bottom = 1e-5 gave -404 and -681. Bottom = 1e-6 gave -28,256 and -8,462. The doc comment still describes the old step.
+- **Trigger / Impact:** A fit with a baseline, intercept or LogEC50 very near zero shows wrong skewness values and a false "Strong parameter nonlinearity" warning. Estimates, standard errors and intervals are not affected.
+- **Suggested Fix:** Base the step on parameter uncertainty as well as size, for example the larger of `2^-12 * |t|` and a small fraction of its standard error. That keeps the small-unit behaviour the change was made for. Test Bottom near 1e-6 and LogEC50 near 0, and correct the doc comment.
+
+### CB-1549 — Area under the curve and curve calculus count pooled X points as observations, but count omissions per replicate
+- **Severity:** P2
+- **Location:** `crates/transform-curve/src/curve/auc.rs`, `crates/transform-curve/src/curve/calculus.rs`, `crates/transform-curve/src/curve/mod.rs` (`compute_xy_observation_accounting`); text in `crates/methods-report/src/accounting.rs`
+- **Evidence:** The area analysis passes `n_points`, the number of distinct X knots, and curve calculus passes the length of a series with one mean Y per row. The accounting helper counts excluded and missing values per replicate cell. The methods report prints the first number as "observation(s) analyzed". Points removed by the X window are not counted as omitted. The new tests use single values, one series and no window.
+- **Trigger / Impact:** Ten X values in triplicate with one replicate excluded are reported as 10 observations analysed and 1 omitted, when 29 were used. This text is written for manuscripts.
+- **Suggested Fix:** Count active replicate values with a usable X inside the window, and report values outside it as out of range. Add a triplicate test and a window test.
+
+### CB-1550 — `$row` and `$index` evaluate as the first row for excluded cells
+- **Severity:** P3
+- **Location:** `crates/transform/src/ops/math.rs` (`elementwise` branches, `eval_user_expr`); `crates/transform-formula/src/context.rs` (`expr_uses_column_or_window_ops`)
+- **Evidence:** Excluded cells now take a one-cell scalar path when the expression is judged elementwise, and every variable counts as elementwise, including `$row` and `$index`. The scalar environment binds neither, so `eval_var_ref` falls back to a one-row column and returns 1 or 0.
+- **Trigger / Impact:** For `y - 0.5 * $row` with row 7 excluded, the derived cell holds `y - 0.5` instead of `y - 3.5`. The value stays excluded, so results change only if someone includes that cell in the derived sheet.
+- **Suggested Fix:** Bind `$row` and `$index` from the row location in `eval_user_expr`; `eval_var_ref` already looks for those bindings.
+
+### CB-1551 — The simulation dialog suggests parameters that its three-parameter models now reject
+- **Severity:** P3
+- **Location:** `crates/transform/src/simulate.rs` (`compile_hill`, `compile_log_dose_response`); `crates/ui-egui/src/egui_shell/transform_modals/simulate.rs` (parameter field)
+- **Evidence:** Fixed-slope models now reject `HillSlope` as an unrecognized parameter. The dialog shows the same hint for every model: `Bottom=0, Top=100, LogEC50=-6, HillSlope=1`.
+- **Trigger / Impact:** Choosing the three-parameter sigmoid and typing the suggested text gives an error, as does switching from four to three parameters with text already typed. Saved simulations that carry the parameter probably fail on their next recalculation; that was not run.
+- **Suggested Fix:** Make the hint depend on the model, and accept values that match the fixed ones, such as `HillSlope=1`.
+
+### CB-1552 — The replaced Hessian reduction path has no production caller, but the tests still check it instead of its replacement
+- **Severity:** P3
+- **Location:** `crates/fit/src/solver/identifiability.rs` (`assemble_objective_hessian`, `greedy_hessian_reduction`, `equilibrate_hessian_for_reduction`); `crates/fit/tests/core_suite/d1_r18_2_identifiability_compare.rs`
+- **Evidence:** The solver now calls `greedy_hessian_reduction_from_jacobian`. The older functions are only re-exported and called from that test file. The new function has one unit test of its own.
+- **Trigger / Impact:** Most reduction checks would not notice a regression in the code that ships.
+- **Suggested Fix:** Point those tests at the new function, then delete the old ones and their exports.
+
+#### Coverage: curve fitting and transforms
+- Production changes in `fit`, `fit-models`, `transform`, `transform-core`, `transform-curve` and `transform-formula` were read for all four passes. Changed tests were opened only where tied to a finding, and citations were not checked systematically.
+- CB-1548 was reproduced with a temporary probe test, since removed. The others were confirmed by reading.
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
