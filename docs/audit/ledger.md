@@ -280,6 +280,47 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - Production changes in `engine`, `doc`, `format`, `format-core`, `format-archive`, `format-pzfx`, `format-xlsx`, `platform`, `mcp`, `methods-report` and `apps/curvebook-cli` were read for all four passes. Performance and simplification were checked while reading, not as separate sweeps. Separate test files and the generated interface catalogue were not reviewed.
 - All six findings were confirmed by reading the current code; none was run.
 
+#### Area: desktop app, operating-system integration and shared interface crates (`b1afc5be`)
+
+### CB-1559 — A failed Linux system print is reported as opened, with no fallback
+- **Severity:** P2
+- **Location:** `crates/ui-os/src/os_integration/printing.rs` (`launch_xdg_print_portal_async_with`, `try_launch_xdg_print_portal_async`, `open_os_print_dialog_impl`)
+- **Evidence:** The wait for the print portal moved to a worker thread. The function returns "opened system print dialog" as soon as the request is sent, and the caller drops the worker's handle, so its result is never read. A response code of 2 or more, or a lost reply, used to return `None` and open the PDF viewer instead.
+- **Trigger / Impact:** On Linux, when the portal accepts the request and then fails, the user sees a success message, nothing prints and no viewer opens. The worker also deletes the staged PDF.
+- **Suggested Fix:** Open the viewer from the worker on failure, while the staged file still exists, or send the outcome back to the window as a notice. Test with a mock portal that returns code 2.
+
+### CB-1560 — A clipboard owner that does not answer can block Linux copy and paste for about a minute
+- **Severity:** P2
+- **Location:** `crates/ui-os/src/os_integration/clipboard/mod.rs` (`linux_clipboard_image_candidates` and the image read loop)
+- **Evidence:** Image paste now tries three formats with up to two tools each, in sequence. The loop ignores errors, including timeouts, and moves on. Each try uses the default process limits (10 s idle), while the interface waits only `BINARY_OP_TIMEOUT` (10 s). The shared clipboard worker stays busy until the loop ends.
+- **Trigger / Impact:** With Wayland and X11 both present and an unresponsive clipboard owner, paste gives up after 10 s, but later clipboard operations can be refused for up to about 60 s in total. The figures come from the limits and were not measured.
+- **Suggested Fix:** Give all tries one shared deadline no longer than `BINARY_OP_TIMEOUT` and stop at the first timeout, or ask once which formats are available.
+
+### CB-1561 — The first automation command's preference change is not saved at once
+- **Severity:** P3
+- **Location:** `apps/curvebook/src/control_server.rs` (`maybe_persist_changed_control_prefs`, `make_control_pref_persist_hook`)
+- **Evidence:** The comparison baseline is captured inside a hook that runs after the command, so for a window's first command the baseline already contains the change. The test-only `serve_control_with_pref_persistence` captures the baseline first, so tests using it do not exercise the shipped behaviour. The late capture is older; the new per-window map repeats it for every window.
+- **Trigger / Impact:** If the first control command changes the theme or language, nothing is written until a clean exit. The change is lost on a crash.
+- **Suggested Fix:** Capture the baseline before dispatch, and make the tests use the production hook.
+
+### CB-1562 — A recovery-journal error while opening a file leaves the window half-updated
+- **Severity:** P3
+- **Location:** `apps/curvebook/src/desktop_host/runtime_events.rs` (load into the current window, `checkpoint_recovery_journal_from_saved_file`)
+- **Evidence:** The new project replaces the old one before the checkpoint. A checkpoint error returns early and skips the cached file identity, journal path, lease and concurrent-open updates. The older `checkpoint_recovery_journal` branch has the same order; this range added the same exit for clean project files.
+- **Trigger / Impact:** With a full disk, the user is told that opening failed although the new project is showing, and the cached identity still names the previous file. Found by reading; not reproduced.
+- **Suggested Fix:** Finish the updates first and turn a checkpoint failure into a recovery warning, in both branches.
+
+### CB-1563 — Two widget regression tests pass without the changes they cover
+- **Severity:** P3
+- **Location:** `crates/ui-kit/src/widgets/controls.rs` (`tick_slider_handles_nanomolar_range_without_collapsing`); `crates/ui-kit/src/widgets/choices_tabs.rs` (`offscreen_choice_row_culls_before_text_layout_and_reserves_height`)
+- **Evidence:** The slider test uses a range of 0 to 1e-9, where the old `span.max(1e-9)` gives the same span, and it sends no input, so the old 1e-6 update threshold is never reached. The row test checks reserved height and the absence of an entry, which the old code already satisfied; it does not check that text layout was skipped.
+- **Trigger / Impact:** Either change could be undone without a failing test.
+- **Suggested Fix:** Drag the slider within a range such as 0 to 1e-10 and assert the returned value. For the row, assert that no text was laid out, or rename the test.
+
+#### Coverage: desktop app, operating-system integration and shared interface crates
+- All production changes in `apps/curvebook`, `ui-os`, `ui-kit`, `ui-nav` and `i18n/src` were read for all four passes. `ui-state` did not exist in this commit. Added tests were read for what they assert, except `apps/curvebook/src/tests.rs`, which was only skimmed.
+- Windows and Linux code was checked by reading only. All five findings were confirmed in the current code; none was run.
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
