@@ -404,7 +404,7 @@ fn render_table_summary_and_excluded_pill(
         let meta_a11y = meta_text.clone();
         meta_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, meta_a11y.clone()));
         FormCtx::workspace(row, tokens, meta)
-            .record_response(&meta_resp, crate::egui_shell::FrameInspectEntryInput::new("inspector.table.structure_summary", "status", &meta_text));
+            .record_visible(&meta_resp, crate::egui_shell::FrameInspectEntryInput::new("inspector.table.structure_summary", "status", &meta_text));
         if excluded_count > 0 {
             let pill_title = tr(tokens.locale, "inspector.table.excluded_cells");
             let pill_label = format!("{pill_title}: {excluded_count}");
@@ -421,7 +421,7 @@ fn render_table_summary_and_excluded_pill(
                     disabled_reason: None,
                 },
             );
-            FormCtx::workspace(row, tokens, meta).record_response(
+            FormCtx::workspace(row, tokens, meta).record_visible(
                 &pill_resp,
                 crate::egui_shell::FrameInspectEntryInput::new("inspector.table.excluded_count_indicator", "status", &pill_label)
                     .value(Some(json!(excluded_count))),
