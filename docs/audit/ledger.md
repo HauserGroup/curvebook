@@ -85,6 +85,27 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - **Trigger / Impact:** For an analysis whose source is a result sheet without its own output table, the dialog finds no source table although the engine does; for a failed source that still holds an output table, the dialog offers columns the engine refuses.
 - **Suggested Fix:** Replace the helper with `ProjectDocument::resolve_source_data_sheet`.
 
+#### Area: tooling, CI, packaging and scripts (`b1afc5be`)
+
+### CB-1508 — The workflow secret gate misses `toJSON(secrets)` and workflow-level `env:`
+- **Severity:** `P2`
+- **Location:** `xtask/src/workflow_security.rs:110-202` (`extract_secret_refs_from_expr`), `:204` (`record_expr_secret_refs`), `:217` (`collect_job_secret_refs`)
+- **Evidence:** The rewrite claims to catch every form of secret reference, but it records one only when `secrets` is followed by `.` or `[`, and returns early for any line outside a job. Both gaps were reproduced at `ba7c061d` with a temporary workflow file: `T: ${{ secrets.DEPLOY }}` in a step is rejected, while `T: ${{ toJSON(secrets) }}` in the same step, and `secrets.DEPLOY` in the top-level `env:` block, both give "0 violations". No current workflow uses either form.
+- **Trigger / Impact:** A pull request that exposes every repository secret to a job, or one secret to all jobs, passes the gate that requires a protected environment.
+- **Suggested Fix:** Treat a bare `secrets` identifier as `<dynamic>`, and apply references in the top-level `env:` to every job; add both cases to the existing test table.
+
+### CB-1509 — `clean-worktrees.sh --prune-slots` never finds the build slots that `xtask` creates
+- **Severity:** `P3`
+- **Location:** `scripts/clean-worktrees.sh:197-199`; `xtask/src/slot_lock.rs:175-193`
+- **Evidence:** The script looks only at `/tmp/cb-slot-*`. Since the per-user slot root was introduced, `cargo xtask ci quick` builds in `/tmp/cb-slots-<uid>/cb-slot-<k>` or `$XDG_CACHE_HOME/curvebook-slots/cb-slot-<k>`, and the pattern matches neither.
+- **Trigger / Impact:** The option added to reclaim multi-gigabyte build directories reports "(none)" while they keep growing.
+- **Suggested Fix:** Also list the per-user roots, and hold the matching `cb-slot-<k>.lock` while deleting a slot.
+
+#### Coverage: tooling, CI, packaging and scripts
+
+- Read in full, all four passes: every change in this range to `xtask/src/`, `scripts/`, `packaging/`, `.githooks/`, `.github/`, `site/search-worker/`, `tools/interop-corpus/`, `deny.toml` and the root `Cargo.toml`; test code in `xtask/tests/` was read for what it asserts. Signing and installer steps were read, not run.
+- Checked and not a defect: the pre-commit hook shares one `target/` between worktrees although `workspace_root()` is fixed at compile time. Cargo rebuilds `xtask` when the worktree changes, so the scan covers the committing tree.
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
