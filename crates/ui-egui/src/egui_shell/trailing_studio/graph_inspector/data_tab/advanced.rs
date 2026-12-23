@@ -9,9 +9,9 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent};
 use crate::i18n::tr;
 
 use super::super::super::helpers::{
-    StudioCtx, StudioEditCtx, StudioSegmentedOption, StudioSeriesTarget, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec,
-    studio_field_label, studio_section_header_with_tooltip, studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row,
-    studio_two_col_row,
+    StudioButtonSpec, StudioCtx, StudioEditCtx, StudioSegmentedOption, StudioSeriesTarget, StudioSpinnerKind, StudioSpinnerRowSpec,
+    StudioSwitchPatchSpec, studio_field_label, studio_section_header_with_tooltip, studio_segmented_patch_row, studio_series_spinner_row,
+    studio_sized_button, studio_switch_patch_row, studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{advanced_mv_heatmap, push_per_series_patches};
@@ -61,17 +61,32 @@ pub(super) fn render_data_advanced_section(
         render_axis_and_position_group(ui, app, target, state, ctx_in, meta, intents);
     }
 
-    // Group 3: Plot Overrides (Half-violin raincloud, Forest pooled diamond).
+    // Group 3: Plot Overrides (Show excluded points, Half-violin raincloud, Forest pooled diamond).
     let is_forest = gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
+    studio_section_header_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.adv.plot_overrides"),
+        None,
+        true,
+        tr(locale, "tooltip.studio.data.plot_overrides"),
+    );
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.show_excluded_points",
+            tr(locale, "inspector.graph.show_excluded_points"),
+            !gs.spec.hide_excluded_points,
+            ctx_in.enabled,
+        )
+        .with_tooltip(tr(locale, "inspector.graph.show_excluded_points.tooltip")),
+        |next_show| {
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "hide_excluded_points": !next_show } }));
+        },
+    );
     if has_violin_raincloud || is_forest {
-        studio_section_header_with_tooltip(
-            ui,
-            tokens,
-            tr(locale, "inspector.graph.adv.plot_overrides"),
-            None,
-            true,
-            tr(locale, "tooltip.studio.data.plot_overrides"),
-        );
         if has_violin_raincloud && let Some(series) = gs.spec.series.get(sel_idx) {
             let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
             let all_half = targets
@@ -326,6 +341,95 @@ fn render_axis_and_position_group(
         |st| &mut st.graph_inspector.series_offset_x_spinner,
         |_, x_val, intents| push_series_field(gs, sel_idx, apply_all, "offset", json!({ "x_data": x_val }), intents),
     );
+
+    if gs.spec.series.len() > 1 {
+        render_series_reorder_row(ui, gs, state, ctx_in, meta, intents);
+    }
+}
+
+fn render_series_reorder_row(
+    ui: &mut egui::Ui,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let sel_idx = state.graph_series_index;
+    let count = gs.spec.series.len();
+    let apply_all = state.graph_inspector.apply_all_series && count > 1;
+    let can_up = ctx_in.enabled && !apply_all && sel_idx > 0;
+    let can_down = ctx_in.enabled && !apply_all && sel_idx + 1 < count;
+    let up_reason = if !ctx_in.enabled {
+        None
+    } else if apply_all {
+        Some(tr(locale, "inspector.graph.series.reorder_disabled_all"))
+    } else if sel_idx == 0 {
+        Some(tr(locale, "inspector.graph.series.reorder_disabled_first"))
+    } else {
+        None
+    };
+    let down_reason = if !ctx_in.enabled {
+        None
+    } else if apply_all {
+        Some(tr(locale, "inspector.graph.series.reorder_disabled_all"))
+    } else if sel_idx + 1 >= count {
+        Some(tr(locale, "inspector.graph.series.reorder_disabled_last"))
+    } else {
+        None
+    };
+    let cell_w = ((ui.available_width() - gap) * 0.5).max(72.0);
+    let mut swap_target: Option<usize> = None;
+    ui.horizontal(|row| {
+        row.spacing_mut().item_spacing.x = gap;
+        if studio_sized_button(
+            row,
+            tokens,
+            meta,
+            cell_w,
+            &StudioButtonSpec::new(
+                "inspector.graph.series_reorder.up",
+                tr(locale, "inspector.graph.series.move_up"),
+                tr(locale, "inspector.graph.series.move_up.tooltip"),
+                can_up,
+            )
+            .with_command_id(Some("graph.setSpec"))
+            .with_disabled_reason(up_reason),
+        ) {
+            swap_target = Some(sel_idx.saturating_sub(1));
+        }
+        if studio_sized_button(
+            row,
+            tokens,
+            meta,
+            cell_w,
+            &StudioButtonSpec::new(
+                "inspector.graph.series_reorder.down",
+                tr(locale, "inspector.graph.series.move_down"),
+                tr(locale, "inspector.graph.series.move_down.tooltip"),
+                can_down,
+            )
+            .with_command_id(Some("graph.setSpec"))
+            .with_disabled_reason(down_reason),
+        ) {
+            swap_target = Some(sel_idx + 1);
+        }
+    });
+    if let Some(target_idx) = swap_target
+        && sel_idx < count
+        && target_idx < count
+        && sel_idx != target_idx
+    {
+        let mut next_series = gs.spec.series.clone();
+        next_series.swap(sel_idx, target_idx);
+        state.graph_series_index = target_idx;
+        state.graph_inspector.active_popup = None;
+        state.graph_inspector.reset_series_spinners();
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "series": next_series } }));
+    }
 }
 
 fn render_show_symbols_switch(

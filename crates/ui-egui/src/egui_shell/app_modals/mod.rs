@@ -309,6 +309,10 @@ impl AppModalsEguiState {
         self.export_selected_gallery_scope = false;
         self.export_more_options_open = None;
         self.export_tiff_compression = TiffCompression::default();
+        self.export_width_spinner.editing = false;
+        self.export_width_spinner.draft_text.clear();
+        self.export_height_spinner.editing = false;
+        self.export_height_spinner.draft_text.clear();
     }
 
     /// Open the `Preferences` modal, snapshotting `shortcuts` into the staged draft.

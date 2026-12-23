@@ -5,6 +5,7 @@
 
 mod advanced;
 mod bounds;
+mod link_axes;
 mod thresholds;
 
 use curvebook_doc::{AxisSegment, AxisSpec, FramePreset, GraphAxisScale, GraphSheet, TickLabelFormat};
@@ -444,7 +445,24 @@ pub(super) fn render_axes_tab(
     }
 
     if axis_batch.dirty && !axis_batch.y2_disabled {
-        push_axis_update(gs, target, &axis_batch.axis, intents);
+        let propagate = match target {
+            0 => app.document().axis_link_group_for_graph(&gs.id, curvebook_doc::AxisSlot::X).is_some_and(|g| g.members.len() >= 2),
+            1 => app.document().axis_link_group_for_graph(&gs.id, curvebook_doc::AxisSlot::Y).is_some_and(|g| g.members.len() >= 2),
+            _ => false,
+        };
+        if propagate {
+            let axis_key = if target == 0 { "x_axis" } else { "y_axis" };
+            intents.push_engine(
+                "graph.setAxes",
+                json!({
+                    "sheet_id": gs.id.as_str(),
+                    axis_key: &axis_batch.axis,
+                    "propagate_to_link_group": true,
+                }),
+            );
+        } else {
+            push_axis_update(gs, target, &axis_batch.axis, intents);
+        }
     }
 
     if let Some(next_seg) = pending_seg_switch {

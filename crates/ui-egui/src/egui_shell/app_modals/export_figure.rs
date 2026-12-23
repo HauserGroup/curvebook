@@ -180,7 +180,9 @@ pub(super) fn render_export_modal(
         |ui, meta, (state, intents)| {
             let cancel_lbl = tr(locale, "btn.cancel");
             let export_lbl = tr(locale, "btn.export");
+            let restore_lbl = tr(locale, "export.figure.restore_defaults");
             let ef = &app.canvas_dialogs.export_figure;
+            let is_default = *ef == crate::dialogs_canvas::ExportFigureState::default() && app.saved_export_figure_default().is_none();
             let is_vector = ef.format.is_vector();
             let raster_dims_valid = is_vector || (ef.width_px > 0 && ef.height_px > 0 && ef.dpi > 0);
             let can_export = target_valid && raster_dims_valid;
@@ -191,12 +193,39 @@ pub(super) fn render_export_modal(
             } else {
                 None
             };
+            let restore_disabled_reason = is_default.then_some(tr(locale, "export.figure.restore_defaults.disabled"));
             render_trailing_modal_footer(
                 ui,
                 meta,
-                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[cancel_lbl, export_lbl], tokens },
+                TrailingModalFooterSpec { body_w, leading_labels: &[restore_lbl], trailing_labels: &[cancel_lbl, export_lbl], tokens },
                 &mut (&mut **state, &mut **intents),
-                |_, _, _| {},
+                |ui, meta, (_state, intents)| {
+                    let resp = app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "export.restore_defaults",
+                            label: restore_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: !is_default,
+                            disabled_reason: restore_disabled_reason,
+                            role: AppBtnRole::FooterSecondary,
+                        },
+                        tokens,
+                    );
+                    if !is_default {
+                        let _ = super::super::ui_kit::show_tooltip_with_mode(
+                            &resp,
+                            tokens,
+                            super::super::ui_kit::TooltipSpec::new(restore_lbl).with_summary(tr(locale, "export.figure.restore_defaults.tooltip")),
+                            TooltipMode::ModalAlwaysOpen,
+                        );
+                    }
+                    if resp.clicked() && !is_default {
+                        intents.push(UiIntent::RestoreExportFigureDefaults);
+                    }
+                },
                 |ui, meta, (state, intents)| {
                     if app_button(
                         ui,
@@ -1011,7 +1040,7 @@ fn render_export_appearance_and_defaults_section(
             let open_folder_enablement = ControlEnablement::enabled();
             if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
                 "export.open_folder_after_export",
-                "Open folder after export",
+                tr(locale, "export.figure.open_folder_after_export"),
                 ef.open_folder_after_export,
                 &open_folder_enablement,
                 tr(locale, "tooltip.app.export.open_folder"),

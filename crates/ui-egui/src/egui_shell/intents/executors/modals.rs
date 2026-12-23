@@ -174,6 +174,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdateExportPptxState(_)
         | UiIntent::UpdateExportDocxState(_)
         | UiIntent::SaveExportFigureDefault
+        | UiIntent::RestoreExportFigureDefaults
         | UiIntent::UpdatePrintDialogState(_)
         | UiIntent::UpdateCreateGraphState(_)
         | UiIntent::UpdateEqualizeScalingState(_)
@@ -487,6 +488,11 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::SaveExportFigureDefault => {
             let current = app.canvas_dialogs.export_figure.clone();
             app.set_saved_export_figure_default(Some(current));
+        }
+        UiIntent::RestoreExportFigureDefaults => {
+            app.canvas_dialogs.export_figure = crate::dialogs_canvas::ExportFigureState::default();
+            app.set_saved_export_figure_default(None);
+            app.egui_views.app_modals.reset_export_figure();
         }
         UiIntent::UpdatePrintDialogState(state) => app.canvas_dialogs.print = *state,
         UiIntent::UpdateCreateGraphState(state) => app.canvas_dialogs.create_graph = *state,

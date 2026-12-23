@@ -43,6 +43,8 @@ pub(super) fn render_axes_advanced_section(
     render_ticks_and_spine_controls(ui, rcx, axis_target, raw_target_axis, axis_batch, (minor_id, enter_pressed), (state, ctx_in));
     ui.add_space(ctx_in.tokens.metrics.space_sm);
     render_additional_ticks_and_thresholds(ui, rcx.app, axis_target, axis_batch, state, ctx_in, &mut *rcx.meta);
+    ui.add_space(ctx_in.tokens.metrics.space_sm);
+    super::link_axes::render_linked_axes_controls(ui, rcx, axis_target, state, ctx_in);
 }
 
 fn render_specialized_scales_and_categorical(

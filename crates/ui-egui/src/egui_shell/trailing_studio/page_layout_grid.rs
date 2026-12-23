@@ -1,9 +1,9 @@
 //! Protrusion grid layout (`F6.3`, `F6.6`) and shared page-level legend (`F6.4`)
 //! inspector controls rendered inside the Page Layout Composer's `Arrange` section.
 
-use curvebook_doc::{LayoutSheet, SharedLegendPosition};
+use curvebook_doc::{LayoutItem, LayoutSheet, SharedLegendPosition};
 use curvebook_math::SafeClamp;
-use egui::Id;
+use egui::{Id, Key};
 use serde_json::json;
 
 use crate::UiApp;
@@ -14,7 +14,8 @@ use crate::inspect::ZLayer;
 
 use super::super::TrailingStudioContext;
 use super::super::helpers::{
-    StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason, studio_segmented_patch_row, studio_switch_patch_row,
+    StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, StudioTextInputSpec, effective_disabled_reason, studio_chip,
+    studio_dim_label_with_tooltip, studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
 };
 
 fn gap_spinner_state(ui: &egui::Ui, key: (&str, &str)) -> ScrubUnitFieldState {
@@ -276,6 +277,161 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "shared_legend": next_sl } }));
             },
         );
+    }
+
+    ui.add_space(gap);
+    render_shared_linked_grid_labels_controls(ui, app, ls, ctx_in, meta, intents);
+}
+
+#[derive(Clone, Default)]
+struct GridLabelsDraft {
+    row_labels: String,
+    col_labels: String,
+    synced_seq: Option<u64>,
+}
+
+fn parse_comma_labels(raw: &str) -> Vec<String> {
+    raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
+}
+
+fn render_shared_linked_grid_labels_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ls: &LayoutSheet,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let spec = &ls.spec;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.layout.share_linked_grid_labels",
+            tr(locale, "inspector.layout.share_linked_grid_labels"),
+            spec.share_linked_grid_labels,
+            ctx_in.enabled,
+        )
+        .with_tooltip(tr(locale, "inspector.layout.share_linked_grid_labels.tooltip")),
+        |next| {
+            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "share_linked_grid_labels": next }));
+        },
+    );
+
+    if !spec.share_linked_grid_labels {
+        return;
+    }
+
+    let draft_key = Id::unique(("inspector_layout_grid_labels_draft", ls.id.as_str()));
+    let row_id = Id::unique(("inspector_layout_row_labels", ls.id.as_str()));
+    let col_id = Id::unique(("inspector_layout_col_labels", ls.id.as_str()));
+    let any_focused = ui.ctx().memory(|m| m.has_focus(row_id) || m.has_focus(col_id));
+    let mut draft = ui.ctx().data(|d| d.get_temp::<GridLabelsDraft>(draft_key)).unwrap_or_default();
+    if draft.synced_seq != Some(app.mutation_seq()) && !any_focused {
+        draft.synced_seq = Some(app.mutation_seq());
+        draft.row_labels = spec.row_labels.join(", ");
+        draft.col_labels = spec.col_labels.join(", ");
+    }
+
+    let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+    let input_w = ui.available_width().max(80.0);
+
+    ui.add_space(gap);
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.layout.row_labels"), tr(locale, "inspector.layout.row_labels.tooltip"));
+    let row_resp = studio_text_input(
+        ui,
+        tokens,
+        meta,
+        &mut draft.row_labels,
+        &StudioTextInputSpec {
+            id: row_id,
+            widget_id: "inspector.layout.row_labels",
+            label: tr(locale, "inspector.layout.row_labels"),
+            hint: tr(locale, "inspector.layout.row_labels.hint"),
+            width: input_w,
+            enabled: ctx_in.enabled,
+        },
+        None,
+    );
+    if ctx_in.enabled && (row_resp.lost_focus() || (enter_pressed && row_resp.has_focus())) {
+        let next_rows = parse_comma_labels(&draft.row_labels);
+        if next_rows != spec.row_labels {
+            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "row_labels": next_rows }));
+        }
+    }
+
+    ui.add_space(gap);
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.layout.col_labels"), tr(locale, "inspector.layout.col_labels.tooltip"));
+    let col_resp = studio_text_input(
+        ui,
+        tokens,
+        meta,
+        &mut draft.col_labels,
+        &StudioTextInputSpec {
+            id: col_id,
+            widget_id: "inspector.layout.col_labels",
+            label: tr(locale, "inspector.layout.col_labels"),
+            hint: tr(locale, "inspector.layout.col_labels.hint"),
+            width: input_w,
+            enabled: ctx_in.enabled,
+        },
+        None,
+    );
+    if ctx_in.enabled && (col_resp.lost_focus() || (enter_pressed && col_resp.has_focus())) {
+        let next_cols = parse_comma_labels(&draft.col_labels);
+        if next_cols != spec.col_labels {
+            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "col_labels": next_cols }));
+        }
+    }
+    crate::egui_shell::insert_temp_gc(ui.ctx(), draft_key, draft);
+
+    let live_graphs: Vec<(&str, String)> = spec
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            LayoutItem::LiveGraph { id, graph_sheet_id, .. } => {
+                let title = app.document().graph_sheet(graph_sheet_id).map_or_else(|| id.clone(), |g| g.title.clone());
+                Some((id.as_str(), title))
+            }
+            _ => None,
+        })
+        .collect();
+    if !live_graphs.is_empty() {
+        ui.add_space(gap);
+        studio_dim_label_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.layout.keep_own_axis_labels"),
+            tr(locale, "inspector.layout.keep_own_axis_labels.tooltip"),
+        );
+        ui.horizontal_wrapped(|row| {
+            row.spacing_mut().item_spacing = egui::vec2(gap, gap);
+            for (idx, (panel_id, title)) in live_graphs.iter().enumerate() {
+                let kept = spec.panel_keeps_own_axis_labels(panel_id);
+                let wid = format!("inspector.layout.keep_own_axis_labels.{idx}");
+                if studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec::new(&wid, title, tr(locale, "inspector.layout.keep_own_axis_labels.tooltip"), 148.0, ctx_in.enabled)
+                        .with_selected(kept)
+                        .with_command_id(Some("layout.setSpec")),
+                ) {
+                    let mut next_ids = spec.keep_own_axis_label_panel_ids.clone();
+                    if kept {
+                        next_ids.retain(|pid| pid != panel_id);
+                    } else {
+                        next_ids.push((*panel_id).to_owned());
+                    }
+                    intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "keep_own_axis_label_panel_ids": next_ids }));
+                }
+            }
+        });
     }
 }
 
