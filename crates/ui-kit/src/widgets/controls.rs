@@ -1065,17 +1065,17 @@ mod tests {
         let mut meta = FrameInspectMeta::default();
         let stops = [
             TickSliderStop { widget_id: Some("conc.0"), value: 0.0, label: "0" },
-            TickSliderStop { widget_id: Some("conc.half"), value: 5.0e-10, label: "0.5 nM" },
-            TickSliderStop { widget_id: Some("conc.one"), value: 1.0e-9, label: "1 nM" },
+            TickSliderStop { widget_id: Some("conc.half"), value: 5.0e-11, label: "50 pM" },
+            TickSliderStop { widget_id: Some("conc.one"), value: 1.0e-10, label: "100 pM" },
         ];
         let spec = TickSliderSpec {
             widget_id: "conc_slider",
             label: "Conc",
-            value: 2.0e-10,
+            value: 2.0e-11,
             min: 0.0,
-            max: 1.0e-9,
-            step: 1.0e-10,
-            value_text: "0.2 nM",
+            max: 1.0e-10,
+            step: 1.0e-11,
+            value_text: "20 pM",
             ticks: &stops,
             width: Some(160.0),
             compact: false,
@@ -1091,7 +1091,7 @@ mod tests {
         out.textures_delta.clear();
         let slider_rect = meta.entries.iter().find(|e| e.widget_id == "conc_slider").expect("conc_slider entry").clipped_rect;
 
-        // CB-1563: simulate dragging to the midpoint of the nanomolar track and assert a real value update.
+        // CB-1563: simulate dragging to the midpoint of a sub-1e-9 track and assert a real value update.
         let mid_pos = slider_rect.center();
         let mut observed: Option<f64> = None;
         for pressed in [true, false] {
@@ -1111,8 +1111,8 @@ mod tests {
             });
             out_drag.textures_delta.clear();
         }
-        let val = observed.expect("dragging nanomolar tick_slider must emit a new value");
-        assert!((val - 5.0e-10).abs() <= 1.5e-10, "expected value near 5e-10 after midpoint click, got {val:e}");
+        let val = observed.expect("dragging sub-1e-9 tick_slider must emit a new value");
+        assert!((val - 5.0e-11).abs() <= 1.5e-11, "expected value near 5e-11 after midpoint click, got {val:e}");
     }
 
     #[test]
