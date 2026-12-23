@@ -775,6 +775,18 @@ fn compile_sine(parameters: &[(String, f64)]) -> Result<BuiltinEquation, Transfo
     Ok(BuiltinEquation::Sine { amp, freq, phase, base })
 }
 
+fn check_fixed_param_matches(eq_id: &str, parameters: &[(String, f64)], names: &[&str], fixed_val: f64) -> Result<(), TransformError> {
+    for (k, v) in parameters {
+        let lower = k.trim().to_ascii_lowercase();
+        if names.contains(&lower.as_str()) && (*v - fixed_val).abs() > 1e-12 {
+            return Err(TransformError::InvalidSpec {
+                message: format!("simulation parameter `{k}` is fixed at {fixed_val} for `{eq_id}` (got {v})"),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn compile_log_dose_response(
     eq_id: &str,
     parameters: &[(String, f64)],
@@ -782,37 +794,46 @@ fn compile_log_dose_response(
     is_inhibition: bool,
     normalized: bool,
 ) -> Result<BuiltinEquation, TransformError> {
+    const BOTTOM_NAMES: &[&str] = &["bottom", "min", "y0"];
+    const TOP_NAMES: &[&str] = &["top", "max", "ymax"];
+    const SLOPE_NAMES: &[&str] = &["hillslope", "hill_slope", "n", "slope"];
     let mut allowed = vec!["logic50", "log_ic50", "logec50", "log_ec50"];
-    if !normalized {
-        allowed.extend_from_slice(&["bottom", "min", "y0", "top", "max", "ymax"]);
-    }
-    if variable_slope {
-        allowed.extend_from_slice(&["hillslope", "hill_slope", "n", "slope"]);
-    }
+    allowed.extend_from_slice(BOTTOM_NAMES);
+    allowed.extend_from_slice(TOP_NAMES);
+    allowed.extend_from_slice(SLOPE_NAMES);
     reject_unknown_params(eq_id, parameters, &allowed)?;
+    if normalized {
+        check_fixed_param_matches(eq_id, parameters, BOTTOM_NAMES, 0.0)?;
+        check_fixed_param_matches(eq_id, parameters, TOP_NAMES, 100.0)?;
+    }
+    if !variable_slope {
+        check_fixed_param_matches(eq_id, parameters, SLOPE_NAMES, 1.0)?;
+    }
     let (bottom, top) = if normalized {
         (0.0, 100.0)
     } else {
-        (param(parameters, &["bottom", "min", "y0"]).unwrap_or(0.0), param(parameters, &["top", "max", "ymax"]).unwrap_or(100.0))
+        (param(parameters, BOTTOM_NAMES).unwrap_or(0.0), param(parameters, TOP_NAMES).unwrap_or(100.0))
     };
     let log_c50 = if is_inhibition {
         param(parameters, &["logic50", "log_ic50", "logec50", "log_ec50"]).unwrap_or(0.0)
     } else {
         param(parameters, &["logec50", "log_ec50", "logic50", "log_ic50"]).unwrap_or(0.0)
     };
-    let hill_slope = if variable_slope { param(parameters, &["hillslope", "hill_slope", "n", "slope"]).unwrap_or(1.0) } else { 1.0 };
+    let hill_slope = if variable_slope { param(parameters, SLOPE_NAMES).unwrap_or(1.0) } else { 1.0 };
     Ok(BuiltinEquation::LogDoseResponse { bottom, top, log_c50, hill_slope, is_inhibition })
 }
 
 fn compile_hill(eq_id: &str, parameters: &[(String, f64)], allow_hill_slope: bool) -> Result<BuiltinEquation, TransformError> {
+    const SLOPE_NAMES: &[&str] = &["hillslope", "hill_slope", "n", "slope"];
     let mut allowed = vec!["bottom", "min", "y0", "top", "max", "ymax", "logic50", "logec50", "log_ic50", "log_ec50", "ec50", "ic50", "k50"];
-    if allow_hill_slope {
-        allowed.extend_from_slice(&["hillslope", "hill_slope", "n", "slope"]);
-    }
+    allowed.extend_from_slice(SLOPE_NAMES);
     reject_unknown_params(eq_id, parameters, &allowed)?;
+    if !allow_hill_slope {
+        check_fixed_param_matches(eq_id, parameters, SLOPE_NAMES, 1.0)?;
+    }
     let bottom = param(parameters, &["bottom", "min", "y0"]).unwrap_or(0.0);
     let top = param(parameters, &["top", "max", "ymax"]).unwrap_or(100.0);
-    let hill_slope = if allow_hill_slope { param(parameters, &["hillslope", "hill_slope", "n", "slope"]).unwrap_or(1.0) } else { 1.0 };
+    let hill_slope = if allow_hill_slope { param(parameters, SLOPE_NAMES).unwrap_or(1.0) } else { 1.0 };
 
     if let Some(log_ec50) = param(parameters, &["logic50", "logec50", "log_ic50", "log_ec50"]) {
         return Ok(BuiltinEquation::LogDoseResponse { bottom, top, log_c50: log_ec50, hill_slope, is_inhibition: false });
@@ -1074,5 +1095,19 @@ mod tests {
         th::assert_close(evaluate_equation("hill_4pl", 0.0, &hill_neg_slope).unwrap(), 90.0, 1e-12);
         let err_neg_x = evaluate_equation("hill_4pl", -1e-12, &hill_pos).unwrap_err();
         assert!(matches!(err_neg_x, TransformError::EvalError { .. }), "expected EvalError for x < 0, got {err_neg_x:?}");
+
+        // CB-1551: fixed-slope and normalized models accept explicit parameters equal to their fixed values.
+        let p3_with_fixed = params(&[("Bottom", 0.0), ("Top", 100.0), ("LogEC50", -6.0), ("HillSlope", 1.0)]);
+        let p3_base = params(&[("Bottom", 0.0), ("Top", 100.0), ("LogEC50", -6.0)]);
+        for eq in ["log_agonist_vs_response_3pl", "log_inhibitor_vs_response_3pl", "hill_3pl"] {
+            th::assert_close(evaluate_equation(eq, -5.0, &p3_with_fixed).unwrap(), evaluate_equation(eq, -5.0, &p3_base).unwrap(), 1e-12);
+        }
+        let norm_with_fixed = params(&[("Bottom", 0.0), ("Top", 100.0), ("LogEC50", -6.0), ("HillSlope", 1.0)]);
+        let norm_base = params(&[("LogEC50", -6.0)]);
+        th::assert_close(
+            evaluate_equation("log_agonist_vs_response_normalized", -5.0, &norm_with_fixed).unwrap(),
+            evaluate_equation("log_agonist_vs_response_normalized", -5.0, &norm_base).unwrap(),
+            1e-12,
+        );
     }
 }

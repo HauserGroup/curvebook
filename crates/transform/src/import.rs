@@ -80,6 +80,8 @@ pub struct ImportPipelineReport {
     pub owned_cells: Option<Vec<CellCoord>>,
     /// Human-readable provenance summary string recorded for any attached [`LinkedDataRegion`].
     pub provenance_summary: String,
+    /// Non-fatal warnings raised during parsing or separator resolution (e.g. dot-decimal override under a comma-decimal locale).
+    pub warnings: Vec<String>,
 }
 
 /// Detect circular dependencies across [`DataSheet::linked_regions`] using Kahn's topological sort.
@@ -202,7 +204,7 @@ pub fn apply_import_link_pipeline(
         (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { decimal_separator, .. }) => *decimal_separator,
         _ => '.',
     };
-    let ExtractedStage1 { grid: raw_grid, raw_fields, col_headers: mut header_row, mut row_headers } =
+    let ExtractedStage1 { grid: raw_grid, raw_fields, col_headers: mut header_row, mut row_headers, warnings: stage1_warnings } =
         extract_stage1(&spec.source, &spec.filter, payload, retain_raw)?;
 
     // Stage 2: Row/column window, decimation, unstacking, baseline, and exclusion rules.
@@ -333,7 +335,7 @@ pub fn apply_import_link_pipeline(
         info.notes_markdown.push_str(&format!("- Import `{}`: {provenance_summary}", target.title));
     }
 
-    Ok(ImportPipelineReport { rows_placed, cols_placed, target_range, owned_cells, provenance_summary })
+    Ok(ImportPipelineReport { rows_placed, cols_placed, target_range, owned_cells, provenance_summary, warnings: stage1_warnings })
 }
 
 fn internal_col_max_sub(arch: &TableArchetype, col: usize) -> usize {
@@ -383,15 +385,16 @@ struct ExtractedStage1 {
     raw_fields: Vec<Vec<(String, bool)>>,
     col_headers: Vec<Cell>,
     row_headers: Vec<Cell>,
+    warnings: Vec<String>,
 }
 
 impl ExtractedStage1 {
     fn grid_only(grid: Vec<Vec<Cell>>) -> Self {
-        Self { grid, raw_fields: Vec::new(), col_headers: Vec::new(), row_headers: Vec::new() }
+        Self { grid, raw_fields: Vec::new(), col_headers: Vec::new(), row_headers: Vec::new(), warnings: Vec::new() }
     }
 
-    fn delimited(grid: Vec<Vec<Cell>>, raw_fields: Vec<Vec<(String, bool)>>) -> Self {
-        Self { grid, raw_fields, col_headers: Vec::new(), row_headers: Vec::new() }
+    fn delimited(grid: Vec<Vec<Cell>>, raw_fields: Vec<Vec<(String, bool)>>, warnings: Vec<String>) -> Self {
+        Self { grid, raw_fields, col_headers: Vec::new(), row_headers: Vec::new(), warnings }
     }
 }
 
@@ -420,7 +423,7 @@ fn extract_stage1(
             validate_internal_data_extract_budget(sheet, *range)?;
             let grid = sheet.extract_cell_grid(*range);
             let (col_headers, row_headers) = if grid.is_empty() { (Vec::new(), Vec::new()) } else { extract_internal_source_headers(sheet, *range) };
-            Ok(ExtractedStage1 { grid, raw_fields: Vec::new(), col_headers, row_headers })
+            Ok(ExtractedStage1 { grid, raw_fields: Vec::new(), col_headers, row_headers, warnings: Vec::new() })
         }
         (LinkSource::InternalSheet { range, .. }, ImportSourcePayload::InternalDataWithoutTitles(sheet)) => {
             validate_internal_data_extract_budget(sheet, *range)?;
@@ -459,10 +462,10 @@ fn extract_stage1(
                 grid.push(row_cells);
             }
             let headers = (range.start.col..=end_c).map(|c| tab.column_headers.get(c).map_or_else(Cell::empty, |h| Cell::text(h.clone()))).collect();
-            Ok(ExtractedStage1 { grid, raw_fields: Vec::new(), col_headers: headers, row_headers: Vec::new() })
+            Ok(ExtractedStage1 { grid, raw_fields: Vec::new(), col_headers: headers, row_headers: Vec::new(), warnings: Vec::new() })
         }
         (LinkSource::ExternalDelimitedFile { delimiter, decimal_separator, .. }, ImportSourcePayload::DelimitedText { text, .. }) => {
-            let (grid, raw_text) = parse_delimited_text_and_raw_with_blanks(
+            let (grid, raw_text, warnings) = parse_delimited_text_and_raw_with_blanks(
                 text,
                 *delimiter,
                 *decimal_separator,
@@ -471,10 +474,10 @@ fn extract_stage1(
                 true,
                 retain_raw,
             )?;
-            Ok(ExtractedStage1::delimited(grid, raw_text))
+            Ok(ExtractedStage1::delimited(grid, raw_text, warnings))
         }
         (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => {
-            let (grid, raw_text) = parse_delimited_text_and_raw_with_blanks(
+            let (grid, raw_text, warnings) = parse_delimited_text_and_raw_with_blanks(
                 text,
                 delimiter,
                 decimal_separator,
@@ -483,7 +486,7 @@ fn extract_stage1(
                 true,
                 retain_raw,
             )?;
-            Ok(ExtractedStage1::delimited(grid, raw_text))
+            Ok(ExtractedStage1::delimited(grid, raw_text, warnings))
         }
         (LinkSource::Clipboard, ImportSourcePayload::InternalData(sheet) | ImportSourcePayload::InternalDataWithoutTitles(sheet)) => {
             let full = SheetCellRange::new(CellCoord::default(), CellCoord::new(usize::MAX, usize::MAX, usize::MAX));
@@ -504,7 +507,7 @@ fn extract_stage1(
                 row_headers.extend(has_header_row.then(Cell::empty));
                 row_headers.extend(row_titles.iter().map(|title| if title.trim().is_empty() { Cell::empty() } else { Cell::text(title.clone()) }));
             }
-            Ok(ExtractedStage1 { grid: rows.to_vec(), raw_fields: Vec::new(), col_headers: Vec::new(), row_headers })
+            Ok(ExtractedStage1 { grid: rows.to_vec(), raw_fields: Vec::new(), col_headers: Vec::new(), row_headers, warnings: Vec::new() })
         }
         _ => Err(TransformError::InvalidInput { message: String::from("mismatched LinkSource and ImportSourcePayload") }),
     }
@@ -603,6 +606,7 @@ fn parse_delimited_text(text: &str, delimiter: char, decimal_sep: char, parse_as
 }
 
 type ParsedGridWithRaw = (Vec<Vec<Cell>>, Vec<Vec<(String, bool)>>);
+type ParsedDelimitedWithWarnings = (Vec<Vec<Cell>>, Vec<Vec<(String, bool)>>, Vec<String>);
 
 fn parse_delimited_text_and_raw_with_blanks(
     text: &str,
@@ -612,7 +616,7 @@ fn parse_delimited_text_and_raw_with_blanks(
     custom_missing_sentinels: &[String],
     preserve_blank_lines: bool,
     retain_raw: bool,
-) -> Result<ParsedGridWithRaw, TransformError> {
+) -> Result<ParsedDelimitedWithWarnings, TransformError> {
     if decimal_sep != '.' && decimal_sep != ',' {
         return Err(TransformError::InvalidSpec { message: format!("unsupported decimal separator `{decimal_sep}` (expected '.' or ',')") });
     }
@@ -653,15 +657,19 @@ fn parse_delimited_text_and_raw_with_blanks(
         DelimitedVisitorError::Callback(e) => e,
     })?;
 
-    let (inferred_dec, inferred_thousands) =
-        curvebook_doc::infer_number_separators(raw_rows.iter().take(32).flat_map(|row| row.iter().map(|f| f.text.as_str())), delimiter);
-    let thousands = if decimal_sep == ',' {
-        (inferred_dec == ',').then_some(inferred_thousands).flatten().or(Some('.'))
-    } else if inferred_dec == decimal_sep {
-        inferred_thousands
-    } else {
-        None
-    };
+    let resolved = curvebook_doc::resolve_delimited_number_separators(
+        raw_rows.iter().take(128).flat_map(|row| row.iter().map(|f| f.text.as_str())),
+        delimiter,
+        decimal_sep,
+    );
+    let eff_decimal = resolved.decimal_separator;
+    let thousands = resolved.thousands_separator;
+    let mut warnings = Vec::new();
+    if resolved.overrode_comma_decimal_to_dot {
+        warnings.push(String::from(
+            "Detected dot-decimal values in pasted/imported block under a comma-decimal locale; parsed numbers using `.` as the decimal separator.",
+        ));
+    }
     let default_sentinels;
     let sentinels: &[String] = if custom_missing_sentinels.is_empty() {
         default_sentinels = default_missing_sentinels();
@@ -675,7 +683,7 @@ fn parse_delimited_text_and_raw_with_blanks(
         let mut cells = Vec::with_capacity(row.len());
         let mut raws = if retain_raw { Vec::with_capacity(row.len()) } else { Vec::new() };
         for field in row {
-            cells.push(parse_delimited_field_cell(&field.text, field.quoted, decimal_sep, thousands, parse_asterisk, sentinels));
+            cells.push(parse_delimited_field_cell(&field.text, field.quoted, eff_decimal, thousands, parse_asterisk, sentinels));
             if retain_raw {
                 raws.push((field.text, field.quoted));
             }
@@ -685,7 +693,7 @@ fn parse_delimited_text_and_raw_with_blanks(
             raw_text_rows.push(raws);
         }
     }
-    Ok((cell_rows, raw_text_rows))
+    Ok((cell_rows, raw_text_rows, warnings))
 }
 
 fn slice_window_in_place<T>(items: &mut Vec<T>, start: usize, end: usize) {

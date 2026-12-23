@@ -535,3 +535,74 @@ fn import_row_exclusion_predicate_supports_unicode_headers_aggregates_and_indepe
     let excluded_cnt = (0..30).filter(|&r| target_rng.cell(Cc::new(r, 0, 0)).unwrap().excluded).count();
     assert!(excluded_cnt > 0 && excluded_cnt < 30, "expected mixed independent gauss() draws, got {excluded_cnt}/30 excluded");
 }
+
+#[test]
+fn dot_decimal_paste_under_comma_locale_overrides_with_warning_while_ambiguous_keeps_locale() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+
+    let make_sheet = || {
+        DataSheet::new("d1", "Paste", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 1).unwrap())).unwrap()
+    };
+    let spec = clip(Ifs::default(), Ips::default());
+
+    // 1. Unambiguous dot-decimal block under comma-decimal locale: must parse as dot decimals with a warning,
+    //    NOT multiply 3-decimal tokens by 1000 and turn the rest into text.
+    let mut ds_dot = make_sheet();
+    let rep_dot = apply_import_link_pipeline(
+        &mut ds_dot,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: "1.234\t0.567\t12.34\t2.5\t1.250", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(!rep_dot.warnings.is_empty(), "expected warning when dot-decimal data overrides comma-decimal locale");
+    for (col, exp) in [1.234, 0.567, 12.34, 2.5, 1.25].into_iter().enumerate() {
+        assert_eq!(ds_dot.cell(Cc::new(0, col, 0)).unwrap(), &Cell::number(exp), "col {col}");
+    }
+
+    // 2. Ambiguous block (only 3-digit dot groups) preserves comma-decimal thousands rule without warning.
+    let mut ds_amb = make_sheet();
+    let rep_amb = apply_import_link_pipeline(
+        &mut ds_amb,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: "1.234\t5.678", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(rep_amb.warnings.is_empty());
+    assert_eq!(ds_amb.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(1234.0));
+    assert_eq!(ds_amb.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(5678.0));
+
+    // 3. Mixed block with explicit comma decimals keeps comma-decimal locale without warning.
+    let mut ds_mix = make_sheet();
+    let rep_mix = apply_import_link_pipeline(
+        &mut ds_mix,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: "1.23\t4,56", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(rep_mix.warnings.is_empty());
+    assert_eq!(ds_mix.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("1.23"));
+    assert_eq!(ds_mix.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(4.56));
+
+    // 4. Quoted multiline text, excluded numbers/text, and European multi-group thousands roundtrip cleanly.
+    let mut ds_quoted = make_sheet();
+    apply_import_link_pipeline(
+        &mut ds_quoted,
+        &clip(Ifs { parse_asterisk_exclusions: true, ..Default::default() }, Ips::default()),
+        ImportSourcePayload::DelimitedText { text: "\"a\"\"b\nc\"\t12.345.678\t\"9,5*\"\n9.000\t1,25\tctrl*", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ds_quoted.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("a\"b\nc"));
+    assert_eq!(ds_quoted.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(12_345_678.0));
+    assert_eq!(ds_quoted.cell(Cc::new(0, 2, 0)).unwrap(), &Cell::excluded_number(9.5));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 0, 0)).unwrap(), &Cell::number(9000.0));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(1.25));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 2, 0)).unwrap(), &Cell::excluded_text("ctrl"));
+}

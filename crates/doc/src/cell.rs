@@ -308,20 +308,35 @@ pub fn parse_numeric_text_cell(raw: &str) -> Option<(f64, bool)> {
     parse_import_number(core, '.', None).map(|num| (num, true))
 }
 
-/// Infer `(decimal_separator, thousands_separator)` from a sample of trimmed cell tokens under
-/// an active column delimiter.
-#[must_use]
-pub fn infer_number_separators<'a, I>(tokens: I, delimiter: char) -> (char, Option<char>)
+/// Resolved `(decimal_separator, thousands_separator)` for a delimited block given a requested
+/// locale decimal separator, flagging when unambiguous block evidence overrode a comma-decimal
+/// locale (`CB-1538`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedNumberSeparators {
+    /// Active decimal separator to pass to cell parsers (`'.'` or `','`).
+    pub decimal_separator: char,
+    /// Active thousands grouping separator, if any.
+    pub thousands_separator: Option<char>,
+    /// `true` when unambiguous dot-decimal tokens (`0.567`, `12.34`, `1,234.56`) overrode a
+    /// requested comma-decimal locale so callers can emit a non-fatal warning.
+    pub overrode_comma_decimal_to_dot: bool,
+}
+
+#[derive(Default)]
+struct NumberSeparatorEvidence {
+    us_thousands_hits: usize,
+    eu_thousands_hits: usize,
+    comma_decimal_candidates: usize,
+    comma_non3_decimal_hits: usize,
+    dot_decimal_candidates: usize,
+    dot_non3_decimal_hits: usize,
+}
+
+fn collect_number_separator_evidence<'a, I>(tokens: I) -> NumberSeparatorEvidence
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let mut us_thousands_hits = 0_usize;
-    let mut eu_thousands_hits = 0_usize;
-    let mut comma_decimal_candidates = 0_usize;
-    let mut comma_non3_decimal_hits = 0_usize;
-    let mut dot_decimal_candidates = 0_usize;
-    let mut dot_non3_decimal_hits = 0_usize;
-
+    let mut ev = NumberSeparatorEvidence::default();
     for raw in tokens {
         let token = raw.trim().trim_matches('*').trim();
         if token.is_empty() {
@@ -346,8 +361,8 @@ where
             && frac_raw.bytes().all(|b| b.is_ascii_digit())
             && strip_thousands_grouping(int_raw, &[',']).is_some()
         {
-            us_thousands_hits = us_thousands_hits.saturating_add(1);
-            dot_non3_decimal_hits = dot_non3_decimal_hits.saturating_add(1);
+            ev.us_thousands_hits = ev.us_thousands_hits.saturating_add(1);
+            ev.dot_non3_decimal_hits = ev.dot_non3_decimal_hits.saturating_add(1);
             continue;
         }
         if dot_count >= 1
@@ -357,16 +372,16 @@ where
             && frac_raw.bytes().all(|b| b.is_ascii_digit())
             && strip_thousands_grouping(int_raw, &['.']).is_some()
         {
-            eu_thousands_hits = eu_thousands_hits.saturating_add(1);
-            comma_non3_decimal_hits = comma_non3_decimal_hits.saturating_add(1);
+            ev.eu_thousands_hits = ev.eu_thousands_hits.saturating_add(1);
+            ev.comma_non3_decimal_hits = ev.comma_non3_decimal_hits.saturating_add(1);
             continue;
         }
         if comma_count > 1 && dot_count == 0 && strip_thousands_grouping(mantissa, &[',']).is_some() {
-            us_thousands_hits = us_thousands_hits.saturating_add(1);
+            ev.us_thousands_hits = ev.us_thousands_hits.saturating_add(1);
             continue;
         }
         if dot_count > 1 && comma_count == 0 && strip_thousands_grouping(mantissa, &['.']).is_some() {
-            eu_thousands_hits = eu_thousands_hits.saturating_add(1);
+            ev.eu_thousands_hits = ev.eu_thousands_hits.saturating_add(1);
             continue;
         }
         if comma_count == 1
@@ -376,9 +391,9 @@ where
             && int_raw.bytes().all(|b| b.is_ascii_digit())
             && frac_raw.bytes().all(|b| b.is_ascii_digit())
         {
-            comma_decimal_candidates = comma_decimal_candidates.saturating_add(1);
+            ev.comma_decimal_candidates = ev.comma_decimal_candidates.saturating_add(1);
             if int_raw.is_empty() || int_raw.len() > 3 || int_raw.starts_with('0') || frac_raw.len() != 3 {
-                comma_non3_decimal_hits = comma_non3_decimal_hits.saturating_add(1);
+                ev.comma_non3_decimal_hits = ev.comma_non3_decimal_hits.saturating_add(1);
             }
             continue;
         }
@@ -389,39 +404,97 @@ where
             && int_raw.bytes().all(|b| b.is_ascii_digit())
             && frac_raw.bytes().all(|b| b.is_ascii_digit())
         {
-            dot_decimal_candidates = dot_decimal_candidates.saturating_add(1);
+            ev.dot_decimal_candidates = ev.dot_decimal_candidates.saturating_add(1);
             if int_raw.is_empty() || int_raw.len() > 3 || int_raw.starts_with('0') || frac_raw.len() != 3 {
-                dot_non3_decimal_hits = dot_non3_decimal_hits.saturating_add(1);
+                ev.dot_non3_decimal_hits = ev.dot_non3_decimal_hits.saturating_add(1);
             }
         }
     }
+    ev
+}
 
-    if eu_thousands_hits > 0 && us_thousands_hits == 0 {
+fn infer_from_evidence(ev: &NumberSeparatorEvidence, delimiter: char) -> (char, Option<char>) {
+    if ev.eu_thousands_hits > 0 && ev.us_thousands_hits == 0 {
         return (',', Some('.'));
     }
-    if us_thousands_hits > 0 && eu_thousands_hits == 0 {
+    if ev.us_thousands_hits > 0 && ev.eu_thousands_hits == 0 {
         return ('.', Some(','));
     }
     if delimiter == ',' {
-        if comma_non3_decimal_hits > 0 && dot_decimal_candidates == 0 && us_thousands_hits == 0 {
+        if ev.comma_non3_decimal_hits > 0 && ev.dot_decimal_candidates == 0 && ev.us_thousands_hits == 0 {
             return (',', None);
         }
-        let thousands = (us_thousands_hits > 0 || (comma_decimal_candidates > 0 && comma_non3_decimal_hits == 0)).then_some(',');
+        let thousands = (ev.us_thousands_hits > 0 || (ev.comma_decimal_candidates > 0 && ev.comma_non3_decimal_hits == 0)).then_some(',');
         return ('.', thousands);
     }
-    if comma_non3_decimal_hits > dot_non3_decimal_hits || (comma_decimal_candidates > 0 && dot_decimal_candidates == 0 && dot_non3_decimal_hits == 0)
+    if ev.comma_non3_decimal_hits > ev.dot_non3_decimal_hits
+        || (ev.comma_decimal_candidates > 0 && ev.dot_decimal_candidates == 0 && ev.dot_non3_decimal_hits == 0)
     {
-        let thousands = (eu_thousands_hits > 0 || (dot_decimal_candidates > 0 && dot_non3_decimal_hits == 0)).then_some('.');
+        let thousands = (ev.eu_thousands_hits > 0 || (ev.dot_decimal_candidates > 0 && ev.dot_non3_decimal_hits == 0)).then_some('.');
         return (',', thousands);
     }
-    if dot_decimal_candidates > 0 || us_thousands_hits > 0 {
-        let thousands = (us_thousands_hits > 0 || (comma_decimal_candidates > 0 && comma_non3_decimal_hits == 0)).then_some(',');
+    if ev.dot_decimal_candidates > 0 || ev.us_thousands_hits > 0 {
+        let thousands = (ev.us_thousands_hits > 0 || (ev.comma_decimal_candidates > 0 && ev.comma_non3_decimal_hits == 0)).then_some(',');
         return ('.', thousands);
     }
-    if delimiter == ';' && comma_decimal_candidates > 0 {
+    if delimiter == ';' && ev.comma_decimal_candidates > 0 {
         return (',', None);
     }
     ('.', None)
+}
+
+/// Infer `(decimal_separator, thousands_separator)` from a sample of trimmed cell tokens under
+/// an active column delimiter.
+#[must_use]
+pub fn infer_number_separators<'a, I>(tokens: I, delimiter: char) -> (char, Option<char>)
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let ev = collect_number_separator_evidence(tokens);
+    infer_from_evidence(&ev, delimiter)
+}
+
+/// Resolve the active decimal and thousands separators for a delimited block given
+/// `requested_decimal` (`'.'` or `','`).
+///
+/// Preserves the comma-decimal locale rule (treating `.` followed by strict 3-digit groups as a
+/// thousands separator) for ambiguous blocks such as a lone `"1.234"`, while switching to
+/// dot-decimal parsing with [`ResolvedNumberSeparators::overrode_comma_decimal_to_dot`] set when
+/// other tokens in the same block can only be dot decimals (`0.567`, `12.34`, `1,234.56`) and no
+/// comma-decimal or European-thousands evidence is present (`CB-1538`).
+#[must_use]
+pub fn resolve_delimited_number_separators<'a, I>(tokens: I, delimiter: char, requested_decimal: char) -> ResolvedNumberSeparators
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let ev = collect_number_separator_evidence(tokens);
+    let (inferred_dec, inferred_thousands) = infer_from_evidence(&ev, delimiter);
+    if requested_decimal == ',' {
+        let unambiguous_dot_block = (ev.dot_non3_decimal_hits > 0 || ev.us_thousands_hits > 0)
+            && ev.comma_decimal_candidates == 0
+            && ev.comma_non3_decimal_hits == 0
+            && ev.eu_thousands_hits == 0;
+        if unambiguous_dot_block {
+            let thousands = (ev.us_thousands_hits > 0 && delimiter != ',').then_some(',');
+            return ResolvedNumberSeparators {
+                decimal_separator: '.',
+                thousands_separator: thousands,
+                overrode_comma_decimal_to_dot: true,
+            };
+        }
+        let thousands = (inferred_dec == ',').then_some(inferred_thousands).flatten().or(Some('.'));
+        return ResolvedNumberSeparators {
+            decimal_separator: ',',
+            thousands_separator: thousands,
+            overrode_comma_decimal_to_dot: false,
+        };
+    }
+    let thousands = if inferred_dec == requested_decimal { inferred_thousands } else { None };
+    ResolvedNumberSeparators {
+        decimal_separator: requested_decimal,
+        thousands_separator: thousands,
+        overrode_comma_decimal_to_dot: false,
+    }
 }
 
 fn split_numeric_sign(raw: &str) -> Option<(bool, &str)> {

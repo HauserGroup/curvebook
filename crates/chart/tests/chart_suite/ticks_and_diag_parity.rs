@@ -1044,3 +1044,31 @@ fn diagnostic_scale_invariance_badges_and_empty_single_col_mv_heatmap() -> TestR
     assert!(!f90_texts.iter().any(|t| t.contains("0.00 [0.00, 0.00]")), "small forest effects must not collapse to 0.00: {f90_texts:?}");
     Ok(())
 }
+
+#[test]
+fn xy_per_subcolumn_qq_with_include_x_column_plots_y_series_not_x() -> TestResult {
+    use curvebook_doc::{DescriptiveSpec, SubcolumnAggregation, SubcolumnMode, XyTable};
+    use curvebook_stats::column::run_descriptive_analysis;
+
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 6)?;
+    xy.x_title = String::from("Dose");
+    xy.data_sets[0].title = String::from("Response");
+    for r in 0..6 {
+        xy.x_cells[r][0] = Cell::number(100.0 * (r as f64 + 1.0));
+        xy.data_sets[0].cells[r][0] = Cell::number((r as f64) + 1.0);
+        xy.data_sets[0].cells[r][1] = Cell::number((r as f64) + 1.5);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-qq-sub"), "XyQqSub", TableArchetype::Xy(xy))?;
+    let desc = DescriptiveSpec { aggregation: SubcolumnAggregation::PerSubcolumn, include_x_column: true, ..DescriptiveSpec::default() };
+    let an_spec = AnalysisSpec::new(SheetId::new("res-qq-sub"), ds.id.clone(), AnalysisKind::DescriptiveStats(desc.clone()))?;
+    let res = run_descriptive_analysis(&ds, &an_spec, &desc)?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(res)?;
+
+    let gs = diag_graph_for_result("g-qq-sub", &ds, SheetId::new("res-qq-sub"), DiagnosticPlotKind::NormalQqPlot)?;
+    let sc = compile_graph(&gs, &doc)?;
+    let (y_lo, y_hi) = sc.resolved_y_domain.expect("QQ plot must resolve Y domain");
+    assert!(y_hi < 20.0, "Q-Q plot must render Y Response:1 (~1..6), not X Dose (100..600): resolved_y_domain=({y_lo}, {y_hi})");
+    Ok(())
+}

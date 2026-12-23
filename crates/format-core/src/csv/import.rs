@@ -173,6 +173,43 @@ pub struct CsvFilteredImportSpec<'a> {
     pub extract_preamble_info: bool,
 }
 
+fn csv_column_and_field_limits(
+    target_kind: TableKind,
+    subcolumn_mode: SubcolumnMode,
+    explicit_x_subcolumn_mode: Option<SubcolumnMode>,
+    has_row_titles: bool,
+    header_rows: usize,
+    has_filter_col: bool,
+    max_cells: usize,
+) -> (usize, usize) {
+    let col_prefix_limit = usize::from(has_row_titles)
+        + match target_kind {
+            TableKind::Xy => explicit_x_subcolumn_mode.map_or(MAX_SUBCOLUMNS, SubcolumnMode::subcolumn_count),
+            TableKind::Survival => 1,
+            TableKind::PartsOfWhole if !has_row_titles => 1,
+            _ => 0,
+        };
+    let field_prefix_cols = usize::from(has_row_titles)
+        + usize::from(has_filter_col)
+        + match target_kind {
+            // XY X-column cells already count inside `max_cells` (`validate_tabular_cell_budget`),
+            // so reserve only single-column headroom rather than multiplying by `MAX_SUBCOLUMNS`.
+            TableKind::Xy | TableKind::Survival => 1,
+            TableKind::PartsOfWhole if !has_row_titles => 1,
+            _ => 0,
+        };
+    let data_col_limit = if matches!(target_kind, TableKind::Nested) {
+        MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS)
+    } else {
+        MAX_DATA_SETS.saturating_mul(subcolumn_mode.subcolumn_count())
+    };
+    let max_cols = col_prefix_limit.saturating_add(data_col_limit).saturating_add(usize::from(has_filter_col));
+    let header_slack = header_rows.saturating_mul(max_cols).min(65_536);
+    let max_fields =
+        max_cells.saturating_add(max_cells.min(MAX_ROWS).saturating_mul(field_prefix_cols)).saturating_add(header_slack).max(4_096);
+    (max_cols, max_fields)
+}
+
 /// Import delimited CSV/TSV text into one or more typed [`DataSheet`]s honoring [`ImportFilterSpec`]
 /// windowing (`row_window`, `col_window`, `row_match`, `decimate_every_k`), optional
 /// `split_by_column`, and optional `extract_preamble_info` (`R17.7`).
@@ -214,22 +251,15 @@ pub fn import_csv_sheets_with_filter(
     let base_title = base_title.into();
     let mut parse_opts = opts.clone();
     parse_opts.parse_asterisk_exclusions = filter.parse_asterisk_exclusions;
-    let prefix_cols = usize::from(parse_opts.has_row_titles)
-        + match target_kind {
-            TableKind::Xy => MAX_SUBCOLUMNS,
-            TableKind::Survival => 1,
-            TableKind::PartsOfWhole if !parse_opts.has_row_titles => 1,
-            _ => 0,
-        };
-    let data_col_limit = if matches!(target_kind, TableKind::Nested) {
-        MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS)
-    } else {
-        MAX_DATA_SETS.saturating_mul(subcolumn_mode.subcolumn_count())
-    };
-    let max_cols = prefix_cols.saturating_add(data_col_limit).saturating_add(usize::from(split_by_column.is_some() || filter.row_match.is_some()));
-    let header_slack = parse_opts.header_rows.saturating_mul(max_cols).min(65_536);
-    let max_fields =
-        MAX_IMPORT_CELLS.saturating_add(MAX_IMPORT_CELLS.min(MAX_ROWS).saturating_mul(prefix_cols)).saturating_add(header_slack).max(4_096);
+    let (max_cols, max_fields) = csv_column_and_field_limits(
+        target_kind,
+        subcolumn_mode,
+        None,
+        parse_opts.has_row_titles,
+        parse_opts.header_rows,
+        split_by_column.is_some() || filter.row_match.is_some(),
+        MAX_IMPORT_CELLS,
+    );
 
     let r_start = filter.row_window.map_or(0, |(s, _)| s);
     let c_start = filter.col_window.map_or(0, |(s, _)| s);
@@ -265,10 +295,11 @@ pub fn import_csv_sheets_with_filter(
         } else {
             let c_end = c_end_req.min(max_raw_cols.saturating_sub(1));
             let target_width = c_end.saturating_sub(c_start).saturating_add(1);
-            for row in &mut active_rows {
-                if row.len() < target_width {
-                    row.resize(target_width, ParsedCsvField { text: String::new(), quoted: false });
-                }
+            if active_rows.len().checked_mul(target_width).is_none_or(|n| n > max_fields) {
+                return Err(FormatError::CsvParse {
+                    line: 1,
+                    reason: format!("delimited field count exceeds limit {max_fields}"),
+                });
             }
         }
     }
@@ -553,21 +584,15 @@ fn import_csv_to_datasheet_with_context(
             return Err(FormatError::Doc(curvebook_doc::DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: x_sub }));
         }
     }
-    let prefix_cols = usize::from(opts.has_row_titles)
-        + match target_kind {
-            TableKind::Xy => explicit_x_subcolumn_mode.map_or(MAX_SUBCOLUMNS, SubcolumnMode::subcolumn_count),
-            TableKind::Survival => 1,
-            TableKind::PartsOfWhole if !opts.has_row_titles => 1,
-            _ => 0,
-        };
-    let data_col_limit = if matches!(target_kind, TableKind::Nested) {
-        MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS)
-    } else {
-        MAX_DATA_SETS.saturating_mul(subcolumn_mode.subcolumn_count())
-    };
-    let max_cols = prefix_cols.saturating_add(data_col_limit);
-    let header_slack = opts.header_rows.saturating_mul(max_cols).min(65_536);
-    let max_fields = max_cells.saturating_add(max_cells.min(MAX_ROWS).saturating_mul(prefix_cols)).saturating_add(header_slack).max(4_096);
+    let (max_cols, max_fields) = csv_column_and_field_limits(
+        target_kind,
+        subcolumn_mode,
+        explicit_x_subcolumn_mode,
+        opts.has_row_titles,
+        opts.header_rows,
+        false,
+        max_cells,
+    );
     let records = parse_delimited_records_with_quotes_and_limits(input, opts, max_cols, max_fields)?;
 
     let header_count = opts.header_rows.min(records.len());
@@ -852,5 +877,65 @@ mod tests {
         let cr_only = "X\tY\r1\t2\r3\t4\r";
         let cr_detected = CsvOptions::detect(cr_only);
         assert_eq!(cr_detected.delimiter, '\t');
+    }
+
+    #[test]
+    fn csv_col_window_charges_padded_width_to_field_budget_and_xy_field_budget_is_bounded() {
+        use super::{csv_column_and_field_limits, MAX_IMPORT_CELLS};
+        use crate::FormatError;
+
+        // CB-1558: XY field budget stays near 11M (not 522M) while column limit still reserves MAX_SUBCOLUMNS.
+        let (xy_cols, xy_fields) = csv_column_and_field_limits(TableKind::Xy, SubcolumnMode::Single, None, false, 1, false, MAX_IMPORT_CELLS);
+        assert!(xy_cols >= curvebook_doc::MAX_SUBCOLUMNS + MAX_DATA_SETS);
+        assert!(xy_fields <= 12_000_000, "XY field budget should stay bounded near 11M, got {xy_fields}");
+
+        // CB-1557: 1 wide row (1024 cols) + 12,000 short rows with col_window (0, 1023) exceeds 11M padded fields.
+        let mut wide_first = String::with_capacity(200_000);
+        for c in 0..1_024 {
+            if c > 0 {
+                wide_first.push(',');
+            }
+            wide_first.push_str(&format!("C{c}"));
+        }
+        wide_first.push('\n');
+        for _ in 0..12_000 {
+            wide_first.push_str("1\n");
+        }
+        let err = import_csv_sheets_with_filter(
+            "ragged-bomb",
+            "Ragged Bomb",
+            &wide_first,
+            &CsvFilteredImportSpec {
+                target_kind: TableKind::Column,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &CsvOptions::csv(),
+                filter: &ImportFilterSpec { col_window: Some((0, 1_023)), ..ImportFilterSpec::default() },
+                split_by_column: None,
+                extract_preamble_info: false,
+            },
+        )
+        .expect_err("col_window padded field explosion must be rejected against max_fields");
+        assert!(matches!(err, FormatError::CsvParse { .. }));
+
+        // Short rows under a legal col_window still read missing trailing fields as blank.
+        let small_ragged = "A,B,C,D\n1,2,3,4\n5\n";
+        let ok = import_csv_sheets_with_filter(
+            "ragged-ok",
+            "Ragged Ok",
+            small_ragged,
+            &CsvFilteredImportSpec {
+                target_kind: TableKind::Column,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &CsvOptions::csv(),
+                filter: &ImportFilterSpec { col_window: Some((1, 3)), ..ImportFilterSpec::default() },
+                split_by_column: None,
+                extract_preamble_info: false,
+            },
+        )
+        .expect("small ragged col_window must succeed");
+        let TableArchetype::Column(col) = &ok.sheets[0].archetype else { panic!("expected Column") };
+        assert_eq!(col.data_sets.len(), 3);
+        assert_eq!(col.data_sets[0].cell(0, 0).map(|c| c.value.clone()), Some(CellValue::Number(2.0)));
+        assert_eq!(col.data_sets[0].cell(1, 0).map(|c| c.value.clone()), Some(CellValue::Empty));
     }
 }

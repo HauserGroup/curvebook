@@ -79,14 +79,7 @@ pub(super) fn pool_parametric_auc_group(group: &[(f64, SummarizedPoint)]) -> (f6
     (mean_p, se)
 }
 
-/// Compute structured [`ObservationAccounting`] for an XY curve analysis.
-pub(crate) fn compute_xy_observation_accounting(
-    xy: &XyTable,
-    active_cols: &[usize],
-    analyzed: usize,
-    allow_blank_unknowns: bool,
-) -> ObservationAccounting {
-    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, analyzed);
+fn collect_xy_x_audits(xy: &XyTable, accounting: &mut ObservationAccounting) -> Vec<(bool, bool, bool)> {
     let is_gen_seq = matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. });
     let n_rows = xy.row_count();
     let mut x_audits = Vec::with_capacity(n_rows);
@@ -107,13 +100,79 @@ pub(crate) fn compute_xy_observation_accounting(
         }
         x_audits.push(audit);
     }
+    x_audits
+}
+
+fn x_is_in_window(x: f64, x_window: Option<(Option<f64>, Option<f64>)>) -> bool {
+    match x_window {
+        Some((min_opt, max_opt)) => !min_opt.is_some_and(|lo| x < lo) && !max_opt.is_some_and(|hi| x > hi),
+        None => true,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct XyReplicateAccountingOpts {
+    x_window: Option<(Option<f64>, Option<f64>)>,
+    col_analyzed: bool,
+    allow_blank_unknowns: bool,
+}
+
+fn account_xy_replicate_subcells(
+    subcells: &[Cell],
+    x_opt: Option<f64>,
+    x_audit: (bool, bool, bool),
+    opts: XyReplicateAccountingOpts,
+    accounting: &mut ObservationAccounting,
+    counted_analyzed: &mut usize,
+) {
+    let (x_excl, x_non_num, x_has_entry) = x_audit;
+    for cell in subcells {
+        if cell.excluded {
+            record_omitted_row_reason(accounting, true, false, false);
+        } else if is_ignored_non_numeric_cell(cell) {
+            record_omitted_row_reason(accounting, x_excl, true, false);
+        } else if cell.active_number().is_some() {
+            if let Some(x) = x_opt {
+                if !x_is_in_window(x, opts.x_window) {
+                    accounting.omitted_out_of_range += 1;
+                } else if opts.col_analyzed {
+                    *counted_analyzed += 1;
+                }
+            } else if x_has_entry || !opts.allow_blank_unknowns {
+                record_omitted_row_reason(accounting, x_excl, x_non_num, false);
+            }
+        }
+    }
+}
+
+/// Compute structured [`ObservationAccounting`] for an XY curve analysis.
+///
+/// When `analyzed_override` is `None`, counts active replicate observations (or active summary rows
+/// for pre-summarized Y modes) with a finite X inside `x_window` across `analyzed_cols` (defaulting
+/// to `active_cols`), and records active observations outside `x_window` as `omitted_out_of_range`
+/// (`CB-1549`).
+pub(crate) fn compute_xy_observation_accounting(
+    xy: &XyTable,
+    active_cols: &[usize],
+    analyzed_override: Option<usize>,
+    analyzed_cols: Option<&[usize]>,
+    x_window: Option<(Option<f64>, Option<f64>)>,
+    allow_blank_unknowns: bool,
+) -> ObservationAccounting {
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, analyzed_override.unwrap_or(0));
+    let mut counted_analyzed = 0_usize;
+    let is_gen_seq = matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. });
+    let n_rows = xy.row_count();
+    let x_audits = collect_xy_x_audits(xy, &mut accounting);
 
     let mut row_had_any_y_entry = vec![false; n_rows];
     let is_pre_sum = xy.y_subcolumn_mode.is_pre_summarized();
+    let is_parametric_sum = xy.y_subcolumn_mode.supports_parametric_moments();
     for &ds_idx in active_cols {
         let Some(ds) = xy.data_sets.get(ds_idx) else {
             continue;
         };
+        let col_analyzed = analyzed_cols.is_none_or(|cols| cols.contains(&ds_idx));
         for row in 0..n_rows {
             let subcells = ds.cells.get(row).map_or(&[][..], Vec::as_slice);
             let y_excl = subcells.iter().filter(|c| c.excluded).count();
@@ -125,43 +184,49 @@ pub(crate) fn compute_xy_observation_accounting(
             accounting.excluded_cells += y_excl;
             accounting.ignored_non_numeric_cells += y_non_num;
 
-            let (x_excl, x_non_num, x_has_entry) = x_audits.get(row).copied().unwrap_or((false, false, false));
-            let x_ok = xy.x_summary_at(row).ok().flatten().is_some_and(f64::is_finite);
+            let x_audit = x_audits.get(row).copied().unwrap_or((false, false, false));
+            let x_opt = xy.x_summary_at(row).ok().flatten().filter(|v| v.is_finite());
             if is_pre_sum {
-                let y_ok = subcells.first().and_then(Cell::active_number).is_some();
-                if !(x_ok && y_ok) && y_has_entry {
-                    if !x_ok && !x_has_entry && y_ok && allow_blank_unknowns {
-                        continue;
+                let (x_excl, x_non_num, x_has_entry) = x_audit;
+                let y_ok = if is_parametric_sum {
+                    xy.summarized_y_point(row, ds_idx).ok().flatten().is_some_and(|pt| pt.mean.is_finite() && pt.n.is_finite() && pt.n > 0.0)
+                } else {
+                    subcells.first().and_then(Cell::active_number).is_some()
+                };
+                if let Some(x) = x_opt
+                    && y_ok
+                {
+                    if !x_is_in_window(x, x_window) {
+                        accounting.omitted_out_of_range += 1;
+                    } else if col_analyzed {
+                        counted_analyzed += 1;
                     }
+                } else if y_has_entry && !(x_opt.is_none() && !x_has_entry && y_ok && allow_blank_unknowns) {
                     record_omitted_row_reason(&mut accounting, x_excl || y_excl > 0, x_non_num || y_non_num > 0, false);
                 }
             } else {
-                for cell in subcells {
-                    if cell.excluded {
-                        record_omitted_row_reason(&mut accounting, true, false, false);
-                    } else if is_ignored_non_numeric_cell(cell) {
-                        record_omitted_row_reason(&mut accounting, x_excl, true, false);
-                    } else if cell.active_number().is_some() && !x_ok {
-                        if !x_has_entry && allow_blank_unknowns {
-                            continue;
-                        }
-                        record_omitted_row_reason(&mut accounting, x_excl, x_non_num, false);
-                    }
-                }
+                account_xy_replicate_subcells(
+                    subcells,
+                    x_opt,
+                    x_audit,
+                    XyReplicateAccountingOpts { x_window, col_analyzed, allow_blank_unknowns },
+                    &mut accounting,
+                    &mut counted_analyzed,
+                );
             }
         }
     }
 
     if !is_gen_seq {
         for (row, &had_y) in row_had_any_y_entry.iter().enumerate() {
-            if had_y {
-                continue;
-            }
             let (x_excl, x_non_num, x_has_entry) = x_audits.get(row).copied().unwrap_or((false, false, false));
-            if x_has_entry && (x_excl || x_non_num || !allow_blank_unknowns) {
+            if !had_y && x_has_entry && (x_excl || x_non_num || !allow_blank_unknowns) {
                 record_omitted_row_reason(&mut accounting, x_excl, x_non_num, false);
             }
         }
+    }
+    if analyzed_override.is_none() {
+        accounting.analyzed = counted_analyzed;
     }
     accounting
 }

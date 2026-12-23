@@ -1273,3 +1273,165 @@ fn archive_open_normalize_prunes_dangling_axis_link_group_members_with_warning()
         "open_project_bytes_with_warnings must reject duplicate axis_link_groups.id even when members are dangling"
     );
 }
+
+#[test]
+fn validate_archive_entry_limits_enforces_entry_count_and_byte_budgets() {
+    use std::borrow::Cow;
+    use super::io::{ArchiveEntry, validate_archive_entry_limits};
+    use crate::FormatError;
+    use crate::zip::ZipLimits;
+
+    let limits = ZipLimits { max_entries: 2, max_entry_uncompressed_bytes: 8, max_total_uncompressed_bytes: 12 };
+    let ok_entries = [
+        ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
+        ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
+    ];
+    validate_archive_entry_limits(&ok_entries, limits).expect("entries within limits must pass");
+
+    let too_many = [
+        ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1"), crc32: None },
+        ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"2"), crc32: None },
+        ArchiveEntry { path: String::from("c.json"), bytes: Cow::Borrowed(b"3"), crc32: None },
+    ];
+    assert!(matches!(validate_archive_entry_limits(&too_many, limits), Err(FormatError::ZipBomb { .. })));
+
+    let entry_too_large = [ArchiveEntry { path: String::from("big.json"), bytes: Cow::Borrowed(b"123456789"), crc32: None }];
+    assert!(matches!(validate_archive_entry_limits(&entry_too_large, limits), Err(FormatError::ZipBomb { .. })));
+
+    let total_too_large = [
+        ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
+        ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
+    ];
+    assert!(matches!(validate_archive_entry_limits(&total_too_large, limits), Err(FormatError::ZipBomb { .. })));
+}
+
+#[test]
+fn ragged_linked_region_owned_cells_over_10k_and_100k_save_and_reopen() {
+    use super::{open_project_bytes, save_project_bytes};
+    use curvebook_doc::{
+        CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion,
+        MAX_LINKED_REGIONS_PER_SHEET, SheetCellRange, TableArchetype,
+    };
+
+    for rows in [3_400_usize, 34_000_usize] {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, rows).unwrap();
+        let mut owned = Vec::with_capacity(rows * 3 - 1);
+        for r in 0..rows {
+            let width = if r + 1 == rows { 2 } else { 3 };
+            for c in 0..width {
+                owned.push(CellCoord::new(r, c, 0));
+            }
+        }
+        col.data_sets[0].cells[0][0] = curvebook_doc::Cell::number(1.0);
+        let mut ds = DataSheet::new("d1", "Ragged Link", TableArchetype::Column(col)).unwrap();
+        ds.linked_regions.push(LinkedDataRegion {
+            id: String::from("link-1"),
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(rows - 1, 2, 0)),
+            owned_cells: Some(owned.clone()),
+            spec: ImportLinkSpec {
+                source: LinkSource::Clipboard,
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec::default(),
+            },
+            provenance_summary: String::from("ragged csv"),
+            source_digest: None,
+            record_source_constants: false,
+        });
+        let mut doc = ProjectDocument::new("Ragged Link Project").unwrap();
+        doc.add_data_sheet(ds).unwrap();
+
+        let bytes = save_project_bytes(&doc).unwrap();
+        let reopened = open_project_bytes(&bytes).unwrap();
+        assert_eq!(reopened.data_sheets[0].linked_regions[0].owned_cells.as_ref().map(Vec::len), Some(owned.len()));
+    }
+
+    // Separate region-count limit still rejects > MAX_LINKED_REGIONS_PER_SHEET regions.
+    let mut ds = test_col_sheet("d-many", "Too Many Regions", 1.0);
+    for idx in 0..=MAX_LINKED_REGIONS_PER_SHEET {
+        ds.linked_regions.push(LinkedDataRegion {
+            id: format!("r-{idx}"),
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+            owned_cells: None,
+            spec: ImportLinkSpec {
+                source: LinkSource::Clipboard,
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec::default(),
+            },
+            provenance_summary: String::from("r"),
+            source_digest: None,
+            record_source_constants: false,
+        });
+    }
+    assert!(ds.validate().is_err());
+}
+
+#[test]
+fn schema_14_project_with_over_64_mib_checkpoints_migrates_and_opens() {
+    use super::{DOCUMENT_PATH, MANIFEST_PATH, open_project_bytes, save_project_bytes};
+    use crate::zip::ZipWriter;
+
+    let mut base = ProjectDocument::new("Checkpoint Upgrade").unwrap();
+    base.add_data_sheet(test_col_sheet("d1", "Data 1", 7.0)).unwrap();
+    let mut base_v14 = serde_json::to_value(&base).unwrap();
+    base_v14["schema_version"] = serde_json::json!(14);
+    let compact_v14 = serde_json::to_string(&base_v14).unwrap();
+    // Pad each schema-14 checkpoint snapshot to ~16 MiB so 5 checkpoints = ~80 MiB (> 64 MiB DOM cap, <= 128 MiB limit).
+    let target_each: usize = 16 * 1024 * 1024;
+    let pad = " ".repeat(target_each.saturating_sub(compact_v14.len()));
+    let padded_v14 = format!("{compact_v14}{pad}");
+
+    let mut doc = base.clone();
+    for i in 0..5 {
+        doc.checkpoints.push(curvebook_doc::NamedCheckpoint {
+            id: format!("cp-{i}"),
+            name: format!("Milestone {i}"),
+            note: String::new(),
+            created_utc: String::from("2026-04-01T00:00:00Z"),
+            snapshot_json: padded_v14.clone(),
+        });
+    }
+
+    let saved = save_project_bytes(&doc).unwrap();
+    let zip = crate::zip::ZipArchive::from_bytes_with_limits(&saved, super::native_archive_zip_limits()).unwrap();
+    let doc_text = String::from_utf8(zip.get(DOCUMENT_PATH).unwrap().to_vec()).unwrap();
+    let v14_doc_bytes = doc_text.replacen("\"schema_version\":15", "\"schema_version\":14", 1).into_bytes();
+    let mut manifest: serde_json::Value = serde_json::from_slice(zip.get(MANIFEST_PATH).unwrap()).unwrap();
+    manifest["schema_version"] = serde_json::json!(14);
+    manifest["document_crc32"] = serde_json::json!(crc32fast::hash(&v14_doc_bytes));
+
+    let mut zw = ZipWriter::with_limits(super::native_archive_zip_limits());
+    zw.add_file(MANIFEST_PATH, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    zw.add_file(DOCUMENT_PATH, v14_doc_bytes).unwrap();
+    for (path, bytes) in zip.iter() {
+        if path != MANIFEST_PATH && path != DOCUMENT_PATH {
+            zw.add_file(path, bytes.to_vec()).unwrap();
+        }
+    }
+    let v14_archive = zw.finish().unwrap();
+
+    let reopened = open_project_bytes(&v14_archive).expect("schema-14 archive with >64 MiB checkpoints must open");
+    assert_eq!(reopened.checkpoints.len(), 5);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn save_and_validate_limits_reject_manifest_exceeding_max_manifest_bytes() {
+    use super::{FormatError, save_project_bytes, validate_archive_save_limits};
+    use curvebook_doc::InfoSheet;
+
+    // 500 info sheets × 4096-byte JSON-escaped titles (`\u0001` expands 6x -> ~24 KiB each) -> ~12 MiB > 4 MiB manifest.
+    let mut doc = ProjectDocument::new("Oversized Manifest").unwrap();
+    let escaped_title = "\u{0001}".repeat(curvebook_doc::MAX_TITLE_BYTES);
+    for i in 0..curvebook_doc::MAX_SHEETS_PER_PROJECT {
+        let info = InfoSheet::new_preseeded(format!("i{i}"), escaped_title.clone()).unwrap();
+        doc.add_info_sheet(info).unwrap();
+    }
+    assert!(
+        matches!(validate_archive_save_limits(&doc), Err(FormatError::ZipBomb { .. })),
+        "validate_archive_save_limits must reject >4 MiB manifest.json"
+    );
+    assert!(
+        matches!(save_project_bytes(&doc), Err(FormatError::ZipBomb { .. })),
+        "save_project_bytes must reject >4 MiB manifest.json"
+    );
+}

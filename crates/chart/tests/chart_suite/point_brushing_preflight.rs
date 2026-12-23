@@ -437,3 +437,57 @@ fn preflight_check_scene_for_raster_applies_export_scale_and_catches_vertical_sq
     assert!(issues_squash.iter().any(|i| i.code == "min_font_size"), "vertical squash must trigger min_font_size: {issues_squash:?}");
     assert!(issues_squash.iter().any(|i| i.code == "hairline_stroke"), "vertical squash must trigger hairline_stroke: {issues_squash:?}");
 }
+
+#[test]
+fn layout_scene_propagates_panel_inlays_for_preflight_overlap_checks() -> TestResult {
+    use curvebook_chart::{compile_layout, detect_inlay_overlaps};
+    use curvebook_doc::{
+        GraphAnnotation, GraphKind, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, RectPt as DocRectPt, SubcolumnMode, XyTable,
+    };
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+    xy.data_sets[0].title = String::from("Curve");
+    for r in 0..5 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 10.0);
+    }
+    let ds = DataSheet::new(SheetId::new("ds-lay-inlay"), "LayInlay", TableArchetype::Xy(xy))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-lay-inlay"), &ds)?;
+    gs.spec.kind = GraphKind::Xy;
+    gs.spec.legend.visible = true;
+    // Place two overlapping text boxes inside the plot area right over the plotted data points.
+    gs.spec.annotations.push(GraphAnnotation::TextBox {
+        markdown: String::from("Inlay A"),
+        bounds_pt: DocRectPt::new(80.0, 60.0, 180.0, 120.0),
+        bordered: true,
+    });
+    gs.spec.annotations.push(GraphAnnotation::TextBox {
+        markdown: String::from("Inlay B"),
+        bounds_pt: DocRectPt::new(100.0, 75.0, 180.0, 120.0),
+        bordered: true,
+    });
+
+    let lspec = LayoutSpec {
+        items: vec![LayoutItem::LiveGraph {
+            id: String::from("panel-a"),
+            graph_sheet_id: gs.id.clone(),
+            bounds_pt: DocRectPt::new(260.0, 20.0, 320.0, 240.0),
+            scale_percent: 100.0,
+            badge_override: Some(String::from("A")),
+        }],
+        ..LayoutSpec::default()
+    };
+    let layout = LayoutSheet::new(SheetId::new("lay-inlay"), "Layout Inlays", lspec)?;
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_graph_sheet(gs)?;
+    doc.add_layout_sheet(layout.clone())?;
+
+    let layout_scene = compile_layout(&layout, &doc)?;
+    assert!(!layout_scene.inlay_bounds.is_empty(), "compiled layout must propagate panel inlay_bounds");
+    let issues = detect_inlay_overlaps(&layout_scene);
+    assert!(issues.iter().any(|i| i.code == "inlay_overlap"), "layout preflight must catch panel inlay_overlap: {issues:?}");
+    assert!(issues.iter().any(|i| i.code == "inlay_overlaps_data"), "layout preflight must catch panel inlay_overlaps_data: {issues:?}");
+    Ok(())
+}

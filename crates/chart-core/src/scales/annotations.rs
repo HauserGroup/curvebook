@@ -526,7 +526,12 @@ fn record_legend_inlay(scene: &mut ChartScene, box_rect: RectPt, prim_start: usi
         scene.inlay_primitive_spans.push(prim_start..prim_end);
     }
     if box_rect.width > 0.0 && box_rect.height > 0.0 {
-        scene.inlay_bounds.push(SceneInlayBounds { kind: SceneInlayKind::Legend, label: String::from("Legend"), bounds_pt: box_rect });
+        scene.inlay_bounds.push(SceneInlayBounds {
+            kind: SceneInlayKind::Legend,
+            label: String::from("Legend"),
+            bounds_pt: box_rect,
+            plot_rect_pt: None,
+        });
     }
 }
 
@@ -884,7 +889,7 @@ pub fn render_annotations_with_budget(
                 && bounds_pt.width > 0.0
                 && bounds_pt.height > 0.0
             {
-                scene.inlay_bounds.push(SceneInlayBounds { kind, label, bounds_pt });
+                scene.inlay_bounds.push(SceneInlayBounds { kind, label, bounds_pt, plot_rect_pt: None });
             }
         }
     }

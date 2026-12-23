@@ -803,3 +803,36 @@ fn auc_guards_non_finite_cells_long_sheet_id_and_populates_observation_accountin
     assert_eq!(acc.omitted_excluded, 1);
     assert_eq!(acc.omitted_non_numeric, 1);
 }
+
+#[test]
+fn auc_observation_accounting_counts_replicates_and_out_of_window_points() {
+    // CB-1549: 10 X values in triplicate with 1 excluded replicate -> 29 analyzed, 1 omitted_excluded.
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 10).unwrap();
+    for r in 0..10 {
+        xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
+        for s in 0..3 {
+            xy.data_sets[0].cells[r][s] = Cell::number((r * 3 + s + 1) as f64);
+        }
+    }
+    xy.data_sets[0].cells[4][1].excluded = true;
+    let src = DataSheet::new("auc-triplicate", "AUC Triplicate", TableArchetype::Xy(xy)).unwrap();
+
+    let spec_full = AreaUnderCurveSpec::default();
+    let an_full = AnalysisSpec::new("an-auc-full", src.id.clone(), AnalysisKind::AreaUnderCurve(spec_full.clone())).unwrap();
+    let res_full = execute_area_under_curve(&src, &an_full, &spec_full).unwrap();
+    let acc_full = res_full.observation_accounting.expect("observation_accounting");
+    assert_eq!(acc_full.analyzed, 29);
+    assert_eq!(acc_full.excluded_cells, 1);
+    assert_eq!(acc_full.omitted_excluded, 1);
+    assert_eq!(acc_full.omitted_out_of_range, 0);
+
+    // X window [2.0, 7.0]: 6 rows inside (18 replicates - 1 excluded = 17 analyzed), 4 rows outside (12 out-of-range).
+    let spec_win = AreaUnderCurveSpec { x_min: Some(2.0), x_max: Some(7.0), ..AreaUnderCurveSpec::default() };
+    let an_win = AnalysisSpec::new("an-auc-win", src.id.clone(), AnalysisKind::AreaUnderCurve(spec_win.clone())).unwrap();
+    let res_win = execute_area_under_curve(&src, &an_win, &spec_win).unwrap();
+    let acc_win = res_win.observation_accounting.expect("windowed observation_accounting");
+    assert_eq!(acc_win.analyzed, 17);
+    assert_eq!(acc_win.excluded_cells, 1);
+    assert_eq!(acc_win.omitted_excluded, 1);
+    assert_eq!(acc_win.omitted_out_of_range, 12);
+}

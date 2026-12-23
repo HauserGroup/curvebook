@@ -250,3 +250,37 @@ fn pharmacology_presets_preserve_x_exclusions_and_use_x_replicate_mean() {
     assert_eq!(hw_xy.data_sets[0].cells[1][0].value, CellValue::Empty);
     th::assert_close(th::num(&hw_xy.data_sets[0].cells[2][0]), 0.2, 1e-12);
 }
+
+#[test]
+fn excluded_cells_bind_actual_row_and_index_in_elementwise_user_expressions() {
+    // CB-1550: `$row` (1-based) and `$index` (0-based) must use the actual row location for excluded cells.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 8).unwrap();
+    for r in 0..8 {
+        xy.x_cells[r][0] = if r == 6 { Cell::excluded_number(10.0) } else { Cell::number(10.0) };
+        xy.data_sets[0].cells[r][0] = if r == 6 { Cell::excluded_number(20.0) } else { Cell::number(20.0) };
+    }
+    let sheet = DataSheet::new("excl-row", "Excl Row", TableArchetype::Xy(xy)).unwrap();
+    let ctx = TransformContext::default();
+
+    let out_row = execute_math_op(&sheet, &Op::UserExpression(String::from("y - 0.5 * $row")), Epm::FirstOrderDeltaMethod, &ctx).unwrap();
+    let out_row_xy = th::as_xy(&out_row.data_sheet);
+    assert!(out_row_xy.data_sets[0].cells[6][0].excluded);
+    th::assert_close(out_row_xy.data_sets[0].cells[6][0].value.finite_f64().unwrap(), 20.0 - 0.5 * 7.0, 1e-12);
+
+    let y_idx = Op::UserExpression(String::from("y + $index"));
+    let x_row = Op::UserExpression(String::from("x + $row"));
+    let out_idx = super::execute_math_transform_with_options(
+        &sheet,
+        Some(&x_row),
+        Some(&y_idx),
+        Epm::FirstOrderDeltaMethod,
+        &super::MathTransformOptions::default(),
+        &ctx,
+    )
+    .unwrap();
+    let out_idx_xy = th::as_xy(&out_idx.data_sheet);
+    assert!(out_idx_xy.data_sets[0].cells[6][0].excluded);
+    th::assert_close(out_idx_xy.data_sets[0].cells[6][0].value.finite_f64().unwrap(), 26.0, 1e-12);
+    assert!(out_idx_xy.x_cells[6][0].excluded);
+    th::assert_close(out_idx_xy.x_cells[6][0].value.finite_f64().unwrap(), 17.0, 1e-12);
+}

@@ -129,16 +129,19 @@ fn detect_inlay_overlaps_catches_inlay_and_data_collisions_without_false_positiv
         kind: SceneInlayKind::Legend,
         label: String::from("Legend"),
         bounds_pt: RectPt::new(64.0, 36.0, 100.0, 34.0),
+        plot_rect_pt: None,
     });
     clean.inlay_bounds.push(SceneInlayBounds {
         kind: SceneInlayKind::ModelEquation,
         label: String::from("ModelEquation #0"),
         bounds_pt: RectPt::new(64.0, 78.0, 140.0, 34.0),
+        plot_rect_pt: None,
     });
     clean.inlay_bounds.push(SceneInlayBounds {
         kind: SceneInlayKind::EmbeddedResultTable,
         label: String::from("EmbeddedResultTable #1"),
         bounds_pt: RectPt::new(64.0, 120.0, 150.0, 56.0),
+        plot_rect_pt: None,
     });
     clean.with_group("series-0-wt", |s| {
         s.primitives.push(ScenePrimitive::Path {

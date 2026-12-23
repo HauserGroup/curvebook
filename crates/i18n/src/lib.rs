@@ -13,6 +13,7 @@ use std::io::Read as _;
 use std::sync::OnceLock;
 
 use curvebook_doc::{SheetSection, TableKind};
+pub use curvebook_doc::{ResolvedNumberSeparators, resolve_delimited_number_separators};
 use curvebook_format::CsvOptions;
 use curvebook_math::{AxisScale, PValueFormat};
 use curvebook_text::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label, format_pvalue_label_at_alpha};
@@ -56,13 +57,6 @@ pub const LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-
 /// picker (`R15.1`: every non-RTL registered locale, excluding RTL locales `ar`, `fa`, `he`, `ur`
 /// which are deferred until CurveBook `1.0`).
 pub const BETA_ACTIVE_LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da"];
-
-/// Single catalog entry containing translations for every registered [`LOCALES`] in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CatalogEntry {
-    pub key: &'static str,
-    pub translations: [&'static str; 17],
-}
 
 include!(concat!(env!("OUT_DIR"), "/i18n_catalog.rs"));
 
@@ -361,17 +355,6 @@ fn lookup_synonym_index(synonym_id: &str) -> Option<usize> {
 
 fn try_tr_prefixed_by_index(idx: usize, prefix: &str, suffix: &str) -> Option<&'static str> {
     lookup_prefixed_index(prefix, suffix).and_then(|row_idx| translation_at(idx, row_idx)).filter(|text| !text.trim().is_empty())
-}
-
-fn try_tr_in_entries<'a>(entries: impl Iterator<Item = &'a CatalogEntry>, locale: &str, key: &str) -> Option<&'static str> {
-    let idx = exact_locale_index(locale)?;
-    entries.filter(|entry| entry.key == key).filter_map(|entry| entry.translations.get(idx).copied()).find(|text| !text.trim().is_empty())
-}
-
-/// Look up a translation strictly for `locale` across custom [`CatalogEntry`] shard slices.
-#[must_use]
-pub fn try_tr_in_slices(slices: &[&[CatalogEntry]], locale: &str, key: &str) -> Option<&'static str> {
-    try_tr_in_entries(slices.iter().flat_map(|slice| slice.iter()), locale, key)
 }
 
 fn try_tr_by_index(idx: usize, key: &str) -> Option<&'static str> {

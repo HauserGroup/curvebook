@@ -221,8 +221,7 @@ pub fn execute_curve_calculus_cancellable(
             sheet.scalars.push(ResultScalarEntry { key: String::from("EndY"), data_set_index: Some(ds_idx), value: end_y, units: None });
         }
     }
-    let analyzed: usize = series_curves.iter().map(Vec::len).sum();
-    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, analyzed, false));
+    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, None, None, None, false));
     sheet.analyzable_data = Some(derived_sheet);
     Ok(sheet)
 }

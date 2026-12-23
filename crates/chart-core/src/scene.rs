@@ -709,6 +709,10 @@ pub struct SceneInlayBounds {
     pub kind: SceneInlayKind,
     pub label: String,
     pub bounds_pt: RectPt,
+    /// Optional panel-local plot rectangle in scene coordinates (populated for multi-panel layouts
+    /// so preflight data-overlap checks evaluate each panel inlay against its own plot area).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_rect_pt: Option<RectPt>,
 }
 
 /// Complete compiled figure or layout scene ready for SVG, PDF, raster, and canvas rendering.
@@ -830,6 +834,42 @@ impl ChartScene {
     #[must_use]
     pub fn has_matching_full_bg_rect(&self, bg: Rgba8) -> bool {
         self.leading_full_bg_primitive_count(bg) > 0
+    }
+
+    /// Merge transformed inlay bounds and primitive spans from a compiled layout sub-panel into
+    /// this layout scene so preflight overlap checks inspect layout figures (`CB-1539`).
+    #[doc(hidden)]
+    pub fn merge_panel_inlays(
+        &mut self,
+        panel_idx: usize,
+        panel_plot_rect_pt: RectPt,
+        sub: &Self,
+        prim_base: Option<usize>,
+        transform: (f64, f64, f64),
+    ) {
+        let (tx, ty, scale) = transform;
+        let transform_rect = |r: RectPt| RectPt::new(tx + r.x * scale, ty + r.y * scale, r.width * scale, r.height * scale);
+        for inlay in &sub.inlay_bounds {
+            let bounds_pt = transform_rect(inlay.bounds_pt);
+            if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
+                continue;
+            }
+            let plot_rect_pt = Some(inlay.plot_rect_pt.map_or(panel_plot_rect_pt, transform_rect));
+            self.inlay_bounds.push(SceneInlayBounds {
+                kind: inlay.kind,
+                label: format!("panel {}: {}", panel_idx + 1, inlay.label),
+                bounds_pt,
+                plot_rect_pt,
+            });
+        }
+        if let Some(base) = prim_base {
+            for span in &sub.inlay_primitive_spans {
+                self.inlay_primitive_spans.push(base.saturating_add(span.start)..base.saturating_add(span.end));
+            }
+            for ann in &sub.annotation_spans {
+                self.inlay_primitive_spans.push(base.saturating_add(ann.primitives.start)..base.saturating_add(ann.primitives.end));
+            }
+        }
     }
 
     /// Begin a semantic drawing group with the given logical identifier.

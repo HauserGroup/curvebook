@@ -385,7 +385,7 @@ fn fallback_greenwood_se_from_ci(ci_lo: f64, ci_hi: f64, confidence: ConfidenceL
 }
 
 fn lookup_step_greenwood_se(computed: &[KmPointStep], time: f64, ci_lo: f64, ci_hi: f64, confidence: ConfidenceLevel) -> f64 {
-    if let Some(exact) = computed.iter().find(|s| same_schedule_time(s.time, time)) {
+    if let Some(exact) = find_by_schedule_time(computed, time, |s| s.time) {
         return exact.greenwood_se;
     }
     fallback_greenwood_se_from_ci(ci_lo, ci_hi, confidence)
@@ -448,6 +448,8 @@ fn build_km_from_survival_table(
             && !curve.points.is_empty()
         {
             let computed_steps = compute_km_steps_guarded(&label, &obs).map_or_else(Vec::new, |(_, s)| s);
+            let mut sorted_obs_times: Vec<f64> = obs.iter().map(|o| o.time).collect();
+            sorted_obs_times.sort_by(f64::total_cmp);
             let steps: Vec<KmPointStep> = curve
                 .points
                 .iter()
@@ -456,13 +458,14 @@ fn build_km_from_survival_table(
                     let ci_lo = p.ci_lower.filter(|v| v.is_finite()).unwrap_or(p.y);
                     let ci_hi = p.ci_upper.filter(|v| v.is_finite()).unwrap_or(p.y);
                     let se = lookup_step_greenwood_se(&computed_steps, p.x, ci_lo, ci_hi, res.analysis.confidence_level);
+                    let at_risk = sorted_obs_times.len().saturating_sub(sorted_obs_times.partition_point(|&t| t < p.x));
                     KmPointStep {
                         time: p.x,
                         survival: p.y,
                         greenwood_se: se,
                         ci_lower: ci_lo,
                         ci_upper: ci_hi,
-                        n_at_risk_before: obs.iter().filter(|o| o.time >= p.x).count(),
+                        n_at_risk_before: at_risk,
                     }
                 })
                 .collect();
@@ -699,7 +702,10 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
         let style = km_result_curve_style(graph, fc, idx);
         let canonical_label = result_curve_label(res, fc, idx);
         let label = style.legend_label.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| canonical_label.clone());
-        let nar_rows = nar_tab.map_or_else(Vec::new, |tab| cohort_nar_rows(tab, res, idx, &canonical_label));
+        let mut nar_rows = nar_tab.map_or_else(Vec::new, |tab| cohort_nar_rows(tab, res, idx, &canonical_label));
+        if !nar_rows.is_sorted_by(|a, b| a.0 <= b.0) {
+            nar_rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         let nar_se = greenwood_se_series_from_nar(&nar_rows);
         let first_nar_t = nar_rows.first().map(|&(t, _, _)| t);
         let steps: Vec<KmPointStep> = fc
@@ -709,9 +715,7 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
             .map(|p| {
                 let ci_lo = p.ci_lower.filter(|v| v.is_finite()).unwrap_or(p.y);
                 let ci_hi = p.ci_upper.filter(|v| v.is_finite()).unwrap_or(p.y);
-                let se = nar_se
-                    .iter()
-                    .find(|&&(t, _)| same_schedule_time(t, p.x))
+                let se = find_by_schedule_time(&nar_se, p.x, |&(t, _)| t)
                     .map(|&(_, s)| s)
                     .or_else(|| (first_nar_t.is_some_and(|t0| p.x < t0 - 1e-12) && p.y >= 1.0 - 1e-12).then_some(0.0))
                     .unwrap_or_else(|| fallback_greenwood_se_from_ci(ci_lo, ci_hi, res.analysis.confidence_level));
@@ -1139,5 +1143,5 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
 mod survival_nar;
 
 use survival_nar::{
-    cohort_nar_rows, draw_number_at_risk_table, extract_censored_from_nar_rows, greenwood_se_series_from_nar, nar_at_time, same_schedule_time,
+    cohort_nar_rows, draw_number_at_risk_table, extract_censored_from_nar_rows, find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time,
 };

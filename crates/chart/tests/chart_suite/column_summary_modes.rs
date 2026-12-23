@@ -669,3 +669,99 @@ fn broken_axis_bars_violins_before_after_and_picomolar_contingency_parts_of_whol
         .collect();
     assert!(!cont_texts.iter().any(|t| t == "1" || t == "1.0"), "unstacked proportion bars (max=0.2) must not force [0, 1.1] axis: {cont_texts:?}");
 }
+
+#[test]
+fn categorical_summary_omits_bars_below_axis_min_and_breaks_lines_across_axis_gap() {
+    use curvebook_doc::{
+        AxisScale, AxisSegment, AxisSpec, ColorChannelMapping, GraphKind, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
+        SizeChannelMapping, SummaryMeasure, VariableRole,
+    };
+
+    // 1. CB-1540: BarWithReplicates with manual Y-axis min above group A's mean must omit the sliver and warn.
+    let mut mv = MultipleVariablesTable::new(2, 6).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = String::from("Value");
+    for (r, (grp, val)) in [("Low", 4.0), ("Low", 6.0), ("High", 25.0), ("High", 35.0), ("Mid", 50.0), ("Mid", 50.0)].into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(grp);
+        mv.variables[1].cells[r] = Cell::number(val);
+    }
+    let ds = DataSheet::new(SheetId::new("mv-cat-bar"), "CatBar", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let bar_gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::Mean,
+        fill_color: Rgba8::rgb(213, 94, 0),
+        replicate_overlay: None,
+        border_color: Rgba8::BLACK,
+        border_width_pt: 0.75,
+    };
+    let mut gs_bar = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cat-bar"), &ds).unwrap();
+    gs_bar.spec.kind = GraphKind::MultipleVariables;
+    gs_bar.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: bar_gdo, y_error_bars: None },
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(Rgba8::BLACK),
+        size: SizeChannelMapping::Constant { radius_pt: 4.5 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    gs_bar.spec.y_axis = AxisSpec::linear("Value");
+    gs_bar.spec.y_axis.segments = vec![AxisSegment { min: Some(10.0), max: Some(60.0), scale: AxisScale::Linear, ..AxisSegment::default() }];
+    let sc_bar = compile_graph(&gs_bar, &doc).unwrap();
+    assert!(
+        sc_bar.warnings.iter().any(|w| w.code == "bar_below_axis_min"),
+        "bar below manual Y-axis min must emit bar_below_axis_min warning: {:?}",
+        sc_bar.warnings
+    );
+    let filled_bar_rects = sc_bar
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(f), stroke: Some(_), clip: Some(_), .. } if f.color.a == 185))
+        .count();
+    assert_eq!(filled_bar_rects, 2, "only High and Mid bars should be drawn (Low below axis min omitted)");
+
+    // 2. CB-1541: Connecting line must break across a middle group falling inside a broken Y-axis gap.
+    let mut mv_gap = MultipleVariablesTable::new(2, 3).unwrap();
+    mv_gap.variables[0].title = String::from("Group");
+    mv_gap.variables[0].lock_role(VariableRole::Categorical);
+    mv_gap.variables[1].title = String::from("Value");
+    for (r, (grp, val)) in [("A", 5.0), ("B", 50.0), ("C", 6.0)].into_iter().enumerate() {
+        mv_gap.variables[0].cells[r] = Cell::text(grp);
+        mv_gap.variables[1].cells[r] = Cell::number(val);
+    }
+    let ds_gap = DataSheet::new(SheetId::new("mv-cat-gap"), "CatGap", TableArchetype::MultipleVariables(mv_gap)).unwrap();
+    let mut doc_gap = ProjectDocument::default();
+    doc_gap.add_data_sheet(ds_gap.clone()).unwrap();
+
+    let line_col = Rgba8::rgb(12, 34, 56);
+    let line_gdo = GraphicalDataObject::BeforeAfterLines { line_color: line_col, stroke_width_pt: 1.5, marker: None };
+    let mut gs_line = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cat-gap"), &ds_gap).unwrap();
+    gs_line.spec.kind = GraphKind::MultipleVariables;
+    gs_line.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: line_gdo, y_error_bars: None },
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(Rgba8::BLACK),
+        size: SizeChannelMapping::Constant { radius_pt: 4.5 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    gs_line.spec.y_axis = AxisSpec::linear("Value");
+    gs_line.spec.y_axis.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(10.0), scale: AxisScale::Linear, length_share: 0.45, ..AxisSegment::default() },
+        AxisSegment { min: Some(90.0), max: Some(100.0), scale: AxisScale::Linear, length_share: 0.55, ..AxisSegment::default() },
+    ];
+    let sc_line = compile_graph(&gs_line, &doc_gap).unwrap();
+    let has_connecting_line = sc_line
+        .primitives
+        .iter()
+        .any(|p| matches!(p, ScenePrimitive::Path { fill: None, stroke: Some(st), .. } if st.color == line_col));
+    assert!(!has_connecting_line, "connecting line must not bridge across unmapped middle group B in broken-axis gap");
+}

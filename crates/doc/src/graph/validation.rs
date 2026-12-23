@@ -124,6 +124,25 @@ impl GraphSpec {
         None
     }
 
+    /// Normalize recoverable legacy 0.2.0 graph geometry anomalies (negative axis gaps,
+    /// non-positive tick intervals, and reversed multivariate color clamps) with load warnings (`CB-1553`).
+    pub(crate) fn normalize_legacy_geometry(&mut self, warnings: &mut Vec<String>) {
+        self.x_axis.normalize_legacy_geometry("X", warnings);
+        self.y_axis.normalize_legacy_geometry("Y", warnings);
+        if let Some(y2) = &mut self.y2_axis {
+            y2.normalize_legacy_geometry("Y2", warnings);
+        }
+        if let Some(mv) = &mut self.multivariate
+            && let ColorChannelMapping::Continuous { domain_clamp: Some((lo, hi)), .. } = &mut mv.color
+            && lo.is_finite()
+            && hi.is_finite()
+            && *lo > *hi
+        {
+            std::mem::swap(lo, hi);
+            warnings.push(format!("swapped reversed multivariate color domain_clamp ({hi}, {lo}) to ({lo}, {hi})"));
+        }
+    }
+
     /// Validate axis segment counts, geometry bounds, and float finiteness without checking string title ceilings
     /// (allowing `engine` command handlers to surface `TitleTooLong` with `ErrorCode::ResourceLimit`).
     pub fn validate_geometry_and_bounds(&self) -> Result<(), DocError> {

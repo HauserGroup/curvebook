@@ -116,8 +116,9 @@ pub use archetypes::{
     XColumnMode, XyTable, default_column_label, natural_case_insensitive_cmp,
 };
 pub use cell::{
-    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
-    parse_import_number, parse_numeric_text_cell, strip_asterisk_exclusion, strip_thousands_grouping,
+    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
+    infer_number_separators, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators, strip_asterisk_exclusion,
+    strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
@@ -175,6 +176,7 @@ pub use profile::{
     ColumnProfile, ColumnProfileKind, ColumnProfileSeverity, SheetColumnProfiles, profile_data_column, profile_data_sheet, profile_x_column,
     sheet_populated_row_count,
 };
+pub use project_checks::MAX_LINKED_REGIONS_PER_SHEET;
 pub use project::{
     AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex,
     collect_graph_spec_deps, collect_layout_spec_deps,

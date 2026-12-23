@@ -167,7 +167,7 @@ impl CompiledOp {
         Ok(compiled)
     }
 
-    fn eval(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
+    fn eval(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, row_idx: usize, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
         if !v.is_finite() {
             return None;
         }
@@ -178,7 +178,7 @@ impl CompiledOp {
             Self::Add(c) => v + c,
             Self::Subtract(c) => v - c,
             Self::Antilog(base) => base.powf(v),
-            Self::UserExpr(expr) => eval_user_expr(expr, v, x_ctx, is_x_axis, info, rng_counter)?,
+            Self::UserExpr(expr) => eval_user_expr(expr, v, x_ctx, is_x_axis, row_idx, info, rng_counter)?,
             Self::HanesWoolfY => {
                 let x = x_ctx?;
                 (x.is_finite() && v != 0.0).then(|| x / v)?
@@ -195,7 +195,15 @@ impl CompiledOp {
         out.is_finite().then_some(out)
     }
 
-    fn derivative(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
+    fn derivative(
+        &self,
+        v: f64,
+        x_ctx: Option<f64>,
+        is_x_axis: bool,
+        row_idx: usize,
+        info: Option<&InfoSheet>,
+        rng_counter: &mut u64,
+    ) -> Option<f64> {
         if !v.is_finite() {
             return None;
         }
@@ -224,18 +232,18 @@ impl CompiledOp {
                 }
                 let mut c_hi = *rng_counter;
                 let mut c_lo = *rng_counter;
-                let f_hi = eval_user_expr(expr, v + h, x_ctx, is_x_axis, info, &mut c_hi);
-                let f_lo = eval_user_expr(expr, v - h, x_ctx, is_x_axis, info, &mut c_lo);
+                let f_hi = eval_user_expr(expr, v + h, x_ctx, is_x_axis, row_idx, info, &mut c_hi);
+                let f_lo = eval_user_expr(expr, v - h, x_ctx, is_x_axis, row_idx, info, &mut c_lo);
                 match (f_hi, f_lo) {
                     (Some(hi), Some(lo)) => (hi - lo) / (2.0 * h),
                     (Some(hi), None) => {
                         let mut c_mid = *rng_counter;
-                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info, &mut c_mid)?;
+                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, row_idx, info, &mut c_mid)?;
                         (hi - f_mid) / h
                     }
                     (None, Some(lo)) => {
                         let mut c_mid = *rng_counter;
-                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info, &mut c_mid)?;
+                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, row_idx, info, &mut c_mid)?;
                         (f_mid - lo) / h
                     }
                     (None, None) => return None,
@@ -250,8 +258,16 @@ impl CompiledOp {
 mod presets;
 use self::presets::{check_finite, eval_preset, eval_preset_derivative, validate_preset};
 
-fn eval_user_expr(expr: &Expr, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
-    let mut bindings = Vec::with_capacity(4);
+fn eval_user_expr(
+    expr: &Expr,
+    v: f64,
+    x_ctx: Option<f64>,
+    is_x_axis: bool,
+    row_idx: usize,
+    info: Option<&InfoSheet>,
+    rng_counter: &mut u64,
+) -> Option<f64> {
+    let mut bindings = Vec::with_capacity(6);
     if is_x_axis {
         bindings.push(("x", v));
         bindings.push(("val", v));
@@ -263,6 +279,11 @@ fn eval_user_expr(expr: &Expr, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info
         if let Some(xv) = x_ctx {
             bindings.push(("x", xv));
         }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    {
+        bindings.push(("$row", row_idx.saturating_add(1) as f64));
+        bindings.push(("$index", row_idx as f64));
     }
     let env = ScalarEnv::new(bindings, info);
     eval_scalar_expr_with_rng(expr, &env, rng_counter).ok()?.as_finite_f64()
@@ -963,7 +984,7 @@ impl MathTransformState<'_> {
             c2.value = CellValue::Empty;
             return false;
         };
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             c2.value = CellValue::Empty;
@@ -1000,9 +1021,9 @@ impl MathTransformState<'_> {
         };
         let ci_lo_in = mean_in - t_crit * sem;
         let ci_hi_in = mean_in + t_crit * sem;
-        let t_lo = op.eval(ci_lo_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
-        let t_hi = op.eval(ci_hi_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
-        let reverses = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter).is_some_and(|d| d < 0.0);
+        let t_lo = op.eval(ci_lo_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
+        let t_hi = op.eval(ci_hi_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
+        let reverses = op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).is_some_and(|d| d < 0.0);
         let (lo_out, hi_out, swapped) = match (t_lo, t_hi) {
             (Some(a), Some(b)) if a > b => (Some(b), Some(a), true),
             (Some(a), Some(b)) => (Some(a), Some(b), false),
@@ -1129,7 +1150,7 @@ impl MathTransformState<'_> {
         let Some(v) = cell.value.finite_f64() else {
             return;
         };
-        let res = op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+        let res = op.eval(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
         self.apply_eval_result_to_cell(cell, res, loc.row_idx, loc.col_title);
     }
 
@@ -1148,7 +1169,7 @@ impl MathTransformState<'_> {
         let Some(mean_in) = c0.value.finite_f64() else {
             return;
         };
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             if !mean_excluded {
@@ -1181,11 +1202,11 @@ impl MathTransformState<'_> {
 
         let abs_spread_out = match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter).map(|d| d.abs() * abs_spread_in)
+                op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).map(|d| d.abs() * abs_spread_in)
             }
             ErrorPropagationMode::ReplicateEndpoints => {
-                let lo = op.eval(mean_in - abs_spread_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
-                let hi = op.eval(mean_in + abs_spread_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+                let lo = op.eval(mean_in - abs_spread_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
+                let hi = op.eval(mean_in + abs_spread_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
                 match (lo, hi) {
                     (Some(a), Some(b)) => {
                         let diff = b - a;
@@ -1248,7 +1269,7 @@ impl MathTransformState<'_> {
             return false;
         };
         let mean_excluded = c0.excluded;
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             c2.value = CellValue::Empty;
@@ -1268,7 +1289,7 @@ impl MathTransformState<'_> {
         let high_excluded = c2.excluded;
         match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
                 let reverses = deriv.is_some_and(|d| d < 0.0);
                 let slope = deriv.map(f64::abs);
                 let out_lo = match (low_in, slope) {
@@ -1295,8 +1316,8 @@ impl MathTransformState<'_> {
                 reverses && swap_error_bound_cells(row_cells)
             }
             ErrorPropagationMode::ReplicateEndpoints => {
-                let t_lo = low_in.and_then(|d| op.eval(mean_in - d, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
-                let t_hi = high_in.and_then(|u| op.eval(mean_in + u, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
+                let t_lo = low_in.and_then(|d| op.eval(mean_in - d, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
+                let t_hi = high_in.and_then(|u| op.eval(mean_in + u, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
                 let lo_failed = low_in.is_some() && t_lo.is_none();
                 let hi_failed = high_in.is_some() && t_hi.is_none();
                 if lo_failed || hi_failed {
@@ -1373,7 +1394,7 @@ impl MathTransformState<'_> {
         let reverses = row_cells
             .iter()
             .take(3)
-            .find_map(|c| c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter)))
+            .find_map(|c| c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter)))
             .is_some_and(|d| d < 0.0);
         let [c0, c1, c2, ..] = row_cells else {
             return false;
@@ -1381,8 +1402,8 @@ impl MathTransformState<'_> {
         self.transform_single_cell(c0, op, loc);
         let v1 = c1.value.finite_f64();
         let v2 = c2.value.finite_f64();
-        let t1 = v1.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
-        let t2 = v2.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
+        let t1 = v1.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
+        let t2 = v2.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
         if let Some(in1) = v1
             && t1.is_none()
             && !c1.excluded

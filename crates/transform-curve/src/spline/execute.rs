@@ -257,7 +257,7 @@ pub fn execute_spline_lowess_cancellable(
     }
 
     let analyzed: usize = series_summaries.iter().map(|s| s.n_obs).sum();
-    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, analyzed, spec.interpolate_unknowns));
+    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, Some(analyzed), None, None, spec.interpolate_unknowns));
     Ok(sheet)
 }
 
