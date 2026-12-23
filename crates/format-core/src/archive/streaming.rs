@@ -113,8 +113,6 @@ pub struct StreamedHeavyParts {
     pub result_heavy_parts: Vec<StreamedResultHeavyParts>,
     pub has_checkpoints: bool,
     pub checkpoints: Vec<NamedCheckpoint>,
-    pub has_image_assets: bool,
-    pub image_assets: Vec<ProjectImageAsset>,
 }
 
 pub struct StreamedProjectDocument {
@@ -1160,8 +1158,6 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
                 let mut has_data_sheets_key = false;
                 let mut has_checkpoints = false;
                 let mut checkpoints = Vec::new();
-                let mut has_image_assets = false;
-                let mut image_assets = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
                     self.0.dom_budget.charge(0, key.len().saturating_add(64)).map_err(serde::de::Error::custom)?;
@@ -1188,17 +1184,6 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
                             ))?;
                             meta_obj.insert(key, serde_json::Value::Array(Vec::new()));
                         }
-                        "image_assets" => {
-                            has_image_assets = true;
-                            image_assets = map.next_value_seed(bounded_typed_vec_seed::<ProjectImageAsset>(
-                                self.0,
-                                MAX_PROJECT_IMAGE_ASSETS + 1,
-                                1_000,
-                                4_000,
-                                "image_assets",
-                            ))?;
-                            meta_obj.insert(key, serde_json::Value::Array(Vec::new()));
-                        }
                         _ => {
                             let val = map.next_value_seed(BoundedValueSeed(&mut self.0.dom_budget))?;
                             meta_obj.insert(key, val);
@@ -1209,7 +1194,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
                 Ok(Some(StreamedProjectDocument {
                     meta_doc: serde_json::Value::Object(meta_obj),
                     has_data_sheets_key,
-                    heavy: StreamedHeavyParts { data_sheets, result_heavy_parts, has_checkpoints, checkpoints, has_image_assets, image_assets },
+                    heavy: StreamedHeavyParts { data_sheets, result_heavy_parts, has_checkpoints, checkpoints },
                     warnings: std::mem::take(&mut self.0.warnings),
                 }))
             }
@@ -1636,9 +1621,6 @@ fn finalize_migrated_document_with_mode(
     let mut doc = ProjectDocument::deserialize_with_mode(migrated_meta, mode, warnings)?;
     if heavy.has_checkpoints {
         doc.checkpoints = heavy.checkpoints;
-    }
-    if heavy.has_image_assets {
-        doc.image_assets = heavy.image_assets;
     }
     doc.data_sheets = heavy.data_sheets;
     for ds in &mut doc.data_sheets {
