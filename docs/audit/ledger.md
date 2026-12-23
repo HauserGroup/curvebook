@@ -232,6 +232,54 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - Production changes in `fit`, `fit-models`, `transform`, `transform-core`, `transform-curve` and `transform-formula` were read for all four passes. Changed tests were opened only where tied to a finding, and citations were not checked systematically.
 - CB-1548 was reproduced with a temporary probe test, since removed. The others were confirmed by reading.
 
+#### Area: engine, documents, file formats, platform and automation (`b1afc5be`)
+
+### CB-1553 — Projects saved by 0.2.0 with a zero tick interval, a negative axis gap or a reversed colour range no longer open
+- **Severity:** P2
+- **Location:** `crates/doc/src/graph/axis.rs` (`AxisSpec::validate_geometry_and_bounds`); `crates/doc/src/graph/validation.rs` (`domain_clamp`); `crates/doc/src/graph/sheet.rs` (`GraphSheet::validate_with_mode`)
+- **Evidence:** This range made `gap_width_pt < 0`, `major_tick_interval <= 0` and a reversed `domain_clamp` hard errors. In `Normalize` mode, used on load, `validate_with_mode` repairs only the title, notes and origin, then runs the strict check. Version 0.2.0 required only finite values, and its tick code ignored intervals that were not above zero.
+- **Trigger / Impact:** In 0.2.0 an automation call could set `major_tick_interval: 0`, render and save. The current version refuses the whole project because of one axis setting. The interface did not produce these axis values.
+- **Suggested Fix:** In `Normalize` mode, clear the interval, reset the gap to its default and swap the reversed range, each with a load warning. Keep the strict errors for commands. Add a load test for each case.
+
+### CB-1554 — Inserting a column in a Grouped table silently removes or misdirects cell comparison brackets
+- **Severity:** P2
+- **Location:** `crates/engine/src/cmd/table/convert/remap_graph.rs` (`remap_graph_comparisons_and_equations_for_conversion`); `crates/engine/src/cmd/table/convert/mod.rs` (`remap_result_and_graph_dependents`)
+- **Evidence:** The new code sends `group_a` and `group_b` through the data-set column plan. Brackets are matched to comparison records by those numbers, and for two-way cell comparisons the records use flat cell indices (`flatten_cell_index` in `crates/stats-anova/src/posthoc/factorial_families.rs`), not columns. Indices at or past the old column count fail to map and the bracket is dropped. Smaller ones are mapped as if they were columns. The warnings go to `scratch_warnings`, which is discarded.
+- **Trigger / Impact:** Three rows, two data sets, a two-way ANOVA with cell comparisons and brackets on every row: after a column insert, the brackets for rows 2 and 3 disappear without a message.
+- **Suggested Fix:** For a Grouped source, decode the flat index with the old column count, map the column part and encode it with the new count. Return the warnings to the command.
+
+### CB-1555 — The methods report can name the wrong control group for factorial comparisons
+- **Severity:** P2
+- **Location:** `crates/methods-report/src/describe_groups/anova.rs` (`append_grouped_factorial_control_clause`)
+- **Evidence:** When `control_factor` is `None`, the new code guesses from the raw table: rows if the index is below the row count, otherwise columns. The analysis searches the fitted factors in order, after dropping blank rows (`crates/stats-anova/src/sheet/factorial/mod.rs`). Before this range nothing was printed for `None`. The interface only copies an existing `control_factor`, so `None` is the usual case.
+- **Trigger / Impact:** With two filled rows, a blank third row, three data sets and control index 2, the comparisons use column 3 but the report names row 3. Three-way designs are affected too, because their first fitted factor is not the rows. This text is written for manuscripts.
+- **Suggested Fix:** Store the resolved factor and level label on the result when the comparisons run, and print those. Until then, print no control clause for `None`.
+
+### CB-1556 — Deleting an analysis silently points a simulation's tracked value at a different analysis
+- **Severity:** P2
+- **Location:** `crates/engine/src/cmd/sheet/create_delete.rs` (`prune_deleted_sheets`); `crates/monte-carlo/src/chain.rs` (`resolve_tracked_scalars`)
+- **Evidence:** The new code sets `scalar.result_sheet_id = None` when the tracked sheet is deleted. `None` means "use the downstream sheet", so the lookup falls back to `downstream_result_sheet_id`. Before this range the stale id was kept and the simulation failed with a clear message.
+- **Trigger / Impact:** A simulation with downstream sheet A also tracks R² from sheet B, under a label naming B. After B is deleted, the recalculated simulation summarises A's R² under B's label and uses it in hit rules.
+- **Suggested Fix:** Remove the tracked value and the hit rules that use it, with a warning, or keep the stale id so the failure stays visible.
+
+### CB-1557 — Padding for a CSV column window is not charged to the import budget
+- **Severity:** P2
+- **Location:** `crates/format-core/src/csv/import.rs` (`import_csv_sheets_with_filter`, `col_window` padding)
+- **Evidence:** `max_fields` limits scanned fields only. Every active row is then resized to `target_width` before any cell limit is checked. The padding is older; this range rewrote the path and left it uncharged.
+- **Trigger / Impact:** One row of 1,024 fields followed by a million short rows, imported with a window of 0 to 1023, asks for about a billion fields from a file of about 1 MB. The process can run out of memory. Found by reading; not run.
+- **Suggested Fix:** Reject when rows times `target_width` exceeds `max_fields`, or read missing fields as blank without padding.
+
+### CB-1558 — The field budget for XY CSV imports grew from 11 million to 522 million
+- **Severity:** P3
+- **Location:** `crates/format-core/src/csv/import.rs` (`prefix_cols`, `max_fields`)
+- **Evidence:** `prefix_cols` for XY changed from 1 to `MAX_SUBCOLUMNS` (512) and also multiplies the field budget, which is now 10 million plus one million times 512.
+- **Trigger / Impact:** A comma-dense XY file of tens of megabytes can now hold tens of millions of fields in memory before the cell limit rejects it.
+- **Suggested Fix:** Use 512 for the column limit only, and base the field budget on the detected number of X subcolumns.
+
+#### Coverage: engine, documents, file formats, platform and automation
+- Production changes in `engine`, `doc`, `format`, `format-core`, `format-archive`, `format-pzfx`, `format-xlsx`, `platform`, `mcp`, `methods-report` and `apps/curvebook-cli` were read for all four passes. Performance and simplification were checked while reading, not as separate sweeps. Separate test files and the generated interface catalogue were not reviewed.
+- All six findings were confirmed by reading the current code; none was run.
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
