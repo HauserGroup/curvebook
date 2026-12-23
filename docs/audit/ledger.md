@@ -1591,3 +1591,100 @@ _Scope: all current production code in each section, not only recent changes. Se
 - All production code in `stats` and `stats-core` was read. `bootstrap_tests.rs` and inline tests were searched only; `multiplicity_tests.rs` and `two_group/tests.rs` were not read, nor were the `curvebook-math` routines called from here.
 - Reproduced: CB-1604, CB-1605, CB-1606 (caption) and CB-1607. CB-1608 was confirmed by search. No performance finding.
 - Read as sound: *t* tests and their intervals, rank tests and exact *P* values, Kolmogorov–Smirnov, Brunner–Munzel, Yuen, equivalence tests, Bland–Altman, variance tests, descriptive moments, outlier tests, the *P*-value adjustments (Hommel was compared with brute force on 20,000 random families by the reviewer), post hoc tests and the letter-display algorithm.
+
+#### Section: ANOVA
+
+##### Pass 1: bugs
+
+### CB-1609 — Unequal-variance post hoc tests can call identical groups different when the model leaves out an interaction
+- **Severity:** `P1`
+- **Location:** `crates/stats-anova/src/posthoc/mod.rs:263-372` (`OlsPostHocModel::eval_contrast_from_tuples`, `unequal_var` branch)
+- **Evidence:** The difference comes from the fitted model, but the standard error and df use only the cells named in the comparison. They match only when the model contains every interaction. Reproduced with Games–Howell and `max_interaction_order: 1` on A1B1 = A2B1 = {4.9, 5.0, 5.1}, A1B2 = {−7, 8, 14} and A2B2 = {1, 12, 23}. A1 vs A2 within B1 gives difference −3.5, SE 0.082 and adjusted *P* = 3.3e-6, although the two cells hold the same data. The difference depends on all four cells, and its standard error is 4.45. With the interaction in the model, the difference is 0 and *P* = 1.
+- **Trigger / Impact:** Games–Howell, Tamhane T2 or Dunnett T3 with an interaction order below the number of factors, or with a formula that leaves terms out. The default order is 2, so three-factor designs that are not repeated-measures should be affected by default (traced, not run). Nothing warns the user.
+- **Suggested Fix:** Write each difference as weights on the cell means and use those weights for the variance and df. Otherwise refuse these methods unless the model is full. Test with cells of very different spread.
+
+### CB-1610 — Run-blocked contrasts ignore the chosen correction
+- **Severity:** `P2`
+- **Location:** `crates/stats-anova/src/sheet/one_way/rm.rs:557-735` (`run_grouped_run_blocked_anova_sheet`)
+- **Evidence:** Only the control column is read from the multiplicity settings. Reproduced with four runs and four conditions: None, Bonferroni and Dunnett give identical tables (condition 3 vs 1, *P* = 0.0146 each time; Bonferroni over three contrasts would give 0.044). No note says that the values are unadjusted.
+- **Trigger / Impact:** Repeated-measures one-way ANOVA on a grouped table. A user who asked for family-wise control gets raw *P* values without being told.
+- **Suggested Fix:** Send the contrasts through the shared comparison code, or refuse the method. At the least, label the values and intervals as unadjusted.
+
+### CB-1611 — AR(1) with two matched factors depends on the order of the columns
+- **Severity:** `P2`
+- **Location:** `crates/stats-anova/src/sheet/factorial/reml.rs:213-227` (`resolve_unstructured_rm_clusters`, used by the AR(1) branch); `crates/stats-anova/src/reml/ar1.rs:48-73` (`validate_ar1_spacing`)
+- **Evidence:** Time is numbered `row × columns + column`, so the last column of one row and the first column of the next count as neighbours. The combined labels are not numbers, so the equal-spacing check is skipped. Reproduced with four subjects in a 2 × 3 design: moving the first column to the end changes the row effect from F = 7.78 (*P* = 0.014, ρ = 0.60) to F = 12.51 (*P* = 0.0025, ρ = 0.76), and the interaction *P* from 0.40 to 0.031.
+- **Trigger / Impact:** Any repeated-measures design with two or more within-subject factors and AR(1) covariance. Results change with an arbitrary column order, and the sheet does not say which order was used.
+- **Suggested Fix:** Refuse AR(1) when more than one factor is within-subject, or ask which factor is time and apply AR(1) within the levels of the other.
+
+### CB-1612 — A small-sample fallback is reported as REML with Kenward–Roger df
+- **Severity:** `P2`
+- **Location:** `crates/stats-anova/src/reml_unstructured.rs:1232-1262`; `crates/stats-anova/src/sheet/one_way/reml_emit.rs:283-325`
+- **Evidence:** With fewer subjects than timepoints, or too few residual df, no REML fit runs. The code uses a shrunken moment estimate, sets `converged = true` with 0 iterations, and uses N − p as the df. Reproduced with four subjects and five timepoints: denominator df = 15, labelled "Kenward–Roger df = 15.00", in tabs titled "(REML)" with AIC and BIC. A warning mentions a "shrinkage fallback" and possibly unreliable uncertainty, but not that REML was skipped or that the df treat repeated measurements as independent.
+- **Trigger / Impact:** Small repeated-measures studies with unstructured covariance. In the reviewer's R simulation of the same method, the false-positive rate at 5% was 8.5–9.6%; I did not rerun it.
+- **Suggested Fix:** Return an error or leave out *P* values, and suggest compound symmetry. If the fallback stays, name it, drop the REML, Kenward–Roger and AIC/BIC labels, and use no more than the between-subject df.
+
+### CB-1613 — The checklist says the model was kept when a random term was dropped
+- **Severity:** `P2`
+- **Location:** `crates/stats-anova/src/sheet/one_way/reml_emit.rs:107-131` (`append_reml_boundary_checklist`), `:206-225` (`emit_multi_vc_rm_reml_with_policy`)
+- **Evidence:** The checklist text ignores the zero-variance policy. Reproduced: with `DropZeroRandomTerm` the footnote says "dropped and the reduced mixed model was refitted", and with `LegacyFallback` it says "fell back to ordinary OLS". In both cases the checklist says "the specified model was retained without automatic simplification".
+- **Trigger / Impact:** Either policy with a zero variance estimate. The sheet contradicts itself about which model gave its *P* values.
+- **Suggested Fix:** Build both sentences from the policy that actually ran.
+
+### CB-1614 — Two-level simple effects are labelled Scheffé but use Šidák
+- **Severity:** `P2`
+- **Location:** `crates/stats-anova/src/posthoc/families.rs:1081-1084`, `:74-80` (`effective_multiplicity_spec_for_tab`)
+- **Evidence:** When the compared factor has two levels, Scheffé is replaced by Šidák, but the footnote is built from the requested method. Reproduced in a 3 × 2 design: *t* = 2 on 12 df gives adjusted *P* = 0.1921, which is 1 − (1 − 0.0687)³, and the footnote says "Correction: Scheffe".
+- **Trigger / Impact:** Factorial designs with a two-level factor and Scheffé selected. The reported method is not the one that was used.
+- **Suggested Fix:** Pass the method that ran to the table builder, as one-way ANOVA does, and note the replacement.
+
+### CB-1615 — Balanced three-way repeated-measures ANOVA ignores the requested interaction order
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/sheet/factorial/grouped.rs:614-650`; `crates/stats-anova/src/sheet/factorial/mv.rs:154`
+- **Evidence:** The classical path always fits the full model. Reproduced with `max_interaction_order: 2`: complete data report the three-way interaction, and removing one value moves the analysis to REML and the row disappears. The formula setting is not passed either (read only).
+- **Trigger / Impact:** The model depends on whether a value is missing, and the sheet does not say so.
+- **Suggested Fix:** Use the classical path only when the full model was asked for, or state in the sheet that the full model was fitted.
+
+### CB-1616 — Repeated-measures REML with unequal group sizes is described as balanced
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/sheet/factorial/reml.rs:579`; `crates/stats-anova/src/sheet/factorial/mod.rs:275-282`
+- **Evidence:** `unbalanced` is set only from missing cells, not from the number of subjects per group. Found by reading; not run.
+- **Trigger / Impact:** For example, three complete subjects in one group and five in the other: the checklist would say "Balanced cell sizes; Type I and Type III sums of squares coincide."
+- **Suggested Fix:** Set the flag from the actual cell counts.
+
+### CB-1617 — The nested ANOVA table mixes two methods without a note
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/sheet/nested.rs:117-145`
+- **Evidence:** SS, df and MS are the classical values, while F and *P* come from REML. Reproduced: MS(groups) = 12 and MS(subclusters) = 0.0042 imply F = 2880, but the table shows F = 9.24 and has no footnote.
+- **Trigger / Impact:** Most visible when the subcluster variance is estimated as zero. The REML value is the sensible one, but the table looks wrong.
+- **Suggested Fix:** Add a footnote naming the source of F and *P*, and show the denominator df in the row.
+
+### CB-1618 — Reversing the comparison direction scrambles names that contain " vs. "
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/posthoc/factorial_families.rs:187-215` (`swap_standard_multiplicity_outputs`)
+- **Evidence:** The label is split at the first " vs. ". Reproduced: levels "WT vs. KO" and "X" give "KO vs. X vs. WT" instead of "X vs. WT vs. KO".
+- **Trigger / Impact:** The numbers are right, but the row names the wrong groups.
+- **Suggested Fix:** Build the label from the two stored group names.
+
+### CB-1619 — The Friedman result does not say that its P value is approximate
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/sheet/one_way/rm.rs:507-534`
+- **Evidence:** `p_value_method` is not set and no note is shown; Kruskal–Wallis sets it. Reproduced with three subjects in perfect agreement over three conditions: *P* = 0.0498 from chi-square, where the exact value is 6/216 = 0.0278.
+- **Trigger / Impact:** Small studies, where the approximation is poor.
+- **Suggested Fix:** Set `AsymptoticChiSquare` and add the note. An exact small-sample *P* value would be a separate improvement.
+
+##### Pass 4: simplification
+
+### CB-1620 — Duplicated helpers in the ANOVA code
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/posthoc/mod.rs:217`, `:246` (`factorial_pair_cells_exist`, `pair_cells_exist`); `crates/stats-anova/src/sheet/factorial/grouped.rs:386` (`collect_dropped_row_tp_labels`) and `reml.rs:230` (`declared_grouped_rows`); `CriticalValueMemo::get`
+- **Evidence:** The first pair builds the same cells and tests for them. The second pair repeats the same rule for which empty rows count. `CriticalValueMemo::get` is called only by tests and carries an `allow(dead_code)`.
+- **Trigger / Impact:** Maintenance only.
+- **Suggested Fix:** Keep one helper of each pair, and make the memo function test-only or remove it.
+
+#### Coverage: ANOVA
+
+- All production code in `stats-anova` was read, except `results.rs` after line 310. The test files were not reviewed.
+- Reproduced: CB-1609–CB-1615 and CB-1617–CB-1619. CB-1616 and CB-1620 rest on reading.
+- No hardening or performance finding; nothing was timed.
+- Read as sound: one-way, Welch, Brown–Forsythe and trimmed-means ANOVA; effect sizes; sphericity corrections; factorial Type I and III sums of squares; two- and three-way repeated measures; nested ANOVA; Kruskal–Wallis; ANCOVA; the REML likelihoods and the Kenward–Roger and Satterthwaite df.
