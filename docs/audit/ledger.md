@@ -1475,3 +1475,70 @@ _Scope: all current production code in each section, not only recent changes. Se
 - Read in full: `format-core` archive reading, writing, migration, validation and unpacked saves, ZIP parsing and writing, `platform/src/fs` (locks, sweep, atomic writes), `engine` undo, recovery, effects and project commands, and `format/src/recovery`. Read in part: `zip/index.rs`, `unpacked/mod.rs`, `platform/src/fs/read.rs`, `engine/src/lib.rs`, `path_policy`, `doc/src/project.rs`, `transform/src/import.rs` and the desktop recovery code. Not read: `confined_fs.rs`, `private_fs`, `zip/cp437.rs`, `services/formats.rs`, `doc/src/ids.rs`, `runtime.rs` and the tests.
 - Reproduced: CB-1591 and CB-1592. The others were read only. No performance or simplification finding, and no timings were taken.
 - Read as sound: exact number round trips, field-complete saving, ZIP entry checks, the atomic write order, unpacked commit and rollback, undo symmetry, snapshot order, journal truncation after a failed write, and the guard against overwriting newer files.
+
+#### Section: curve-fit models and custom equations
+
+##### Pass 1: bugs
+
+### CB-1596 — Fixing or bounding one parameter also changes another whose name differs only in case
+- **Severity:** `P1`
+- **Location:** `crates/fit/src/solver/layout.rs:210-211` (`build_with_ordinal_offset`), `:782-796` (`validate_rules_and_mandatory_constants`), `:945-951` (relational constraints); same pattern in `crates/fit/src/solver/datasets.rs:1251` and `crates/fit/src/solver/comparison.rs:636`
+- **Evidence:** Custom equations treat `K` and `k` as different parameters, but the solver looks up rules and constraints with `eq_ignore_ascii_case` and takes the first match. Reproduced with `Y = K*Y0/((K-Y0)*exp(-k*X)+Y0)` on exact data (K = 100, Y0 = 5, k = 0.5). With no rules the fit recovers all three. Fixing only `k` at 0.5 gives K = 0.5, shown as "K (Constant)", and Y0 = 5.45. Fixing only `K` at 100 gives k = 100. Both finish as up to date with no warning. Rules for both names are refused as duplicates, so there is no way round it. The constraint `Y0 < k` is applied to `K` instead: the fit returns Y0 = 5 and k = 0.5.
+- **Trigger / Impact:** Logistic growth written with the usual symbols K and k, and any other equation with such a pair. The estimates are wrong and the fit looks successful.
+- **Suggested Fix:** Match the exact name first and fall back to ignoring case only when one parameter fits. Use one shared lookup in the solver, the comparison code and duplicate detection.
+
+### CB-1597 — Equation text on a graph prints the value of `K` in place of `k`
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/equation_box/mod.rs:244` (`collect_dataset_scalars_with_doc`); `crates/fit-models/src/tex_format.rs:266` (`TexEquationCtx::find`)
+- **Evidence:** Parameter values are de-duplicated by lower-cased name, so the second of `K` and `k` is dropped, and the lookup then falls back to a match that ignores case. Reproduced with the unconstrained fit above: the substituted equation reads `exp(-100 · X)` instead of `exp(-0.5 · X)`. `find` also tries the normalised per-data-set name before the exact name, so fits with several data sets need the same fix (read only).
+- **Trigger / Impact:** The results table is right, but the equation printed on the figure is wrong.
+- **Suggested Fix:** De-duplicate by exact name, and look up the exact per-data-set name, then the exact name, then the normalised forms.
+
+### CB-1598 — Copies of twelve built-in concentration equations fail when the data include X = 0
+- **Severity:** `P2`
+- **Location:** `crates/fit-models/src/library/formulas.rs` (`STATIC_FORMULAS`, rows with `EC50 / X`); `crates/engine/src/services/equation_library.rs:662` (`clone_builtin_equation_template`)
+- **Evidence:** The built-in models handle zero concentration; the copied text divides by X. Reproduced by copying every built-in and evaluating both at X = 0: the built-in gives a value and the copy none for `agonist_vs_response_normalized_var`, `agonist_vs_response_5pl`, `agonist_vs_response_ecf`, `bell_shaped_dose_response_conc`, `biphasic_dose_response_conc`, `ec50_shift_gaddum_schild_conc`, `ec50_shift_gaddum_schild_unity_conc`, `ec50_shift_ratio_conc`, `allosteric_ec50_shift_conc`, `operational_model_agonist_conc`, `operational_model_depletion_conc` and `inhibitor_vs_response_normalized_var`. A full fit of the first with a zero-dose row works as the built-in and fails as the copy with "Starting parameters evaluate outside model domain".
+- **Trigger / Impact:** A zero-dose control is routine, so copying a working equation gives one that cannot fit the same table.
+- **Suggested Fix:** Write these rows in the multiplied-out form already used by `agonist_vs_response_4pl`, and test every copy against its built-in at X = 0.
+
+### CB-1599 — Constraints written in words lose the case of the second parameter
+- **Severity:** `P3`
+- **Location:** `crates/fit-models/src/dsl/statements/compile.rs:236` (`parse_prose_constraint`)
+- **Evidence:** The rest of the line is lower-cased before the second name is looked up. Reproduced: `Y0 must be less than K` compiles to a constraint on `k`, while `Y0 < K` compiles correctly, and `k must be less than K` is refused as self-referential.
+- **Trigger / Impact:** A valid constraint is refused. The wrong binding is hidden today because CB-1596 turns `k` back into `K`; fixing CB-1596 alone would make it take effect.
+- **Suggested Fix:** Match the keywords without regard to case but take the names from the original text. Fix together with CB-1596.
+
+### CB-1600 — An expression without `Y =` cannot be used beside an implicit equation
+- **Severity:** `P3`
+- **Location:** `crates/fit-models/src/dsl/statements/filters.rs:534-539` (`target_expr_for_kind`)
+- **Evidence:** One implicit branch makes the whole model implicit, and a bare expression is then solved as "expression = 0" instead of "Y = expression". Reproduced with `<A> Y = Bmax*(X - Y)/(Kd + X - Y)`: `<B> A0*exp(-k*X)` gives no value, while `<B> Y = A0*exp(-k*X)` gives 0.2707.
+- **Trigger / Impact:** The fit fails although `docs/reference/fitting.md` says that a bare right-hand side also works.
+- **Suggested Fix:** Treat a bare branch that does not mention `Y` as `Y = expression`.
+
+### CB-1601 — Grouped-table regression uses the row number as X for rows without a numeric title
+- **Severity:** `P3`
+- **Location:** `crates/fit-models/src/types.rs:815-823` (`extract_from_grouped_with_accounting`)
+- **Evidence:** The fallback `row as f64` applies row by row, even when other rows have real numeric titles, and nothing is recorded in the accounting. Established by reading; not run. An existing test pins this behaviour, so the change needs a decision.
+- **Trigger / Impact:** Row titles 0, 10, 100 and "Vehicle" put the vehicle row into the fit as a dose of 3.
+- **Suggested Fix:** Use row numbers only when no row has a numeric title. Otherwise leave the row out and count it as omitted.
+
+### CB-1602 — Exponential growth and two-phase decay omit the derived values their entries list
+- **Severity:** `P3`
+- **Location:** `crates/fit-models/src/library/curves/mod.rs:91`, `:104` (`emit_doubling_time: false`); `crates/fit-models/src/library/curves/decay_assoc.rs` (`TwoPhaseDecay`); `crates/fit-models/src/library/formulas.rs:245`, `:268`
+- **Evidence:** The formula table lists a doubling time for exponential growth and two half-lives and a span for two-phase decay. Reproduced: both built-ins return no derived values, while `log_exponential_growth` returns two.
+- **Trigger / Impact:** The doubling time and half-lives are missing from the results, although a copy of the same equation defines them.
+- **Suggested Fix:** Emit them, and test that each built-in's derived names match its table entry.
+
+### CB-1603 — "Beta growth then decay" never decays
+- **Severity:** `P3`
+- **Location:** `crates/fit-models/src/library/curves/growth.rs:397-409` (`BetaGrowthDecay`)
+- **Evidence:** The model returns `Ym` for every time after `te`. Reproduced: Ym = 100, te = 10, tm = 5 gives 100 at X = 13. This is the form the code cites; the name is what misleads.
+- **Trigger / Impact:** A user who picks it for data that fall after the peak gets a flat line.
+- **Suggested Fix:** Rename it to say that it levels off, and keep the identifier.
+
+#### Coverage: curve-fit models and custom equations
+
+- All production code in `fit-models` was read (models, formula table, equation language, equation text), except the message text in `error.rs`. In `fit`, `chart-core` and `engine` only the code behind these findings was read; the solver is not covered yet.
+- Reproduced: all except CB-1601. Built-in gradients were checked by derivation, not by finite differences, and the special functions were not compared with an outside reference.
+- No separate hardening, performance or simplification finding. CB-1598 and CB-1602 share a cause: the formula table and the model code are kept by hand and have drifted.
+- Read as sound: operator precedence, implicit roots, the ODE solver and its cache key, budgets, bounds and constraint cycles, starting values, data-set filters, and the enzyme, binding, kinetic, allosteric and operational equations.
