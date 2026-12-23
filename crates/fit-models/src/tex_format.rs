@@ -265,9 +265,9 @@ impl<'a> TexEquationCtx<'a> {
     #[must_use]
     pub fn find(&self, name: &str) -> Option<f64> {
         if let Some(ds_idx) = self.data_set_index {
-            let ds_target = normalize_id(&per_dataset_parameter_key(name, ds_idx));
+            let ds_exact = per_dataset_parameter_key(name, ds_idx);
             for (k, v) in self.params {
-                if normalize_id(k) == ds_target {
+                if k == &ds_exact {
                     return Some(*v);
                 }
             }
@@ -275,6 +275,14 @@ impl<'a> TexEquationCtx<'a> {
         for (k, v) in self.params {
             if k == name {
                 return Some(*v);
+            }
+        }
+        if let Some(ds_idx) = self.data_set_index {
+            let ds_target = normalize_id(&per_dataset_parameter_key(name, ds_idx));
+            for (k, v) in self.params {
+                if normalize_id(k) == ds_target {
+                    return Some(*v);
+                }
             }
         }
         let target = normalize_id(name);

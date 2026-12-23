@@ -86,8 +86,9 @@ impl ParametricModel for ExponentialGrowth {
         out
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        let (p0, p0_tex) = if self.emit_doubling_time { ("Start", "\\text{Start}") } else { ("Y0", "Y_0") };
-        Some(format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val(p0, p0_tex), ctx.val("K", "K")))
+        let (p0, p0_tex) = if self.meta.params.first().map(String::as_str) == Some("Start") { ("Start", "\\text{Start}") } else { ("Y0", "Y_0") };
+        let (p1, p1_tex) = if self.meta.params.get(1).map(String::as_str) == Some("K") { ("K", "K") } else { ("k", "k") };
+        Some(format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val(p0, p0_tex), ctx.val(p1, p1_tex)))
     }
 }
 
@@ -395,7 +396,7 @@ impl ParametricModel for GompertzGrowth {
 pub(super) struct BetaGrowthDecay;
 
 impl ParametricModel for BetaGrowthDecay {
-    impl_static_meta!("beta_growth_then_decay", "Beta growth then decay", EquationCategory::Growth, ["Ym", "te", "tm"]);
+    impl_static_meta!("beta_growth_then_decay", "Beta growth then plateau", EquationCategory::Growth, ["Ym", "te", "tm"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let (t, [ym, te, tm]) = checked_eval_1d(x, params)?;
         if te <= 0.0 || tm < 0.0 || te <= tm {
