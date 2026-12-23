@@ -22,7 +22,7 @@ pub(crate) use self::col_plan::ConversionColPlan;
 use self::impact::{ConversionImpact, build_enriched_conversion_preview, plan_conversion_impacts, preserve_mappable_incoming_links};
 use self::remap_analysis::analysis_references_sheet;
 pub(crate) use self::remap_analysis::{SourceRemapMeta, remap_analysis_spec_for_conversion};
-pub(crate) use self::remap_graph::remap_graph_spec_for_conversion;
+pub(crate) use self::remap_graph::{GraphRemapContext, remap_graph_spec_for_conversion};
 use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
 pub(crate) use self::remap_rows::{RowMap, remap_dependents_for_row_edit, remap_mv_categorical_level_order_dependents};
 use super::super::Ctx;
@@ -340,19 +340,14 @@ fn remap_result_and_graph_dependents(
             }
         }
 
-        let result_sheets_ref = &doc.result_sheets;
+        let graph_ctx = GraphRemapContext {
+            converted_bounds: curr_bounds.as_ref(),
+            result_sheets: &doc.result_sheets,
+            source_row_count: curr_meta.row_count,
+        };
         for gs in &mut doc.graph_sheets {
             if graph_references_sheet(&gs.spec, &curr_id) {
-                remap_graph_spec_for_conversion(
-                    &mut gs.spec,
-                    &curr_id,
-                    &curr_plan,
-                    curr_bounds.as_ref(),
-                    result_sheets_ref,
-                    curr_meta.row_count,
-                    &mut warnings,
-                    &gs.id,
-                );
+                remap_graph_spec_for_conversion(&mut gs.spec, &curr_id, &curr_plan, &graph_ctx, &mut warnings, &gs.id);
             }
         }
 
@@ -413,8 +408,10 @@ pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId,
 /// Remap analysis specifications (explicit `selected_data_sets`, analysis-specific column
 /// references, column-title hooks, and eliminated-outlier column coordinates) and graph
 /// specifications (`series`, `point_overrides`, comparisons, and `multivariate` encodings) when a
-/// column is inserted at `insert_idx < existing_cols` on `target_sheet_id`, propagating through
-/// downstream transform chains (`CB-1641`, `CB-1642`, `CB-1644`, `CB-1554`).
+/// column is inserted at `insert_idx <= existing_cols` on `target_sheet_id` (including append at
+/// `insert_idx == existing_cols` on `Grouped` tables whose flat cell indices encode
+/// `row * col_count + col`), propagating through downstream transform chains
+/// (`CB-1641`, `CB-1642`, `CB-1644`, `CB-1554`).
 pub(crate) fn remap_dependents_on_insert_column(
     doc: &mut ProjectDocument,
     target_sheet_id: &SheetId,
@@ -423,7 +420,7 @@ pub(crate) fn remap_dependents_on_insert_column(
     existing_cols: usize,
     source_meta: &SourceRemapMeta,
 ) -> Vec<String> {
-    if insert_idx >= existing_cols {
+    if insert_idx > existing_cols || (insert_idx == existing_cols && table_kind != TableKind::Grouped) {
         return Vec::new();
     }
     let cols = (0..existing_cols).map(|c| ColMapTarget::Exact(if c >= insert_idx { c.saturating_add(1) } else { c })).collect();

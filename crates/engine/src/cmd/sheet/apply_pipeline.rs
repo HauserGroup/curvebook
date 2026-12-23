@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::clone_family::{
-    TitleNaming, clone_downstream_graphs_from_slice, clone_downstream_layouts_from_slice, clone_downstream_results_from_slice,
+    CloneResultsOptions, TitleNaming, clone_downstream_graphs_from_slice, clone_downstream_layouts_from_slice, clone_downstream_results_from_slice,
     copy_referenced_image_assets, graph_references_family, resolve_family_root_data_id,
 };
 use crate::cmd::Ctx;
@@ -22,7 +22,9 @@ use crate::cmd::helpers::{bad_input, parse_sheet_id};
 use crate::cmd::project::{
     collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
 };
-use crate::cmd::table::convert::{ConversionColPlan, SourceRemapMeta, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion};
+use crate::cmd::table::convert::{
+    ConversionColPlan, GraphRemapContext, SourceRemapMeta, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion,
+};
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -428,16 +430,8 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
 
         let id_prefix = target_data_id.as_str();
         let result_ids = if apply_analyses && !donor_results.is_empty() {
-            clone_downstream_results_from_slice(
-                doc,
-                &donor_results,
-                &mut id_map,
-                isolation_map.as_ref(),
-                &mut reserved,
-                id_prefix,
-                true,
-                title_naming,
-            )?
+            let opts = CloneResultsOptions { id_prefix, clear_results: true, title_naming };
+            clone_downstream_results_from_slice(doc, &donor_results, &mut id_map, isolation_map.as_ref(), &mut reserved, opts)?
         } else {
             Vec::new()
         };
@@ -506,16 +500,12 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             };
             if let Some(gs) = doc.graph_sheet_mut(&created_graph_id) {
                 gs.spec.point_overrides.clear();
-                remap_graph_spec_for_conversion(
-                    &mut gs.spec,
-                    &target_data_id,
-                    &col_plan,
-                    None,
-                    &doc_results_snapshot,
-                    donor_meta.row_count,
-                    &mut warnings,
-                    &created_graph_id,
-                );
+                let graph_ctx = GraphRemapContext {
+                    converted_bounds: None,
+                    result_sheets: &doc_results_snapshot,
+                    source_row_count: donor_meta.row_count,
+                };
+                remap_graph_spec_for_conversion(&mut gs.spec, &target_data_id, &col_plan, &graph_ctx, &mut warnings, &created_graph_id);
 
                 // Extend series when the target structured table has more datasets than the donor.
                 if !matches!(target_ds.archetype, TableArchetype::MultipleVariables(_))

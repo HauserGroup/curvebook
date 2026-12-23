@@ -654,3 +654,85 @@ fn set_categorical_order_remaps_mv_factorial_dunnett_and_preselected_pairs() {
         cmp.label_b
     );
 }
+
+#[test]
+fn grouped_append_and_duplicate_column_remap_preselected_pairs_and_brackets() {
+    // CB-1554 & CB-1641: appending a column at the end of a Grouped table (`table.insertColumn`
+    // without `at_col` or with `at_col == cols`, and `table.duplicateColumn`) changes the flat
+    // cell stride `row * cols + col` and must still remap preselected_pairs and graph brackets
+    // while extending matching graph series.
+    let mut s = Session::new();
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({ "sheet_id": "g1", "title": "Grouped", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 }),
+    );
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "g1", "titles": ["C1", "C2"] }));
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "g1", "titles": ["Vehicle", "Low"] }));
+    let vals = [
+        [(1.0, 1.2), (2.0, 2.3)],
+        [(5.0, 5.4), (7.0, 7.3)],
+    ];
+    for (r, row) in vals.iter().enumerate() {
+        for (c, (v0, v1)) in row.iter().enumerate() {
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": 0, "value": v0 }));
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": 1, "value": v1 }));
+        }
+    }
+    // 2x2 flat indices: Vehicle:C1 = 0, Vehicle:C2 = 1, Low:C1 = 2, Low:C2 = 3.
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-pre",
+            "source_sheet_id": "g1",
+            "kind": "two_way_anova",
+            "comparison_family_mode": "preselected_pairs",
+            "preselected_pairs": [[0, 2], [1, 3]],
+            "multiplicity": "bonferroni"
+        }),
+    );
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr1", "data_sheet_id": "g1" }));
+    for (a, b) in [(0, 2), (1, 3)] {
+        ok_cmd(
+            &mut s,
+            "graph.addComparisonBrackets",
+            json!({ "sheet_id": "gr1", "result_sheet_id": "res-pre", "group_a": a, "group_b": b }),
+        );
+    }
+
+    // 1) Append column at the end via default `at_col: None` (cols: 2 -> 3).
+    // Flat indices must shift: (0, 2) -> (0, 3), (1, 3) -> (1, 4).
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "g1", "title": "C3" }));
+    for r in 0..2 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 2, "subcol": 0, "value": 9.0 + r as f64 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 2, "subcol": 1, "value": 9.5 + r as f64 }));
+    }
+
+    let pre_rs = s.document().result_sheet(&SheetId::new("res-pre")).unwrap();
+    if let AnalysisKind::FactorialAnova(fac) = &pre_rs.analysis.kind {
+        assert_eq!(fac.preselected_pairs, vec![(0, 3), (1, 4)], "append column must remap Grouped flat indices");
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    let gr = s.document().graph_sheet(&SheetId::new("gr1")).unwrap();
+    assert_eq!(gr.spec.series.len(), 3, "append column must still extend matching graph series");
+    let pairs_after_append: Vec<(usize, usize)> = gr.spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
+    assert_eq!(pairs_after_append, vec![(0, 3), (1, 4)], "append column must remap Grouped graph brackets");
+
+    // 2) Duplicate a column (appends at end, cols: 3 -> 4).
+    // Flat indices must shift: (0, 3) -> (0, 4), (1, 4) -> (1, 5).
+    ok_cmd(&mut s, "table.duplicateColumn", json!({ "sheet_id": "g1", "col": 0, "title": "C4" }));
+
+    let pre_rs2 = s.document().result_sheet(&SheetId::new("res-pre")).unwrap();
+    assert_eq!(pre_rs2.status, ResultStatus::UpToDate);
+    if let AnalysisKind::FactorialAnova(fac) = &pre_rs2.analysis.kind {
+        assert_eq!(fac.preselected_pairs, vec![(0, 4), (1, 5)], "duplicateColumn must remap Grouped flat indices");
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    let gr2 = s.document().graph_sheet(&SheetId::new("gr1")).unwrap();
+    assert_eq!(gr2.spec.series.len(), 4, "duplicateColumn must still extend matching graph series");
+    let pairs_after_dup: Vec<(usize, usize)> = gr2.spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
+    assert_eq!(pairs_after_dup, vec![(0, 4), (1, 5)], "duplicateColumn must remap Grouped graph brackets");
+}

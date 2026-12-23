@@ -430,7 +430,9 @@ fn case_mismatched_sheet_and_scoped_defined_names_keep_stable_source_constants()
 
 #[test]
 fn unreadable_external_link_warns_and_allows_other_links_to_refresh() {
-    // CB-1535: an unreadable or oversized external file must produce a warning instead of aborting refresh.
+    // CB-1535: an unreadable or locked external file (`IoError`) must produce a warning instead of
+    // aborting refresh, while oversized files remain fail-closed (`ResourceLimit`, covered by
+    // `r1_x1_03_oversized_files_rejected_before_allocation`).
     let ws = TempWorkspace::new("unreadable-ext-link");
     let bad_csv = ws.workdir.join("bad.csv");
     let good_csv = ws.workdir.join("good.csv");
@@ -451,18 +453,18 @@ fn unreadable_external_link_warns_and_allows_other_links_to_refresh() {
     )
     .unwrap();
 
-    // Update good_csv and make bad_csv exceed MAX_CSV_FILE_BYTES (or unreadable on Unix).
+    // Update good_csv and make bad_csv unreadable (Unix mode 000) or exclusively locked (Windows).
     fs::write(&good_csv, "77\n88\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&bad_csv, fs::Permissions::from_mode(0o000)).unwrap();
     }
-    #[cfg(not(unix))]
-    {
-        let oversized = vec![b'1'; curvebook_format::MAX_CSV_FILE_BYTES + 16];
-        fs::write(&bad_csv, oversized).unwrap();
-    }
+    #[cfg(windows)]
+    let _exclusive_lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&bad_csv).unwrap()
+    };
 
     let recalc_out = s.execute("project.recalculate", json!({ "include_external_links": true })).expect("refresh must not abort on unreadable link");
 
@@ -471,6 +473,8 @@ fn unreadable_external_link_warns_and_allows_other_links_to_refresh() {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&bad_csv, fs::Permissions::from_mode(0o644));
     }
+    #[cfg(windows)]
+    drop(_exclusive_lock);
 
     assert!(
         recalc_out.warnings.iter().any(|w| w.contains("could not be read")),

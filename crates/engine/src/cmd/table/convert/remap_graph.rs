@@ -299,17 +299,21 @@ fn remap_graph_comparisons_and_equations_for_conversion(
     spec.annotations = kept_annotations;
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct GraphRemapContext<'a> {
+    pub converted_bounds: Option<&'a ConvertedSheetBounds>,
+    pub result_sheets: &'a [ResultSheet],
+    pub source_row_count: Option<usize>,
+}
+
 pub(crate) fn remap_graph_spec_for_conversion(
     spec: &mut GraphSpec,
     target_sheet_id: &SheetId,
     plan: &ConversionColPlan,
-    converted_bounds: Option<&ConvertedSheetBounds>,
-    result_sheets: &[ResultSheet],
-    source_row_count: Option<usize>,
+    ctx: &GraphRemapContext<'_>,
     warnings: &mut Vec<String>,
     graph_id: &SheetId,
 ) {
+    let GraphRemapContext { converted_bounds, result_sheets, source_row_count } = *ctx;
     let has_overrides = !spec.point_overrides.is_empty();
     let mut kept_series = Vec::with_capacity(spec.series.len());
     let mut series_remaps: Vec<SeriesOverrideRemap> = if has_overrides { Vec::with_capacity(spec.series.len()) } else { Vec::new() };

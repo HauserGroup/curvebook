@@ -646,8 +646,9 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
         let remap_warnings = if insert_idx < existing_cols {
             remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols, &source_meta)?
         } else {
+            let warnings = convert::remap_dependents_on_insert_column(doc, id, table_kind, insert_idx, existing_cols, &source_meta);
             extend_matching_graph_series(doc, id, existing_cols, next_cols);
-            Vec::new()
+            warnings
         };
         Ok((insert_idx, title, next_cols, remap_warnings))
     })?;
@@ -672,11 +673,13 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
         validate_title(title)?;
     }
 
-    let (id, (new_col_idx, resolved_title, new_col_count), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+    let (id, (new_col_idx, resolved_title, new_col_count, remap_warnings), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
-        let (existing_cols, next_cols, title) = {
+        let (existing_cols, next_cols, title, table_kind, source_meta) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let table_kind = ds.archetype.kind();
+            let source_meta = convert::SourceRemapMeta::from_data_sheet(ds);
             let existing_cols = ds.archetype.column_count();
             if src_col >= existing_cols {
                 return Err(bad_input(format!("`col` ({src_col}) exceeds column count ({existing_cols})"))
@@ -721,7 +724,7 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
                 format!("{base}{suffix}")
             };
             validate_title(&title)?;
-            (existing_cols, next_cols, title)
+            (existing_cols, next_cols, title, table_kind, source_meta)
         };
 
         let pending_mv_rewrites = if let Some(ds) = doc.data_sheet(id)
@@ -781,10 +784,11 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             apply_mv_insert_formula_rewrites(doc, id, rewrites);
         }
 
+        let remap_warnings = convert::remap_dependents_on_insert_column(doc, id, table_kind, existing_cols, existing_cols, &source_meta);
         extend_matching_graph_series(doc, id, existing_cols, next_cols);
-        Ok((existing_cols, title, next_cols))
+        Ok((existing_cols, title, next_cols, remap_warnings))
     })?;
-    Ok(recalc.outcome(
+    Ok(recalc.outcome_with_warnings(
         "table.duplicateColumn",
         "duplicated column",
         json!({
@@ -794,6 +798,7 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             "title": resolved_title,
             "column_count": new_col_count,
         }),
+        remap_warnings,
     ))
 }
 

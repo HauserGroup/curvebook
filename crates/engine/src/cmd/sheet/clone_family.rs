@@ -490,16 +490,8 @@ fn clone_family_into_doc(
     let title_naming = TitleNaming::Suffix(req.suffix_label);
     let result_ids = if req.clone_analyses {
         if let Some(ext_doc) = ext_doc_opt {
-            clone_downstream_results_from_slice(
-                doc,
-                &ext_doc.result_sheets,
-                &mut id_map,
-                isolation_map.as_ref(),
-                &mut reserved,
-                id_prefix,
-                req.clear_results,
-                title_naming,
-            )?
+            let opts = CloneResultsOptions { id_prefix, clear_results: req.clear_results, title_naming };
+            clone_downstream_results_from_slice(doc, &ext_doc.result_sheets, &mut id_map, isolation_map.as_ref(), &mut reserved, opts)?
         } else {
             clone_downstream_results(doc, &mut id_map, &mut reserved, id_prefix, req.clear_results, title_naming)?
         }
@@ -718,6 +710,13 @@ fn clone_paired_info(
     Ok(Some(new_info_id))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CloneResultsOptions<'a> {
+    pub id_prefix: &'a str,
+    pub clear_results: bool,
+    pub title_naming: TitleNaming<'a>,
+}
+
 pub(super) fn clone_downstream_results(
     doc: &mut ProjectDocument,
     id_map: &mut BTreeMap<SheetId, SheetId>,
@@ -727,20 +726,19 @@ pub(super) fn clone_downstream_results(
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
     let original_results = doc.result_sheets.clone();
-    clone_downstream_results_from_slice(doc, &original_results, id_map, None, reserved, id_prefix, clear_results, title_naming)
+    let opts = CloneResultsOptions { id_prefix, clear_results, title_naming };
+    clone_downstream_results_from_slice(doc, &original_results, id_map, None, reserved, opts)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn clone_downstream_results_from_slice(
     doc: &mut ProjectDocument,
     source_results: &[ResultSheet],
     id_map: &mut BTreeMap<SheetId, SheetId>,
     isolation_map: Option<&BTreeMap<SheetId, SheetId>>,
     reserved: &mut HashSet<String>,
-    id_prefix: &str,
-    clear_results: bool,
-    title_naming: TitleNaming<'_>,
+    opts: CloneResultsOptions<'_>,
 ) -> Result<Vec<String>, EngineError> {
+    let CloneResultsOptions { id_prefix, clear_results, title_naming } = opts;
     let mut planned: Vec<(usize, SheetId)> = Vec::new();
     loop {
         let mut progress = false;
