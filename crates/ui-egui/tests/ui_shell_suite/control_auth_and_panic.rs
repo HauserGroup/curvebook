@@ -13,14 +13,14 @@ fn http_methods_and_markers_return_403_and_execute_no_body_lines() -> Result<(),
     for method in methods {
         let mut app = UiApp::new();
         let req = format!(
-            "{method} / HTTP/1.1\r\nHost: 127.0.0.1:9001\r\nContent-Type: text/plain\r\n\r\n{{\"id\":1,\"method\":\"sheet.createData\",\"token\":\"sample-tok\",\"params\":{{\"sheet_id\":\"evil\"}}}}\n"
+            "{method} / HTTP/1.1\r\nHost: 127.0.0.1:9001\r\nContent-Type: text/plain\r\n\r\n{{\"id\":1,\"method\":\"sheet.createData\",\"token\":\"sample-token-0001\",\"params\":{{\"sheet_id\":\"evil\"}}}}\n"
         );
         let first_line = req.lines().next().unwrap_or("");
         assert!(is_http_request_line(first_line), "expected HTTP match for {method}");
 
         let mut reader = BufReader::new(Cursor::new(req.as_bytes()));
         let mut out = Vec::new();
-        let quit = serve_control_stream_with_quit_and_token(&mut app, &mut reader, &mut out, "sample-tok")?;
+        let quit = serve_control_stream_with_quit_and_token(&mut app, &mut reader, &mut out, "sample-token-0001")?;
         assert!(!quit);
         assert_eq!(String::from_utf8(out)?, CONTROL_HTTP_FORBIDDEN_RESPONSE);
         assert!(app.document().data_sheets.is_empty(), "{method} HTTP body must never execute");

@@ -270,7 +270,7 @@ fn mcp_control_port_and_token_flag_validation_reject_invalid_and_unexpected_args
     let work = TempDir::new("cb_cli_mcp_tok_file")?;
     let private_dir = work.path().join("private");
     let tok_file = private_dir.join("mcp.token");
-    curvebook_platform::private_fs::write_private_secret_file(&tok_file, b"valid-mcp-token\n").map_err(|e| e.to_string())?;
+    curvebook_platform::private_fs::write_private_secret_file(&tok_file, b"valid-mcp-token-01\n").map_err(|e| e.to_string())?;
     let tok_file_str = CliHarness::path_str(&tok_file)?;
 
     let mut cases: Vec<CliCase<'_>> = [

@@ -7,13 +7,14 @@
 //! `CURVEBOOK_CONTROL_PORT`, `CURVEBOOK_NO_PREFS`, or headless/test modes:
 //!
 //! - The primary instance binds a loopback-only TCP listener on `127.0.0.1:0`, generates a fresh
-//!   256-bit hex bearer token and a 256-bit random `hello` challenge nonce via
-//!   [`curvebook_platform::ControlAuth`], and atomically writes an owner-only `instance.json`
-//!   (`{ version, port, token, hello, pid }`) in `<data_dir>`.
+//!   256-bit hex secret via [`curvebook_platform::ControlAuth`], and atomically writes an
+//!   owner-only `instance.json` (`{ version, port, token, pid }`) in `<data_dir>`.
 //! - A secondary launch carrying file arguments reads `instance.json`, connects with a 1 s
-//!   timeout, verifies the primary's `{"hello":...}` greeting in constant time before transmitting
-//!   `{ token, paths }` (capped at 64 KiB and 128 paths), waits for `{"ok":true}`, and exits
-//!   cleanly.
+//!   timeout, and sends a fresh `{ client_nonce }`. The primary answers with
+//!   `{ server_nonce, server_proof }`. Only after verifying that proof does the secondary send
+//!   `{ client_proof, paths }` (capped at 64 KiB and 128 paths), wait for `{"ok":true}`, and exit
+//!   cleanly. The token itself never crosses the socket, and no reply is valid for another
+//!   connection.
 //! - Stale or unresponsive `instance.json` files are ignored and atomically replaced by the new
 //!   primary instance.
 //! - Accepted paths are enqueued into [`crate::os_open_file`] and raise/focus the active window.
@@ -24,14 +25,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use curvebook_platform::ControlAuth;
-use curvebook_ui_egui::control_io::{ControlLineReadStatus, LoopbackListener, LoopbackStream, read_bounded_control_line_with_deadlines};
+use curvebook_platform::{ControlAuth, decode_hex_32, encode_hex_32};
+use curvebook_ui_egui::control_io::{ControlLineReadStatus, LoopbackListener, LoopbackStream, read_bounded_control_line_with_eviction};
 use serde::{Deserialize, Serialize};
 
 /// Persisted schema version for `<data_dir>/instance.json`.
-pub const CURRENT_INSTANCE_FILE_VERSION: u32 = 2;
+pub const CURRENT_INSTANCE_FILE_VERSION: u32 = 3;
 /// Filename stored inside CurveBook's `<data_dir>`.
 pub const INSTANCE_FILE_NAME: &str = "instance.json";
 /// Hard cap on `instance.json` size read from disk (`16 KiB`).
@@ -40,7 +41,7 @@ const MAX_INSTANCE_FILE_BYTES: usize = 16 * 1024;
 pub const MAX_HANDOFF_PAYLOAD_BYTES: usize = 64 * 1024;
 /// Hard cap on file paths accepted in a single handoff request.
 pub const MAX_HANDOFF_PATHS: usize = 128;
-/// Hard cap on the server reply payload (`1 KiB`).
+/// Hard cap on each server reply line and on the opening challenge line (`1 KiB`).
 const MAX_HANDOFF_REPLY_BYTES: usize = 1024;
 /// Connect, read, and write timeout for secondary-to-primary handoff (`1 s`).
 pub const HANDOFF_IO_TIMEOUT: Duration = Duration::from_secs(1);
@@ -56,18 +57,23 @@ pub struct InstanceDescriptor {
     pub version: u32,
     pub port: u16,
     pub token: String,
-    pub hello: String,
     pub pid: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct HandoffHello {
-    hello: String,
+struct HandoffOpening {
+    client_nonce: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HandoffChallenge {
+    server_nonce: String,
+    server_proof: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct HandoffRequest {
-    token: String,
+    client_proof: String,
     paths: Vec<String>,
 }
 
@@ -103,7 +109,6 @@ fn load_instance_descriptor(path: &Path) -> Option<InstanceDescriptor> {
         return None;
     }
     let _ = ControlAuth::from_token(desc.token.clone()).ok()?;
-    let _ = ControlAuth::from_token(desc.hello.clone()).ok()?;
     Some(desc)
 }
 
@@ -147,21 +152,16 @@ pub fn try_handoff_to_primary_with_timeout(data_dir: &Path, files: &[PathBuf], t
     let Some(desc) = load_instance_descriptor(&path) else {
         return false;
     };
-    let Ok(hello_auth) = ControlAuth::from_token(desc.hello) else {
+    let Ok(auth) = ControlAuth::from_token(desc.token) else {
         return false;
     };
     let resolved_paths = absolutize_handoff_paths(files);
     if resolved_paths.is_empty() {
         return false;
     }
-    let req = HandoffRequest { token: desc.token, paths: resolved_paths };
-    let Ok(mut payload) = serde_json::to_vec(&req) else {
+    let Ok(client_nonce) = ControlAuth::generate_nonce() else {
         return false;
     };
-    payload.push(b'\n');
-    if payload.len() > MAX_HANDOFF_PAYLOAD_BYTES {
-        return false;
-    }
 
     let Ok(mut stream) = LoopbackStream::connect(desc.port, timeout) else {
         return false;
@@ -172,20 +172,27 @@ pub fn try_handoff_to_primary_with_timeout(data_dir: &Path, files: &[PathBuf], t
     };
     let mut reader = BufReader::new(read_stream.take(MAX_HANDOFF_REPLY_BYTES as u64));
 
-    // Mutual authentication: verify the listener proves knowledge of `hello` in constant time
-    // before transmitting the bearer token or file paths.
-    let mut hello_buf = String::new();
-    if reader.read_line(&mut hello_buf).is_err() {
+    // Mutual authentication: the listener must prove knowledge of the token for this connection's
+    // fresh nonce before the file paths are transmitted. The token itself is never sent.
+    if !write_json_line(&mut stream, &HandoffOpening { client_nonce: encode_hex_32(&client_nonce) }, MAX_HANDOFF_REPLY_BYTES) {
         return false;
     }
-    let Ok(greeting) = serde_json::from_str::<HandoffHello>(hello_buf.trim()) else {
+    let mut challenge_buf = String::new();
+    if reader.read_line(&mut challenge_buf).is_err() {
+        return false;
+    }
+    let Ok(challenge) = serde_json::from_str::<HandoffChallenge>(challenge_buf.trim()) else {
         return false;
     };
-    if !hello_auth.verify(&greeting.hello) {
+    let (Some(server_nonce), Some(server_proof)) = (decode_hex_32(&challenge.server_nonce), decode_hex_32(&challenge.server_proof)) else {
+        return false;
+    };
+    if !auth.verify_server_proof(&client_nonce, &server_nonce, &server_proof) {
         return false;
     }
 
-    if stream.write_all(&payload).is_err() || stream.flush().is_err() {
+    let req = HandoffRequest { client_proof: encode_hex_32(&auth.client_proof(&client_nonce, &server_nonce)), paths: resolved_paths };
+    if !write_json_line(&mut stream, &req, MAX_HANDOFF_PAYLOAD_BYTES) {
         return false;
     }
 
@@ -197,74 +204,93 @@ pub fn try_handoff_to_primary_with_timeout(data_dir: &Path, files: &[PathBuf], t
     matches!(serde_json::from_str::<HandoffReply>(reply_buf.trim()), Ok(HandoffReply { ok: true, .. }))
 }
 
-fn write_hello(stream: &mut LoopbackStream, hello: &ControlAuth) -> bool {
-    let greeting = HandoffHello { hello: hello.as_str().to_owned() };
-    let Ok(mut bytes) = serde_json::to_vec(&greeting) else {
+/// Write `value` as one JSON line. Returns `false` without sending anything when the encoded line
+/// exceeds `max_bytes`, and `false` on any encoding or socket error.
+fn write_json_line<T: Serialize>(stream: &mut LoopbackStream, value: &T, max_bytes: usize) -> bool {
+    let Ok(mut bytes) = serde_json::to_vec(value) else {
         return false;
     };
     bytes.push(b'\n');
-    stream.write_all(&bytes).is_ok() && stream.flush().is_ok()
+    bytes.len() <= max_bytes && stream.write_all(&bytes).is_ok() && stream.flush().is_ok()
 }
 
-fn write_reply(stream: &mut LoopbackStream, reply: &HandoffReply) {
-    if let Ok(mut bytes) = serde_json::to_vec(reply) {
-        bytes.push(b'\n');
-        let _ = stream.write_all(&bytes);
-        let _ = stream.flush();
-    }
+fn write_error_reply(stream: &mut LoopbackStream, error: &str) {
+    let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+    let _ = write_json_line(stream, &HandoffReply { ok: false, error: Some(error.to_owned()) }, MAX_HANDOFF_REPLY_BYTES);
 }
 
-fn handle_handoff_connection<F>(mut stream: LoopbackStream, auth: &ControlAuth, hello: &ControlAuth, on_paths: &F, stop_flag: &AtomicBool)
+/// Read one bounded handoff line before the connection-wide `deadline`, replying with a typed error
+/// on oversized, late, or failed reads. Returns `None` when the connection should close.
+fn read_handoff_line(
+    stream: &mut LoopbackStream,
+    reader: &mut BufReader<LoopbackStream>,
+    max_bytes: usize,
+    deadline: Instant,
+    stop_flag: &AtomicBool,
+) -> Option<Vec<u8>> {
+    let _ = stream.set_timeouts(HANDOFF_POLL_TIMEOUT);
+    let error =
+        match read_bounded_control_line_with_eviction(reader, max_bytes, HANDOFF_IO_TIMEOUT, HANDOFF_IO_TIMEOUT, Some(deadline), stop_flag, None) {
+            Ok(ControlLineReadStatus::Line(bytes)) => {
+                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+                return Some(bytes);
+            }
+            Ok(ControlLineReadStatus::Eof | ControlLineReadStatus::Shutdown) => return None,
+            Ok(ControlLineReadStatus::Oversized) => "payload_too_large",
+            Ok(ControlLineReadStatus::IdleTimeout) => "read_timeout",
+            Err(_) => "read_failed",
+        };
+    write_error_reply(stream, error);
+    None
+}
+
+fn handle_handoff_connection<F>(mut stream: LoopbackStream, auth: &ControlAuth, on_paths: &F, stop_flag: &AtomicBool)
 where
     F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
 {
-    let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
-    if !write_hello(&mut stream, hello) {
-        return;
-    }
-    let _ = stream.set_timeouts(HANDOFF_POLL_TIMEOUT);
-
     let Ok(read_stream) = stream.try_clone() else {
-        let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
-        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_failed")) });
+        write_error_reply(&mut stream, "read_failed");
         return;
     };
     let mut reader = BufReader::new(read_stream);
-    let raw =
-        match read_bounded_control_line_with_deadlines(&mut reader, MAX_HANDOFF_PAYLOAD_BYTES, HANDOFF_IO_TIMEOUT, HANDOFF_IO_TIMEOUT, stop_flag) {
-            Ok(ControlLineReadStatus::Line(bytes)) => bytes,
-            Ok(ControlLineReadStatus::Eof | ControlLineReadStatus::Shutdown) => return,
-            Ok(ControlLineReadStatus::Oversized) => {
-                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
-                write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("payload_too_large")) });
-                return;
-            }
-            Ok(ControlLineReadStatus::IdleTimeout) => {
-                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
-                write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_timeout")) });
-                return;
-            }
-            Err(_) => {
-                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
-                write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_failed")) });
-                return;
-            }
-        };
-    let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
-    if raw.is_empty() {
+    // One budget covers both lines, so a slow peer cannot hold the accept thread for longer.
+    let deadline = Instant::now() + HANDOFF_IO_TIMEOUT;
+
+    let Some(raw) = read_handoff_line(&mut stream, &mut reader, MAX_HANDOFF_REPLY_BYTES, deadline, stop_flag) else {
+        return;
+    };
+    let Ok(opening) = serde_json::from_slice::<HandoffOpening>(&raw) else {
+        write_error_reply(&mut stream, "invalid_json");
+        return;
+    };
+    let (pending, server_nonce, server_proof) = match auth.begin_server_challenge(&opening.client_nonce) {
+        Ok(Some(challenge)) => challenge,
+        Ok(None) => {
+            write_error_reply(&mut stream, "invalid_nonce");
+            return;
+        }
+        Err(_) => {
+            write_error_reply(&mut stream, "challenge_failed");
+            return;
+        }
+    };
+    if !write_json_line(&mut stream, &HandoffChallenge { server_nonce, server_proof }, MAX_HANDOFF_REPLY_BYTES) {
         return;
     }
 
-    let Ok(req) = serde_json::from_slice::<HandoffRequest>(&raw) else {
-        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("invalid_json")) });
+    let Some(raw) = read_handoff_line(&mut stream, &mut reader, MAX_HANDOFF_PAYLOAD_BYTES, deadline, stop_flag) else {
         return;
     };
-    if !auth.verify(&req.token) {
-        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("unauthorized")) });
+    let Ok(req) = serde_json::from_slice::<HandoffRequest>(&raw) else {
+        write_error_reply(&mut stream, "invalid_json");
+        return;
+    };
+    if !auth.verify_challenge_response(pending, &req.client_proof) {
+        write_error_reply(&mut stream, "unauthorized");
         return;
     }
     if req.paths.len() > MAX_HANDOFF_PATHS {
-        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("too_many_paths")) });
+        write_error_reply(&mut stream, "too_many_paths");
         return;
     }
 
@@ -277,7 +303,7 @@ where
     }
 
     on_paths(valid_paths);
-    write_reply(&mut stream, &HandoffReply { ok: true, error: None });
+    let _ = write_json_line(&mut stream, &HandoffReply { ok: true, error: None }, MAX_HANDOFF_REPLY_BYTES);
 }
 
 const ACCEPT_TRANSIENT_BACKOFF: Duration = Duration::from_millis(50);
@@ -394,15 +420,8 @@ impl PrimaryInstanceGuard {
         let (listener, port) =
             LoopbackListener::bind_ephemeral().map_err(|err| format!("failed to bind single-instance loopback listener: {err}"))?;
         let auth = ControlAuth::generate().map_err(|err| format!("failed to generate single-instance token: {err}"))?;
-        let hello = ControlAuth::generate().map_err(|err| format!("failed to generate single-instance hello nonce: {err}"))?;
         let pid = std::process::id();
-        let desc = InstanceDescriptor {
-            version: CURRENT_INSTANCE_FILE_VERSION,
-            port,
-            token: auth.as_str().to_owned(),
-            hello: hello.as_str().to_owned(),
-            pid,
-        };
+        let desc = InstanceDescriptor { version: CURRENT_INSTANCE_FILE_VERSION, port, token: auth.as_str().to_owned(), pid };
         let instance_path = instance_file_path(data_dir);
         let bytes = serde_json::to_vec_pretty(&desc).map_err(|err| format!("failed to encode instance.json: {err}"))?;
         curvebook_platform::write_private_secret_file(&instance_path, &bytes)
@@ -436,7 +455,7 @@ impl PrimaryInstanceGuard {
                 run_accept_loop_with(
                     &thread_stop,
                     || listener.accept_stream(),
-                    |stream| handle_handoff_connection(stream, &auth, &hello, &enqueue_paths, &thread_stop),
+                    |stream| handle_handoff_connection(stream, &auth, &enqueue_paths, &thread_stop),
                 );
             })
             .map_err(|err| format!("failed to spawn single-instance listener thread: {err}"))?;
@@ -514,20 +533,17 @@ mod tests {
         let received = rx.recv_timeout(Duration::from_secs(2)).expect("receive handed-off paths");
         assert_eq!(received, files);
 
-        // Bad token is rejected with ok=false and delivers nothing (after reading the hello greeting).
+        // A peer that cannot prove the token is rejected with ok=false and delivers nothing.
         let mut stream = LoopbackStream::connect(guard.port(), Duration::from_secs(1)).expect("connect");
-        let read_stream = stream.try_clone().expect("clone stream");
-        let mut reader = BufReader::new(read_stream);
-        let mut hello_line = String::new();
-        reader.read_line(&mut hello_line).expect("read hello greeting");
-        let greeting: HandoffHello = serde_json::from_str(hello_line.trim()).expect("parse hello greeting");
-        assert!(!greeting.hello.is_empty(), "primary must send non-empty hello nonce first");
-
-        let bad_req = serde_json::json!({ "token": "wrong-token", "paths": ["/lab/evil.curvebook"] });
-        let mut bytes = serde_json::to_vec(&bad_req).expect("encode");
-        bytes.push(b'\n');
-        stream.write_all(&bytes).expect("write bad req");
-        stream.flush().expect("flush");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        let client_nonce = ControlAuth::generate_nonce().expect("nonce");
+        assert!(write_json_line(&mut stream, &HandoffOpening { client_nonce: encode_hex_32(&client_nonce) }, MAX_HANDOFF_REPLY_BYTES));
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read challenge");
+        let challenge: HandoffChallenge = serde_json::from_str(line.trim()).expect("parse challenge");
+        // Echoing the server's own proof must not count as the client's proof.
+        let bad_req = HandoffRequest { client_proof: challenge.server_proof, paths: vec![String::from("/lab/evil.curvebook")] };
+        assert!(write_json_line(&mut stream, &bad_req, MAX_HANDOFF_PAYLOAD_BYTES));
         let mut reply = String::new();
         reader.read_line(&mut reply).expect("read reply");
         let parsed: HandoffReply = serde_json::from_str(reply.trim()).expect("parse reply");
@@ -552,7 +568,6 @@ mod tests {
             version: CURRENT_INSTANCE_FILE_VERSION,
             port: closed_port,
             token: String::from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-            hello: String::from("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"),
             pid: 999_999,
         };
         let stale_bytes = serde_json::to_vec_pretty(&stale).expect("encode stale");
@@ -622,8 +637,6 @@ mod tests {
         let slow_thread = std::thread::spawn(move || {
             let read_clone = slow_peer.try_clone().expect("clone slow peer");
             let mut reader = BufReader::new(read_clone);
-            let mut greeting = String::new();
-            let _ = reader.read_line(&mut greeting);
             for _ in 0..16 {
                 if slow_peer.write_all(b"{").is_err() {
                     break;
@@ -687,27 +700,21 @@ mod tests {
     }
 
     #[test]
-    fn impostor_listener_without_matching_hello_never_receives_token_or_paths() {
+    fn impostor_listener_without_valid_proof_never_receives_token_or_paths() {
         let dir = fresh_private_dir("impostor");
         let (listener, port) = LoopbackListener::bind_ephemeral().expect("bind impostor");
         let bearer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let expected_hello = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let desc = InstanceDescriptor {
-            version: CURRENT_INSTANCE_FILE_VERSION,
-            port,
-            token: String::from(bearer),
-            hello: String::from(expected_hello),
-            pid: std::process::id(),
-        };
+        let desc = InstanceDescriptor { version: CURRENT_INSTANCE_FILE_VERSION, port, token: String::from(bearer), pid: std::process::id() };
         let bytes = serde_json::to_vec_pretty(&desc).expect("encode descriptor");
         curvebook_platform::write_private_secret_file(&instance_file_path(&dir), &bytes).expect("write descriptor");
 
-        // Test 1: Impostor sends a wrong `hello` nonce.
+        // Test 1: Impostor sends a well-formed challenge with a wrong proof.
         // Test 2: Impostor sends non-JSON banner.
         // Test 3: Impostor stays silent (hits read timeout).
         let (leaked_tx, leaked_rx) = mpsc::channel::<Vec<u8>>();
+        let wrong_proof = format!("{}\n", serde_json::json!({ "server_nonce": "0".repeat(64), "server_proof": "1".repeat(64) }));
         let impostor_thread = std::thread::spawn(move || {
-            for greeting in [Some("{\"hello\":\"wrong-nonce\"}\n"), Some("SSH-2.0-Impostor\n"), None] {
+            for greeting in [Some(wrong_proof), Some(String::from("SSH-2.0-Impostor\n")), None] {
                 let mut stream = listener.accept_stream().expect("accept impostor conn");
                 let _ = stream.set_timeouts(Duration::from_millis(250));
                 if let Some(banner) = greeting {
@@ -723,14 +730,16 @@ mod tests {
         for _ in 0..3 {
             assert!(
                 !try_handoff_to_primary_with_timeout(&dir, &[PathBuf::from("/lab/secret.curvebook")], Duration::from_millis(150)),
-                "secondary must abort when listener fails hello challenge"
+                "secondary must abort when listener fails the challenge"
             );
             let received = leaked_rx.recv_timeout(Duration::from_secs(2)).expect("impostor read result");
-            assert!(
-                received.is_empty(),
-                "secondary must never transmit token or paths before verifying hello (leaked: {:?})",
-                String::from_utf8_lossy(&received)
-            );
+            // The opening nonce is the only thing an unverified listener may learn.
+            let received = String::from_utf8(received).expect("utf-8 opening line");
+            assert_eq!(received.lines().count(), 1, "secondary must stop after the opening line: {received:?}");
+            let opening: serde_json::Value = serde_json::from_str(received.trim()).expect("parse opening line");
+            let keys: Vec<&str> = opening.as_object().expect("opening object").keys().map(String::as_str).collect();
+            assert_eq!(keys, ["client_nonce"], "secondary must send nothing but its nonce before verifying the listener");
+            assert!(!received.contains(bearer), "secondary must never transmit the token");
         }
 
         impostor_thread.join().expect("impostor thread");
@@ -738,31 +747,70 @@ mod tests {
     }
 
     #[test]
-    fn instance_descriptor_version_and_hello_compatibility() {
+    fn replaying_a_primary_reply_never_reveals_token_or_paths() {
+        let dir = fresh_private_dir("replay");
+        let path = instance_file_path(&dir);
+        let guard = PrimaryInstanceGuard::start_with_handler(&dir, |_| {}).expect("start primary");
+        let descriptor = std::fs::read(&path).expect("read descriptor");
+        let mut stale: serde_json::Value = serde_json::from_slice(&descriptor).expect("parse descriptor");
+        let token = stale["token"].as_str().expect("descriptor token").to_owned();
+
+        // An unauthenticated local peer collects the first line the live primary sends.
+        let mut peer = LoopbackStream::connect(guard.port(), Duration::from_secs(1)).expect("connect peer");
+        let _ = peer.set_timeouts(Duration::from_secs(2));
+        let opening = serde_json::json!({ "client_nonce": "ab".repeat(32) });
+        peer.write_all(format!("{opening}\n").as_bytes()).expect("send opening line");
+        let mut collected = String::new();
+        BufReader::new(peer).read_line(&mut collected).expect("collect primary reply");
+        assert!(!collected.trim().is_empty(), "primary must answer the opening line");
+        assert!(!collected.contains(&token), "primary must not send its token");
+        drop(guard);
+
+        // The primary is gone, but its descriptor is left behind and now leads to the peer.
+        let (listener, port) = LoopbackListener::bind_ephemeral().expect("bind replaying listener");
+        stale["port"] = serde_json::json!(port);
+        curvebook_platform::write_private_secret_file(&path, &serde_json::to_vec(&stale).expect("encode stale")).expect("write stale descriptor");
+        let replay = std::thread::spawn(move || {
+            let mut stream = listener.accept_stream().expect("accept secondary");
+            let _ = stream.set_timeouts(Duration::from_millis(500));
+            let _ = stream.write_all(collected.as_bytes());
+            let _ = stream.flush();
+            let mut received = Vec::new();
+            let _ = stream.read_to_end(&mut received);
+            String::from_utf8_lossy(&received).into_owned()
+        });
+        assert!(!try_handoff_to_primary_with_timeout(&dir, &[PathBuf::from("/lab/secret.curvebook")], Duration::from_millis(300)));
+        let received = replay.join().expect("replay thread");
+        assert!(!received.contains(&token), "replayed reply obtained the token");
+        assert!(!received.contains("secret.curvebook"), "replayed reply obtained the opened file paths");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instance_descriptor_version_and_token_compatibility() {
         let dir = fresh_private_dir("compat");
         let path = instance_file_path(&dir);
 
-        // Legacy v1 descriptor without `hello` must be rejected cleanly.
-        let v1_json = serde_json::json!({
-            "version": 1,
-            "port": 45678,
-            "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            "pid": 12345
-        });
-        curvebook_platform::write_private_secret_file(&path, &serde_json::to_vec(&v1_json).expect("v1 json")).expect("write v1");
-        assert!(load_instance_descriptor(&path).is_none(), "legacy v1 descriptor without hello must be rejected");
-        assert!(!try_handoff_to_primary_with_timeout(&dir, &[PathBuf::from("/lab/a.curvebook")], Duration::from_millis(100)));
+        // Descriptors from older handshakes (v1 without `hello`, v2 with it) must be rejected cleanly.
+        for version in [1, 2] {
+            let mut legacy = serde_json::json!({
+                "version": version,
+                "port": 45678,
+                "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "pid": 12345
+            });
+            if version == 2 {
+                legacy["hello"] = serde_json::json!("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210");
+            }
+            curvebook_platform::write_private_secret_file(&path, &serde_json::to_vec(&legacy).expect("legacy json")).expect("write legacy");
+            assert!(load_instance_descriptor(&path).is_none(), "legacy v{version} descriptor must be rejected");
+            assert!(!try_handoff_to_primary_with_timeout(&dir, &[PathBuf::from("/lab/a.curvebook")], Duration::from_millis(100)));
+        }
 
-        // Current version with empty `hello` must be rejected cleanly.
-        let empty_hello = InstanceDescriptor {
-            version: CURRENT_INSTANCE_FILE_VERSION,
-            port: 45678,
-            token: String::from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-            hello: String::new(),
-            pid: 12345,
-        };
-        curvebook_platform::write_private_secret_file(&path, &serde_json::to_vec(&empty_hello).expect("empty hello")).expect("write empty hello");
-        assert!(load_instance_descriptor(&path).is_none(), "descriptor with empty hello must be rejected");
+        // Current version with an empty token must be rejected cleanly.
+        let empty_token = InstanceDescriptor { version: CURRENT_INSTANCE_FILE_VERSION, port: 45678, token: String::new(), pid: 12345 };
+        curvebook_platform::write_private_secret_file(&path, &serde_json::to_vec(&empty_token).expect("empty token")).expect("write empty token");
+        assert!(load_instance_descriptor(&path).is_none(), "descriptor with an empty token must be rejected");
 
         // Future version must be rejected cleanly and not overwritten by Drop of an older guard.
         let guard = PrimaryInstanceGuard::start_with_handler(&dir, |_| {}).expect("start primary");
@@ -770,7 +818,6 @@ mod tests {
             "version": CURRENT_INSTANCE_FILE_VERSION + 1,
             "port": 45679,
             "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            "hello": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
             "pid": 54321
         });
         curvebook_platform::write_private_secret_file(&path, &serde_json::to_vec(&future_json).expect("future json")).expect("write future");
