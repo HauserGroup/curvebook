@@ -40,8 +40,8 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 #### Remediation check of `CB-1335`–`CB-1377`
 
 - Fixed (`CB-1337`, `CB-1341` UI part, `CB-1346`–`CB-1348`, `CB-1359`–`CB-1362`, `CB-1364`, `CB-1367`–`CB-1369`, `CB-1372`, `CB-1374`, `CB-1376`, `CB-1377`): established by one reviewer reading the code at `770073d4`, without a second check.
-- Incomplete: `CB-1363` (see `CB-1502`) and `CB-1375` (see `CB-1503`).
-- Still to check: `CB-1335`, `CB-1336`, `CB-1338`–`CB-1340`, `CB-1342`–`CB-1345`, `CB-1349`–`CB-1358`, `CB-1365`, `CB-1366`, `CB-1370`, `CB-1371`, `CB-1373`.
+- Fixed (`CB-1335`, `CB-1336`, `CB-1338`–`CB-1340`, `CB-1343`, `CB-1344`, `CB-1349`–`CB-1358`, `CB-1365`, `CB-1371`, `CB-1373`): checked at `ba7c061d` by reading the cited code. For `CB-1371`, all 74 workflow path filters were also matched against the tracked files, and none is dead. Tests were read, not run.
+- Incomplete: `CB-1342` (see `CB-1505`), `CB-1363` (see `CB-1502`), `CB-1366` (see `CB-1507`), `CB-1370` (see `CB-1506`) and `CB-1375` (see `CB-1503`). `CB-1345` is fixed except that `column_source_is_categorical_reflects_source_flag_for_grid_and_single_col` (`crates/stats/src/pvalue_stack.rs:741`) still tests only that a stored field is returned.
 
 ### CB-1502 — Incomplete fix of CB-1363: the retired `file.saveAs` and `file.openUnpackedDir` spellings remain in seven hard-coded lists
 - **Severity:** `P3`
@@ -52,10 +52,38 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 
 ### CB-1503 — Incomplete fix of CB-1375: contingency CI indicators stay English, and the Analyze picker's disabled reason is a button label
 - **Severity:** `P3`
-- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/contingency.rs:112-116,149`; `crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs:158`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/contingency.rs:119-120,149`; `crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs:157`
 - **Evidence:** The section title, its tooltip and the chip tooltip `"Read-only indicator: computed automatically for 2×2 tables."` are still English literals. The picker's "Search box is empty" reason was replaced by `tr(locale, "nav.search_clear")`, whose text is "Clear search": the action's own name, not why it is unavailable.
 - **Trigger / Impact:** Non-English users see English text in the contingency dialog, and in every locale the disabled Clear button explains itself with its own label.
 - **Suggested Fix:** Add catalogue keys for the contingency strings and for an "empty search" reason, and look them up with `tr`.
+
+### CB-1504 — `cargo xtask citations` never scans `crates/monte-carlo`
+- **Severity:** `P3`
+- **Location:** `xtask/src/citations/mod.rs:17-33` (`NUMERICAL_SRC_DIRS`), `:34-53` (`ORACLE_CRATE_DIRS`)
+- **Evidence:** `AGENTS.md` lists `monte-carlo` among the `D1` crates, but neither list names it, although every other numerical crate is present. Only the crate root carries references; `resample.rs` (bootstrap and multinomial kernels) and `report.rs` (summary statistics) have none of their own.
+- **Trigger / Impact:** A Monte Carlo routine added without a citation, or a test with an unexplained numeric literal, passes the gate that is meant to enforce `D1`.
+- **Suggested Fix:** Add `crates/monte-carlo/src` and `crates/monte-carlo` to the two lists, and add the citations or allowlist reasons the gate then asks for.
+
+### CB-1505 — Incomplete fix of CB-1342: `run_anova_analysis` is still a dispatcher that only tests call
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/lib.rs:159` (`run_anova_analysis`); `crates/stats/src/lib.rs:167-205` (`run_analysis_cancellable`)
+- **Evidence:** The categorical, power, regression, multivariate and survival arms now delegate to their crates. The ANOVA family does not: production calls `run_one_way_anova`, `run_factorial_anova`, `run_nested_analysis` and `run_ancova_analysis` itself, and every caller of `run_anova_analysis` is in `crates/stats-anova/tests/`.
+- **Trigger / Impact:** The ANOVA oracle suites exercise a copy of the summary-mode check and finalize step, so a fault in the shipped arms is not caught there.
+- **Suggested Fix:** Delegate the four ANOVA kinds to `run_anova_analysis`, as the other families do.
+
+### CB-1506 — Incomplete fix of CB-1370: the build-slot documentation still describes locations the code no longer uses
+- **Severity:** `P3`
+- **Location:** `docs/pitfalls-engineering.md:26`; `docs/ci.md:243`; `AGENTS.md:94`; `xtask/src/slot_lock.rs:175-193` (`resolve_unix_slot_root_with_env`)
+- **Evidence:** The code now puts slots under `$XDG_CACHE_HOME/curvebook-slots` or `/tmp/cb-slots-<uid>`, and never under `$XDG_RUNTIME_DIR`. The pitfalls guide still names `$XDG_RUNTIME_DIR/curvebook-slots`, and the other two pages tell agents to use the shared, fixed paths `/tmp/cb-slot-1` to `/tmp/cb-slot-3`.
+- **Trigger / Impact:** Someone following the documentation sets `CARGO_TARGET_DIR` by hand to a path outside the per-user lock, so two sessions can overwrite each other's build output.
+- **Suggested Fix:** Describe the per-user root on all three pages, and recommend letting `cargo xtask ci quick` pick the slot.
+
+### CB-1507 — Incomplete fix of CB-1366: the analysis dialogs keep a one-step copy of the source-table resolver
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/helpers.rs:570` (`resolve_source_data_sheet`); `crates/doc/src/project.rs:743` (`resolve_source_data_sheet_slices`)
+- **Evidence:** The engine and methods report now share the `curvebook-doc` resolver, which walks upstream through result sheets and stops at a failed one. The dialog helper looks only at the named sheet and its own `analyzable_data`: it does not walk further, and does not check for a failed result.
+- **Trigger / Impact:** For an analysis whose source is a result sheet without its own output table, the dialog finds no source table although the engine does; for a failed source that still holds an output table, the dialog offers columns the engine refuses.
+- **Suggested Fix:** Replace the helper with `ProjectDocument::resolve_source_data_sheet`.
 
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
