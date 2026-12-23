@@ -1068,28 +1068,51 @@ mod tests {
             TickSliderStop { widget_id: Some("conc.half"), value: 5.0e-10, label: "0.5 nM" },
             TickSliderStop { widget_id: Some("conc.one"), value: 1.0e-9, label: "1 nM" },
         ];
+        let spec = TickSliderSpec {
+            widget_id: "conc_slider",
+            label: "Conc",
+            value: 2.0e-10,
+            min: 0.0,
+            max: 1.0e-9,
+            step: 1.0e-10,
+            value_text: "0.2 nM",
+            ticks: &stops,
+            width: Some(160.0),
+            compact: false,
+            enabled: true,
+            disabled_reason: None,
+            tooltip: None,
+            z_layer: ZLayer::Workspace,
+        };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let spec = TickSliderSpec {
-                widget_id: "conc_slider",
-                label: "Conc",
-                value: 2.0e-10,
-                min: 0.0,
-                max: 1.0e-9,
-                step: 1.0e-10,
-                value_text: "0.2 nM",
-                ticks: &stops,
-                width: Some(160.0),
-                compact: false,
-                enabled: true,
-                disabled_reason: None,
-                tooltip: None,
-                z_layer: ZLayer::Workspace,
-            };
             let changed = tick_slider(ui, &tokens, &mut meta, &spec);
             assert!(changed.is_none());
         });
         out.textures_delta.clear();
-        assert!(meta.entries.iter().any(|e| e.widget_id == "conc_slider"));
+        let slider_rect = meta.entries.iter().find(|e| e.widget_id == "conc_slider").expect("conc_slider entry").clipped_rect;
+
+        // CB-1563: simulate dragging to the midpoint of the nanomolar track and assert a real value update.
+        let mid_pos = slider_rect.center();
+        let mut observed: Option<f64> = None;
+        for pressed in [true, false] {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(mid_pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos: mid_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut drag_meta = FrameInspectMeta::default();
+            let mut out_drag = ctx.run_ui(raw, |ui| {
+                if let Some(v) = tick_slider(ui, &tokens, &mut drag_meta, &spec) {
+                    observed = Some(v);
+                }
+            });
+            out_drag.textures_delta.clear();
+        }
+        let val = observed.expect("dragging nanomolar tick_slider must emit a new value");
+        assert!((val - 5.0e-10).abs() <= 1.5e-10, "expected value near 5e-10 after midpoint click, got {val:e}");
     }
 
     #[test]

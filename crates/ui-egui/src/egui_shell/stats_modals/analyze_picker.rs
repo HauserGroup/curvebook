@@ -154,7 +154,7 @@ pub fn render_analyze_sheet_modal(
                 );
 
                 let clear_en = if state.analyze_query_draft.trim().is_empty() {
-                    ControlEnablement::disabled(tr(locale, "nav.search_clear"))
+                    ControlEnablement::disabled(tr(locale, "analyze.search.clear_disabled"))
                 } else {
                     ControlEnablement::enabled()
                 };

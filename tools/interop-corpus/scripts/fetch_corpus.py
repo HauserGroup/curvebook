@@ -44,6 +44,7 @@ SAFE_NAME_RE = re.compile(r"[^\w .\-+&(),\[\]]")
 DEFAULT_DIR_RE = re.compile(r'const\s+DEFAULT_CORPUS_DIR\s*:\s*&str\s*=\s*"([^"]+)"')
 
 ZENODO_API = "https://zenodo.org/api/records"
+ZENODO_AUTH_HOSTS = frozenset({"zenodo.org", "www.zenodo.org"})
 CORPUS_ENV_VAR = "CURVEBOOK_EXTERNAL_INTEROP_CORPUS"
 USER_AGENT = "curvebook-interop-corpus-fetch/1.0"
 MAX_CORPUS_FILE_BYTES = 256 * 1024 * 1024
@@ -99,6 +100,42 @@ def validate_https_url(url: str) -> None:
         raise ValueError(f"refusing non-HTTPS download URL: {url!r}")
 
 
+def is_zenodo_auth_host(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in ZENODO_AUTH_HOSTS
+
+
+class SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Require HTTPS on every redirect target and strip Authorization on cross-host redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_https_url(newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+        new_host = (urllib.parse.urlparse(new_req.full_url).hostname or "").lower()
+        if old_host != new_host or new_host not in ZENODO_AUTH_HOSTS:
+            for hdr_name in list(new_req.headers):
+                if hdr_name.lower() == "authorization":
+                    del new_req.headers[hdr_name]
+            for hdr_name in list(new_req.unredirected_hdrs):
+                if hdr_name.lower() == "authorization":
+                    del new_req.unredirected_hdrs[hdr_name]
+        return new_req
+
+
+def _build_http_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(SafeHttpsRedirectHandler())
+
+
+def _urlopen_safe(req: urllib.request.Request, *, timeout: float):
+    # Tests may patch urllib.request.urlopen directly; delegate via safe opener when unpatched.
+    if urllib.request.urlopen.__module__ == "urllib.request":
+        return _build_http_opener().open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def classify_magic(ext: str, head: bytes) -> str:
     """Classify the container format from the leading file bytes."""
     if head.startswith(b"PK\x03\x04"):
@@ -125,12 +162,12 @@ def retry_delay(attempt: int, exc: Exception) -> float:
 def http_get_json(url: str, token: str | None = None, max_attempts: int = 5) -> dict:
     validate_https_url(url)
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    if token:
+    if token and is_zenodo_auth_host(url):
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     for attempt in range(max_attempts):
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with _urlopen_safe(req, timeout=60) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
             if isinstance(exc, urllib.error.HTTPError) and exc.code not in HTTP_RETRY_CODES:
@@ -259,14 +296,14 @@ def download_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     headers = {"User-Agent": USER_AGENT}
-    if token:
+    if token and is_zenodo_auth_host(url):
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     for attempt in range(max_attempts):
         try:
             written = 0
             hasher = hashlib.new(parsed_checksum[0]) if parsed_checksum else None
-            with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+            with _urlopen_safe(req, timeout=120) as resp, tmp.open("wb") as out:
                 raw_cl = resp.headers.get("Content-Length") if resp.headers else None
                 content_length = int(raw_cl.strip()) if raw_cl and raw_cl.strip().isdigit() else None
                 if expected_bytes is not None and content_length is not None and content_length != expected_bytes:

@@ -23,8 +23,10 @@ pub(crate) fn resolve_graph_series_index_for_column(
         .iter()
         .position(|s| s.source_sheet_id == *source_sheet_id && s.data_set_index == data_set_index)
         .or_else(|| {
-            let has_direct_series = graph.spec.series.iter().any(|s| s.source_sheet_id == *source_sheet_id);
-            (!has_direct_series).then(|| graph.spec.series.iter().position(|s| s.data_set_index == data_set_index)).flatten()
+            (*source_sheet_id == graph.spec.primary_source_sheet_id
+                && !graph.spec.series.iter().any(|s| s.source_sheet_id == *source_sheet_id))
+            .then(|| graph.spec.series.iter().position(|s| s.data_set_index == data_set_index))
+            .flatten()
         })
 }
 
@@ -166,6 +168,25 @@ mod tests {
 
         // Selecting a cell in plotted column 2 resolves to series index 1.
         app.grid.select_single_for_sheet(&data_id, CellCoord::new(2, 2, 0).into());
+        assert_eq!(resolve_format_points_targets_for_graph(&app, &graph_id), vec![(1, 2, None)]);
+
+        // Brushed points on an unplotted column of `data-1` OR on an unrelated data sheet must
+        // never resolve onto `graph-1`'s plotted series (`CB-1567`).
+        let other_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+        let other_ds = DataSheet::new("data-other", "Other Data", TableArchetype::Column(other_col)).unwrap();
+        let other_id = other_ds.id.clone();
+        let mut doc_with_other = app.document().clone();
+        doc_with_other.add_data_sheet(other_ds).unwrap();
+        let mut app = UiApp::from_session(Session::from_document(doc_with_other));
+        let gs_ref = app.document().graph_sheet(&graph_id).unwrap();
+        assert_eq!(resolve_graph_series_index_for_column(gs_ref, &other_id, 0), None);
+        app.brushed_points = vec![
+            crate::SourceCellId { sheet_id: data_id.clone(), row: 0, col: 1, subcol: 0 },
+            crate::SourceCellId { sheet_id: other_id, row: 0, col: 0, subcol: 0 },
+        ];
+        assert!(resolve_format_points_targets_for_graph(&app, &graph_id).is_empty());
+
+        app.brushed_points.push(crate::SourceCellId { sheet_id: data_id, row: 2, col: 2, subcol: 0 });
         assert_eq!(resolve_format_points_targets_for_graph(&app, &graph_id), vec![(1, 2, None)]);
     }
 }

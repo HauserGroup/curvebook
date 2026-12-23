@@ -196,11 +196,11 @@ fn resolve_project_or_sheet_route(
         "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.inspect" | "project.recalculate" | "layout.create" => {
             HostCommandRoute::engine(base_cmd, json!({}))
         }
-        "project.open" | "project.merge" | "file.open" | "file.open_unpacked_dir" | "file.openUnpackedDir" => {
+        "project.open" | "project.merge" | "file.open" | "file.open_unpacked_dir" => {
             HostCommandRoute::dialog(HostDialogOpener::WelcomeOpenProject, None, None)
         }
         "project.instantiateTemplate" => HostCommandRoute::dialog(HostDialogOpener::WelcomeFromTemplate, None, None),
-        "project.save" | "file.save" | "project.saveAs" | "file.save_as" | "file.saveAs" => {
+        "project.save" | "file.save" | "project.saveAs" | "file.save_as" => {
             let params = match session_file_path {
                 Some(path) => json!({ "path": path.to_string_lossy(), "unpacked": curvebook_format::is_unpacked_project_dir(path) }),
                 None => json!({ "return_bytes": true }),

@@ -576,7 +576,6 @@ fn handle_shell_global_shortcuts(
                 | "project.open"
                 | "file.open"
                 | "file.save"
-                | "file.saveAs"
                 | "file.save_as"
                 | "window.new"
                 | "window.close"

@@ -28,7 +28,6 @@ Active tracks grouped by horizon.
 | **Post-Beta polish & analysis UX** | [`R10.65`](#r1065-gui-polish-backlog-from-the-screenshot-loop) (GUI polish inbox), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **R26.13–R26.16 desktop GUI wiring** | [`R26.19`](#r2619-desktop-gui-controls-and-companion-graph-for-r2613r2616) (**unwired in desktop GUI — must wire before user-facing release**) | Headless `R26.13`–`R26.16` (done) | Post-Beta (non-blocking) |
 | **Spec-vs-code gap closure** | [`R34.3`](#r343-apply-analysis-pipelines-to-populated-tables-and-cross-file-donors), [`R34.5`](#r345-wire-headless-graphing-layout-and-export-controls-into-the-desktop-gui)–[`R34.8`](#r348-complete-data-table-structure-info-sheet-creation-and-live-link-ux), [`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) (partial) | Independent (`R34.2` done) | Post-Beta (non-blocking) |
-| **Audit systemic hardening & ratchet burn-down** | [`R35.4`](#r354-burn-down-allowed_too_many_args_baseline-with-context-structs) | Independent (builds on PR `#423`) | Post-Beta (non-blocking) |
 | **Engine ergonomics & compiler-grade patterns** | Deferred situational: [`R37.4`](#r374-coverage-mark-branch-assertions-for-subtle-regression-tests)–[`R37.6`](#r376-inline-snapshot-testing-expect-test-for-structured-text-outputs) | Independent (`R37.1`–`R37.3` done) | Deferred |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-Beta (non-blocking) |
@@ -129,20 +128,6 @@ Closes small self-contained statistical parity items (`D1`) and promotes the two
 - [x] **Linear regression `ReplicateFitMode` (`crates/fit/src/linear.rs`, `fit_modal/`):** Support `Individual` vs `MeanY` replicate fitting on `LinearRegressionSpec` (matching `NonlinearFitSpec::replicate_fit_mode`), with pinned `D1` oracles and a desktop modal toggle.
 - [x] **Contingency `1/OR`, percentage sub-tables & large-$N$ fallback (`crates/stats/src/categorical/`):** Report reciprocal odds ratio `1/OR` with inverted CI bounds, emit Row/Column/Total `%` sub-tables, and add automatic Fisher-to-Chi-square fallback with an explicit note when $N > 1{,}000{,}000$, verified with `D1` oracles.
 - [ ] **Safe `.prism` live-recompute promotion (`NORMALITY_TESTS`, `NORMALIZE`):** Verify and promote the already-mapped `NORMALITY_TESTS` and `NORMALIZE` designs in `VERIFIED_ANALYSIS_DESIGNS` using the `R25.1`/`R25.6` corpus verification harness (leaving `SURVIVAL`, `NONLINEAR_REGRESSION`, and unmapped classes as read-only snapshots). *(Deferred pending local `.prism` corpus run: `translate_normalize` tests and `"NORMALIZE"` cached `data.csv` diagnostics comparison wired without fabricating corpus evidence.)*
-
----
-
-## Audit systemic hardening & ratchet burn-down (R35)
-
-Follow-up hardening items distilled from [`docs/audit/ledger.md`](audit/ledger.md) (`CB-831`–`CB-1155`) after the initial preventive gates landed in PR `#423`.
-
-### R35.4 Burn down ALLOWED_TOO_MANY_ARGS_BASELINE with context structs
-Owner: claimed: codex, 2026-12-22, branch refactor/R35.4-finish-too-many-args · Status: in progress — claimed: codex, 2026-12-22, branch refactor/R35.4-finish-too-many-args · Was: audit systemic-guards follow-up 2026-12-15 (burns down `ALLOWED_TOO_MANY_ARGS_BASELINE` from PR `#423`) · Depends on: none · Gate: post-Beta (non-blocking)
-
-Group loose positional parameters into small typed context structs across the remaining baseline files so `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs` shrinks to zero.
-
-- [x] Refactor remaining `#[allow(clippy::too_many_arguments)]` functions in `crates/{stats,fit,transform,format,render,pdf,engine,ui-egui}` and `apps/curvebook` into typed context structs, removing each cleaned file from `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs`.
-- [x] Once empty, remove `ALLOWED_TOO_MANY_ARGS_BASELINE` so `allow(clippy::too_many_arguments)` is strictly forbidden across all production code, verified by `cargo xtask layers` and workspace `clippy`.
 
 ---
 

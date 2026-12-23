@@ -193,31 +193,66 @@ for wt in "$WT_ROOT_REAL"/*; do
   fi
 done
 
-printf '\nCargo slot directories (/tmp/cb-slot-*):\n'
+uid="$(id -u)"
+slot_roots=()
+if [ -n "${XDG_CACHE_HOME:-}" ]; then
+  slot_roots+=("${XDG_CACHE_HOME}/curvebook-slots")
+fi
+slot_roots+=("/tmp/cb-slots-${uid}" "/tmp")
+
+printf '\nCargo slot directories:\n'
 found_slot=0
-for slot in /tmp/cb-slot-*; do
-  [ -d "$slot" ] || continue
-  found_slot=1
-  size="$(du -sh "$slot" 2>/dev/null | cut -f1 || true)"
-  size="${size:-?}"
-  if [ "$PRUNE_SLOTS" -eq 0 ]; then
-    printf '  [info] %s (%s)\n' "$slot" "$size"
-    continue
-  fi
-  idle_rc=0
-  check_target_idle "$slot" || idle_rc=$?
-  if [ "$idle_rc" -eq 0 ]; then
-    if [ "$APPLY" -eq 1 ]; then
-      rm -rf "$slot"
-      printf '  [pruned slot] %s (%s)\n' "$slot" "$size"
-    else
-      printf '  [would prune slot] %s (%s)\n' "$slot" "$size"
+for slot_root in "${slot_roots[@]}"; do
+  [ -d "$slot_root" ] || continue
+  for slot in "$slot_root"/cb-slot-*; do
+    [ -d "$slot" ] || continue
+    found_slot=1
+    size="$(du -sh "$slot" 2>/dev/null | cut -f1 || true)"
+    size="${size:-?}"
+    if [ "$PRUNE_SLOTS" -eq 0 ]; then
+      printf '  [info] %s (%s)\n' "$slot" "$size"
+      continue
     fi
-  elif [ "$idle_rc" -eq 1 ]; then
-    printf '  [keep busy slot] %s (%s)\n' "$slot" "$size"
-  else
-    printf '  [keep slot (idle state unverified)] %s (%s)\n' "$slot" "$size"
-  fi
+    lock_file="${slot}.lock"
+    if command -v flock >/dev/null 2>&1; then
+      (
+        exec 9>"$lock_file"
+        if ! flock -n 9; then
+          printf '  [keep busy slot (locked)] %s (%s)\n' "$slot" "$size"
+          exit 0
+        fi
+        idle_rc=0
+        check_target_idle "$slot" || idle_rc=$?
+        if [ "$idle_rc" -eq 0 ]; then
+          if [ "$APPLY" -eq 1 ]; then
+            rm -rf "$slot"
+            printf '  [pruned slot] %s (%s)\n' "$slot" "$size"
+          else
+            printf '  [would prune slot] %s (%s)\n' "$slot" "$size"
+          fi
+        elif [ "$idle_rc" -eq 1 ]; then
+          printf '  [keep busy slot] %s (%s)\n' "$slot" "$size"
+        else
+          printf '  [keep slot (idle state unverified)] %s (%s)\n' "$slot" "$size"
+        fi
+      )
+    else
+      idle_rc=0
+      check_target_idle "$slot" || idle_rc=$?
+      if [ "$idle_rc" -eq 0 ]; then
+        if [ "$APPLY" -eq 1 ]; then
+          rm -rf "$slot"
+          printf '  [pruned slot] %s (%s)\n' "$slot" "$size"
+        else
+          printf '  [would prune slot] %s (%s)\n' "$slot" "$size"
+        fi
+      elif [ "$idle_rc" -eq 1 ]; then
+        printf '  [keep busy slot] %s (%s)\n' "$slot" "$size"
+      else
+        printf '  [keep slot (idle state unverified)] %s (%s)\n' "$slot" "$size"
+      fi
+    fi
+  done
 done
 if [ "$found_slot" -eq 0 ]; then
   printf '  (none)\n'

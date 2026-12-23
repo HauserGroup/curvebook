@@ -764,4 +764,62 @@ mod tests {
         let single_summary = DesignAnalysisSummary { single: Some(mk(0.35)), ..summary };
         assert!(range_mode_effect_cue(&single_summary, &en).is_none());
     }
+
+    #[test]
+    fn cb_1522_source_input_preserves_trailing_space_across_frames() {
+        use super::render_source_input;
+        use crate::egui_shell::form_ctx::FormCtx;
+        use crate::egui_shell::power_studio::PowerStudioEguiState;
+        use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+        use crate::power_wizard::PowerWizardState;
+
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let state = PowerStudioEguiState::default();
+        let mut pw = PowerWizardState::default();
+
+        let step = |pw: &mut PowerWizardState, events: Vec<egui::Event>| -> FrameInspectMeta {
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(420.0, 120.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+                    render_source_input(&mut form, pw, &state, &mut intents);
+                },
+            );
+            out.textures_delta.clear();
+            for intent in intents.intents() {
+                if let UiIntent::UpdatePowerWizardState(next) = intent {
+                    *pw = (**next).clone();
+                }
+            }
+            meta
+        };
+
+        let meta0 = step(&mut pw, Vec::new());
+        let center = meta0.find_by_widget_id("power.retrodesign.source").expect("source input").clipped_rect.center();
+
+        // Focus and type "Smith " — committed state trims to "Smith", but live draft must retain trailing space.
+        let _ = step(
+            &mut pw,
+            vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        let _ = step(&mut pw, vec![egui::Event::Text(String::from("Smith "))]);
+        assert_eq!(pw.assumed_effect_source.as_deref(), Some("Smith"));
+
+        // Idle frame with trimmed committed state must not clobber the trailing space while focused.
+        let _ = step(&mut pw, Vec::new());
+        // Continuing with "2020" yields "Smith 2020" instead of "Smith2020".
+        let _ = step(&mut pw, vec![egui::Event::Text(String::from("2020"))]);
+        assert_eq!(pw.assumed_effect_source.as_deref(), Some("Smith 2020"));
+    }
 }

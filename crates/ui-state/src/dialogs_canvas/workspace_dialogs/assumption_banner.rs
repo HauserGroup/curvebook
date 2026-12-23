@@ -580,8 +580,12 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
 fn extract_bracketed_dataset_name(row_label: &str) -> Option<&str> {
     let trimmed = row_label.trim();
     let without_close = trimmed.strip_suffix(']')?;
-    let open_idx = without_close.rfind('[')?;
-    let name = without_close.get(open_idx + 1..)?.trim();
+    let name = if let Some(inner) = without_close.strip_prefix('[') {
+        inner.trim()
+    } else {
+        let open_idx = without_close.find(" [")?;
+        without_close.get(open_idx + 2..)?.trim()
+    };
     (!name.is_empty()).then_some(name)
 }
 
@@ -592,6 +596,15 @@ fn extract_bracketed_dataset_name(row_label: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cb_1572_bracketed_dataset_name_preserves_nested_brackets() {
+        assert_eq!(extract_bracketed_dataset_name("Top [Drug [10 uM]]"), Some("Drug [10 uM]"));
+        assert_eq!(extract_bracketed_dataset_name("LogEC50 [Control]"), Some("Control"));
+        assert_eq!(extract_bracketed_dataset_name("[Cohort [A]]"), Some("Cohort [A]"));
+        assert_eq!(extract_bracketed_dataset_name("Top []"), None);
+        assert_eq!(extract_bracketed_dataset_name("No brackets"), None);
+    }
 
     #[test]
     fn row_oriented_nl_ambiguity_banner_names_datasets_not_confidence_interval_header() {

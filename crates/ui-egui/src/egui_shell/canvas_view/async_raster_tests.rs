@@ -93,7 +93,6 @@ fn raster_words_to_color_image_is_zero_copy_and_pixel_exact() {
         clip: None,
     });
     let words = render_viewport_words(&scene, 120, 80, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], CanvasPreviewFilter::Normal).expect("words");
-    assert!(words.premultiplied);
     let expected_ref = egui::ColorImage::from_rgba_premultiplied([120, 80], words.as_rgba_bytes());
     let orig_ptr = words.pixels.as_ptr() as usize;
 
@@ -222,4 +221,102 @@ fn dirty_rect_partial_patch_matches_full_render_and_rejects_oversized_dirty_area
 
     // Oversized dirty rect (> 50% viewport) must be rejected so caller falls back to full render.
     assert!(!dirty_rect_fits_partial_budget([0, 0, 280, 200], w_px, h_px));
+}
+
+#[test]
+fn cb_1575_partial_patch_budget_uses_per_canvas_full_render_ms_and_resets_rate() {
+    use curvebook_chart::{FillPaint, Path2D, RectPt, ScenePrimitive};
+    use curvebook_palette::Rgba8;
+    use egui::{Pos2, Rect, Vec2};
+
+    use super::partial_patch::{committed_patch_rate_for_test, record_committed_scene, try_apply_dirty_rect_patch};
+
+    let (w_px, h_px) = (320u32, 240u32);
+    let view_affine = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let sid = SheetId::new("g-budget");
+
+    let mut prev = ChartScene::new("g-budget", "Budget", 320.0, 240.0, Some(Rgba8::WHITE));
+    prev.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(20.0, 20.0, 60.0, 60.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(40, 80, 160))),
+        stroke: None,
+        clip: None,
+    });
+    let mut next = prev.clone();
+    if let Some(ScenePrimitive::Path { fill, .. }) = next.primitives.last_mut() {
+        *fill = Some(FillPaint::solid(Rgba8::rgb(180, 40, 60)));
+    }
+    let prev = Arc::new(prev);
+    let next = Arc::new(next);
+
+    let ctx = egui::Context::default();
+    let app = UiApp::new();
+    let paper = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0));
+    let view_affine_bits = view_affine.map(f64::to_bits);
+    let geom = ViewportGeometry {
+        visible_rect: paper,
+        width_px: w_px,
+        height_px: h_px,
+        dpi: 72,
+        view_affine,
+        doc_rect: [0.0, 0.0, 320.0, 240.0],
+    };
+    let req_key = RasterRequestKey {
+        sheet_id: sid.clone(),
+        mutation_seq: 2,
+        width_px: w_px,
+        height_px: h_px,
+        dpi: 72,
+        filter_slug: String::from("normal"),
+        view_affine_bits,
+    };
+
+    // Seed texture & committed scene with a fast full_render_ms = 1.0 ms (not synchronous_raster).
+    let tex_handle = ctx.load_texture(
+        "cb1575_tex",
+        egui::ColorImage::filled([w_px as usize, h_px as usize], egui::Color32::WHITE),
+        egui::TextureOptions::LINEAR,
+    );
+    let tex_id = tex_handle.id();
+    ctx.data_mut(|d| d.insert_temp(canvas_texture_slot_id("main"), tex_handle));
+
+    let make_state = || {
+        let mut st = CanvasViewEguiState { synchronous_raster: false, ..CanvasViewEguiState::default() };
+        st.slot.cached_texture = Some(tex_id);
+        st.slot.last_sheet_id = Some(sid.clone());
+        st.slot.last_width_px = w_px;
+        st.slot.last_height_px = h_px;
+        st.slot.last_dpi = 72;
+        st.slot.last_filter_slug = String::from("normal");
+        st.slot.last_view_affine_bits = view_affine_bits;
+        st.slot.last_mutation_seq = 1;
+        st
+    };
+
+    // 1. Slow per-canvas full_render_ms (500 ms -> projected patch > 8 ms) rejects partial patch.
+    record_committed_scene(&ctx, "main", &sid, 1, &prev, Some(500.0));
+    let mut state = make_state();
+    let mut patched_slow = false;
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(paper), ..Default::default() }, |ui| {
+        let spec = CompositeSceneSpec { scene: &next, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() };
+        patched_slow = try_apply_dirty_rect_patch(ui, &app, &spec, &geom, &req_key, &mut state);
+    });
+    out.textures_delta.clear();
+    assert!(!patched_slow, "slow per-canvas full_render_ms must exceed budget and fall back to async full render");
+
+    // 2. Fast per-canvas full_render_ms (1.0 ms) succeeds even if another canvas was slow, records
+    //    a non-None patch rate, and a subsequent full-render commit resets `last_patch_ms_per_mpx`.
+    record_committed_scene(&ctx, "main", &sid, 1, &prev, Some(1.0));
+    let mut state_fast = make_state();
+    let mut patched_fast = false;
+    let mut out2 = ctx.run_ui(egui::RawInput { screen_rect: Some(paper), ..Default::default() }, |ui| {
+        let spec = CompositeSceneSpec { scene: &next, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() };
+        patched_fast = try_apply_dirty_rect_patch(ui, &app, &spec, &geom, &req_key, &mut state_fast);
+    });
+    out2.textures_delta.clear();
+    assert!(patched_fast, "fast per-canvas full_render_ms must permit partial patch");
+    assert!(committed_patch_rate_for_test(&ctx, "main").is_some(), "partial patch should record measured ms/Mpx rate");
+
+    record_committed_scene(&ctx, "main", &sid, 3, &next, Some(1.0));
+    assert_eq!(committed_patch_rate_for_test(&ctx, "main"), None, "CB-1575: full render must reset last_patch_ms_per_mpx");
 }

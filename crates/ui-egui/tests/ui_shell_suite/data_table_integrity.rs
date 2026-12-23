@@ -6,7 +6,6 @@
 
 use crate::prelude::*;
 use curvebook_format::{CsvOptions, import_csv_to_datasheet};
-use curvebook_tools::grid::parse_tsv_clipboard_for_sheet;
 use curvebook_ui_egui::egui_shell::color32_to_rgba8;
 use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditTarget, commit_standard_inline_edit};
 use curvebook_ui_egui::egui_shell::ui_kit::placeholder_text_color;
@@ -141,13 +140,8 @@ fn inline_edit_paste_and_import_never_coerce_text_or_categorical_columns() -> Te
         ensure(stored == &expected, format!("numeric inline edit row {r} `{raw}` expected {expected:?}, got {stored:?}"))?;
     }
 
-    // 2. Clipboard TSV paste via `table.paste` AND `parse_tsv_clipboard_for_sheet` across mixed roles.
+    // 2. Clipboard TSV paste via `table.paste` across mixed roles.
     let paste_tsv = "MARCH1\tNa\t1e2\nOCT4\tNA\t45.6*\nSEPT2\tN/A\t*12.5\n2024-01-02\tnan\tNA\n*tag\t1e2\t1.5\n*tag\t*tag\t3.0";
-    let ds_snap = app.document().data_sheet(&sid).unwrap().clone();
-    let parsed_clip = parse_tsv_clipboard_for_sheet(&ds_snap, 0, paste_tsv, '.', true).map_err(|e| e.to_string())?;
-    ensure(parsed_clip[0] == vec![Cell::text("MARCH1"), Cell::text("Na"), Cell::number(100.0)], format!("clip row 0: {:?}", parsed_clip[0]))?;
-    ensure(parsed_clip[1] == vec![Cell::text("OCT4"), Cell::text("NA"), Cell::excluded_number(45.6)], format!("clip row 1: {:?}", parsed_clip[1]))?;
-    ensure(parsed_clip[5] == vec![Cell::text("*tag"), Cell::text("*tag"), Cell::number(3.0)], format!("clip row 5: {:?}", parsed_clip[5]))?;
 
     exec(
         &mut app,

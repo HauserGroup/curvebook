@@ -71,6 +71,12 @@ pub(super) fn clear_committed_scene(ctx: &egui::Context, slot_tag: &str) {
     });
 }
 
+#[cfg(test)]
+pub(super) fn committed_patch_rate_for_test(ctx: &egui::Context, slot_tag: &str) -> Option<f64> {
+    let slot_id = committed_scene_slot_id(slot_tag);
+    ctx.data(|d| d.get_temp::<CommittedCanvasScene>(slot_id)).and_then(|c| c.last_patch_ms_per_mpx)
+}
+
 /// Transform `rect_pt` into viewport device pixels through `view_affine`, expand by AA padding,
 /// clamp to `[0, width_px] x [0, height_px]`, and snap outward to whole eighths of `(width_px, height_px)`.
 ///

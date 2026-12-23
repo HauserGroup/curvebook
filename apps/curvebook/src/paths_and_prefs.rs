@@ -348,6 +348,11 @@ pub(crate) fn remove_preference_baselines_for_window(baseline_id: u64) {
     }
 }
 
+pub(crate) fn window_preferences_differ_from_baseline(baseline_id: u64, app: &UiApp, paths: &AppPaths) -> bool {
+    let key = PreferenceBaselineKey::WindowId(baseline_id);
+    PreferenceBaseline::from_app(app) != get_preference_baseline(key, paths)
+}
+
 fn merge_recent_list(disk: &[String], baseline: &[String], current: &[String]) -> Vec<String> {
     let mut merged: Vec<String> = Vec::new();
     // 1. Items newly added or promoted by this instance come first (most recently used).

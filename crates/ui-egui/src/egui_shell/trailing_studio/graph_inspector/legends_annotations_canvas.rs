@@ -824,3 +824,132 @@ fn render_graph_canvas_media_controls(
         intents,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::render_bracket_label_mode_controls;
+    use crate::UiApp;
+    use crate::egui_shell::trailing_studio::{TrailingStudioContext, TrailingStudioEguiState};
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use curvebook_doc::{
+        BracketLabelMode, BracketStyle, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, PairwiseBracketSpec, ProjectDocument, SheetId,
+        TableArchetype,
+    };
+    use curvebook_engine::Session;
+
+    fn mk_bracket(a: usize, b: usize, mode: BracketLabelMode) -> PairwiseBracketSpec {
+        PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("res-1"),
+            group_a: a,
+            group_b: b,
+            style: BracketStyle::Square,
+            label_mode: mode,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 9.0,
+            bracket_step_pt: None,
+        }
+    }
+
+    #[test]
+    fn cb_1519_bracket_custom_draft_isolated_per_graph_and_non_destructive_on_blur() {
+        let mut doc = ProjectDocument::new("Brackets").unwrap();
+        let ds = DataSheet::new(
+            "ds-1",
+            "Groups",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap()),
+        )
+        .unwrap();
+        let mut g1 = GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
+        g1.initialized = true;
+        g1.spec.comparisons = vec![
+            mk_bracket(0, 1, BracketLabelMode::Custom(String::from("p < 0.01"))),
+            mk_bracket(1, 2, BracketLabelMode::Custom(String::from("p < 0.05"))),
+        ];
+        let mut g2 = GraphSheet::new_uninitialized_for_data("g-2", &ds).unwrap();
+        g2.initialized = true;
+        g2.spec.comparisons = vec![mk_bracket(0, 1, BracketLabelMode::Custom(String::from("ns")))];
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_graph_sheet(g1.clone()).unwrap();
+        doc.add_graph_sheet(g2.clone()).unwrap();
+
+        let app = UiApp::from_session(Session::from_document(doc));
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = TrailingStudioEguiState::default();
+
+        let run_frame = |gs: &GraphSheet, state: &mut TrailingStudioEguiState, events: Vec<egui::Event>| -> (FrameInspectMeta, PendingUiIntents) {
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let ctx_in = TrailingStudioContext {
+                tokens: &tokens,
+                layout: tokens.metrics.solve_shell_layout(curvebook_ui_kit::ShellLayoutInput {
+                    viewport_w_pt: 1280.0,
+                    viewport_h_pt: 800.0,
+                    empty_workspace: false,
+                    navigator_open: true,
+                    inspector_open: true,
+                    family_open: false,
+                    leading_user_collapsed: false,
+                    trailing_user_collapsed: false,
+                    leading_width_override_pt: None,
+                    trailing_width_override_pt: None,
+                    host_draws_menu_bar: false,
+                    is_rtl: false,
+                }),
+                enabled: true,
+                focused: true,
+                selected_panel_index: None,
+                selected_graph_annotation: None,
+            };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(360.0, 240.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    render_bracket_label_mode_controls(ui, &app, gs, state, ctx_in, &mut meta, &mut intents);
+                },
+            );
+            out.textures_delta.clear();
+            (meta, intents)
+        };
+
+        // 1. Mixed custom labels on g-1 start with an empty draft and emit no overwrite intent.
+        let (meta1, intents1) = run_frame(&g1, &mut state, Vec::new());
+        assert!(intents1.is_empty());
+        assert_eq!(state.graph_inspector.bracket_custom_labels.get(&g1.id).map(|e| e.draft.as_str()), Some(""));
+        let rect = meta1.find_by_widget_id("inspector.graph.bracket_label.custom_text").expect("custom input on g1").clipped_rect;
+
+        // 2. Focus and blur g-1's custom input without typing: must NOT overwrite existing brackets.
+        let center = rect.center();
+        let (_, intents_focus) = run_frame(
+            &g1,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert!(intents_focus.is_empty());
+        let outside = egui::pos2(340.0, 220.0);
+        let (_, intents_blur) = run_frame(
+            &g1,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert!(intents_blur.is_empty(), "unedited focus/blur on mixed bracket input must not emit graph.setSpec");
+
+        // 3. Switching to g-2 loads g-2's own custom draft ("ns") without touching g-1's entry.
+        let (_, intents_g2) = run_frame(&g2, &mut state, Vec::new());
+        assert!(intents_g2.is_empty());
+        assert_eq!(state.graph_inspector.bracket_custom_labels.get(&g2.id).map(|e| e.draft.as_str()), Some("ns"));
+        assert_eq!(state.graph_inspector.bracket_custom_labels.get(&g1.id).map(|e| e.draft.as_str()), Some(""));
+    }
+}

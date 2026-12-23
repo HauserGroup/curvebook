@@ -775,7 +775,7 @@ mod tests {
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0))), ..Default::default() };
         let mut meta = FrameInspectMeta { viewport_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 40.0)), ..Default::default() };
         let mut delta_y = 0.0_f32;
-        let mut out = ctx.run_ui(raw, |ui| {
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
             ui.add_space(100.0);
             let before_y = ui.cursor().top();
             let clicked = choice_row(
@@ -802,5 +802,34 @@ mod tests {
         out.textures_delta.clear();
         assert!(delta_y >= 28.0, "offscreen choice_row must reserve row height, got {delta_y}");
         assert!(meta.entries.is_empty(), "offscreen choice_row must not record visible inspect entry");
+        // CB-1563: culling must skip painting/shaping text shapes completely when offscreen.
+        let has_text_shape = out.shapes.iter().any(|cs| matches!(cs.shape, egui::Shape::Text(_)));
+        assert!(!has_text_shape, "offscreen choice_row must cull before painting any text galley");
+
+        // Contrast with an onscreen choice_row, which must paint text and record inspect metadata.
+        let mut onscreen_meta = FrameInspectMeta { viewport_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0)), ..Default::default() };
+        let mut onscreen_out = ctx.run_ui(raw, |ui| {
+            let _ = choice_row(
+                ui,
+                &tokens,
+                &mut onscreen_meta,
+                ChoiceRowSpec {
+                    widget_id: "tabs.onscreen",
+                    label: "Visible choice label",
+                    checked: false,
+                    is_radio: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: tokens.metrics.font_ui_body_pt,
+                    row_height: 28.0,
+                    z_layer: ZLayer::Workspace,
+                    value: json!(false),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            );
+        });
+        onscreen_out.textures_delta.clear();
+        assert!(onscreen_out.shapes.iter().any(|cs| matches!(cs.shape, egui::Shape::Text(_))), "onscreen choice_row must shape and paint text");
+        assert!(onscreen_meta.entries.iter().any(|e| e.widget_id == "tabs.onscreen"));
     }
 }

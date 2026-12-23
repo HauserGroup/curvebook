@@ -268,6 +268,32 @@ class FetchCorpusTests(unittest.TestCase):
             )
             self.assertIn(hashlib.sha256(tampered).hexdigest().encode("ascii"), (root / "provenance.tsv").read_bytes())
 
+    def test_auth_scoped_to_zenodo_and_redirect_handler_strips_auth_and_blocks_http(self) -> None:
+        import urllib.request
+
+        self.assertTrue(fetch_corpus.is_zenodo_auth_host("https://zenodo.org/api/records/1"))
+        self.assertFalse(fetch_corpus.is_zenodo_auth_host("https://files.example.org/data.pzfx"))
+
+        handler = fetch_corpus.SafeHttpsRedirectHandler()
+        orig_req = urllib.request.Request(
+            "https://zenodo.org/api/records/1/files/a.pzfx/content",
+            headers={"User-Agent": fetch_corpus.USER_AGENT, "Authorization": "Bearer secret-tok"},
+        )
+        # Cross-host HTTPS redirect strips Authorization header.
+        cross_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://cdn.example.org/object/1")
+        assert cross_req is not None
+        self.assertFalse(any(k.lower() == "authorization" for k in cross_req.headers))
+        self.assertFalse(any(k.lower() == "authorization" for k in cross_req.unredirected_hdrs))
+
+        # Same-host Zenodo HTTPS redirect preserves Authorization header.
+        same_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://zenodo.org/records/1/files/a.pzfx")
+        assert same_req is not None
+        self.assertTrue(any(k.lower() == "authorization" for k in same_req.headers))
+
+        # HTTP downgrade redirect is rejected.
+        with self.assertRaises(ValueError):
+            handler.redirect_request(orig_req, None, 302, "Found", {}, "http://zenodo.org/records/1/files/a.pzfx")
+
     def test_resolves_default_corpus_dir_from_workspace(self) -> None:
         repo_root = fetch_corpus.workspace_root_from_script()
         old_env = os.environ.pop(fetch_corpus.CORPUS_ENV_VAR, None)

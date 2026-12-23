@@ -860,20 +860,16 @@ pub(in crate::egui_shell) fn resolve_cached_scene(ctx: &egui::Context, app: &UiA
     resolve_cached_scene_entry_inner(ctx, app, sheet_id, slot_tag == "gallery_thumb").map(|entry| entry.scene)
 }
 
-/// Convert 4-byte-aligned [`RasterWords`] into an [`egui::ColorImage`] without reallocating or
-/// copying pixels when the buffer is premultiplied and matches `width_px * height_px`.
+/// Convert 4-byte-aligned premultiplied [`RasterWords`] into an [`egui::ColorImage`] without
+/// reallocating or copying pixels when the buffer matches `width_px * height_px` (`CB-1578`).
 pub(super) fn raster_words_to_color_image(words: RasterWords) -> egui::ColorImage {
     let size = [words.width_px as usize, words.height_px as usize];
     let Some(expected) = size[0].checked_mul(size[1]) else {
         return egui::ColorImage::filled([0, 0], Color32::TRANSPARENT);
     };
     if words.pixels.len() == expected {
-        if words.premultiplied {
-            let pixels: Vec<Color32> = bytemuck::allocation::try_cast_vec(words.pixels).unwrap_or_else(|(_, v)| bytemuck::cast_slice(&v).to_vec());
-            egui::ColorImage::new(size, pixels)
-        } else {
-            egui::ColorImage::from_rgba_unmultiplied(size, bytemuck::cast_slice(&words.pixels))
-        }
+        let pixels: Vec<Color32> = bytemuck::allocation::try_cast_vec(words.pixels).unwrap_or_else(|(_, v)| bytemuck::cast_slice(&v).to_vec());
+        egui::ColorImage::new(size, pixels)
     } else {
         egui::ColorImage::filled(size, Color32::TRANSPARENT)
     }
@@ -888,12 +884,8 @@ fn raster_words_arc_to_color_image(words: Arc<RasterWords>) -> egui::ColorImage 
                 return egui::ColorImage::filled([0, 0], Color32::TRANSPARENT);
             };
             if shared.pixels.len() == expected {
-                if shared.premultiplied {
-                    let pixels: Vec<Color32> = bytemuck::cast_slice(&shared.pixels).to_vec();
-                    egui::ColorImage::new(size, pixels)
-                } else {
-                    egui::ColorImage::from_rgba_unmultiplied(size, bytemuck::cast_slice(&shared.pixels))
-                }
+                let pixels: Vec<Color32> = bytemuck::cast_slice(&shared.pixels).to_vec();
+                egui::ColorImage::new(size, pixels)
             } else {
                 egui::ColorImage::filled(size, Color32::TRANSPARENT)
             }
