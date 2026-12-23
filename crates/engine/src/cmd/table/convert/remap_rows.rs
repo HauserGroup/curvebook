@@ -201,7 +201,7 @@ pub(crate) fn validate_row_edit_preserves_analysis_windows(
 
     while let Some(curr_id) = queue.pop_front() {
         for rs in &doc.result_sheets {
-            if rs.is_imported() || rs.frozen || rs.analysis.source_sheet_id.as_ref() != Some(&curr_id) {
+            if rs.is_imported() || rs.analysis.source_sheet_id.as_ref() != Some(&curr_id) {
                 continue;
             }
             if let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
@@ -324,7 +324,7 @@ pub(crate) fn remap_dependents_for_row_edit(
         let mut next_transforms: Vec<(SheetId, TableKind, usize)> = Vec::new();
         let mut non_preserving_children: Vec<SheetId> = Vec::new();
         for rs in &mut doc.result_sheets {
-            if rs.is_imported() || rs.frozen {
+            if rs.is_imported() {
                 continue;
             }
             for outlier in &mut rs.eliminated_outliers {
@@ -472,7 +472,7 @@ pub(crate) fn remap_mv_categorical_level_order_dependents(
     let map_lvl = |old_idx: usize| -> Option<usize> { level_map.get(old_idx).copied().flatten() };
 
     for rs in &mut doc.result_sheets {
-        if rs.is_imported() || rs.frozen || rs.analysis.source_sheet_id.as_ref() != Some(sheet_id) {
+        if rs.is_imported() || rs.analysis.source_sheet_id.as_ref() != Some(sheet_id) {
             continue;
         }
         match &mut rs.analysis.kind {
@@ -516,10 +516,8 @@ pub(crate) fn remap_mv_categorical_level_order_dependents(
                     remap_multiplicity_indices(&mut spec.multiplicity, map_lvl);
                 }
             }
-            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, multiplicity, .. }) => {
-                if *mv_group_column == Some(col_idx) {
-                    remap_multiplicity_indices(multiplicity, map_lvl);
-                }
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, multiplicity, .. }) if *mv_group_column == Some(col_idx) => {
+                remap_multiplicity_indices(multiplicity, map_lvl);
             }
             _ => {}
         }

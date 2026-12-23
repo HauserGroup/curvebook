@@ -543,7 +543,7 @@ fn resolve_refresh_source<'a>(
                     }))
                 }
                 Ok(None) => Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
-                Err(err) if matches!(err.code, ErrorCode::IoError | ErrorCode::ResourceLimit) => {
+                Err(err) if err.code == ErrorCode::IoError => {
                     Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message })
                 }
                 Err(err) => Err(err),
@@ -563,7 +563,7 @@ fn resolve_refresh_source<'a>(
             let bytes = match ext.policy.read_binary_file_if_exists(&read_str, "linked workbook", MAX_ARCHIVE_FILE_BYTES) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => return Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
-                Err(err) if matches!(err.code, ErrorCode::IoError | ErrorCode::ResourceLimit) => {
+                Err(err) if err.code == ErrorCode::IoError => {
                     return Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message });
                 }
                 Err(err) => return Err(err),

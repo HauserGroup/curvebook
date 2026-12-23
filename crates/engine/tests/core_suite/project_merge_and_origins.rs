@@ -1055,7 +1055,7 @@ fn external_donor_clone_and_apply_pipeline_isolate_unmapped_host_collisions_and_
         asset_id: asset_id.clone(),
         media_type: ImageMimeKind::Png,
         pixel_size: (1, 1),
-        bytes: png_bytes.into(),
+        bytes: png_bytes,
     };
 
     // Build donor document containing `data-1`, `data-2`, an overlay graph referencing BOTH,

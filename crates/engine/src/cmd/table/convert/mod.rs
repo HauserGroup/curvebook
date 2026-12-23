@@ -309,7 +309,7 @@ fn remap_result_and_graph_dependents(
         let curr_non_identity = !is_identity_col_plan(&curr_plan);
 
         for rs in &mut doc.result_sheets {
-            if rs.is_imported() || rs.frozen {
+            if rs.is_imported() {
                 continue;
             }
             let is_direct_child = rs.analysis.source_sheet_id.as_ref() == Some(&curr_id);
