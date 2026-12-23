@@ -561,7 +561,12 @@ fn cycle_palette_focus(ctx: &egui::Context, focus_ring_ids: &[Id], backward: boo
         None if backward => focus_ring_ids.len() - 1,
         None => 0,
     };
-    ctx.memory_mut(|m| m.request_focus(focus_ring_ids[next_idx]));
+    ctx.memory_mut(|m| {
+        m.request_focus(focus_ring_ids[next_idx]);
+        // egui already recorded this Tab press as its own focus move; without the reset it would
+        // step once more from the widget focused above and skip a stop.
+        m.move_focus(egui::FocusDirection::None);
+    });
 }
 
 fn consume_palette_keys(

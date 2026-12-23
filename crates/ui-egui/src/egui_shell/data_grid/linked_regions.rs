@@ -42,13 +42,13 @@ const fn provenance_fill(broken: bool, hovered: bool, tokens: &Tokens) -> egui::
 
 pub(super) fn open_link_popover(state: &mut ColumnGridEguiState, reg: &LinkedDataRegion, locale: &str) {
     let prompt = if reg.provenance_summary.starts_with("[Conflict] ") {
-        "Refresh blocked by conflicting target cells or headers. Unlink to edit."
+        tr(locale, "linked_region.prompt.conflict")
     } else if reg.provenance_summary.starts_with("[Stale] ") {
-        "Cached values retained (refresh blocked or workbook has uncached formulas). Refresh, relink, or unlink to edit."
+        tr(locale, "linked_region.prompt.stale")
     } else if reg.provenance_summary.starts_with("[Unavailable] ") {
-        "Upstream source is unavailable or failed. Relink, go to source, or unlink to edit."
+        tr(locale, "linked_region.prompt.unavailable")
     } else if reg.spec.source.is_external() {
-        "Linked to an external file. Refresh, relink, or unlink to edit."
+        tr(locale, "linked_region.prompt.external")
     } else {
         grid_tr(locale, "w5.grid_core.linked_read_only_prompt", "Linked region is read-only. Go to source or unlink to edit.")
     };

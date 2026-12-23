@@ -1162,7 +1162,7 @@ impl DesktopHostRuntime {
                 "edit.cut" => self.cut_selection(window_id),
                 "edit.copy" => self.handle_clipboard_copy(window_id),
                 "ui.clipboard.copyForSlides" => self.handle_clipboard_copy_for_slides(window_id, FIGURE_CLIPBOARD_DPI),
-                "edit.paste" => self.handle_clipboard_paste(window_id, None),
+                "edit.paste" => self.handle_menu_paste(window_id),
                 "table.pasteTranspose" => self.handle_clipboard_paste_with_transpose(window_id, None, true),
                 other => Err(DesktopHostError::InvalidInput(format!("unhandled host action `{other}`"))),
             },

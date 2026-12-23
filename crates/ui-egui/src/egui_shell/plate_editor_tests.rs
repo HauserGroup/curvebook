@@ -33,3 +33,14 @@ fn plate_grid_controls_expose_accessible_button_labels_and_selection_state() {
         .count();
     assert_eq!(nameless_buttons, 0, "plate grid must emit zero nameless interactive buttons");
 }
+
+#[test]
+fn treatment_groups_never_share_the_positive_control_colour() {
+    let mut used = std::collections::BTreeSet::new();
+    for i in 0..500 {
+        used.insert(group_color_index(&format!("Compound {i}")));
+    }
+    assert!(!used.contains(&POSITIVE_CONTROL_COLOR_INDEX));
+    assert!(!used.contains(&0), "black is reserved for text");
+    assert_eq!(used.len(), OKABE_ITO_SERIES_PALETTE.len() - 2, "every other palette slot stays in use: {used:?}");
+}

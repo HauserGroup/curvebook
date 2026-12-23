@@ -16,6 +16,8 @@ use curvebook_engine::{EXAMPLE_PROJECTS, ExampleOpenMode, build_example_session_
 use curvebook_ui_egui::egui_shell::driver::extract_rendered_text_runs;
 use egui::epaint::ClippedShape;
 
+use crate::gui_affordance::{radio_rects, shape_has_visible_affordance};
+
 fn shape_fingerprint_in_rect(shapes: &[ClippedShape], target: Rect) -> u64 {
     let mut hasher = DefaultHasher::new();
     for clipped in shapes {
@@ -868,62 +870,6 @@ fn truncation_collision_sweep() -> TestRes {
     Ok(())
 }
 
-fn shape_has_visible_affordance(shape: &egui::Shape, target: Rect, modal_bg: Option<egui::Color32>, role_lc: &str) -> bool {
-    match shape {
-        egui::Shape::Rect(rs) => {
-            let r = rs.rect;
-            let has_stroke = rs.stroke.width > 0.0 && rs.stroke.color.a() > 0;
-            let has_fill = rs.fill.a() > 0 && modal_bg.is_none_or(|bg| rs.fill != bg);
-            if !(has_stroke || has_fill) {
-                return false;
-            }
-            if role_lc == "spinbutton" {
-                // `unit_spinners` records the full label + stepper row rect; accept a bordered/filled
-                // value box painted inside that row.
-                return r.intersects(target)
-                    && r.width() >= 20.0
-                    && r.height() >= 14.0
-                    && r.width() <= target.width() + 12.0
-                    && r.height() <= target.height() + 12.0;
-            }
-            if role_lc == "radio"
-                && r.contains(target.center())
-                && r.height() >= (target.height() * 0.5).max(8.0)
-                && r.height() <= target.height() + 16.0
-                && r.width() >= target.width()
-            {
-                return true;
-            }
-            if role_lc == "tab" && r.intersects(target.expand(4.0)) && r.height() <= 4.0 && r.width() >= (target.width() * 0.4).max(12.0) {
-                return true;
-            }
-            r.intersects(target)
-                && r.width() <= target.width() + 24.0
-                && r.height() <= target.height() + 20.0
-                && r.width() >= (target.width() * 0.5).max(8.0)
-                && r.height() >= (target.height() * 0.5).max(8.0)
-        }
-        egui::Shape::LineSegment { points, stroke } if role_lc == "disclosure" => {
-            stroke.width > 0.0 && stroke.color.a() > 0 && target.contains(points[0]) && target.contains(points[1])
-        }
-        egui::Shape::LineSegment { points, stroke } if role_lc == "tab" => {
-            if stroke.width <= 0.0 || stroke.color.a() == 0 {
-                return false;
-            }
-            let (min_x, max_x) = (points[0].x.min(points[1].x), points[0].x.max(points[1].x));
-            let (min_y, max_y) = (points[0].y.min(points[1].y), points[0].y.max(points[1].y));
-            Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y)).intersects(target.expand(6.0))
-                && (max_x - min_x) >= (target.width() * 0.4).max(12.0)
-        }
-        egui::Shape::Circle(cs) => {
-            target.contains(cs.center)
-                && ((cs.stroke.width > 0.0 && cs.stroke.color.a() > 0) || (cs.fill.a() > 0 && modal_bg.is_none_or(|bg| cs.fill != bg)))
-        }
-        egui::Shape::Vec(v) => v.iter().any(|s| shape_has_visible_affordance(s, target, modal_bg, role_lc)),
-        _ => false,
-    }
-}
-
 fn find_modal_bg(shapes: &[ClippedShape], dlg_rect: Rect) -> Option<(usize, egui::Color32)> {
     fn walk(s: &egui::Shape, dlg: Rect) -> Option<egui::Color32> {
         match s {
@@ -1039,6 +985,7 @@ fn modal_resting_affordance_and_title_consistency() -> TestRes {
             title_styles.push((name.to_owned(), txt, sz, fam));
         }
 
+        let radios = radio_rects(drv.frame_meta());
         for n in &drv.frame_meta().entries {
             if !n.enabled || n.z_layer != curvebook_ui_egui::inspect::ZLayer::ModalDialog || !n.clipped_rect.is_positive() {
                 continue;
@@ -1052,7 +999,8 @@ fn modal_resting_affordance_and_title_consistency() -> TestRes {
             }
             let check_role =
                 if role_lc == "button" && n.value.as_ref().and_then(|v| v.get("expanded")).is_some() { "disclosure" } else { role_lc.as_str() };
-            let has_vis = shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, check_role));
+            let has_vis =
+                shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, check_role, &radios));
             if !has_vis {
                 invisible.push(format!("[{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
             }
@@ -1126,6 +1074,7 @@ fn dark_high_contrast_and_german_sanity_sweep() -> TestRes {
                 Some((idx, bg)) => (idx, Some(bg)),
                 None => (0, None),
             };
+            let radios = radio_rects(drv.frame_meta());
             let entries: Vec<_> = drv.frame_meta().entries.clone();
             for n in &entries {
                 if !n.enabled || n.z_layer != curvebook_ui_egui::inspect::ZLayer::ModalDialog || !n.clipped_rect.is_positive() {
@@ -1142,7 +1091,8 @@ fn dark_high_contrast_and_german_sanity_sweep() -> TestRes {
                 {
                     continue;
                 }
-                let has_vis = shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, &role_lc));
+                let has_vis =
+                    shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, &role_lc, &radios));
                 if !has_vis {
                     issues.push(format!("[{cfg}/{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
                 }

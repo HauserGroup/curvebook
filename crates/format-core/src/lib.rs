@@ -42,8 +42,9 @@ pub use csv::{
     import_csv_to_datasheet_with_x_mode, parse_cell_token, parse_delimited_records, write_delimited_records,
 };
 pub use error::{
-    BoundedImportWarnings, CachedAnalysisReference, CachedBound, CachedPairwiseRef, CachedScalarRef, CrosswalkComparison, FormatError, ImportReport,
-    ImportWarning, ImportWarningKind, ImportedAnalysisFallback, MAX_IMPORT_WARNINGS, PromotedAnalysisRef, cap_import_warnings,
+    BoundedImportWarnings, CachedAnalysisReference, CachedBound, CachedPairwiseRef, CachedScalarRef, CrosswalkComparison, FormatError,
+    FormulaCellCounts, ImportReport, ImportWarning, ImportWarningKind, ImportedAnalysisFallback, MAX_IMPORT_WARNINGS, PromotedAnalysisRef,
+    cap_import_warnings,
 };
 pub use export_preflight::{ExportDroppedGroup, ExportDroppedKind, ExportPreflight};
 pub use image_asset::{ingest_image_asset, validate_image_asset};

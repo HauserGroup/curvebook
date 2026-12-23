@@ -42,7 +42,9 @@ pub use csv::{
     export_datasheet_to_csv_with_neutralization, format_cell_token, format_csv_field, import_csv_sheets_with_filter, import_csv_to_datasheet,
     import_csv_to_datasheet_with_x_mode, parse_cell_token, parse_delimited_records, write_delimited_records,
 };
-pub use error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind, MAX_IMPORT_WARNINGS, cap_import_warnings};
+pub use error::{
+    BoundedImportWarnings, FormatError, FormulaCellCounts, ImportReport, ImportWarning, ImportWarningKind, MAX_IMPORT_WARNINGS, cap_import_warnings,
+};
 pub use export::{
     ResultSheetExportJson, ensure_result_sheet_csv_exportable, export_result_sheet_json, export_result_sheet_tidy_csv,
     export_result_sheet_tidy_csv_for_analysis, export_result_sheet_tidy_csv_with_neutralization, export_result_tab_csv,

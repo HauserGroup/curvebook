@@ -698,6 +698,29 @@ fn open_preferences_shortcuts_driver(
 }
 
 #[test]
+fn armed_shortcut_capture_ignores_keys_typed_into_the_search_box() -> TestRes {
+    let mut driver = open_preferences_shortcuts_driver("en", UiThemeMode::Light, 1280.0, 800.0)?;
+    driver.click_widget_id("prefs.shortcuts.row.project.save")?;
+    let prefs = |d: &EguiHumanPathDriver<'static, ShellTestState>| {
+        let p = &d.state().views.app_modals.preferences;
+        (p.shortcut_capture_armed, p.shortcut_combo_draft.clone())
+    };
+    let (_, combo_before) = prefs(&driver);
+    driver.click_widget_id("prefs.shortcuts.capture")?;
+    assert!(prefs(&driver).0, "capture must be armed");
+
+    driver.click_widget_id("prefs.shortcuts.search")?;
+    driver.press_egui_key(egui::Key::K, egui::Modifiers::NONE);
+    assert_eq!(prefs(&driver), (false, combo_before), "a key typed into the search box must not become the shortcut");
+
+    // Without a focused text field, an armed capture still takes the next key.
+    driver.click_widget_id("prefs.shortcuts.capture")?;
+    driver.press_egui_key(egui::Key::F9, egui::Modifiers::NONE);
+    assert_eq!(prefs(&driver), (false, String::from("F9")));
+    Ok(())
+}
+
+#[test]
 fn preferences_shortcuts_redesign_hides_ids_preserves_target_size_zero_jump_and_default_order() -> TestRes {
     let mut driver = open_preferences_shortcuts_driver("en", UiThemeMode::Light, 1280.0, 800.0)?;
 
@@ -1017,13 +1040,23 @@ fn top_menu_bar_targets_enablement_checked_a11y_localization_and_overflow_header
         .ok_or("missing rm")?;
     assert!(rm_const_idx > info_hdr_idx, "Remove Constant must live under Info Sheet section");
 
-    // 4. Cut/Paste disabled on non-editable Graph sheet & frozen Data sheet.
+    // 4. On figures Cut is disabled, while Paste places pictures and result tables; frozen data tables accept neither.
+    let edit_enabled = |app: &UiApp, cid: &str| -> Result<bool, String> {
+        let edit = curated_menu_bar(app).into_iter().find(|s| s.menu_key == "menu.edit").ok_or("missing edit")?;
+        Ok(edit.flat_actions().into_iter().find(|t| t.command_id == cid).ok_or(cid)?.enabled)
+    };
     exec(&mut app, "sheet.select", json!({ "sheet_id": "ls-1" }))?;
-    let edit_on_layout = curated_menu_bar(&app).into_iter().find(|s| s.menu_key == "menu.edit").ok_or("missing edit")?;
+    assert!(!edit_enabled(&app, "edit.cut")?, "edit.cut must be disabled on a layout");
+    assert!(edit_enabled(&app, "edit.paste")?, "edit.paste must be enabled on an editable layout");
+    let data_id = app.document().data_sheets.first().map(|d| d.id.as_str().to_owned()).ok_or("missing data sheet")?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": data_id }))?;
+    assert!(edit_enabled(&app, "edit.paste")?, "edit.paste must be enabled on an editable data table");
+    exec(&mut app, "sheet.freeze", json!({ "sheet_id": data_id }))?;
     for cid in ["edit.cut", "edit.paste"] {
-        let act = edit_on_layout.flat_actions().into_iter().find(|t| t.command_id == cid).ok_or(cid)?;
-        assert!(!act.enabled, "{cid} must be disabled on non-editable LayoutSheet");
+        assert!(!edit_enabled(&app, cid)?, "{cid} must be disabled on a frozen data table");
     }
+    exec(&mut app, "sheet.unfreeze", json!({ "sheet_id": data_id }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "ls-1" }))?;
 
     // 5. Compact Letter Display disabled reason on XY-only graph states categorical-graph requirement.
     let cld_tip = curvebook_ui_egui::menus::command_tooltip(&app, "ui.graph.compactLetterDisplay").ok_or("missing cld")?;

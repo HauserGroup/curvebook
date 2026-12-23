@@ -9,7 +9,7 @@ use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
 
-use crate::i18n::LocalePreset;
+use crate::i18n::{LocalePreset, tr};
 use crate::inspect::ZLayer;
 
 use super::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
@@ -29,16 +29,46 @@ fn scrub_invalid_err_key(widget_id: &str) -> Id {
     Id::unique(("scrub_unit_invalid_err", widget_id))
 }
 
+fn scrub_owner_scope_key() -> Id {
+    Id::unique("scrub_unit_owner_scope")
+}
+
+/// Record which sheet, dialog, and selected object this pass's spinners edit.
+///
+/// Spinner widget ids are shared by every sheet, so an "invalid value" message is only shown while
+/// the owner and the value it was raised for are both unchanged.
+pub(crate) fn set_scrub_owner_scope(ctx: &egui::Context, owner: impl std::hash::Hash + std::fmt::Debug) {
+    let scope = Id::unique(("scrub_unit_owner", owner));
+    ctx.data_mut(|d| d.insert_temp(scrub_owner_scope_key(), scope));
+}
+
+fn scrub_owner_scope(ctx: &egui::Context) -> Option<Id> {
+    ctx.data(|d| d.get_temp::<Id>(scrub_owner_scope_key()))
+}
+
+#[derive(Clone)]
+struct ScrubInvalidError {
+    message: String,
+    owner: Option<Id>,
+    value_bits: u64,
+}
+
 fn clear_scrub_invalid_error(ctx: &egui::Context, widget_id: &str) {
-    ctx.data_mut(|d| d.remove::<String>(scrub_invalid_err_key(widget_id)));
+    ctx.data_mut(|d| d.remove::<ScrubInvalidError>(scrub_invalid_err_key(widget_id)));
 }
 
-fn set_scrub_invalid_error(ctx: &egui::Context, widget_id: &str, msg: String) {
-    ctx.data_mut(|d| d.insert_temp(scrub_invalid_err_key(widget_id), msg));
+fn set_scrub_invalid_error(ctx: &egui::Context, widget_id: &str, value: f64, message: String) {
+    let err = ScrubInvalidError { message, owner: scrub_owner_scope(ctx), value_bits: value.to_bits() };
+    ctx.data_mut(|d| d.insert_temp(scrub_invalid_err_key(widget_id), err));
 }
 
-fn get_scrub_invalid_error(ctx: &egui::Context, widget_id: &str) -> Option<String> {
-    ctx.data(|d| d.get_temp::<String>(scrub_invalid_err_key(widget_id)))
+fn get_scrub_invalid_error(ctx: &egui::Context, widget_id: &str, value: f64) -> Option<String> {
+    let err = ctx.data(|d| d.get_temp::<ScrubInvalidError>(scrub_invalid_err_key(widget_id)))?;
+    if err.owner == scrub_owner_scope(ctx) && err.value_bits == value.to_bits() {
+        return Some(err.message);
+    }
+    clear_scrub_invalid_error(ctx, widget_id);
+    None
 }
 
 /// Visual and behavioral configuration for `render_scrub_unit_field`.
@@ -189,8 +219,13 @@ fn render_scrub_text_editor(
             clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
         } else {
             let raw = state.draft_text.trim();
-            let err_msg = if clean_lbl.is_empty() { format!("Invalid value `{raw}`.") } else { format!("{clean_lbl}: invalid value `{raw}`.") };
-            set_scrub_invalid_error(ui.ctx(), cfg.widget_id, err_msg);
+            let err_msg = if clean_lbl.is_empty() {
+                tr(tokens.locale, "scrub.err.invalid_value").replace("{value}", raw)
+            } else {
+                // Fill the label first: `raw` is user text and may itself contain `{name}`.
+                tr(tokens.locale, "scrub.err.invalid_value_named").replace("{name}", clean_lbl).replace("{value}", raw)
+            };
+            set_scrub_invalid_error(ui.ctx(), cfg.widget_id, bounds.clamped_in, err_msg);
         }
         state.editing = false;
         if enter_pressed {
@@ -215,7 +250,7 @@ fn render_scrub_value_chip(
     let m = tokens.metrics;
     let formatted = format_display_number(bounds.active_display, bounds.decimals, preset);
     let clean_label = cfg.label.trim_end_matches([':', '：', ' ']);
-    let has_invalid_err = get_scrub_invalid_error(ui.ctx(), cfg.widget_id).is_some();
+    let has_invalid_err = get_scrub_invalid_error(ui.ctx(), cfg.widget_id, bounds.clamped_in).is_some();
     let (chip_rect, val_btn) = ui.allocate_exact_size(Vec2::new(bounds.chip_w, m.min_hit_target_pt), Sense::click_and_drag());
     let just_focused = cfg.enabled && ui.ctx().data(|d| d.get_temp::<bool>(bounds.focus_chip_flag)).unwrap_or(false);
     if just_focused {
@@ -850,7 +885,7 @@ pub fn render_scrub_unit_field(
 
     if cfg.enabled
         && !state.editing
-        && let Some(err_msg) = get_scrub_invalid_error(ui.ctx(), cfg.widget_id)
+        && let Some(err_msg) = get_scrub_invalid_error(ui.ctx(), cfg.widget_id, clamped_in)
     {
         ui.horizontal(|err_ui| {
             err_ui.spacing_mut().item_spacing.x = m.space_xs;

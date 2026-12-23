@@ -580,7 +580,14 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         }
         "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),
         "ui.table.openFormulaBar" => i18n::tr(loc, "tooltip.disabled.need_mv"),
-        "edit.cut" | "edit.paste" | "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
+        "edit.paste" => {
+            if doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)) {
+                i18n::tr(loc, "tooltip.disabled.sheet_frozen")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_paste_target")
+            }
+        }
+        "edit.cut" | "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {

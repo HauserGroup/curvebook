@@ -855,7 +855,9 @@ fn command_palette_traps_tab_focus_and_restores_opener_on_escape() -> TestRes {
     assert!(allowed_ids.len() >= 6, "expected query + 5 scope pills in palette");
 
     // Tab and Shift+Tab must remain trapped inside the Command Palette focus ring.
-    for (idx, mods) in [egui::Modifiers::NONE, egui::Modifiers::NONE, egui::Modifiers::SHIFT].into_iter().enumerate() {
+    // Each press moves exactly one stop: query -> 1st pill -> 2nd pill -> back to 1st pill.
+    for (idx, (mods, expected_stop)) in [(egui::Modifiers::NONE, 1), (egui::Modifiers::NONE, 2), (egui::Modifiers::SHIFT, 1)].into_iter().enumerate()
+    {
         let raw_tab = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)),
             time: Some(0.25 + (idx as f64) * 0.05),
@@ -872,6 +874,7 @@ fn command_palette_traps_tab_focus_and_restores_opener_on_escape() -> TestRes {
         out.textures_delta.clear();
         let focused = ctx.memory(|m| m.focused()).ok_or("focus lost inside Command Palette on Tab")?;
         assert!(allowed_ids.contains(&focused), "I3.3: Tab escaped Command Palette modal to {focused:?}");
+        assert_eq!(allowed_ids.iter().position(|id| *id == focused), Some(expected_stop), "key press {idx} must move focus by one stop");
     }
 
     // Escape closes Command Palette and restores opener focus.

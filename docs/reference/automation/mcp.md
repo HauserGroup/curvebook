@@ -85,7 +85,7 @@ An example `initialize` request and its response:
 | Headless stdio | `curvebook-cli mcp [--workdir <dir>] [--automation-read-root <dir>]... [--automation-write-root <dir>]...` | In-process engine session |
 | Live-attach stdio | `curvebook-cli mcp --control-port <port>` | Attached desktop on `127.0.0.1:<port>` |
 
-In headless mode, pass `--workdir <dir>` to keep all reads, saves, exports, and links to external delimited files inside `<dir>`. For finer permissions, pass repeatable `--automation-read-root <dir>` and `--automation-write-root <dir>` flags instead (for example, granting read-only access to raw data while confining saves and exports to a separate output folder; passing only `--automation-read-root` makes the session read-only). Any path outside the configured roots fails with `path_escape`.
+In headless mode, pass `--workdir <dir>` to keep all reads, saves, exports, and links to external delimited files and `.xlsx` workbooks inside `<dir>`. For finer permissions, pass repeatable `--automation-read-root <dir>` and `--automation-write-root <dir>` flags instead (for example, granting read-only access to raw data while confining saves and exports to a separate output folder; passing only `--automation-read-root` makes the session read-only). Any path outside the configured roots fails with `path_escape`.
 
 Do not combine `--workdir` with `--automation-*-root`, or combine any filesystem-root flag with `--control-port` (or `CURVEBOOK_CONTROL_PORT`). CLI root flags cannot restrict file operations inside a live-attached desktop process, so invalid combinations exit immediately with code 2.
 

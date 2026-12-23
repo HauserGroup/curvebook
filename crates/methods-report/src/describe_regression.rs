@@ -745,7 +745,7 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
         obj_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
     }
     if s.emit_cleaned_data_tab {
-        obj_runs.push(plain(" An analyzable Cleaned data table excluding ROUT-identified outliers was emitted."));
+        obj_runs.push(plain(" An analyzable Cleaned Data table excluding ROUT-identified outliers was emitted."));
     }
     append_nonlinear_ci_runs(&mut obj_runs, s, res.analysis.confidence_level.percent(), false);
     blocks.push(ReportBlock::Paragraph(obj_runs));

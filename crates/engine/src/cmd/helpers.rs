@@ -303,11 +303,15 @@ pub fn require_result_sheet_mut<'a>(doc: &'a mut ProjectDocument, id: &SheetId) 
 
 /// Select a tab by ID or title from a [`ResultSheet`], defaulting to the first tab.
 ///
+/// An exact match wins; titles are otherwise compared without regard to ASCII case, so scripts
+/// written before a title was re-cased keep working.
+///
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::NotFound`] if the requested tab is absent or sheet has no tabs.
 pub fn select_result_tab<'a>(res: &'a ResultSheet, tab_id: Option<&str>) -> Result<&'a ResultTab, EngineError> {
     if let Some(tid) = tab_id {
-        res.tabs.iter().find(|t| t.id == tid || t.title == tid).ok_or_else(|| {
+        let exact = res.tabs.iter().find(|t| t.id == tid || t.title == tid);
+        exact.or_else(|| res.tabs.iter().find(|t| t.title.eq_ignore_ascii_case(tid))).ok_or_else(|| {
             EngineError::with_code(ErrorCode::NotFound, format!("result tab `{tid}` not found"))
                 .with_details(json!({ "sheet_id": res.id.as_str(), "tab_id": tid }))
         })
@@ -942,6 +946,27 @@ mod tests {
 
         let frozen_err = require_unfrozen_data_sheet_mut(&mut doc, &id).expect_err("frozen sheet");
         assert_eq!(frozen_err.code, ErrorCode::FrozenSheet);
+    }
+
+    #[test]
+    fn select_result_tab_ignores_title_case_but_prefers_an_exact_match() {
+        let tab = |id: &str, title: &str| -> ResultTab {
+            serde_json::from_value(json!({
+                "id": id, "title": title, "kind": "MainSummary", "column_headers": [], "row_labels": [], "rows": [], "footnotes": []
+            }))
+            .expect("result tab")
+        };
+        let kind = curvebook_doc::AnalysisKind::OneWayAnova(Default::default());
+        let spec = curvebook_doc::AnalysisSpec::new("r", "d", kind).expect("analysis spec");
+        let mut res = ResultSheet::new(spec).expect("result sheet");
+        res.tabs = vec![tab("a", "Best-Fit Values"), tab("b", "best-fit values"), tab("c", "Residuals")].into();
+
+        // The title used before result tabs were re-cased still resolves.
+        assert_eq!(select_result_tab(&res, Some("residuals")).expect("old title").id, "c");
+        assert_eq!(select_result_tab(&res, Some("best-fit values")).expect("exact title").id, "b");
+        assert_eq!(select_result_tab(&res, Some("Best-fit Values")).expect("first match").id, "a");
+        // Ids stay case-sensitive.
+        assert_eq!(select_result_tab(&res, Some("C")).expect_err("unknown tab").code, ErrorCode::NotFound);
     }
 
     #[test]

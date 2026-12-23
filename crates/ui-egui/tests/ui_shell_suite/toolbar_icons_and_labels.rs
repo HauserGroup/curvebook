@@ -589,11 +589,13 @@ fn split_button_halves_have_distinct_names_results_omits_dead_sort_and_split_pre
         ("toolbar.pairwise", "toolbar.pairwise.options"),
         ("toolbar.draw_shape", "toolbar.draw_shape.options"),
     ];
+    let mut seen_pairs = std::collections::BTreeSet::new();
     for sheet_opt in [Some("ds-xy"), Some("rs-anova"), Some("gs-xy")] {
         let app = app_for_context(&base, sheet_opt, false)?;
         let driver = ShellFixture::driver_for_locale(app, "en", 1.0, 1440.0, 900.0);
         for (main_id, opt_id) in split_pairs {
             if let (Some(main_e), Some(opt_e)) = (driver.frame_meta().find_by_widget_id(main_id), driver.frame_meta().find_by_widget_id(opt_id)) {
+                seen_pairs.insert(main_id);
                 assert_ne!(
                     main_e.label, opt_e.label,
                     "V7.6: split button `{main_id}` and `{opt_id}` must have distinct accessible names (both `{}`)",
@@ -605,6 +607,8 @@ fn split_button_halves_have_distinct_names_results_omits_dead_sort_and_split_pre
             assert!(driver.frame_meta().find_by_widget_id("toolbar.sort").is_none(), "Results Change group must not render dead Sort dropdown");
         }
     }
+    let unseen: Vec<_> = split_pairs.iter().map(|(main_id, _)| *main_id).filter(|id| !seen_pairs.contains(id)).collect();
+    assert!(unseen.is_empty(), "split buttons never rendered on any sheet, so never checked: {unseen:?}");
 
     // Graph Source Data dropdown: default first, zero duplicate Go to Source Data.
     let graph_app = app_for_context(&base, Some("gs-xy"), false)?;

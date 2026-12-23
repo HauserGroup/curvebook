@@ -386,3 +386,63 @@ fn toggle_row_fires_on_selected_item_click_and_supports_multi_select() {
     }
     assert_eq!(clicked, Some(0), "clicking an already-selected toggle_row item must fire to toggle it off");
 }
+
+#[test]
+fn segment_info_buttons_do_not_move_when_inspection_recording_is_off() {
+    use crate::egui_shell::stats_modals::{AnovaTerm, anova_term_definition};
+    let tokens = Tokens::default();
+    let info_button_bounds = |recording: bool| -> Vec<egui::accesskit::Rect> {
+        let ctx = test_ctx_with_a11y(&tokens);
+        let mut meta = FrameInspectMeta::default();
+        meta.set_recording(recording);
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 200.0))), ..Default::default() },
+            |ui| {
+                let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+                let def = || anova_term_definition("en", AnovaTerm::GeisserGreenhouse);
+                // Unequal label widths give unequal segments, unlike the equal-slot fallback.
+                let _ = form.segmented_row([
+                    SegmentItem::new("seg.0", "A considerably longer first choice of design", 0usize, true).with_definition(def()),
+                    SegmentItem::new("seg.1", "Short", 1usize, false).with_definition(def()),
+                    SegmentItem::new("seg.2", "Tiny", 2usize, false).with_definition(def()),
+                ]);
+            },
+        );
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.as_ref().expect("accesskit update");
+        update.nodes.iter().filter(|(_, n)| n.role() == AkRole::Button).filter_map(|(_, n)| n.bounds()).collect()
+    };
+    let recorded = info_button_bounds(true);
+    assert_eq!(recorded.len(), 3, "one info button per choice");
+    assert_eq!(info_button_bounds(false), recorded);
+}
+
+#[test]
+fn numeric_errors_and_stepper_names_follow_the_interface_language() {
+    let da = LocalePreset::for_locale("da-DK");
+    assert_eq!(
+        NumericBounds::ClosedRange(0.5, 2.0).validate_draft("9", &da, "Alfa:").expect_err("out of range"),
+        "Alfa: værdien skal være mellem 0,5 og 2."
+    );
+    assert_eq!(NumericBounds::AnyFinite.validate_draft("abc", &da, "").expect_err("not a number"), "ugyldigt tal `abc`.");
+
+    let tokens = Tokens { locale: "da", ..Tokens::default() };
+    let ctx = test_ctx_with_a11y(&tokens);
+    let mut meta = FrameInspectMeta::default();
+    let mut out = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 200.0))), ..Default::default() },
+        |ui| {
+            let _ = FormCtx::modal(ui, &tokens, &mut meta).stepper_row(StepperRowSpec {
+                id_prefix: "da.alpha",
+                label: "Alfa:",
+                value_text: "0,05",
+                enablement: ControlEnablement::enabled(),
+            });
+        },
+    );
+    out.textures_delta.clear();
+    let dec = meta.find_by_widget_id("da.alpha.dec").expect("dec");
+    let expected = crate::i18n::tr("da", "a11y.stepper.decrease_named").replace("{name}", "Alfa");
+    assert_ne!(expected, "Decrease Alfa");
+    assert_eq!(find_ak_node(&out, dec.accesskit_id).and_then(|n| n.label()), Some(expected.as_str()));
+}

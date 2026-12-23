@@ -4,26 +4,24 @@
 
 ## Action needed
 
-- **Project files saved by `0.3.0` use schema v14** — New figure styling options (raincloud plots, `symlog10` and `asinh` axes, aspect-ratio locks, pattern fills, diverging colour-map centring, layout gutters, reverse legend order, frozen result sheets, and linear replicate-fit modes) are saved in a newer project format. CurveBook `0.3.0` opens every earlier `.curvebook` file transparently, while CurveBook `0.2.0` refuses to open v14 files so it cannot drop these settings without warning. Update shared lab installations, or keep a backup copy before sharing project files with people on `0.2.0`. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
+- **Project files saved by `<version>` use schema v15** — Live links to Excel workbooks, table formatting kept from `.prism` files and `.pzfx` files, and file-name placeholders are saved in a newer project format. CurveBook `<version>` opens every earlier `.curvebook` file, but CurveBook `0.3.0` and older refuse to open v15 files, so they cannot drop these settings without warning. Update shared lab installations, or keep a backup copy before sharing project files with people on `0.3.0`. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
 
 ## Highlights
 
-- **Expanded publication figures and multi-panel layouts.** You can now build raincloud plots, bi-symmetric `symlog10` and `asinh` axes, diverging colour-map centring, fill patterns, semantic palette slots, layout gutters, reverse legend order, shared page legends, and full **Apply Style From** transfers across figures. See [Graphs and export](https://curvebook.org/manual/latest/graphs.html).
-- **Frozen result sheets and sheet colour tags.** Freeze any result sheet to lock its snapshot against upstream edits (with a clear stale badge whenever linked data changes), and organize projects visually with colour tags in the Project Navigator. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
-- **Faster, sharper desktop workspace.** Zero-copy canvas uploads, smart scrub-unit spinners with preset stops, physical **Actual Print Size** zoom, hold-`Space` canvas panning, and command-aware Undo labels keep everyday editing smooth and responsive. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
-- **Redesigned dialogs, tooltips, and offline Releases link.** A unified Material Symbols toolbar, Command Palette search across analyses and equations, in-situ statistical term definitions, hover tooltips across inspectors and modals, redesigned About, Cite, Help & Feedback, and User Manual dialogs, and a zero-telemetry link to the Releases page make controls self-explaining. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
-- **Hardened numerical accuracy and vector typography.** Eliminates catastrophic floating-point cancellation across curve-fitting models and normality math, adds cubic-Bezier curve fitting and hit-testing, and improves OpenType text shaping alongside more compact SVG and PDF exports. See [Curve fitting](https://curvebook.org/manual/latest/fitting.html).
+- **Live links to Excel workbooks.** Link a data table to a named table, a named range, or a cell range in an `.xlsx` file, and refresh it when the workbook changes. CurveBook warns you about formula cells that have no saved value. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
+- **Your own equations, saved for reuse.** Save, copy, and delete your own equations while setting up a nonlinear fit, and add constraints that relate one parameter to another. See [Curve fitting](https://curvebook.org/manual/latest/fitting.html).
+- **Faster figure layout.** Nudge objects with the arrow keys, duplicate them with `Alt`+drag, copy a graph's style and paste it onto another graph, and space layout panels evenly. See [Graphs and export](https://curvebook.org/manual/latest/graphs.html).
+- **Redesigned keyboard shortcut settings.** Search, filter, and change shortcuts in one list. See [Settings](https://curvebook.org/manual/latest/settings.html).
 
 ## Improvements
 
-- **More flexible data and analysis options.** Linear regression supports fitting individual replicates or row means, tables preserve literal text and categorical entries on edit/paste/import, and CLI and local AI assistant tools now offer "did you mean?" suggestions for unknown parameters and commands. See [Analyses](https://curvebook.org/manual/latest/analyses.html).
-- **Stronger desktop reliability and automation parity.** Hardened background-worker commits, GPU device-loss recovery, crash-recovery journal flushing, split-root path enforcement, consistent CLI, batch, and MCP command coverage, and one-click **Copy environment info** in **Help & Feedback**. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html).
-- **Clearer privacy and research-use disclosures.** Updated the website privacy, GDPR, and intended-use notices to spell out stateless search handling and CurveBook's scope as scientific research software. See [Privacy & Security](https://curvebook.org/manual/latest/privacy-security.html).
+- **More analysis options in the dialogs.** Survival, factorial ANOVA, principal component, and clustering dialogs now offer settings that previously needed a script. See [Analyses](https://curvebook.org/manual/latest/analyses.html).
+- **More detail kept from `.prism` files and `.pzfx` files.** Imports keep analysis notes, layouts, number formats, underlined and coloured text, and info-sheet alerts. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
+- **Paste onto graphs from the menu.** **Edit › Paste** places a copied picture or result table on the open graph or layout instead of in the data table. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
 
 ## Fixes
 
-- **Dialogs, banners, and copy.** Results ambiguity banners, Analyze Data dialog subtitles, leaked internal copy, linear Y-axis auto-range, delimited import reparse ordering, cascade deletes, custom `--ttf-font` persistence, and narrow/high-DPI modal sizing now behave consistently.
-- **XY error bars, clustering, and figure polish.** XY error bars default to their series colour, small-*n* 95% confidence-interval rules align across plot types, custom marker shape cycles follow the selected series in the Graph Inspector, `k`-means cosine/Pearson validity indices remain accurate at large data scales, frozen result sheets preserve column references across table conversions, and reopened legacy estimation plots and layout gutters migrate cleanly.
+- **Keyboard and dialogs.** Moving through the Command Palette with `Tab` no longer skips items, and typing in the shortcut search box no longer changes a shortcut.
 
 ## Known issues
 

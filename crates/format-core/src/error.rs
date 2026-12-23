@@ -424,6 +424,19 @@ pub struct ImportReport {
     /// Transient cached-result references and snapshot fallbacks for promoted live `.prism`
     /// analyses, consumed by `curvebook-engine` after first recalculation and never persisted.
     pub promoted_analyses: Vec<PromotedAnalysisRef>,
+    /// Formula cells met while reading `.xlsx` worksheets (all zero for other formats).
+    pub formula_cells: FormulaCellCounts,
+}
+
+/// Formula cells read from imported `.xlsx` worksheets, summed over every imported worksheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FormulaCellCounts {
+    /// Formula cells imported with their stored result.
+    pub cached: usize,
+    /// Formula cells without a stored result, imported as empty cells.
+    pub uncached: usize,
+    /// First few addresses of `uncached` cells.
+    pub uncached_examples: Vec<String>,
 }
 
 impl ImportReport {
@@ -431,14 +444,14 @@ impl ImportReport {
     #[must_use]
     pub fn new(document: ProjectDocument, mut warnings: Vec<ImportWarning>) -> Self {
         cap_import_warnings(&mut warnings);
-        Self { document, warnings, promoted_analyses: Vec::new() }
+        Self { document, warnings, promoted_analyses: Vec::new(), formula_cells: FormulaCellCounts::default() }
     }
 
     /// Construct an [`ImportReport`] with promoted live `.prism` analyses and bounded warnings.
     #[must_use]
     pub fn with_promoted_analyses(document: ProjectDocument, mut warnings: Vec<ImportWarning>, promoted_analyses: Vec<PromotedAnalysisRef>) -> Self {
         cap_import_warnings(&mut warnings);
-        Self { document, warnings, promoted_analyses }
+        Self { document, warnings, promoted_analyses, formula_cells: FormulaCellCounts::default() }
     }
 
     /// Construct an [`ImportReport`] from a [`Warned`] document, capping warnings at

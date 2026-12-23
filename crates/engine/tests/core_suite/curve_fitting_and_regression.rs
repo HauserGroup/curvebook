@@ -106,7 +106,7 @@ fn r18_1_engine_commands_cleaned_data_chaining_and_methods_report() {
 
     let rs_down = rs(&session, "nl_downstream");
     assert!(rs_down.status == ResultStatus::UpToDate && (rs_down.lookup_scalar("Slope", Some(0)).unwrap() - 1.998_956).abs() < 1e-3);
-    assert_report_contains(session.document(), "nl1", ReportFormat::PlainText, &["1 / Y_curve^2", "Medium", "row means", "Cleaned data"], &[]);
+    assert_report_contains(session.document(), "nl1", ReportFormat::PlainText, &["1 / Y_curve^2", "Medium", "row means", "Cleaned Data"], &[]);
 
     ok_cmd(
         &mut session,

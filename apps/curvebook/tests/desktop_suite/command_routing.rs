@@ -16,8 +16,8 @@ use curvebook::gui_window::{
 };
 use curvebook_chart::{PointPt, compile_graph};
 use curvebook_doc::{
-    BracketLabelMode, CellCoord, FigureCanvasPreset, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion,
-    ProjectDocument, SheetCellRange, SheetId,
+    BracketLabelMode, CellCoord, FigureCanvasPreset, GraphAnnotation, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource,
+    LinkedDataRegion, ProjectDocument, SheetCellRange, SheetId,
 };
 use curvebook_engine::{Session, cmd};
 use curvebook_format::{FormatRegistry, save_project_file};
@@ -635,5 +635,46 @@ fn shortcuts_routing_fkeys_alt_cmd_x_and_cmd_zero_collision() -> Result<(), Box<
     assert!((h.ui_app(wid)?.ui_scale() - 1.1).abs() < 1e-4);
     let _ = h.step_events(vec![key_ev(egui::Key::Num0, cmd_mods)]);
     assert!((h.ui_app(wid)?.ui_scale() - 1.0).abs() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn menu_paste_on_a_graph_places_the_copied_result_table_there() -> Result<(), Box<dyn std::error::Error>> {
+    let doc = build_populated_routing_app()?.document().clone();
+    let result_id = doc.result_sheets.first().map(|r| r.id.clone()).ok_or("missing result sheet")?;
+    let graph_id = SheetId::new("graph-xy");
+    let tables_on_graph = |d: &ProjectDocument| {
+        d.graph_sheet(&graph_id).map(|g| {
+            let is_table = |a: &&GraphAnnotation| matches!(a, GraphAnnotation::EmbeddedResultTable { .. });
+            g.spec.annotations.iter().filter(is_table).count()
+        })
+    };
+    let (mut rt, wid) = spawn_routing_window(Session::from_document(doc))?;
+    let paste = |rt: &mut DesktopHostRuntime| rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.paste") });
+
+    let app = rt.window_mut(wid)?.app_mut();
+    app.execute_command("sheet.select", json!({ "sheet_id": graph_id.as_str() }))?;
+    let tables_before = app.document().data_sheets.clone();
+    let on_graph_before = tables_on_graph(app.document()).ok_or("missing graph")?;
+    app.interaction.last_copied_result_table = Some(curvebook_ui_egui::interaction::ResultTableClipboard {
+        source_sheet_id: result_id,
+        tab_id: None,
+        selected_rows: None,
+        selected_cols: None,
+        has_unselected_cells: false,
+    });
+
+    let outcome = paste(&mut rt)?;
+    assert!(outcome.handled);
+    assert_eq!(outcome.action, "clipboard.pasted_figure_object");
+    let app = rt.window(wid)?.app();
+    assert_eq!(tables_on_graph(app.document()), Some(on_graph_before + 1));
+    assert_eq!(app.document().data_sheets, tables_before, "a paste on a graph must not write into a data table");
+
+    // Nothing to place: report it instead of pasting somewhere else.
+    rt.window_mut(wid)?.app_mut().interaction.last_copied_result_table = None;
+    let outcome = paste(&mut rt)?;
+    assert!(!outcome.handled);
+    assert_eq!(rt.window(wid)?.app().document().data_sheets, tables_before);
     Ok(())
 }

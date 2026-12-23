@@ -23,7 +23,7 @@ use quick_xml::events::Event;
 
 use curvebook_format_core::archive::{MAX_ARCHIVE_FILE_BYTES, validate_archive_save_limits, validate_project_document_with_mode};
 use curvebook_format_core::csv::MAX_IMPORT_CELLS;
-use curvebook_format_core::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+use curvebook_format_core::error::{FormatError, FormulaCellCounts, ImportReport, ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::{MAX_XML_BYTES, XmlLimits, parse_xml_with_limits};
 use curvebook_format_core::zip::{ZipIndex, ZipLimits, sanitize_zip_path};
 
@@ -534,6 +534,7 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut cumulative_cells = 0_usize;
     let mut cumulative_text_bytes = 0_usize;
+    let mut formula_cells = FormulaCellCounts::default();
 
     let effective_header_rows = match table_header_override {
         Some(0) => 0,
@@ -567,6 +568,10 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
             parsed_range,
             &mut warnings,
         );
+        formula_cells.cached = formula_cells.cached.saturating_add(parsed.cached_formula_cells);
+        formula_cells.uncached = formula_cells.uncached.saturating_add(parsed.uncached_formula_cells.count());
+        let example_room = MAX_UNCACHED_FORMULA_EXAMPLES.saturating_sub(formula_cells.uncached_examples.len());
+        formula_cells.uncached_examples.extend(parsed.uncached_formula_cells.samples().iter().take(example_room).cloned());
         if opts.fill_merged_cells {
             expand_merged_cells(&mut parsed, parsed_range, opts.skip_rows, &mut cumulative_text_bytes)?;
         }
@@ -617,7 +622,9 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
     if !skip_archive_limit_check {
         validate_archive_save_limits(&doc)?;
     }
-    Ok(ImportReport::new(doc, warnings))
+    let mut report = ImportReport::new(doc, warnings);
+    report.formula_cells = formula_cells;
+    Ok(report)
 }
 
 fn has_zip_entry(index: &ZipIndex<'_>, target: &str) -> bool {

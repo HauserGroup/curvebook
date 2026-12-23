@@ -239,7 +239,7 @@ pub fn execute_spline_lowess_cancellable(
     if spec.interpolate_unknowns {
         sheet.tabs.push(ResultTab {
             id: String::from("interpolated-unknowns"),
-            title: String::from("Interpolated unknowns"),
+            title: String::from("Interpolated Unknowns"),
             kind: ResultTabKind::InterpolatedUnknowns,
             column_headers: vec![
                 String::from("Dataset"),

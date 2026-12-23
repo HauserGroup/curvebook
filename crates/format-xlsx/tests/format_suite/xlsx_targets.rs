@@ -211,6 +211,11 @@ fn extract_xlsx_typed_grid_tracks_uncached_formula_cells() {
     assert_eq!(grid.uncached_formula_cells, 1);
     assert_eq!(grid.cached_formula_cells, 2);
     assert!(grid.uncached_formula_examples.iter().any(|s| s.contains("D3")), "expected D3 in {:?}", grid.uncached_formula_examples);
+
+    // The import report carries the same counts, so a preview needs no second extraction.
+    let opts = XlsxImportOptions { table_name: Some(String::from("dCt_Summary")), ..XlsxImportOptions::default() };
+    let counts = import_xlsx_bytes_with_options(&bytes, &opts).expect("import").formula_cells;
+    assert_eq!((counts.cached, counts.uncached, counts.uncached_examples), (2, 1, grid.uncached_formula_examples));
 }
 
 #[test]

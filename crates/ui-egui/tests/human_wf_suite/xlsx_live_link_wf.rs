@@ -124,6 +124,12 @@ fn desktop_workflow_live_xlsx_table_import_focus_refresh_info_provenance_relink_
         "expected cached Excel formulas badge in Import Data preview",
     )?;
 
+    let range = run.frame_meta().find_by_widget_id("import_preview.input.cell_range").ok_or("missing range box")?;
+    ensure(
+        !range.enabled && range.disabled_reason.as_deref() == Some(curvebook_ui_egui::tr("en", "import_preview.cell_range.named_target")),
+        format!("the range box must be disabled with a reason for a named table, got {:?}", range.disabled_reason),
+    )?;
+
     // Select Column archetype + row titles, expand More options, enable live linking (auto-enables record_source_constants).
     run.click("import_preview.kind.column")?;
     run.click("import_preview.opt.row_titles")?;

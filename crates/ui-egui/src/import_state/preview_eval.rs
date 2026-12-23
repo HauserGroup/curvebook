@@ -2,9 +2,8 @@
 
 use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, infer_number_separators};
 use curvebook_format::{
-    CsvFilteredImportSpec, CsvOptions, XlsxExtractOptions, XlsxImportOptions, collapse_merged_header_rows, extract_xlsx_typed_grid,
-    import_csv_sheets_with_filter, import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records,
-    write_delimited_records,
+    CsvFilteredImportSpec, CsvOptions, FormulaCellCounts, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter,
+    import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
 };
 
 use crate::grid_view::parse_localized_number_input;
@@ -314,23 +313,8 @@ impl ImportState {
             }
         };
 
-        let (cached_formula_cells, uncached_formula_cells, uncached_formula_examples) = self
-            .active_xlsx_link_target()
-            .and_then(|target| {
-                extract_xlsx_typed_grid(
-                    &self.raw_bytes_cache,
-                    &target,
-                    &XlsxExtractOptions {
-                        skip_rows: self.skip_rows,
-                        header_rows: self.header_rows,
-                        has_row_titles: self.has_row_titles,
-                        fill_merged_cells: self.reshape.fill_merged_cells,
-                        include_header_row: self.header_rows > 0,
-                    },
-                )
-                .ok()
-            })
-            .map_or((0, 0, Vec::new()), |g| (g.cached_formula_cells, g.uncached_formula_cells, g.uncached_formula_examples));
+        // Formula counts only guide live linking, so they are reported for a single linkable target.
+        let formula_cells = if self.active_xlsx_link_target().is_some() { report.formula_cells } else { FormulaCellCounts::default() };
 
         let mut skipped_notices = Vec::new();
         if self.skip_rows > 0 {
@@ -382,9 +366,9 @@ impl ImportState {
             warnings,
             skipped_notices,
             error: None,
-            cached_formula_cells,
-            uncached_formula_cells,
-            uncached_formula_examples,
+            cached_formula_cells: formula_cells.cached,
+            uncached_formula_cells: formula_cells.uncached,
+            uncached_formula_examples: formula_cells.uncached_examples,
         }
     }
 

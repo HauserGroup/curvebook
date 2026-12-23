@@ -112,14 +112,19 @@ fn patch_roles(ir: &ImportReshapeState, intents: &mut PendingUiIntents, roles: &
     });
 }
 
+/// Palette slot reserved for positive controls.
+const POSITIVE_CONTROL_COLOR_INDEX: usize = 3;
+
+/// Stable palette slot for a treatment group: never slot 0 (black) nor the positive-control slot.
 fn group_color_index(name: &str) -> usize {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in name.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x1000_0000_01b3);
     }
-    let chromatic_len = OKABE_ITO_SERIES_PALETTE.len().saturating_sub(1).max(1);
-    1 + usize::try_from(h % (chromatic_len as u64)).unwrap_or(0)
+    let group_slots = OKABE_ITO_SERIES_PALETTE.len().saturating_sub(2).max(1);
+    let slot = 1 + usize::try_from(h % (group_slots as u64)).unwrap_or(0);
+    if slot < POSITIVE_CONTROL_COLOR_INDEX { slot } else { slot + 1 }
 }
 
 fn blend_tint(base: Color32, tint: Color32, alpha: f32) -> Color32 {
@@ -253,21 +258,24 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
 
     ui.add_space(4.0);
     if ir.plate_values_source == PlateValuesSourceMode::PasteGrid {
-        ui.label(format!("Expected well count: {expected} (currently {} parsed values)", ir.plate_values.len()));
+        ui.label(
+            tr(locale, "plate.values.count").replace("{expected}", &expected.to_string()).replace("{parsed}", &ir.plate_values.len().to_string()),
+        );
+        let values_lbl = tr(locale, "plate.values.label");
         let pr = ui_kit::input_border_scope(ui, tokens, |ui| {
             ui.add(
                 super::ui_kit::multiline_text_edit(&mut state.values_draft)
-                    .hint_text("Paste well numbers")
+                    .hint_text(tr(locale, "plate.values.hint"))
                     .desired_rows(4)
                     .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 620.0)),
             )
         });
-        pr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Plate Values"));
+        pr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, values_lbl));
         FormCtx::modal(ui, tokens, meta).record_modal(
             &pr,
             "import_paste.input.plate_values",
             "textbox",
-            "Plate Values",
+            values_lbl,
             Some(state.values_draft.clone()),
             true,
         );
@@ -368,7 +376,11 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
                 let lbl = tr(locale, "plate.value_column.label");
                 row.label(lbl);
                 let ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(ui_kit::singleline_text_edit(&mut state.source_val_col_draft).hint_text("Net Area").desired_width(160.0))
+                    ui.add(
+                        ui_kit::singleline_text_edit(&mut state.source_val_col_draft)
+                            .hint_text(tr(locale, "plate.value_column.hint"))
+                            .desired_width(160.0),
+                    )
                 });
                 let ak = lbl.to_owned();
                 ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak.clone()));
@@ -422,7 +434,7 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
                         super::icons::IconWeight::Regular,
                         tokens.error,
                     );
-                    row.colored_label(tokens.error, "Expected non-negative integer");
+                    row.colored_label(tokens.error, tr(locale, "plate.err.non_negative_integer"));
                 }
             });
         }
@@ -487,7 +499,7 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
                         super::icons::IconWeight::Regular,
                         tokens.error,
                     );
-                    row.colored_label(tokens.error, "Expected finite number");
+                    row.colored_label(tokens.error, tr(locale, "plate.err.finite_number"));
                 }
             });
         }
@@ -532,7 +544,7 @@ fn render_plate_layout_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
         state.sel_focus = Some((0, 0));
     }
     let sel_rect = selected_plate_rect(state, rows, cols);
-    let sel_summary = format_plate_selection_summary(geom, sel_rect);
+    let sel_summary = format_plate_selection_summary(rcx.tokens.locale, geom, sel_rect);
 
     render_plate_role_toolbar_section(ui, rcx, &sel_summary, sel_rect, geom, &mut roles, state);
 
@@ -627,7 +639,7 @@ fn render_plate_treatment_and_dilution_section(
         let group_lbl = tr(locale, "plate.group.label");
         row.label(group_lbl);
         let g_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut state.group_draft).hint_text("Compound A").desired_width(104.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.group_draft).hint_text(tr(locale, "plate.group.hint")).desired_width(104.0))
         });
         let ak_g = group_lbl.to_owned();
         g_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_g.clone()));
@@ -669,9 +681,9 @@ fn render_plate_treatment_and_dilution_section(
         }
         let apply_enabled = sel_rect.is_some() && const_x.is_some();
         let apply_reason = if sel_rect.is_none() {
-            Some("Select one or more wells first")
+            Some(tr(locale, "plate.err.no_selection"))
         } else if const_x.is_none() {
-            Some("Enter a valid finite X value")
+            Some(tr(locale, "plate.err.const_x"))
         } else {
             None
         };
@@ -782,9 +794,9 @@ fn render_plate_treatment_and_dilution_section(
         }
         let fill_enabled = sel_rect.is_some() && dilution_vals.0.is_some() && dilution_vals.1.is_some();
         let fill_reason = if sel_rect.is_none() {
-            Some("Select one or more wells first")
+            Some(tr(locale, "plate.err.no_selection"))
         } else if dilution_vals.0.is_none() || dilution_vals.1.is_none() {
-            Some("Enter valid finite start and step values")
+            Some(tr(locale, "plate.err.dilution"))
         } else {
             None
         };
@@ -886,7 +898,7 @@ fn render_plate_interactive_grid_section(
                 let rect = Rect::from_min_size(pos2(x, oy), vec2(cell_w, hdr_h));
                 let resp = grid_ui.interact(rect, Id::unique(("plate_col_hdr", c)), Sense::click());
                 let col_selected = sel_rect.is_some_and(|(r0, r1, c0, c1)| r0 == 0 && r1 + 1 == rows && (c0..=c1).contains(&c));
-                let col_a11y = format!("Select plate column {:02}", c + 1);
+                let col_a11y = tr(tokens.locale, "plate.sel.column").replace("{column}", &format!("{:02}", c + 1));
                 resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, col_selected, col_a11y.clone()));
                 if grid_ui.is_rect_visible(rect) {
                     let bg = if resp.hovered() { tokens.hover_bg } else { tokens.header_bg };
@@ -912,7 +924,7 @@ fn render_plate_interactive_grid_section(
                 let resp = grid_ui.interact(rect, Id::unique(("plate_row_hdr", r)), Sense::click());
                 let row_ch = char::from(b'A'.saturating_add(u8::try_from(r).unwrap_or(0)));
                 let row_selected = sel_rect.is_some_and(|(r0, r1, c0, c1)| c0 == 0 && c1 + 1 == cols && (r0..=r1).contains(&r));
-                let row_a11y = format!("Select plate row {row_ch}");
+                let row_a11y = tr(tokens.locale, "plate.sel.row").replace("{row}", &row_ch.to_string());
                 resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, row_selected, row_a11y.clone()));
                 if grid_ui.is_rect_visible(rect) {
                     let bg = if resp.hovered() { tokens.hover_bg } else { tokens.header_bg };
@@ -950,7 +962,9 @@ fn render_plate_interactive_grid_section(
                         let fill = match role {
                             PlateWellRole::Excluded => tokens.panel_bg,
                             PlateWellRole::Blank => blend_tint(tokens.surface_bg, tokens.text_muted, 0.20),
-                            PlateWellRole::PositiveControl => blend_tint(tokens.surface_bg, OKABE_ITO_SERIES_PALETTE[3], 0.28),
+                            PlateWellRole::PositiveControl => {
+                                blend_tint(tokens.surface_bg, OKABE_ITO_SERIES_PALETTE[POSITIVE_CONTROL_COLOR_INDEX], 0.28)
+                            }
                             PlateWellRole::Treatment { group_name, .. } => {
                                 let base_hue = OKABE_ITO_SERIES_PALETTE[group_color_index(group_name)];
                                 blend_tint(tokens.surface_bg, base_hue, 0.28)
@@ -1020,14 +1034,18 @@ fn selected_plate_rect(state: &PlateReshapeDraft, rows: usize, cols: usize) -> O
     Some((r0, r1, c0, c1))
 }
 
-fn format_plate_selection_summary(geom: PlateGeometry, rect: Option<(usize, usize, usize, usize)>) -> String {
+fn format_plate_selection_summary(locale: &str, geom: PlateGeometry, rect: Option<(usize, usize, usize, usize)>) -> String {
     let Some((r0, r1, c0, c1)) = rect else {
-        return String::from("No wells selected");
+        return tr(locale, "plate.sel.none").to_owned();
     };
     let start = geom.well_label(r0, c0).unwrap_or_default();
     let end = geom.well_label(r1, c1).unwrap_or_default();
     let count = (r1 - r0 + 1) * (c1 - c0 + 1);
-    if start == end { format!("Selected: {start} (1 well)") } else { format!("Selected: {start}:{end} ({count} wells)") }
+    if start == end {
+        tr(locale, "plate.sel.one").replace("{well}", &start)
+    } else {
+        tr(locale, "plate.sel.range").replace("{start}", &start).replace("{end}", &end).replace("{count}", &count.to_string())
+    }
 }
 
 fn parse_plate_f64(raw: &str, preset: &LocalePreset) -> Option<f64> {

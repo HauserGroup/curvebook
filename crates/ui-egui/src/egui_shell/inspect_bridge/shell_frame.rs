@@ -155,6 +155,15 @@ pub fn render_egui_shell_frame_with_host(
     }
 
     let decision = HybridCoexistenceArbiter::evaluate_with_views(app, views, host_close_dialog_open);
+    crate::egui_shell::unit_spinners::set_scrub_owner_scope(
+        &ctx,
+        (
+            app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str),
+            app.active_modal_kind_with_views(views, host_close_dialog_open).map(|kind| format!("{kind:?}")),
+            views.canvas_view.selected_panel_index,
+            views.canvas_view.selected_graph_annotation,
+        ),
+    );
     let mut report = ShellAboutFrameReport { decision: Some(decision), ..ShellAboutFrameReport::default() };
 
     views.sync_history_with_document(app.document());
