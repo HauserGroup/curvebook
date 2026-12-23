@@ -1852,3 +1852,101 @@ No finding recorded.
 #### Coverage: curve-fitting solver
 
 One reviewer read all production code in `crates/fit/src`; test files were skipped apart from one horizontal-line test. All seven findings were reproduced with temporary probes in `curvebook-fit`, removed afterwards. Read as sound, not run: the main and simplex solver steps, Poisson and robust fitting, identifiability, pooled df, confidence and prediction bands, nesting guards in model comparison, contrasts, information criteria, runs test, lack of fit, linear least squares and Deming regression.
+
+#### Section: engine recalculation, undo and table edits (`crates/engine/src`)
+
+CB-1640 to CB-1644 share one cause: analyses and graphs store positions (rows, columns, cells, levels), and table edits update only some of them. One shared remap step would be safer than separate fixes.
+
+##### Pass 1: bugs
+
+### CB-1640 — Sorting or inserting rows leaves analyses pointing at the wrong rows
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/table/structure.rs` (`remap_after_insert_rows`), `crates/engine/src/cmd/table/sort_rows.rs`
+- **Evidence:** Both paths move links and graph point formatting, but not row numbers stored in analysis settings. Two cases were reproduced:
+  - Grouped table with rows Vehicle, Low, High and a two-way ANOVA with Dunnett against row 0. After `table.sortRows` by row title, every comparison is against High.
+  - Baseline removal with `RowRangeMean` rows 0–2 on 1, 2, 3, 10, 20 gives −1, 0, 1, 8, 18. After `table.insertRows` at row 0, the same values give −0.5, 0.5, 1.5, 8.5, 18.5, because the window now holds the blank row and two of the three baseline rows.
+  - Both results are `UpToDate` with no warning. By reading only: `selected_pairs`, `preselected_pairs` and `nnt_treatment_row` have the same gap.
+- **Trigger / Impact:** Sorting or inserting rows silently changes the control group or the baseline. The comparison labels do show the new control; the baseline result shows nothing.
+- **Suggested Fix:** Add one row remap for analysis settings, used by insert and sort. If a sorted baseline window is no longer contiguous, refuse the sort or mark the result failed.
+
+### CB-1641 — Inserting a column in a grouped table changes the control or the cells a two-way ANOVA compares
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/table/convert/remap_analysis.rs` (`FactorialAnova` arm)
+- **Evidence:** With `control_factor: None` the control is shifted as a column number, although the analysis resolves it as a row. `preselected_pairs` hold `row * columns + column` and are not re-encoded for the new column count. Reproduced on a 3 × 2 table after inserting a blank first column:
+  - Dunnett against Low (index 1) becomes Dunnett against High, at once and without a warning.
+  - The chosen pair Vehicle:C1 vs Low:C1 fails while the new column is blank. Once it is filled the result is `UpToDate` and compares Vehicle:New vs Vehicle:C2.
+  - CB-1554 (graph brackets) and CB-1555 (methods text) are separate.
+- **Trigger / Impact:** Adding a column to a grouped table with an existing two-way ANOVA. The comparisons answer a different question.
+- **Suggested Fix:** Resolve the factor as the analysis does before remapping, and re-encode the pairs with the old and new column counts.
+
+### CB-1642 — Inserting a column does not update analyses and graphs built on a transformed copy of the table
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/table/convert/mod.rs` (`remap_result_and_graph_dependents`)
+- **Evidence:** Only analyses and graphs that use the edited sheet directly are remapped. Reproduced with columns A, B, C, a log transform of all columns, and a t test on the transform comparing B with C. After `table.insertColumn` at 0 the transform holds New, A, B, C, the selection is still `[1, 2]`, and the test compares A with B (P changes from 0.0068 to 0.0071) with no warning. The graph on the transform keeps its old column numbers 0–2, so it shows New, A, B.
+- **Trigger / Impact:** The common chain table → transform → test or graph. By reading only: point formatting on such graphs is not moved by row edits either.
+- **Suggested Fix:** Walk downstream results in dependency order and work out each transform's output columns. Warn where that is not possible.
+
+### CB-1643 — Changing the level order moves the control group in a multiple-variables factorial ANOVA
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/multivariate.rs` (`exec_set_categorical_order`)
+- **Evidence:** Controls and pairs are stored as positions in the level order, and the command changes only the order. Reproduced with Dose levels Vehicle, Low, High and Dunnett against level 0: after `table.setCategoricalOrder` with `alphabetical`, every comparison is against High, `UpToDate`, no warning.
+- **Trigger / Impact:** Reordering levels for display changes the analysis.
+- **Suggested Fix:** Remap level positions by label in dependent factorial analyses.
+
+### CB-1644 — A two-group test with default columns switches groups when a column is inserted
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/convert/remap_analysis.rs` (`map_selected_data_sets`), `crates/stats/src/two_group/sheet/extract.rs` (`extract_two_group_wide_columns`)
+- **Evidence:** An empty selection means "the first two columns" and stays empty after an insert. Reproduced with columns A and B and an unpaired t test without a selection: after inserting a first column the test fails with a warning, and once the column is filled it compares New with A instead of A with B.
+- **Trigger / Impact:** Inserting a column before the second group of a default test.
+- **Suggested Fix:** Save the default pair when the test is created, as multiple-variables tables do, or make it explicit on insert.
+
+### CB-1645 — Undoing a cell edit does not restore point formatting that the edit removed
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/cells.rs` (`prepare_fast_set_cell_typed`), `crates/engine/src/undo.rs` (`SingleCellDelta`), `crates/engine/src/cmd/graph/point_overrides.rs` (`prune_out_of_bounds_point_overrides`)
+- **Evidence:** The fast path is avoided only for formatting on the edited sheet's own graphs. Recalculation deletes formatting that is out of range on any graph, and the undo record holds no graph sheets. Reproduced with a filter `[A] > 0` on five rows and a coloured fifth point: setting one value to −1 leaves 4 rows and no formatting; undo restores 5 rows but not the formatting.
+- **Trigger / Impact:** Edit and undo on a table feeding a filtered graph loses formatting for good.
+- **Suggested Fix:** Use the full snapshot when a downstream graph has point formatting, or store those graphs in the undo record.
+
+### CB-1646 — Duplicating a sheet with an old-format link erases typed cells in the link area
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/sheet/clone_family.rs` (`exec_sheet_duplicate`), `crates/engine/src/cmd/table/import/relink.rs` (`exec_relink_source`)
+- **Evidence:** Links from old files carry a marker (`legacy_unverified_links`) that protects typed cells on first refresh. Duplicating copies the link but not the marker. Reproduced with a typed 999 in the link area: the copy still has it after `sheet.duplicate`, then loses it on `project.recalculate`, while the original keeps it. By reading only: `table.relinkSource` clears the same area on the original without the protecting step; the attempt to run this did not get as far as relinking.
+- **Trigger / Impact:** Projects migrated from the older link format. Typed data disappear without a warning.
+- **Suggested Fix:** Copy the marker with each region, and run the protecting step when relinking.
+
+### CB-1647 — A link can be created with the wrong source kind and then stops following its cells
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/paste_link.rs` (`resolve_internal_link_kind`)
+- **Evidence:** An explicit `source_kind` is not checked against the source sheet, and the code that moves links matches only the data-sheet kind. Reproduced with a link to rows 2–4 of a data sheet: with `analyzable_result` the link is accepted, and after inserting a row above the source it reads 2, 3, 4 instead of 3, 4, 5. The default kind follows correctly.
+- **Trigger / Impact:** Automation callers only.
+- **Suggested Fix:** Reject a kind that does not match the sheet, also inside `link_spec`.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+### CB-1648 — Link and CSV import commands keep their own rollback copies
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/relink.rs` (`prev_ds`), `crates/engine/src/cmd/table/import/csv.rs` (`pre_import_snapshot`, `pre_info_snapshot`), `crates/engine/src/cmd/table/import/paste_link.rs` (`prev_ds`)
+- **Evidence:** `Session::execute` restores the whole document on any error (`restore_before` in `crates/engine/src/lib.rs`), yet these handlers also restore sheets by hand. In `csv.rs` and `paste_link.rs` the copy is also used to compare old and new state, so only the restore code is redundant there. Read only; the cost was not measured.
+- **Trigger / Impact:** Mostly extra code that can drift. See pitfall 28.
+- **Suggested Fix:** Remove the manual restores after checking that every caller goes through the session.
+
+##### Pass 4: simplification
+
+### CB-1649 — Results and graphs are cloned by two near-identical pairs of functions
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/sheet/clone_family.rs` (`clone_downstream_results`, `clone_downstream_graphs` and their `_from_slice` versions)
+- **Evidence:** Each pair repeats the same ID allocation, remapping and note rewriting and differs only in where the source sheets come from. The layout function already calls its slice version. Read only.
+- **Trigger / Impact:** A new reference field handled in one copy can be missed in the other.
+- **Suggested Fix:** Have the document versions call the slice versions.
+
+#### Coverage: engine recalculation, undo and table edits
+
+- Read in full by one reviewer: `dag`, `undo.rs`, `lib.rs`, `services/batch.rs`, most of `cmd/table` including `import` and `convert`, and in `cmd/sheet` the create, clone, order and note commands.
+- Not read: `cmd/sheet/apply_pipeline.rs`, the end of `convert/remap_graph.rs`, the test files, and the rest of the engine.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1640 to CB-1647, apart from the parts marked "by reading only".
+- Rejected after probing: tidy import of JSON numbers with a comma decimal separator gives the right numbers; renaming a table did not change frozen results' titles, because automatic titles do not contain the table title. The rename code does lack a frozen check, which matters only if such a title is stored in the file.
+- Read as sound, not run: dependency order and cycle checks, frozen and imported sheets, recalculation fingerprints, batch rollback, direct dependents after a column insert, table conversions, variable renames, deletion, and plate-map import.
