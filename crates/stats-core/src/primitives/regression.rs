@@ -11,8 +11,9 @@
 //!   confidence intervals. *Journal of the Royal Statistical Society, Series C (Applied
 //!   Statistics)*, 37(1), 87–94. `doi:10.2307/2347496`.
 
+use crate::error::StatsError;
 use curvebook_math::SafeClamp;
-use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares};
+use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd};
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::SummaryMoments;
 
@@ -113,18 +114,29 @@ pub fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
     let mut cur_step = base_step;
     let max_dist = (50.0 * se).max(20.0 * base_step);
     let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
+    let mut any_eval_ok = false;
+    let mut last_eval_failed = false;
     for _ in 0..32 {
         let cand = prev_x + dir * cur_step;
         if (cand - b0).abs() > max_dist {
-            return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
+            return if !any_eval_ok {
+                f64::NAN
+            } else if dir < 0.0 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
         }
         let Some(fc) = eval_diff(cand) else {
+            last_eval_failed = true;
             cur_step *= 0.5;
             if cur_step < 1e-10 * base_step {
                 return f64::NAN;
             }
             continue;
         };
+        any_eval_ok = true;
+        last_eval_failed = false;
         if fc <= 0.0 {
             let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
             let opts = RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: brent_tol, max_iters: 128 };
@@ -148,7 +160,66 @@ pub fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
         prev_f = fc;
         cur_step *= 1.6;
     }
+    if !any_eval_ok || last_eval_failed {
+        return f64::NAN;
+    }
     if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
+}
+
+/// Verify that every column of `reduced_x` lies in the column space of `full_x` (CB-1624).
+///
+/// Uses an orthonormal basis for `col(full_x)` from its thin SVD and checks that the relative
+/// orthogonal projection residual `||v - U_r U_r^T v||_2 / ||v||_2` does not exceed `1e-7`.
+/// Returns `Ok(false)` when row counts differ or any reduced column has a non-trivial component
+/// outside `col(full_x)`.
+pub fn is_column_space_nested(full_x: &DenseMatrix, reduced_x: &DenseMatrix) -> Result<bool, StatsError> {
+    let n = full_x.nrows();
+    if n == 0 || reduced_x.nrows() != n {
+        return Ok(false);
+    }
+    let p_red = reduced_x.ncols();
+    if p_red == 0 {
+        return Ok(true);
+    }
+    if full_x.ncols() == 0 {
+        return Ok(reduced_x.as_slice().iter().all(|&v| v == 0.0));
+    }
+    let svd_full = svd(full_x)?;
+    let rank = svd_full.rank();
+    let u = &svd_full.u;
+    for col in 0..p_red {
+        let mut norm_sq = 0.0_f64;
+        for row in 0..n {
+            let v = reduced_x.get(row, col).unwrap_or(0.0);
+            if !v.is_finite() {
+                return Ok(false);
+            }
+            norm_sq += v * v;
+        }
+        let norm_v = norm_sq.sqrt();
+        if norm_v == 0.0 {
+            continue;
+        }
+        let mut proj = vec![0.0_f64; n];
+        for k in 0..rank {
+            let mut dot = 0.0_f64;
+            for row in 0..n {
+                dot += u.get(row, k).unwrap_or(0.0) * reduced_x.get(row, col).unwrap_or(0.0);
+            }
+            for (row, dst) in proj.iter_mut().enumerate() {
+                *dst += dot * u.get(row, k).unwrap_or(0.0);
+            }
+        }
+        let mut resid_sq = 0.0_f64;
+        for (row, &pj) in proj.iter().enumerate() {
+            let diff = reduced_x.get(row, col).unwrap_or(0.0) - pj;
+            resid_sq += diff * diff;
+        }
+        if resid_sq.sqrt() > 1e-7 * norm_v {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -156,6 +227,29 @@ mod tests {
     use curvebook_math::linalg::DenseMatrix;
 
     use super::{compute_vifs, solve_profile_ci_bound};
+
+    #[test]
+    fn solve_profile_ci_bound_returns_nan_when_evaluations_fail() {
+        // CB-1607: When every profile refit fails, the endpoint is not computable (NaN), not unbounded (+/-Inf).
+        let lo = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, -1.0, |_| None);
+        let hi = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, 1.0, |_| None);
+        assert!(lo.is_nan(), "expected NaN lower bound when all profile evals fail, got {lo}");
+        assert!(hi.is_nan(), "expected NaN upper bound when all profile evals fail, got {hi}");
+
+        // Also NaN if the first evaluation succeeds and all subsequent halvings fail without crossing or reaching max_dist.
+        let mut calls = 0_usize;
+        let partial_hi = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, 1.0, |_| {
+            calls += 1;
+            if calls == 1 { Some(0.5) } else { None }
+        });
+        assert!(partial_hi.is_nan(), "expected NaN when search terminates on repeated eval failures, got {partial_hi}");
+
+        // Genuinely flat likelihood above threshold all the way to max_dist still returns +/-Inf.
+        let flat_lo = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, -1.0, |_| Some(1.0));
+        let flat_hi = solve_profile_ci_bound(1.0, 0.5, 1.96, -10.0, -11.92, 1.0, |_| Some(1.0));
+        assert_eq!(flat_lo, f64::NEG_INFINITY);
+        assert_eq!(flat_hi, f64::INFINITY);
+    }
 
     #[test]
     fn compute_vifs_and_solve_profile_ci_bound_match_analytical_identities() {
@@ -194,5 +288,14 @@ mod tests {
         assert_eq!(weighted[0], None);
         assert!((weighted[1].expect("vif1") - 1.0).abs() < 1e-12);
         assert!((weighted[2].expect("vif2") - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn is_column_space_nested_distinguishes_nested_and_non_nested_designs() {
+        let full = DenseMatrix::from_row_major(4, 2, vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0]).unwrap();
+        let nested_sub = DenseMatrix::from_row_major(4, 1, vec![1.0, 2.0, 3.0, 4.0]).unwrap(); // col0 + 2*col1
+        let non_nested = DenseMatrix::from_row_major(4, 1, vec![0.0, 0.0, 0.0, 1.0]).unwrap();
+        assert!(super::is_column_space_nested(&full, &nested_sub).unwrap());
+        assert!(!super::is_column_space_nested(&full, &non_nested).unwrap());
     }
 }

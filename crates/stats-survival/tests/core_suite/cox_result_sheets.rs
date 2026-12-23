@@ -305,3 +305,140 @@ fn cox_complete_case_omits_excluded_or_missing_predictor_row_before_status_valid
     let cs_tab = res.tabs.iter().find(|t| t.id == "cox-snell-residuals").expect("cox-snell-residuals tab");
     assert_eq!(cs_tab.rows.len(), 8);
 }
+
+#[test]
+fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_groups() {
+    use curvebook_doc::{FormulaTerm, ModelFormulaSpec, MultiplicitySpec};
+    // 1. CB-1624: Cox non-nested comparison (full = X1 + X2, reduced = X3) must omit LRT and emit footnote.
+    let mut mv = MultipleVariablesTable::new(5, 10).unwrap();
+    for (i, t) in ["Time", "Status", "X1", "X2", "X3"].into_iter().enumerate() {
+        mv.variables[i].title = String::from(t);
+    }
+    let rows = [
+        (1.0, 1.0, 0.1, 1.0, 2.0),
+        (2.0, 1.0, 0.5, 0.2, 1.1),
+        (3.0, 0.0, 0.9, 1.5, 0.3),
+        (4.0, 1.0, 1.2, 0.8, 2.5),
+        (5.0, 1.0, 1.8, 2.1, 0.7),
+        (6.0, 0.0, 2.0, 0.4, 1.9),
+        (7.0, 1.0, 2.4, 1.7, 0.2),
+        (8.0, 1.0, 2.9, 0.6, 2.8),
+        (9.0, 0.0, 3.1, 2.3, 1.4),
+        (10.0, 1.0, 3.6, 1.2, 0.9),
+    ];
+    for (r, &(t, st, x1, x2, x3)) in rows.iter().enumerate() {
+        for (c, v) in [t, st, x1, x2, x3].into_iter().enumerate() {
+            mv.variables[c].cells[r] = Cell::number(v);
+        }
+    }
+    let sheet = DataSheet::new(SheetId::new("cox-non-nested"), "Cox non-nested", TableArchetype::MultipleVariables(mv)).unwrap();
+    let spec = AnalysisSpec::new(
+        SheetId::new("cox-non-nested-res"),
+        sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2, 3, 4],
+            tie_method: CoxTieMethod::Efron,
+            formula: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(2), FormulaTerm::Main(3)] }),
+            covariate_profiles: Vec::new(),
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(4)] }),
+            emit_cox_snell_residuals: false,
+            ci_method: curvebook_doc::RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            reference_levels: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let res = run_analysis(&sheet, &spec).unwrap();
+    let cmp_tab = tab_by_id(&res, "cox-nested-comparison").expect("cox-nested-comparison tab");
+    assert!(
+        cmp_tab.footnotes.iter().any(|f| f.contains("not nested")),
+        "expected non-nested footnote, got {:?}",
+        cmp_tab.footnotes
+    );
+    assert!(scalar_val(&res, "cox_nested_lrt_p").is_none(), "non-nested Cox LRT P must not be emitted");
+
+    // 2. CB-1627: Single distinct event time (all events at t=5) makes Schoenfeld variance singular -> NaN (not 0 / P=1).
+    let mut mv_s = MultipleVariablesTable::new(3, 6).unwrap();
+    for (i, t) in ["Time", "Status", "X"].into_iter().enumerate() {
+        mv_s.variables[i].title = String::from(t);
+    }
+    let s_rows = [(5.0, 1.0, 0.2), (5.0, 1.0, 1.1), (6.0, 0.0, 0.5), (7.0, 0.0, 1.8), (8.0, 0.0, 2.3), (9.0, 0.0, 0.9)];
+    for (r, &(t, st, x)) in s_rows.iter().enumerate() {
+        for (c, v) in [t, st, x].into_iter().enumerate() {
+            mv_s.variables[c].cells[r] = Cell::number(v);
+        }
+    }
+    let s_sheet = DataSheet::new(SheetId::new("cox-sing-schoenfeld"), "Cox single t", TableArchetype::MultipleVariables(mv_s)).unwrap();
+    let s_spec = AnalysisSpec::new(
+        SheetId::new("cox-sing-schoenfeld-res"),
+        s_sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: curvebook_doc::RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            reference_levels: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let s_res = run_analysis(&s_sheet, &s_spec).unwrap();
+    assert!(scalar_val(&s_res, "Global Schoenfeld P").is_none(), "singular Schoenfeld global P must be omitted");
+    let ph_tab = tab_by_id(&s_res, "cox-ph").expect("cox-ph tab");
+    for row in &ph_tab.rows {
+        assert!(
+            matches!(row.last(), Some(ResultCell::Empty)),
+            "singular Schoenfeld P cell must be empty: {row:?}"
+        );
+    }
+
+    // 3. CB-1629: KM hazard-ratio tab footnote explicitly identifies Group A and Group B direction.
+    let km_sheet = crate::common::survival_sheet(
+        "km-hr-dir",
+        &[
+            ("Drug", &[(2.0, true), (5.0, true), (8.0, false), (10.0, true), (12.0, false), (15.0, false)]),
+            ("Placebo", &[(1.0, true), (3.0, true), (4.0, true), (6.0, true), (7.0, false), (9.0, true)]),
+        ],
+    );
+    let km_spec = AnalysisSpec::new(
+        SheetId::new("km-hr-dir-res"),
+        km_sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    let km_res = run_analysis(&km_sheet, &km_spec).unwrap();
+    let hr_tab = tab_by_id(&km_res, "hazard-ratio").expect("hazard-ratio tab");
+    assert!(
+        hr_tab.footnotes.iter().any(|f| f.contains("Group A = \"Drug\"") && f.contains("Group B = \"Placebo\"")),
+        "expected Group A/B direction footnote, got {:?}",
+        hr_tab.footnotes
+    );
+}

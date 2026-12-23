@@ -141,6 +141,7 @@ fn compute_wls_residuals_dw_and_tss(
 struct LinearFitSummary {
     ratio_scale: Option<f64>,
     mse_r: f64,
+    ss_total: f64,
     ss_reg: f64,
     residual_sd: f64,
     exact_fit: bool,
@@ -168,25 +169,37 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
     let LinearFitSummaryInput { y, residuals, w_vec, ybar_w, rss, ss_total, max_w_term_scale, rank, df_resid_f, has_intercept } = *input;
     let n = y.len();
     let mse = rss / df_resid_f;
+    let max_w_y = y.iter().zip(w_vec.iter()).map(|(&yr, &wr)| (wr.sqrt() * yr).abs()).fold(0.0_f64, f64::max);
     let max_w_dev = y.iter().zip(w_vec.iter()).map(|(&yr, &wr)| (wr.sqrt() * (yr - ybar_w)).abs()).fold(0.0_f64, f64::max);
     let max_w_res = residuals.iter().zip(w_vec.iter()).map(|(&rr, &wr)| (wr.sqrt() * rr).abs()).fold(0.0_f64, f64::max);
-    let need_scaled_ss =
-        !ss_total.is_finite() || !rss.is_finite() || (max_w_dev > 0.0 && !ss_total.is_normal()) || (max_w_res > 0.0 && !rss.is_normal());
+    // CB-1544: Treat constant responses (exact equality or deviations strictly within a few ULPs
+    // of the weighted response magnitude) as zero total variation rather than rescaling ULP noise
+    // in `y - ybar_w` into spurious R^2 = 1, F = Inf, P = 0.
+    let constant_response = has_intercept
+        && (y.first().is_some_and(|&y0| y.iter().all(|&yi| yi == y0))
+            || (max_w_y > 0.0 && max_w_dev <= 16.0 * f64::EPSILON * max_w_y));
+    let (max_w_dev_eff, ss_total_eff) = if constant_response { (0.0, 0.0) } else { (max_w_dev, ss_total) };
+    let need_scaled_ss = !ss_total_eff.is_finite()
+        || !rss.is_finite()
+        || (max_w_dev_eff > 0.0 && !(max_w_dev_eff * max_w_dev_eff).is_normal())
+        || (max_w_res > 0.0 && !(max_w_res * max_w_res).is_normal());
 
     let (ratio_scale, rss_r, ss_total_r, ss_reg_r, ss_reg, residual_sd, exact_fit) = if need_scaled_ss {
-        let scale = max_w_dev.max(max_w_res);
+        let scale = max_w_dev_eff.max(max_w_res);
         if scale > 0.0 && scale.is_finite() {
             let mut rss_acc = NeumaierSum::new();
             let mut sst_acc = NeumaierSum::new();
             for ((&yr, &rr), &wr) in y.iter().zip(residuals.iter()).zip(w_vec.iter()) {
                 let sw = wr.sqrt();
                 let rs = (sw * rr) / scale;
-                let ds = (sw * (yr - ybar_w)) / scale;
                 rss_acc.add(rs * rs);
-                sst_acc.add(ds * ds);
+                if !constant_response {
+                    let ds = (sw * (yr - ybar_w)) / scale;
+                    sst_acc.add(ds * ds);
+                }
             }
             let rss_s = rss_acc.total().max(0.0);
-            let ss_tot_s = sst_acc.total().max(0.0);
+            let ss_tot_s = if constant_response { 0.0 } else { sst_acc.total().max(0.0) };
             let ss_reg_s = (ss_tot_s - rss_s).max(0.0);
             let ss_reg_raw = if ss_reg_s > 0.0 { scale * scale * ss_reg_s } else { 0.0 };
             let rsd = scale * (rss_s / df_resid_f).sqrt();
@@ -196,9 +209,9 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
             (None, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN, false)
         }
     } else {
-        let ss_reg_raw = (ss_total - rss).max(0.0);
+        let ss_reg_raw = (ss_total_eff - rss).max(0.0);
         let exact_fit_floor = (n as f64) * (64.0 * f64::EPSILON * max_w_term_scale).powi(2);
-        (None, rss, ss_total, ss_reg_raw, ss_reg_raw, mse.sqrt(), mse <= 0.0 || rss <= exact_fit_floor)
+        (None, rss, ss_total_eff, ss_reg_raw, ss_reg_raw, mse.sqrt(), mse <= 0.0 || rss <= exact_fit_floor)
     };
 
     let df_model_f = if has_intercept { rank.saturating_sub(1) as f64 } else { rank as f64 };
@@ -231,7 +244,7 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
         (0.0, 1.0)
     };
 
-    Ok(LinearFitSummary { ratio_scale, mse_r, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val })
+    Ok(LinearFitSummary { ratio_scale, mse_r, ss_total: ss_total_eff, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val })
 }
 
 pub(crate) struct LinearRegressionCore {
@@ -323,7 +336,7 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
     };
 
     let mse = rss / df_resid_f;
-    let LinearFitSummary { ratio_scale, mse_r, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
+    let LinearFitSummary { ratio_scale, mse_r, ss_total, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
         compute_linear_fit_summary(&LinearFitSummaryInput {
             y,
             residuals: &residuals,

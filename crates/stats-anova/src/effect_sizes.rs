@@ -65,8 +65,6 @@ pub(crate) fn f_ratio_p(ms_num: f64, ms_den: f64, df1: f64, df2: f64) -> Result<
 
 struct NormalizedAnovaSs {
     ss_effect: f64,
-    ss_error: f64,
-    ss_total: f64,
     ms_error: f64,
     eta2: f64,
     partial_eta2: f64,
@@ -114,7 +112,7 @@ fn normalize_and_compute_point_effect_sizes(
         0.0
     };
     let is_one_way_ss = ((se_n + sr_n) - st_n).abs() <= 1e-9 * st_n.max(1e-30);
-    Some(NormalizedAnovaSs { ss_effect: se_n, ss_error: sr_n, ss_total: st_n, ms_error, eta2, partial_eta2, omega2, cohens_f, is_one_way_ss })
+    Some(NormalizedAnovaSs { ss_effect: se_n, ms_error, eta2, partial_eta2, omega2, cohens_f, is_one_way_ss })
 }
 
 /// Compute ANOVA effect sizes (`eta^2`, `partial eta^2`, `omega^2`, Cohen's `f`) and exact
@@ -180,7 +178,6 @@ pub fn compute_anova_effect_sizes_for_n(
     let Some(norm) = normalize_and_compute_point_effect_sizes(ss_effect, ss_error, ss_total, df_effect, df_error) else {
         return nan_effect_sizes();
     };
-    let _ = (norm.ss_error, norm.ss_total);
 
     let f_obs = if norm.ms_error > 0.0 && df_effect > 0.0 {
         (norm.ss_effect / df_effect) / norm.ms_error

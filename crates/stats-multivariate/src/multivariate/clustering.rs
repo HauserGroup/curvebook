@@ -539,12 +539,14 @@ pub(super) fn kmeans_pp_lloyd_unchecked(rows: &[Vec<f64>], k: usize, distance: C
     let init_centroids = seed_kmeans_pp_centroids(rows, k, distance, seed);
     let (assignments, centroids) = run_lloyd_with_distance(rows, init_centroids, distance, 100);
 
+    // CB-1623: Sum squared Euclidean distance for Euclidean WCSS, and unsquared dissimilarity
+    // (L1, 1 - cos, 1 - r) for Manhattan, Cosine, and Pearson to match the objective Lloyd minimizes.
     let mut wcss = 0.0_f64;
     for (r, &c_idx) in rows.iter().zip(assignments.iter()) {
-        wcss += if distance == ClusterDistance::Manhattan {
-            pairwise_distance_unchecked(r, &centroids[c_idx], distance)
-        } else {
+        wcss += if distance == ClusterDistance::Euclidean {
             sq_dist(r, &centroids[c_idx])
+        } else {
+            pairwise_distance_unchecked(r, &centroids[c_idx], distance)
         };
     }
     KMeansResult { k, assignments, centroids, wcss, mean_silhouette: 0.0 }

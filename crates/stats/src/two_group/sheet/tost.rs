@@ -71,10 +71,8 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
     let raw_lo = curvebook_math::format_adaptive_scalar(tost.raw_bounds.0, 4);
     let raw_hi = curvebook_math::format_adaptive_scalar(tost.raw_bounds.1, 4);
     let alpha_fmt = curvebook_math::format_adaptive_scalar(tost.alpha, 4);
-    let p_tost_str = curvebook_math::format_checklist_p_value(tost.p_tost);
-    let p_tost_clause = if p_tost_str.starts_with('<') { format!("p_TOST {p_tost_str}") } else { format!("p_TOST = {p_tost_str}") };
-    let nhst_str = curvebook_math::format_checklist_p_value(tost.nhst_p_two_sided);
-    let nhst_clause = if nhst_str.starts_with('<') { format!("two-sided NHST p {nhst_str}") } else { format!("two-sided NHST p = {nhst_str}") };
+    let p_tost_clause = curvebook_stats_core::common::format_checklist_p_clause("p_TOST", tost.p_tost);
+    let nhst_clause = curvebook_stats_core::common::format_checklist_p_clause("two-sided NHST p", tost.nhst_p_two_sided);
 
     let (status, explanation) = match tost.decision {
         TostDecision::Equivalent => (

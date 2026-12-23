@@ -414,3 +414,173 @@ fn nested_anova_small_sample_checklist_counts_biological_units_not_technical_rep
         "6 biological units per group must not emit small-sample note (even with 2 technical replicates)"
     );
 }
+
+#[test]
+fn run_blocked_emits_sphericity_footnote_and_honors_multiplicity_method() {
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, RmSphericityCorrection};
+
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 4).unwrap();
+    g.row_titles = vec![String::from("Run1"), String::from("Run2"), String::from("Run3"), String::from("Run4")];
+    for (c, name) in ["Ctrl", "T1", "T2", "T3"].iter().enumerate() {
+        g.data_sets[c].title = (*name).to_owned();
+    }
+    let means = [
+        [10.0, 12.1, 13.8, 16.0],
+        [12.0, 14.3, 15.2, 18.4],
+        [9.0, 11.4, 12.9, 15.1],
+        [11.0, 13.0, 14.7, 17.5],
+    ];
+    for (r, row) in means.iter().enumerate() {
+        for (c, &m) in row.iter().enumerate() {
+            g.data_sets[c].cells[r][0] = Cell::number(m - 0.15);
+            g.data_sets[c].cells[r][1] = Cell::number(m + 0.15);
+        }
+    }
+    let sh = DataSheet::new("rb-mult", "Run Blocked Mult", TableArchetype::Grouped(g)).unwrap();
+
+    let run_with = |method: MultiplicityMethod| {
+        run_kind(
+            &sh,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                sphericity_correction: Some(RmSphericityCorrection::GreenhouseGeisser),
+                multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            }),
+        )
+        .unwrap()
+    };
+
+    let rs_none = run_with(MultiplicityMethod::None);
+    let rm_tab = tab_by_id(&rs_none, "rm-one-way-anova");
+    assert!(
+        rm_tab.footnotes.iter().any(|f| f.contains("Geisser-Greenhouse") && f.contains("epsilon_GG")),
+        "expected GG sphericity footnote on run-blocked rm-one-way-anova: {:?}",
+        rm_tab.footnotes
+    );
+
+    let tab_none = tab_by_id(&rs_none, "run-blocked-contrasts");
+    assert!(tab_none.column_headers.iter().any(|h| h == "P value (unadjusted)"), "headers={:?}", tab_none.column_headers);
+
+    let rs_bonf = run_with(MultiplicityMethod::Bonferroni);
+    let tab_bonf = tab_by_id(&rs_bonf, "run-blocked-contrasts");
+    assert!(tab_bonf.column_headers.iter().any(|h| h == "Adjusted P"), "headers={:?}", tab_bonf.column_headers);
+
+    let rs_dun = run_with(MultiplicityMethod::Dunnett { control_column: 0 });
+    let tab_dun = tab_by_id(&rs_dun, "run-blocked-contrasts");
+
+    let extract_p = |tab: &curvebook_doc::ResultTab| -> Vec<f64> {
+        let p_col = tab
+            .column_headers
+            .iter()
+            .position(|h| h.contains("P value") || h.contains("Adjusted P") || h.contains("FDR q"))
+            .expect("P column");
+        tab.rows
+            .iter()
+            .map(|r| match &r[p_col] {
+                ResultCell::PValue { raw, .. } => *raw,
+                ResultCell::Number { value, .. } => *value,
+                other => panic!("unexpected P cell: {other:?}"),
+            })
+            .collect()
+    };
+    let p_none = extract_p(tab_none);
+    let p_bonf = extract_p(tab_bonf);
+    let p_dun = extract_p(tab_dun);
+    for ((&pn, &pb), &pd) in p_none.iter().zip(p_bonf.iter()).zip(p_dun.iter()) {
+        assert!((pb - (pn * 3.0).min(1.0)).abs() < 1e-10, "Bonferroni p={pb} should equal min(1, 3*raw) for raw={pn}");
+        assert!(pd >= pn - 1e-12 && pd <= pb + 1e-12, "Dunnett p={pd} should lie between raw={pn} and Bonferroni={pb}");
+    }
+    for unsupported in [MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan, MultiplicityMethod::DunnRankSum] {
+        let err = run_kind(
+            &sh,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                multiplicity: MultiplicitySpec { method: unsupported, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            }),
+        )
+        .expect_err("all-pairs step-down and rank-sum methods must be rejected on vs-control run-blocked contrasts");
+        assert!(matches!(err, StatsError::IncompatibleAnalysisSpec { .. }), "method={unsupported:?} got {err:?}");
+    }
+}
+
+#[test]
+fn singular_reml_checklist_reflects_drop_and_legacy_fallback_policies() {
+    use curvebook_doc::RemlZeroVariancePolicy;
+
+    // Singular 2-way RM table (opposite-sign jitter gives zero subject-mean variance).
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    for s in 0..3 {
+        let jitter = match s {
+            0 => -1.0,
+            1 => 0.0,
+            _ => 1.0,
+        };
+        g.data_sets[0].cells[0][s] = Cell::number(10.0 + jitter);
+        g.data_sets[1].cells[0][s] = Cell::number(15.0 - jitter);
+        g.data_sets[0].cells[1][s] = Cell::number(20.0 - jitter);
+        g.data_sets[1].cells[1][s] = Cell::number(25.0 + jitter);
+    }
+    let sh = DataSheet::new("rm2-sing-pol", "Singular RM2 Policy", TableArchetype::Grouped(g)).unwrap();
+
+    for rm_design in [RepeatedMeasuresDesign::ColumnFactorMatched, RepeatedMeasuresDesign::BothFactorsMatched] {
+        for (policy, expected_phrase) in [
+            (RemlZeroVariancePolicy::DropZeroRandomTerm, "dropped"),
+            (RemlZeroVariancePolicy::LegacyFallback, "fallback"),
+        ] {
+            let rs = run_kind(
+                &sh,
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    repeated_measures: rm_design,
+                    mixed_effects_reml: true,
+                    reml_zero_variance_policy: policy,
+                    ..FactorialAnovaSpec::default()
+                }),
+            )
+            .unwrap();
+            let cl = rs
+                .checklist
+                .iter()
+                .find(|c| c.assumption == "REML convergence and variance boundaries")
+                .expect("REML boundary checklist item");
+            assert!(
+                !cl.explanation.contains("retained without automatic simplification"),
+                "design={rm_design:?} policy={policy:?} must not claim boundary term was retained: {}",
+                cl.explanation
+            );
+            assert!(
+                cl.explanation.to_ascii_lowercase().contains(expected_phrase),
+                "design={rm_design:?} policy={policy:?} explanation should describe executed policy ({expected_phrase}): {}",
+                cl.explanation
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_anova_table_exposes_denom_df_column_and_hybrid_footnote() {
+    let mut nt = NestedTable::new(3, 4, 3).unwrap();
+    for g in 0..3 {
+        for b in 0..4 {
+            for r in 0..3 {
+                let v = 10.0 + (g as f64) * 3.0 + (b as f64) * 0.9 + (r as f64) * 0.25;
+                nt.groups[g].cells[r][b] = Cell::number(v);
+            }
+        }
+    }
+    let sh = DataSheet::new("nested-ddf", "Nested Denom df", TableArchetype::Nested(nt)).unwrap();
+    let rs = run_kind(&sh, AnalysisKind::NestedComparison(NestedAnalysisSpec::default())).unwrap();
+    let tab = tab_by_id(&rs, "nested-anova");
+    assert_eq!(tab.column_headers.get(5).map(String::as_str), Some("Denom df"), "headers={:?}", tab.column_headers);
+    let ddf = match &tab.rows[0][5] {
+        ResultCell::Number { value, .. } => *value,
+        other => panic!("expected numeric Denom df in row 0 col 5, got {other:?}"),
+    };
+    assert!(ddf.is_finite() && ddf > 0.0, "expected finite positive Denom df, got {ddf}");
+    assert!(
+        tab.footnotes.iter().any(|f| f.contains("denominator df") && f.contains("classical hierarchical decomposition")),
+        "expected hybrid SS/df/MS vs REML F/P footnote: {:?}",
+        tab.footnotes
+    );
+}

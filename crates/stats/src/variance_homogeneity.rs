@@ -164,8 +164,7 @@ pub fn run_levene_analysis(sheet: &DataSheet, spec: &AnalysisSpec, lt: &LeveneTe
         push_scalar(&mut res, "Mean abs deviation", Some(g.index), g.mean_abs_deviation);
     }
 
-    let p_display = p_fmt.format_p(out.test.p_value);
-    let p_clause = if p_display.starts_with('<') || p_display.starts_with('>') { format!("P {p_display}") } else { format!("P = {p_display}") };
+    let p_clause = curvebook_stats_core::common::format_p_clause_from_str("P", &p_fmt.format_p(out.test.p_value));
     res.checklist.push(checklist_item(
         "Homogeneity of variances",
         if reject { ChecklistStatus::Warn } else { ChecklistStatus::Info },

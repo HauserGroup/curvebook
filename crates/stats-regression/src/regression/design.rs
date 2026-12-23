@@ -40,6 +40,8 @@ pub(super) struct GlmDesignMatrix {
     pub(super) nested_reduced: Option<NestedReducedDesign>,
     pub(super) oos_x_mat: Option<DenseMatrix>,
     pub(super) oos_row_labels: Vec<String>,
+    pub(super) oos_first_cont_x: Option<Vec<f64>>,
+    pub(super) oos_explicit_weights: Option<Vec<Option<f64>>>,
     pub(super) binary_outcome_labels: Option<(String, String)>,
     pub(super) skipped_rows: usize,
     pub(super) ignored_non_numeric: Vec<(String, usize)>,
@@ -57,7 +59,7 @@ fn cell_is_blank_unexcluded(cell: Option<&Cell>) -> bool {
 struct MvGlmRows {
     retained_rows: Vec<(usize, f64, Vec<Option<RetainedMvPred>>)>,
     explicit_weights: Option<Vec<f64>>,
-    oos_rows: Vec<(usize, Vec<Option<RetainedMvPred>>)>,
+    oos_rows: Vec<(usize, Vec<Option<RetainedMvPred>>, Option<f64>)>,
     binary_outcome_labels: Option<(String, String)>,
     skipped_rows: usize,
     ignored_non_numeric: Vec<(String, usize)>,
@@ -186,7 +188,8 @@ fn collect_mv_glm_rows(
             }
             retained_rows.push((r + 1, yv, row_preds));
         } else if cell_is_blank_unexcluded(rc) && preds_ok {
-            oos_rows.push((r + 1, row_preds));
+            let oos_w = explicit_weight_col.and_then(|wc| mv.variables[wc].cells.get(r).and_then(Cell::active_number));
+            oos_rows.push((r + 1, row_preds, oos_w));
         } else {
             skipped_rows += 1;
             record_omitted_row_reason(&mut accounting, row_has_excluded, row_has_non_numeric, false);
@@ -243,18 +246,21 @@ impl OosColStorage {
     }
 }
 
+type RetainedOosRow = (usize, Vec<Option<RetainedMvPred>>, Option<f64>);
+
 fn filter_finite_oos_matrix(
     compiled: DenseMatrix,
     valid_indices: &[usize],
-    oos_rows: &[(usize, Vec<Option<RetainedMvPred>>)],
-) -> (Option<DenseMatrix>, Vec<String>) {
+    oos_rows: &[RetainedOosRow],
+) -> (Option<DenseMatrix>, Vec<String>, Vec<usize>) {
     let n_rows = compiled.nrows();
     let ncols = compiled.ncols();
     if compiled.as_slice().iter().all(|v| v.is_finite()) {
         let kept_labels = valid_indices.iter().map(|&ri| format!("Row {}", oos_rows[ri].0)).collect();
-        return (Some(compiled), kept_labels);
+        return (Some(compiled), kept_labels, valid_indices.to_vec());
     }
     let mut kept_labels = Vec::with_capacity(n_rows);
+    let mut kept_indices = Vec::with_capacity(n_rows);
     let mut flat_rows = Vec::with_capacity(n_rows * ncols);
     for (r, &ri) in valid_indices.iter().enumerate() {
         let row_start = r * ncols;
@@ -264,14 +270,15 @@ fn filter_finite_oos_matrix(
         if row_slice.iter().all(|v| v.is_finite()) {
             flat_rows.extend_from_slice(row_slice);
             kept_labels.push(format!("Row {}", oos_rows[ri].0));
+            kept_indices.push(ri);
         }
     }
     if kept_labels.is_empty() {
-        return (None, Vec::new());
+        return (None, Vec::new(), Vec::new());
     }
     match DenseMatrix::from_row_major(kept_labels.len(), ncols, flat_rows) {
-        Ok(mat) => (Some(mat), kept_labels),
-        Err(_) => (None, Vec::new()),
+        Ok(mat) => (Some(mat), kept_labels, kept_indices),
+        Err(_) => (None, Vec::new(), Vec::new()),
     }
 }
 
@@ -280,11 +287,12 @@ fn compile_mv_oos_fallback_per_row(
     pred_cols: &[usize],
     cat_levels: &[GlmCatLevel],
     primary_local: &ModelFormulaSpec,
-    oos_rows: &[(usize, Vec<Option<RetainedMvPred>>)],
+    oos_rows: &[RetainedOosRow],
     valid_indices: &[usize],
     col_storage: &[OosColStorage],
-) -> (Option<DenseMatrix>, Vec<String>) {
+) -> (Option<DenseMatrix>, Vec<String>, Vec<usize>) {
     let mut kept_labels = Vec::new();
+    let mut kept_indices = Vec::new();
     let mut flat_rows = Vec::new();
     let mut expected_cols: Option<usize> = None;
     let mut refs: Vec<FormulaPredictorColumn<'_>> = Vec::with_capacity(pred_cols.len());
@@ -309,13 +317,14 @@ fn compile_mv_oos_fallback_per_row(
         expected_cols = Some(p);
         flat_rows.extend_from_slice(row_slice);
         kept_labels.push(format!("Row {}", oos_rows[ri].0));
+        kept_indices.push(ri);
     }
     let Some(ncols) = expected_cols else {
-        return (None, Vec::new());
+        return (None, Vec::new(), Vec::new());
     };
     match DenseMatrix::from_row_major(kept_labels.len(), ncols, flat_rows) {
-        Ok(mat) => (Some(mat), kept_labels),
-        Err(_) => (None, Vec::new()),
+        Ok(mat) => (Some(mat), kept_labels, kept_indices),
+        Err(_) => (None, Vec::new(), Vec::new()),
     }
 }
 
@@ -325,16 +334,16 @@ fn compile_mv_oos_matrix(
     required_mask: &[bool],
     cat_levels: &[GlmCatLevel],
     primary_local: &ModelFormulaSpec,
-    oos_rows: &[(usize, Vec<Option<RetainedMvPred>>)],
-) -> (Option<DenseMatrix>, Vec<String>) {
+    oos_rows: &[RetainedOosRow],
+) -> (Option<DenseMatrix>, Vec<String>, Vec<usize>) {
     if oos_rows.is_empty() {
-        return (None, Vec::new());
+        return (None, Vec::new(), Vec::new());
     }
     let level_maps: Vec<Option<std::collections::HashMap<&str, usize>>> =
         cat_levels.iter().map(|opt| opt.as_deref().map(build_level_index_map)).collect();
 
     let mut valid_indices = Vec::new();
-    for (row_i, (_, preds)) in oos_rows.iter().enumerate() {
+    for (row_i, (_, preds, _)) in oos_rows.iter().enumerate() {
         let mut ok = true;
         for pos in 0..pred_cols.len() {
             if !required_mask[pos] {
@@ -357,7 +366,7 @@ fn compile_mv_oos_matrix(
         }
     }
     if valid_indices.is_empty() {
-        return (None, Vec::new());
+        return (None, Vec::new(), Vec::new());
     }
 
     let n_valid = valid_indices.len();
@@ -509,7 +518,17 @@ fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[u
         OwnedFormulaPred::Categorical { .. } => None,
     });
     let weights = resolve_glm_weights(glm_spec.weights, &y_vec, first_cont_slice, explicit_weights.as_deref())?;
-    let (oos_x_mat, oos_row_labels) = compile_mv_oos_matrix(mv, &pred_cols, &required_mask, &cat_levels, &primary_local, &oos_rows);
+    let (oos_x_mat, oos_row_labels, oos_kept) = compile_mv_oos_matrix(mv, &pred_cols, &required_mask, &cat_levels, &primary_local, &oos_rows);
+    let oos_first_cont_x = first_cont_idx.map(|pos| {
+        oos_kept
+            .iter()
+            .map(|&ri| match oos_rows[ri].1.get(pos).and_then(Option::as_ref) {
+                Some(RetainedMvPred::Numeric(v)) => *v,
+                _ => f64::NAN,
+            })
+            .collect()
+    });
+    let oos_explicit_weights = explicit_weight_col.map(|_| oos_kept.iter().map(|&ri| oos_rows[ri].2).collect());
 
     Ok(GlmDesignMatrix {
         x_mat: compiled.matrix,
@@ -522,6 +541,8 @@ fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[u
         nested_reduced,
         oos_x_mat,
         oos_row_labels,
+        oos_first_cont_x,
+        oos_explicit_weights,
         binary_outcome_labels,
         skipped_rows,
         ignored_non_numeric,
@@ -534,11 +555,12 @@ fn build_xy_oos_design(
     oos_xs: &[f64],
     oos_labels: Vec<String>,
     primary_local: &ModelFormulaSpec,
-) -> (Option<DenseMatrix>, Vec<String>) {
+) -> (Option<DenseMatrix>, Vec<String>, Vec<f64>) {
     if oos_xs.is_empty() {
-        return (None, Vec::new());
+        return (None, Vec::new(), Vec::new());
     }
     let mut kept_labels = Vec::new();
+    let mut kept_xs = Vec::new();
     let mut flat_rows = Vec::new();
     let mut expected_cols: Option<usize> = None;
     for (&x_val, lbl) in oos_xs.iter().zip(oos_labels) {
@@ -567,10 +589,11 @@ fn build_xy_oos_design(
         expected_cols = Some(p);
         flat_rows.extend_from_slice(&row_vals);
         kept_labels.push(lbl);
+        kept_xs.push(x_val);
     }
     match expected_cols.and_then(|ncols| DenseMatrix::from_row_major(kept_labels.len(), ncols, flat_rows).ok()) {
-        Some(mat) => (Some(mat), kept_labels),
-        None => (None, Vec::new()),
+        Some(mat) => (Some(mat), kept_labels, kept_xs),
+        None => (None, Vec::new(), Vec::new()),
     }
 }
 
@@ -752,7 +775,8 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
         None
     };
     let weights = resolve_glm_weights(glm_spec.weights, &y_vec, Some(x_vals.as_slice()), None)?;
-    let (oos_x_mat, oos_row_labels) = build_xy_oos_design(xy.x_title.as_str(), &oos_xs, oos_labels, &primary_local);
+    let (oos_x_mat, oos_row_labels, oos_kept_xs) = build_xy_oos_design(xy.x_title.as_str(), &oos_xs, oos_labels, &primary_local);
+    let oos_first_cont_x = oos_x_mat.as_ref().map(|_| oos_kept_xs);
 
     Ok(GlmDesignMatrix {
         x_mat: compiled.matrix,
@@ -765,6 +789,8 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
         nested_reduced,
         oos_x_mat,
         oos_row_labels,
+        oos_first_cont_x,
+        oos_explicit_weights: None,
         binary_outcome_labels: None,
         skipped_rows,
         ignored_non_numeric,

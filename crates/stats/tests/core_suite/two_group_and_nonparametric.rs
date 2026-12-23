@@ -1061,8 +1061,8 @@ fn tost_runtime_failure_preserves_t_test_and_overwhelming_bf10_displays_text_cel
     let log10_bf = bf_res.scalars.iter().find(|s| s.key == "Log10BF10").expect("Log10BF10 scalar must be present");
     assert!(log10_bf.value.is_finite() && log10_bf.value > 308.0);
 
-    // 3. Descriptive bootstrap failure shows "N/A (reason)" and per-column footnote instead of blank cell.
-    let tie_sheet = col_sheet("desc-boot-na", &[("Tied", &[1.0, 1.0, 1.0, 1.0, 5.0])]);
+    // 3. Descriptive bootstrap failure (constant data -> ZeroVariance) shows "N/A (reason)" and per-column footnote instead of blank cell.
+    let tie_sheet = col_sheet("desc-boot-na", &[("Tied", &[1.0, 1.0, 1.0, 1.0, 1.0])]);
     let desc_res = run_kind(
         &tie_sheet,
         AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()), ..Default::default() }),

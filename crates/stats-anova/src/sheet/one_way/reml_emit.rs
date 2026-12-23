@@ -100,11 +100,17 @@ pub(crate) fn emit_random_intercept_reml_with_policy(
         vc_tab.push_footnote(msg);
     }
     out.tabs.push(vc_tab.build());
-    out.checklist.push(append_reml_boundary_checklist(reml.converged, reml.at_boundary, reml.sigma2_random, reml.sigma2_error));
+    out.checklist.push(append_reml_boundary_checklist(reml.converged, reml.at_boundary, reml.sigma2_random, reml.sigma2_error, policy));
     Ok((reml.fixed_terms, reml.sigma2_error, reml.reml_log_lik, reml.icc, core))
 }
 
-pub(crate) fn append_reml_boundary_checklist(converged: bool, at_boundary: bool, sigma2_random: f64, sigma2_error: f64) -> ChecklistItem {
+pub(crate) fn append_reml_boundary_checklist(
+    converged: bool,
+    at_boundary: bool,
+    sigma2_random: f64,
+    sigma2_error: f64,
+    policy: RemlZeroVariancePolicy,
+) -> ChecklistItem {
     let metric =
         Some(format!("sigma^2_random = {}, sigma^2_error = {}", format_adaptive_scalar(sigma2_random, 6), format_adaptive_scalar(sigma2_error, 6)));
     if !converged {
@@ -115,11 +121,23 @@ pub(crate) fn append_reml_boundary_checklist(converged: bool, at_boundary: bool,
             "Random-intercept REML profile likelihood reached the upper variance-ratio limit without an interior stationary point; uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
         )
     } else if at_boundary {
+        // CB-1613: Match the checklist narrative to the zero-variance policy that actually executed.
+        let action = match policy {
+            RemlZeroVariancePolicy::DropZeroRandomTerm => {
+                "Per DropZeroRandomTerm policy, the zero-variance random-intercept term was dropped and reduced OLS fixed-effects df were applied."
+            }
+            RemlZeroVariancePolicy::LegacyFallback => {
+                "Per LegacyFallback policy, the analysis fell back to ordinary OLS fixed-effects ANOVA."
+            }
+            RemlZeroVariancePolicy::BoundAtZero | RemlZeroVariancePolicy::Unbounded => {
+                "Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification."
+            }
+        };
         checklist_item(
             "REML convergence and variance boundaries",
             ChecklistStatus::Warn,
             metric,
-            "Singular mixed-model fit: random-intercept variance estimate lies on the zero non-negativity boundary (sigma^2_random = 0). Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification.",
+            format!("Singular mixed-model fit: random-intercept variance estimate lies on the zero non-negativity boundary (sigma^2_random = 0). {action}"),
         )
     } else {
         checklist_item(
@@ -215,13 +233,22 @@ pub(crate) fn emit_multi_vc_rm_reml_with_policy(
         } else {
             format!("random variance component(s) [{}]", zero_terms.join(", "))
         };
+        let action = match policy {
+            RemlZeroVariancePolicy::DropZeroRandomTerm => {
+                "Per DropZeroRandomTerm policy, the zero-variance random term(s) were dropped and the reduced mixed model was refitted."
+            }
+            RemlZeroVariancePolicy::LegacyFallback => {
+                "Per LegacyFallback policy, the analysis fell back to ordinary OLS fixed-effects ANOVA."
+            }
+            RemlZeroVariancePolicy::BoundAtZero | RemlZeroVariancePolicy::Unbounded => {
+                "Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification."
+            }
+        };
         checklist_item(
             "REML convergence and variance boundaries",
             ChecklistStatus::Warn,
             metric,
-            format!(
-                "Singular mixed-model fit: {detail} converged on the zero non-negativity boundary (sigma^2 = 0). Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification."
-            ),
+            format!("Singular mixed-model fit: {detail} converged on the zero non-negativity boundary (sigma^2 = 0). {action}"),
         )
     } else {
         checklist_item(
@@ -257,14 +284,11 @@ pub(crate) fn emit_unstructured_rm_reml(
     design: &RemlFitDesignRef<'_>,
     tp_ids: &[usize],
     tp_labels: &[String],
-) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, RemlContrastCore), StatsError> {
+) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, RemlContrastCore, bool), StatsError> {
     let RemlFitDesignRef { x_mat, y_vec, cluster_ids, term_slices, df_method } = *design;
     let (ures, core) = fit_unstructured_rm_reml_with_method_and_core(x_mat, y_vec, cluster_ids, tp_ids, tp_labels, term_slices, df_method)?;
-    push_scalar(out, "REML mean diagonal variance", None, ures.mean_diagonal_variance);
-    let ll_full = push_reml_log_lik_scalars(out, ures.reml_log_lik, core.n_minus_p);
-    push_scalar(out, "REML AIC", None, ures.aic);
-    push_scalar(out, "REML BIC", None, ures.bic);
-    push_reml_df_scalars(out, &ures.fixed_terms, &ures.satterthwaite_df, &ures.kenward_roger_df);
+    let is_non_reml_fallback = ures.iterations == 0
+        && matches!(ures.fallback_reason, Some(UnstructuredFallbackReason::SingleSubject | UnstructuredFallbackReason::SmallSampleRankDeficient));
 
     let mut dropped_labels = Vec::new();
     for (idx, lbl) in tp_labels.iter().enumerate() {
@@ -273,60 +297,106 @@ pub(crate) fn emit_unstructured_rm_reml(
         }
     }
 
-    let mut footnotes = vec![format!(
-        "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
-        ures.reml_log_lik, ures.aic, ures.bic
-    )];
-    if !dropped_labels.is_empty() {
-        footnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
-    }
-    if let Some(reason) = ures.fallback_reason {
-        footnotes.push(format!("Regularized SPD covariance used ({}).", unstructured_fallback_label(reason)));
-    }
+    let (cov_title, corr_title, footnotes, metric_str, explanation) = if is_non_reml_fallback {
+        // CB-1612: Do not report REML logL/AIC/BIC or Kenward-Roger/Satterthwaite df when REML
+        // optimization was skipped in favor of a regularized moment shrinkage fallback.
+        let fallback_df = ures.fixed_terms.first().and_then(|t| t.den_df).unwrap_or(core.n_minus_p);
+        push_scalar(out, "Mean diagonal variance (shrinkage fallback)", None, ures.mean_diagonal_variance);
+        push_scalar(out, "Fallback denominator df", None, fallback_df);
+        let reason_lbl = ures.fallback_reason.map_or("small-sample shrinkage fallback", unstructured_fallback_label);
+        let mut fnotes = vec![format!(
+            "REML optimization did not run ({reason_lbl}); regularized SPD moment covariance used with conservative between-subject denominator df = {fallback_df:.2}. REML AIC/BIC and Kenward-Roger/Satterthwaite df are omitted; consider CompoundSymmetry covariance for small subject counts."
+        )];
+        if !dropped_labels.is_empty() {
+            fnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
+        }
+        let mut expl = format!(
+            "Unstructured REML was skipped ({reason_lbl}: too few subjects or residual degrees of freedom to identify a {}x{} unstructured covariance matrix). Used a regularized SPD moment fallback with conservative between-subject denominator df = {fallback_df:.2}; REML AIC/BIC and Kenward-Roger/Satterthwaite df were omitted. Consider CompoundSymmetry covariance for small samples.",
+            ures.timepoint_labels.len(),
+            ures.timepoint_labels.len()
+        );
+        if !dropped_labels.is_empty() {
+            expl.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
+        }
+        (
+            "Estimated residual covariance matrix (shrinkage fallback; REML not fitted)",
+            "Estimated residual correlation matrix (shrinkage fallback; REML not fitted)",
+            fnotes,
+            format!(
+                "t = {}, REML skipped, fallback df = {fallback_df:.2}, mean diag var = {}",
+                ures.timepoint_labels.len(),
+                format_adaptive_scalar(ures.mean_diagonal_variance, 4)
+            ),
+            expl,
+        )
+    } else {
+        push_scalar(out, "REML mean diagonal variance", None, ures.mean_diagonal_variance);
+        let ll_full = push_reml_log_lik_scalars(out, ures.reml_log_lik, core.n_minus_p);
+        push_scalar(out, "REML AIC", None, ures.aic);
+        push_scalar(out, "REML BIC", None, ures.bic);
+        push_reml_df_scalars(out, &ures.fixed_terms, &ures.satterthwaite_df, &ures.kenward_roger_df);
+
+        let mut fnotes = vec![format!(
+            "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
+            ures.reml_log_lik, ures.aic, ures.bic
+        )];
+        if !dropped_labels.is_empty() {
+            fnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
+        }
+        if let Some(reason) = ures.fallback_reason {
+            fnotes.push(format!("Regularized SPD covariance used ({}).", unstructured_fallback_label(reason)));
+        }
+        let mut expl = String::from(
+            "Fitted unstructured t x t repeated-measures residual covariance by Cholesky REML with Fai-Cornelius Satterthwaite and Kenward-Roger degrees of freedom.",
+        );
+        if !dropped_labels.is_empty() {
+            expl.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
+        }
+        if let Some(reason) = ures.fallback_reason {
+            expl.push_str(&format!(
+                " Singular or boundary covariance fit ({}); variance and fixed-effect uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
+                unstructured_fallback_label(reason)
+            ));
+        }
+        (
+            "Estimated residual covariance matrix (REML)",
+            "Estimated residual correlation matrix (REML)",
+            fnotes,
+            format!(
+                "t = {}, REML logL = {:.2}, mean diag var = {}",
+                ures.timepoint_labels.len(),
+                ures.reml_log_lik,
+                format_adaptive_scalar(ures.mean_diagonal_variance, 4)
+            ),
+            expl,
+        )
+    };
 
     out.tabs.push(build_matrix_tab(
         "unstructured-reml-covariance",
-        "Estimated residual covariance matrix (REML)",
+        cov_title,
         &ures.timepoint_labels,
         &ures.covariance_matrix,
         footnotes.clone(),
     ));
     out.tabs.push(build_matrix_tab(
         "unstructured-reml-correlation",
-        "Estimated residual correlation matrix (REML)",
+        corr_title,
         &ures.timepoint_labels,
         &ures.correlation_matrix,
         footnotes,
     ));
 
     let status = if ures.fallback_reason.is_some() || !dropped_labels.is_empty() { ChecklistStatus::Warn } else { ChecklistStatus::Info };
-    let mut explanation = String::from(
-        "Fitted unstructured t x t repeated-measures residual covariance by Cholesky REML with Fai-Cornelius Satterthwaite and Kenward-Roger degrees of freedom.",
-    );
-    if !dropped_labels.is_empty() {
-        explanation.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
-    }
-    if let Some(reason) = ures.fallback_reason {
-        explanation.push_str(&format!(
-            " Singular or boundary covariance fit ({}); variance and fixed-effect uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
-            unstructured_fallback_label(reason)
-        ));
-    }
-    out.checklist.push(checklist_item(
-        "Unstructured covariance REML",
-        status,
-        Some(format!(
-            "t = {}, REML logL = {:.2}, mean diag var = {}",
-            ures.timepoint_labels.len(),
-            ures.reml_log_lik,
-            format_adaptive_scalar(ures.mean_diagonal_variance, 4)
-        )),
-        explanation,
-    ));
+    out.checklist.push(checklist_item("Unstructured covariance REML", status, Some(metric_str), explanation));
 
-    let df_sum: f64 = ures.fixed_terms.iter().map(|t| t.df).sum();
-    let df_resid = ((y_vec.len() as f64) - 1.0 - df_sum).max(1.0);
-    Ok((ures.fixed_terms, ures.mean_diagonal_variance, df_resid, core))
+    let df_resid = if is_non_reml_fallback {
+        ures.fixed_terms.first().and_then(|t| t.den_df).unwrap_or(core.n_minus_p)
+    } else {
+        let df_sum: f64 = ures.fixed_terms.iter().map(|t| t.df).sum();
+        ((y_vec.len() as f64) - 1.0 - df_sum).max(1.0)
+    };
+    Ok((ures.fixed_terms, ures.mean_diagonal_variance, df_resid, core, is_non_reml_fallback))
 }
 
 pub(crate) fn emit_ar1_rm_reml(

@@ -312,7 +312,8 @@ fn regression_w1c_clustering_inversions_kmin_consensus_logdet_and_pcr_extras() {
     assert_eq!(cut_20, vec![0, 0, 0], "SM-4 cut at/above max subtree height merges all");
 
     // 2. SM-6: Clean 2-cluster dataset across k = 2..=5 must allow difference-based indices
-    //    (Ball-Hall, Hartigan, Friedman, TraceW, Marriot, Rubin, Frey) to vote k = 2 and select optimal_k == 2.
+    //    (Ball-Hall, Hartigan, TraceW) to vote k = 2 and select optimal_k == 2.
+    //    (Per CB-1630, Frey leaves k=1 undefined rather than forcing a negative k=1 ratio.)
     let two_clusters = vec![
         vec![0.0, 0.0],
         vec![0.2, -0.1],
@@ -333,7 +334,7 @@ fn regression_w1c_clustering_inversions_kmin_consensus_logdet_and_pcr_extras() {
     ];
     let cons2 = consensus_optimal_k(&two_clusters, 2, 5, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 7).unwrap();
     assert_eq!(cons2.optimal_k, 2, "SM-6 consensus must select k = 2 on clean 2-cluster data, votes={:?}", cons2.index_votes);
-    for idx_name in ["Ball-Hall", "Hartigan", "TraceW", "Frey"] {
+    for idx_name in ["Ball-Hall", "Hartigan", "TraceW"] {
         let vote = cons2.index_votes.iter().find(|v| v.index_name == idx_name).unwrap();
         assert_eq!(vote.voted_k, Some(2), "SM-6 {idx_name} must be able to vote k = 2, got {vote:?}");
     }
@@ -412,4 +413,132 @@ fn regression_w1c_clustering_inversions_kmin_consensus_logdet_and_pcr_extras() {
         kmeans_feature_anova(&two_clusters[..6], &[String::from("X"), String::from("Y")], &[0, 0, 0, 1, 1, 1], 3),
         Err(StatsError::InsufficientSampleSize { required: 3, actual: 2, .. })
     ));
+}
+
+#[test]
+fn clustering_constant_anova_descriptive_cosine_unsquared_marriott_frey_gap_skip_and_scale_footnotes() {
+    // 1. CB-1621: Constant columns (0.1 and 37.2) produce F = 0, P = 1, R^2 = 0 (never F = Inf, P = 0).
+    let const_rows: Vec<Vec<f64>> = (0..10).map(|i| vec![0.1, 37.2, if i < 5 { 0.0 } else { 10.0 }]).collect();
+    let assigns_5_5 = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
+    let a5 = kmeans_feature_anova(&const_rows, &["C01".into(), "C372".into(), "Sig".into()], &assigns_5_5, 2).unwrap();
+    for r in &a5[..2] {
+        assert_eq!(r.f_statistic, 0.0, "constant column {} F must be 0", r.variable);
+        assert_eq!(r.p_value, 1.0, "constant column {} P must be 1", r.variable);
+        assert_eq!(r.r_squared, 0.0, "constant column {} R^2 must be 0", r.variable);
+    }
+    let a3 = kmeans_feature_anova(&const_rows[..6], &["C01".into(), "C372".into(), "Sig".into()], &[0, 0, 0, 1, 1, 1], 2).unwrap();
+    for r in &a3[..2] {
+        assert_eq!(r.f_statistic, 0.0);
+        assert_eq!(r.p_value, 1.0);
+    }
+
+    // 2. CB-1622, CB-1623, CB-1625, CB-1628: Sheet omits post-selection P values on kmeans-anova,
+    //    sums unsquared cosine distance, discloses 8 restarts, unit-normalized centroids, and column standardization + shared cut height.
+    let x1 = [1.0, 1.1, 0.9, 10.0, 10.2, 9.8, 1.0, 1.05, 9.9, 10.1];
+    let x2 = [0.2, 0.1, 0.3, 0.1, 0.2, 0.15, 0.25, 0.18, 0.12, 0.22];
+    let x3 = [5.0, 4.9, 5.1, 0.5, 0.4, 0.6, 5.2, 4.8, 0.55, 0.45];
+    let mv_cos = mv_num_sheet("mv-cos-disclose", &[("A", &x1), ("B", &x2), ("C", &x3)]);
+    let rs_cos = run_kind_sel(
+        &mv_cos,
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: Some(2),
+            distance: ClusterDistance::Cosine,
+            linkage: ClusterLinkage::Upgma,
+            k_sweep_max: Some(3),
+            consensus_optimal_k: false,
+            kmeans_algorithm: KMeansAlgorithm::Lloyd,
+            cluster_direction: ClusterDirection::Both,
+            cut_height: Some(0.5),
+            emit_anova_tab: true,
+        }),
+        vec![0, 1, 2],
+    )
+    .unwrap();
+    let anova_tab = tab_by_id(&rs_cos, "kmeans-anova");
+    assert!(!anova_tab.column_headers.iter().any(|h| h.contains("P value")), "kmeans-anova must omit invalid post-selection P value: {:?}", anova_tab.column_headers);
+    assert!(anova_tab.footnotes.iter().any(|f| f.contains("Descriptive only")));
+    assert!(rs_cos.checklist.iter().any(|c| c.assumption == "Post-selection cluster ANOVA"));
+
+    let km_tab = tab_by_id(&rs_cos, "kmeans-clusters");
+    assert!(km_tab.footnotes.iter().any(|f| f.contains("8 deterministic k-means++ restarts")));
+    assert!(km_tab.footnotes.iter().any(|f| f.contains("L2 unit-normalized")));
+    let sweep_tab = tab_by_id(&rs_cos, "kmeans-sweep-curve");
+    assert!(sweep_tab.column_headers[1].contains("dissimilarity"), "headers={:?}", sweep_tab.column_headers);
+    let assign_tab = tab_by_id(&rs_cos, "kmeans-assignments");
+    // oracle: exact analytical sum of unsquared cosine point-to-centroid distances equals Total WCSS scalar.
+    let unsquared_sum: f64 = assign_tab.rows.iter().map(|r| cell_num(&r[1])).sum();
+    assert_approx_eq(scalar(&rs_cos, "Total WCSS"), unsquared_sum, 1e-10, 1e-10, "CB-1623 unsquared cosine dispersion");
+
+    let col_dendro = tab_by_id(&rs_cos, "hierarchical-dendrogram-columns");
+    assert!(col_dendro.footnotes.iter().any(|f| f.contains("z-standardizes each variable")));
+    let col_cut = tab_by_id(&rs_cos, "hierarchical-height-cut-columns");
+    assert!(col_cut.footnotes.iter().any(|f| f.contains("Shared cut height")));
+    let row_cut = tab_by_id(&rs_cos, "hierarchical-height-cut");
+    assert!(row_cut.footnotes.iter().any(|f| f.contains("Shared cut height")));
+
+    // 3. CB-1626: Marriott index remains scale-invariant at 1e-10 across 20 variables (omits underflowed raw value, votes k = 3).
+    let mut rows_3c: Vec<Vec<f64>> = Vec::with_capacity(90);
+    let mut lcg: u64 = 0x5EED_1626_u64;
+    let centers_3c = [0.0_f64, 4.0_f64, 8.0_f64];
+    for &cx in &centers_3c {
+        for _ in 0..30_usize {
+            let v: Vec<f64> = (0..20)
+                .map(|j| {
+                    lcg = lcg.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    let u = ((lcg >> 33) as f64) / ((1_u64 << 31) as f64) - 0.5;
+                    (if j == 0 { cx } else { 0.0 }) + u * 1.0
+                })
+                .collect();
+            rows_3c.push(v);
+        }
+    }
+    let rows_3c_tiny: Vec<Vec<f64>> = rows_3c.iter().map(|r| r.iter().map(|&v| v * 1e-10).collect()).collect();
+    let cons_base = consensus_optimal_k(&rows_3c, 2, 5, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 42).unwrap();
+    let cons_tiny = consensus_optimal_k(&rows_3c_tiny, 2, 5, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 42).unwrap();
+    let m_base = cons_base.index_votes.iter().find(|v| v.index_name == "Marriot").unwrap().voted_k;
+    let m_tiny = cons_tiny.index_votes.iter().find(|v| v.index_name == "Marriot").unwrap().voted_k;
+    assert_eq!(m_base, Some(3), "baseline Marriott should vote k=3");
+    assert_eq!(m_tiny, Some(3), "CB-1626 1e-10 scaled Marriott must still vote k=3");
+    assert!(cons_tiny.metrics_by_k.iter().all(|m| m.marriot.is_none()), "underflowed raw Marriott must be omitted (None)");
+
+    // 4. CB-1632: Cosine Hartigan k=1 threshold uses coord_floor (scale-invariant at 1e-14).
+    let cos_2c: Vec<Vec<f64>> = (0..20)
+        .map(|i| {
+            let jitter = ((i % 5) as f64 - 2.0) * 0.03;
+            if i < 10 { vec![1.0 + jitter, 0.05 + jitter * 0.5] } else { vec![0.05 + jitter * 0.5, 1.0 + jitter] }
+        })
+        .collect();
+    let cos_2c_tiny: Vec<Vec<f64>> = cos_2c.iter().map(|r| r.iter().map(|&v| v * 1e-14).collect()).collect();
+    let h_base = consensus_optimal_k(&cos_2c, 2, 4, ClusterDistance::Cosine, KMeansAlgorithm::Lloyd, 7)
+        .unwrap()
+        .index_votes
+        .into_iter()
+        .find(|v| v.index_name == "Hartigan")
+        .unwrap()
+        .voted_k;
+    let h_tiny = consensus_optimal_k(&cos_2c_tiny, 2, 4, ClusterDistance::Cosine, KMeansAlgorithm::Lloyd, 7)
+        .unwrap()
+        .index_votes
+        .into_iter()
+        .find(|v| v.index_name == "Hartigan")
+        .unwrap()
+        .voted_k;
+    assert_eq!(h_base, Some(2));
+    assert_eq!(h_tiny, Some(2), "CB-1632 1e-14 Cosine Hartigan must match baseline vote k=2");
+
+    // 5. CB-1631: Consensus clustering with n = 1,415 rows skips Gap cleanly instead of failing with gap_work.
+    let rows_1415: Vec<Vec<f64>> = (0..1_415)
+        .map(|i| {
+            let c = if i < 708 { 0.0 } else { 10.0 };
+            let j1 = ((i * 17) % 13) as f64 * 0.05;
+            let j2 = ((i * 29) % 11) as f64 * 0.05;
+            vec![c + j1, c + j2]
+        })
+        .collect();
+    let cons_big = consensus_optimal_k(&rows_1415, 2, 3, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 7)
+        .expect("CB-1631 n = 1,415 consensus clustering must succeed with Gap skipped");
+    let gap_v = cons_big.index_votes.iter().find(|v| v.index_name == "Gap").unwrap();
+    assert_eq!(gap_v.voted_k, None);
+    assert!(gap_v.skip_reason.as_deref().is_some_and(|s| s.contains("Gap skipped")));
+    assert_eq!(cons_big.optimal_k, 2);
 }

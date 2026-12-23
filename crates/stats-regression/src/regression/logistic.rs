@@ -50,7 +50,7 @@ fn eval_logistic_ll(x: &DenseMatrix, y_binary: &[f64], b: &[f64], ridge: f64, pe
     (ll, probs, weights)
 }
 
-fn has_logistic_separation(x: &DenseMatrix, y_binary: &[f64], dir: &[f64]) -> bool {
+fn has_logistic_separation(x: &DenseMatrix, y_binary: &[f64], dir: &[f64], has_intercept: bool) -> bool {
     let p = dir.len();
     let mut eta_min = f64::INFINITY;
     let mut eta_max = f64::NEG_INFINITY;
@@ -76,12 +76,24 @@ fn has_logistic_separation(x: &DenseMatrix, y_binary: &[f64], dir: &[f64]) -> bo
             max_0 = max_0.max(eta);
         }
     }
-    let span = eta_max - eta_min;
-    if !span.is_finite() || span <= 1.0e-12 {
-        return false;
+    if has_intercept {
+        let span = eta_max - eta_min;
+        if !span.is_finite() || span <= 1.0e-12 {
+            return false;
+        }
+        let tol = 1.0e-12 * span;
+        (min_1 >= max_0 - tol && max_1 > min_0 + tol) || (min_0 >= max_1 - tol && max_0 > min_1 + tol)
+    } else {
+        // Albert & Anderson (1984): without an intercept, separation along `dir` requires the
+        // hyperplane through the origin (`eta = 0`) to separate `y = 1` and `y = 0`.
+        let max_abs = eta_max.abs().max(eta_min.abs());
+        if !max_abs.is_finite() || max_abs <= 1.0e-12 {
+            return false;
+        }
+        let tol = 1.0e-12 * max_abs;
+        (min_1 >= -tol && max_0 <= tol && (max_1 > tol || min_0 < -tol))
+            || (min_0 >= -tol && max_1 <= tol && (max_0 > tol || min_1 < -tol))
     }
-    let tol = 1.0e-12 * span;
-    (min_1 >= max_0 - tol && max_1 > min_0 + tol) || (min_0 >= max_1 - tol && max_0 > min_1 + tol)
 }
 
 pub(super) fn standardize_glm_design(x: &DenseMatrix) -> Result<(DenseMatrix, Vec<f64>, Vec<f64>, bool), StatsError> {
@@ -276,9 +288,10 @@ fn run_logistic_irls_solver(
             }
             scale *= 0.5;
         }
+        let has_intercept = penalize_from > 0;
         if ridge <= 0.0
-            && (has_logistic_separation(x, y_binary, beta)
-                || has_logistic_separation(x, y_binary, &step)
+            && (has_logistic_separation(x, y_binary, beta, has_intercept)
+                || has_logistic_separation(x, y_binary, &step, has_intercept)
                 || beta.iter().skip(penalize_from).any(|b| b.abs() > 25.0))
         {
             break;
@@ -310,7 +323,7 @@ fn logistic_irls_loop(
     // every non-event is near 0 (true perfect classification, not low/high base prevalence).
     let probs_saturated = p1_probs.iter().zip(y_binary.iter()).all(|(&pr, &yv)| if yv == 1.0 { pr > 1.0 - 1.0e-4 } else { pr < 1.0e-4 });
     let std_slope_diverged = beta_z.iter().skip(penalize_from).any(|b| b.abs() > 25.0);
-    let separated = p1_chol_failed || std_slope_diverged || probs_saturated || has_logistic_separation(z_mat, y_binary, beta_z);
+    let separated = p1_chol_failed || std_slope_diverged || probs_saturated || has_logistic_separation(z_mat, y_binary, beta_z, has_const_intercept);
 
     if !separated {
         let beta_p1 = uncenter_beta(beta_z, means, scales, has_const_intercept);
@@ -537,7 +550,9 @@ pub(super) fn build_glm_term_estimates(
     let mut terms = Vec::with_capacity(beta.len());
     for j in 0..beta.len() {
         let se = se_effective[j];
-        let (stat, p_val) = if se > 0.0 {
+        let (stat, p_val) = if !se.is_finite() {
+            (f64::NAN, f64::NAN)
+        } else if se > 0.0 {
             let stat = beta[j] / se;
             let p_val = match student_t_df {
                 Some(df) => student_t_two_sided_p(stat, df)?,
@@ -634,23 +649,30 @@ mod tests {
         // Complete separation: y = 0 for x < 0, y = 1 for x > 0 (Albert & Anderson 1984).
         let x_complete = DenseMatrix::from_row_major(6, 2, vec![1.0, -3.0, 1.0, -2.0, 1.0, -1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0]).unwrap();
         let y_sep = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-        assert!(has_logistic_separation(&x_complete, &y_sep, &[0.0, 1.0]));
-        assert!(has_logistic_separation(&x_complete, &y_sep, &[0.0, -1.0]));
+        assert!(has_logistic_separation(&x_complete, &y_sep, &[0.0, 1.0], true));
+        assert!(has_logistic_separation(&x_complete, &y_sep, &[0.0, -1.0], true));
 
         // Quasi-complete separation: boundary tie at x = 0 shared by both classes, no strict overlap.
         let x_quasi = DenseMatrix::from_row_major(6, 2, vec![1.0, -2.0, 1.0, -1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap();
-        assert!(has_logistic_separation(&x_quasi, &y_sep, &[0.0, 1.0]));
-        assert!(has_logistic_separation(&x_quasi, &y_sep, &[0.0, -1.0]));
+        assert!(has_logistic_separation(&x_quasi, &y_sep, &[0.0, 1.0], true));
+        assert!(has_logistic_separation(&x_quasi, &y_sep, &[0.0, -1.0], true));
 
         // Overlapping classes: strict interleaving of y = 0 and y = 1 along predictor.
         let y_overlap = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
-        assert!(!has_logistic_separation(&x_complete, &y_overlap, &[0.0, 1.0]));
-        assert!(!has_logistic_separation(&x_complete, &y_overlap, &[0.0, -1.0]));
+        assert!(!has_logistic_separation(&x_complete, &y_overlap, &[0.0, 1.0], true));
+        assert!(!has_logistic_separation(&x_complete, &y_overlap, &[0.0, -1.0], true));
+
+        // CB-1584: No-intercept model with all positive X = 1..6 and y = [0,0,0,1,1,1] is NOT separated at 0.
+        let x_pos_noint = DenseMatrix::from_row_major(6, 1, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        assert!(!has_logistic_separation(&x_pos_noint, &y_sep, &[1.0], false));
+        // No-intercept model with opposite-sign X = [-3,-2,-1,1,2,3] IS separated at 0.
+        let x_signed_noint = DenseMatrix::from_row_major(6, 1, vec![-3.0, -2.0, -1.0, 1.0, 2.0, 3.0]).unwrap();
+        assert!(has_logistic_separation(&x_signed_noint, &y_sep, &[1.0], false));
 
         // Degenerate directions: zero span, non-finite direction, or constant-only predictor.
-        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, 0.0]));
-        assert!(!has_logistic_separation(&x_complete, &y_sep, &[1.0, 0.0]));
-        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, f64::NAN]));
-        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, f64::INFINITY]));
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, 0.0], true));
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[1.0, 0.0], true));
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, f64::NAN], true));
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, f64::INFINITY], true));
     }
 }

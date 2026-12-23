@@ -349,6 +349,17 @@ fn regression_frequency_decimal_fuzz_small_scale_large_mag_and_accounting() {
     assert_eq!(acc.analyzed, 2);
     assert_eq!(acc.excluded_cells, 2, "must count excluded cells in both populated and all-excluded columns");
 
+    // CB-1589: Large-offset narrow-width values (1e13 + 0..9, width 1) must not collapse into bin 0.
+    let vals_1e13: Vec<f64> = (0..10).map(|i| 1e13 + (i as f64)).collect();
+    let spec_1e13 = FrequencyDistributionSpec {
+        binning_rule: FrequencyBinningRule::ExplicitWidth { width: 1.0 },
+        ..FrequencyDistributionSpec::default()
+    };
+    let hist_1e13 = compute_histogram(&vals_1e13, &spec_1e13).unwrap();
+    let non_empty_bins = hist_1e13.series[0].bins.iter().filter(|b| b.count > 0).count();
+    assert!(non_empty_bins >= 9, "CB-1589 1e13 + 0..9 with width 1 must populate distinct bins, got {non_empty_bins} non-empty bins: {:?}", hist_1e13.series[0].bins);
+    assert_eq!(hist_1e13.series[0].bins.iter().map(|b| b.count).sum::<usize>(), 10);
+
     // Small-scale bin widths must format adaptively in footnotes and checklist (never collapsing to 0.000000 / 0.0000).
     let mut small_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
     for (i, &v) in [1e-9, 2e-9, 3e-9, 4e-9, 5e-9].iter().enumerate() {

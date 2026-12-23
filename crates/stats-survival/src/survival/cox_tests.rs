@@ -69,15 +69,17 @@ fn schoenfeld_schur_fallback_matmul_matches_exact_schur_complement() {
     let expected_p0 = curvebook_math::dist::chi2_sf(expected_chi2, 1.0).unwrap();
     assert!((global_chi2 - expected_chi2).abs() < 1e-12, "global_chi2={global_chi2}");
     assert!((ps[0] - expected_p0).abs() < 1e-12, "ps[0]={} vs {}", ps[0], expected_p0);
-    assert_eq!(ps[1], 1.0);
+    assert!(ps[1].is_nan(), "CB-1627 zero-variance covariate Schoenfeld P must be NaN, got {}", ps[1]);
 }
 
 #[test]
-fn solve_quad_form_failure_propagates_nan_score_stat() {
-    // Verify `solve_quad_form` returns Err on non-finite matrix/gradient so `cox_ph` maps
-    // failure to `(NaN, NaN)` rather than fabricating `(0.0, 1.0)`.
-    let bad = solve_quad_form(&[f64::NAN], &[1.0], 1);
-    assert!(bad.is_err());
-    let score_chi2 = bad.unwrap_or(f64::NAN);
-    assert!(score_chi2.is_nan());
+fn cox_score_stat_and_p_maps_failed_solve_to_nan() {
+    // CB-1545: Exercise the production `cox_score_stat_and_p` helper directly with a failing solve.
+    let (chi2, p) = cox_score_stat_and_p(&[f64::NAN], &[1.0], 1).expect("helper returns Ok((NaN, NaN))");
+    assert!(chi2.is_nan() && p.is_nan(), "expected (NaN, NaN), got ({chi2}, {p})");
+    // Valid 1x1 score test: grad = 2, info = 4 -> chi2 = 1.0, P = chi2_sf(1.0, 1.0).
+    let (ok_chi2, ok_p) = cox_score_stat_and_p(&[4.0], &[2.0], 1).expect("valid 1x1 score");
+    // oracle: exact analytical score statistic u^2 / I = 4 / 4 = 1.0.
+    assert!((ok_chi2 - 1.0).abs() < 1e-12);
+    assert!((ok_p - curvebook_math::dist::chi2_sf(1.0, 1.0).unwrap()).abs() < 1e-12);
 }

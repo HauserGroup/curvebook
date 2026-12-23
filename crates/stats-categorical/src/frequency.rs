@@ -516,8 +516,9 @@ fn bin_series_against_edges(
     let mut overflow_count = 0_usize;
 
     // Relative boundary fuzz (1e-12) ensures decimal values on computed right-closed edges
-    // (e.g. 8.3 vs 0.2 + 81 * 0.1 = 8.299999999999999) consistently bin into (e_j, e_{j+1}].
-    let edge_fuzz = |e: f64| 1e-12 * bin_width.max(e.abs());
+    // (e.g. 8.3 vs 0.2 + 81 * 0.1 = 8.299999999999999) consistently bin into (e_j, e_{j+1}],
+    // capped at 1e-6 * bin_width so large-offset narrow bins (e.g. 1e13 + 0..9, width 1) never collapse (CB-1589).
+    let edge_fuzz = |e: f64| (1e-12 * bin_width.max(e.abs())).min(1e-6 * bin_width);
     for &x in values {
         if x < e_first - edge_fuzz(e_first) {
             underflow_count += 1;

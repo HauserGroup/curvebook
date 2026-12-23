@@ -95,3 +95,36 @@ fn unstructured_build_fisher_mats_caches_per_pattern_and_is_permutation_invarian
         }
     }
 }
+
+#[test]
+fn unstructured_eval_ll_only_matches_full_eval_state_across_missingness_patterns() {
+    use super::{UnstructuredClusterBlock, unstructured_eval_ll_only, unstructured_eval_state};
+    use curvebook_math::linalg::DenseMatrix;
+
+    let sigma = DenseMatrix::from_row_major(3, 3, vec![2.4, 0.9, 0.35, 0.9, 1.8, 0.65, 0.35, 0.65, 1.3]).unwrap();
+    let blocks = vec![
+        UnstructuredClusterBlock {
+            x_c: DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap(),
+            y_c: vec![2.1, 3.4, 4.9],
+            tps: vec![0, 1, 2],
+        },
+        UnstructuredClusterBlock {
+            x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 1.0, 2.0]).unwrap(),
+            y_c: vec![1.7, 4.2],
+            tps: vec![0, 2],
+        },
+        UnstructuredClusterBlock {
+            x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 1.0, 1.0, 2.0]).unwrap(),
+            y_c: vec![3.0, 4.6],
+            tps: vec![1, 2],
+        },
+        UnstructuredClusterBlock {
+            x_c: DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap(),
+            y_c: vec![2.5, 3.8, 5.3],
+            tps: vec![0, 1, 2],
+        },
+    ];
+    let full = unstructured_eval_state(&sigma, &blocks, 2).unwrap();
+    let fast = unstructured_eval_ll_only(&sigma, &blocks, 2).unwrap();
+    assert!((fast - full.ll).abs() <= 1e-12 * (1.0 + full.ll.abs()), "ll_only={fast} vs full={}", full.ll);
+}

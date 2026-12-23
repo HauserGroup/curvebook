@@ -848,7 +848,7 @@ pub fn ratio_paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: C
 
 /// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` returning the test result
 /// alongside per-arm geometric means `(gm_a, gm_b)` computed in a single `ln()` pass.
-pub(crate) fn ratio_paired_t_test_with_arm_means(
+fn ratio_paired_t_test_with_arm_means(
     a: &[f64],
     b: &[f64],
     alternative: AlternativeHypothesis,
