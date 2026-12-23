@@ -274,7 +274,7 @@ fn import_replace_linked_csv(
         ..ImportPipelineOptions::default()
     };
     let mut info_copy = info_id.and_then(|iid| doc.info_sheet(iid)).cloned();
-    let _report = apply_import_link_pipeline(
+    let report = apply_import_link_pipeline(
         &mut imported,
         &link_spec,
         ImportSourcePayload::DelimitedText { text, delimiter: csv_opts.delimiter, decimal_separator: csv_opts.decimal_separator },
@@ -299,7 +299,7 @@ fn import_replace_linked_csv(
     if let Some(slot) = doc.data_sheet_mut(id) {
         *slot = imported;
     }
-    Ok((None, Vec::new()))
+    Ok((None, report.warnings))
 }
 
 pub(super) fn import_into_existing_sheet(
@@ -462,7 +462,7 @@ pub(super) fn import_into_existing_sheet(
             validate_outbound_live_links_on_insert_rows(doc, id, link_spec.placement.anchor.row)?;
         }
     }
-    let mut placement_warnings = Vec::new();
+    let mut placement_warnings = report.warnings;
     if let Some(target_ds) = doc.data_sheets.get_mut(target_idx) {
         if !keep_link {
             target_ds.linked_regions.truncate(link_before);

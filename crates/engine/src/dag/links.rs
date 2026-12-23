@@ -868,6 +868,7 @@ fn refresh_single_region(
         engine_err.message = format!("linked region `{}` refresh on sheet `{}` failed: {}", region.id, target.id, engine_err.message);
         engine_err
     })?;
+    source_warnings.extend(pipe_report.warnings.iter().cloned());
     if pipe_report.rows_placed > 0
         && pipe_report.cols_placed > 0
         && let Some(conflict_msg) =

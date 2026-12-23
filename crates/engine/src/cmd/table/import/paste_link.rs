@@ -502,9 +502,9 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         super::provenance::upsert_external_source_info_constants(info, &spec.source, None, payload_resolved_range.as_deref());
     }
 
-    let mut extra_warnings = Vec::new();
+    let mut extra_warnings = report.warnings;
     if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-        extra_warnings = remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?;
+        extra_warnings.extend(remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?);
     }
 
     let mut dirty_seeds = vec![target_id.clone()];

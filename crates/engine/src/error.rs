@@ -339,6 +339,18 @@ impl From<FormatError> for EngineError {
                 Some("Specify `cell_range` (for example `A1:D10`) to import a smaller region, or remove stray distant cells."),
                 false,
             ),
+            FormatError::ReadOnlyTarget { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "read_only_target", "path": path })),
+                Some("Use Save As to write to a new file, or clear the read-only attribute on the target file."),
+                false,
+            ),
+            FormatError::ModifiedExternally { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "external_modification", "path": path })),
+                Some("Use Save As to save a separate copy, or retry with overwrite confirmation to replace the external changes."),
+                false,
+            ),
         };
         build_mapped_error(code, msg, details, remediation, retryable)
     }

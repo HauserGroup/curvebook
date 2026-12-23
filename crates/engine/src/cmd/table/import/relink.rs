@@ -271,6 +271,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         };
 
         staged.linked_regions = saved_regions;
+        source_warnings.extend(pipe_report.warnings.iter().cloned());
         if pipe_report.rows_placed > 0
             && pipe_report.cols_placed > 0
             && let Some(conflict_msg) = dag::find_link_expansion_conflict_for_relink(

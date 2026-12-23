@@ -946,7 +946,9 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         })
     };
     let message = if force_transposed { "pasted transposed table data" } else { "pasted table data" };
-    Ok(recalc.outcome_with_warnings(command_id, message, payload, remap_warnings))
+    let mut warnings = report.warnings;
+    warnings.extend(remap_warnings);
+    Ok(recalc.outcome_with_warnings(command_id, message, payload, warnings))
 }
 
 pub(crate) fn exec_paste(ctx: &mut Ctx<'_>, p: PasteParams) -> Result<CommandOutcome, EngineError> {

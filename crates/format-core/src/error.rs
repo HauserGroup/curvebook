@@ -33,6 +33,8 @@ pub enum FormatError {
     LeaseContention { reason: String },
     JournalLimitExceeded { reason: String },
     WorksheetRangeExceeded { sheet_name: String, cell: String, detail: String },
+    ReadOnlyTarget { path: String },
+    ModifiedExternally { path: String },
 }
 
 impl fmt::Display for FormatError {
@@ -79,6 +81,12 @@ impl fmt::Display for FormatError {
             Self::JournalLimitExceeded { reason } => write!(f, "crash-recovery journal capacity limit exceeded: {reason}"),
             Self::WorksheetRangeExceeded { sheet_name, cell, detail } => {
                 write!(f, "worksheet `{sheet_name}` cell `{cell}` {detail}")
+            }
+            Self::ReadOnlyTarget { path } => {
+                write!(f, "target `{path}` is read-only and cannot be overwritten")
+            }
+            Self::ModifiedExternally { path } => {
+                write!(f, "target `{path}` was modified externally since it was last opened or saved")
             }
         }
     }
@@ -132,6 +140,8 @@ impl From<curvebook_platform::PlatformError> for FormatError {
             curvebook_platform::PlatformError::FileTooLarge { path, actual_bytes, limit_bytes } => {
                 Self::FileTooLarge { path, actual_bytes, limit_bytes }
             }
+            curvebook_platform::PlatformError::ReadOnlyTarget { path } => Self::ReadOnlyTarget { path },
+            curvebook_platform::PlatformError::ModifiedExternally { path } => Self::ModifiedExternally { path },
             curvebook_platform::PlatformError::InvalidPath { reason } => Self::Io(reason),
             other => Self::Io(other.to_string()),
         }

@@ -324,6 +324,7 @@ pub struct ResolvedNumberSeparators {
 
 #[derive(Default)]
 struct NumberSeparatorEvidence {
+    non_empty_tokens: usize,
     us_thousands_hits: usize,
     eu_thousands_hits: usize,
     comma_decimal_candidates: usize,
@@ -342,6 +343,7 @@ where
         if token.is_empty() {
             continue;
         }
+        ev.non_empty_tokens = ev.non_empty_tokens.saturating_add(1);
         let Some((_, body)) = split_numeric_sign(token) else {
             continue;
         };
@@ -470,7 +472,7 @@ where
     let ev = collect_number_separator_evidence(tokens);
     let (inferred_dec, inferred_thousands) = infer_from_evidence(&ev, delimiter);
     if requested_decimal == ',' {
-        let unambiguous_dot_block = (ev.dot_non3_decimal_hits > 0 || ev.us_thousands_hits > 0)
+        let unambiguous_dot_block = (ev.us_thousands_hits > 0 || (ev.dot_non3_decimal_hits > 0 && ev.non_empty_tokens > 1))
             && ev.comma_decimal_candidates == 0
             && ev.comma_non3_decimal_hits == 0
             && ev.eu_thousands_hits == 0;
@@ -1019,5 +1021,27 @@ mod parse_import_number_tests {
         // Slow path: Unicode minus & thousands grouping
         assert_eq!(parse_import_number("\u{2212}1,234.5", '.', Some(',')), Some(-1234.5));
         assert_eq!(parse_import_number("- 42.5", '.', None), Some(-42.5));
+    }
+
+    #[test]
+    fn resolve_delimited_number_separators_preserves_single_cell_parity_and_overrides_dot_blocks() {
+        use super::resolve_delimited_number_separators;
+
+        // Single-cell `"12.34"` under comma locale stays comma-decimal (matches `table.setCell` / CB-125).
+        let single = resolve_delimited_number_separators(["12.34"], ';', ',');
+        assert_eq!(single.decimal_separator, ',');
+        assert!(!single.overrode_comma_decimal_to_dot);
+
+        // Multi-token dot-decimal block overrides comma locale with warning flag (`CB-1538`).
+        let block = resolve_delimited_number_separators(["1.234", "0.567", "12.34", "2.5", "1.250"], '\t', ',');
+        assert_eq!(block.decimal_separator, '.');
+        assert_eq!(block.thousands_separator, None);
+        assert!(block.overrode_comma_decimal_to_dot);
+
+        // Ambiguous 3-decimal block keeps comma-decimal locale.
+        let amb = resolve_delimited_number_separators(["1.234", "5.678"], '\t', ',');
+        assert_eq!(amb.decimal_separator, ',');
+        assert_eq!(amb.thousands_separator, Some('.'));
+        assert!(!amb.overrode_comma_decimal_to_dot);
     }
 }
