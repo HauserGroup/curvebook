@@ -1785,3 +1785,70 @@ _Scope: all current production code in each section, not only recent changes. Se
 - Reproduced: all twelve findings, apart from the parts marked "read only".
 - No performance or simplification finding; nothing was timed.
 - Read as sound: Kaplan–Meier estimates and intervals, restricted mean survival, log-rank and Gehan tests, hazard ratios, Cox likelihood and residuals, competing risks, MANOVA, principal components, correlation matrices, multiple imputation, hierarchical clustering and the other cluster indices.
+
+#### Section: curve-fitting solver (`crates/fit/src`)
+
+##### Pass 1: bugs
+
+### CB-1633 — Row-means mode makes interpolated-unknown intervals too narrow
+- **Severity:** `P2`
+- **Location:** `crates/fit/src/solver/curves.rs` (`inverse_targets`, `interpolate_x_from_y`), `crates/fit/src/linear.rs` (`interpolate_x_list`), `crates/fit/src/result/linear.rs`
+- **Evidence:** With `ReplicateFitMode::RowMeansOnly` the residual SD is the SD of a row mean. Unknowns are not collapsed the same way: a single unknown replicate is given that SD as if it were a row mean, and a mean of *m* unknowns divides the variance by *m* a second time (`sigma * sqrt(inv_w_raw / observations + quad)`). Probe, 2,000 simulated data sets (straight line, 10 X values, 3 replicates, 3 unknown replicates, one fixed seed): the 95% calibration interval covered the true X in 4,767 of 6,000 single unknowns (79%) and 1,597 of 2,000 means of three (80%). Individual-replicates mode on the same design gave 95% and 95%. The nonlinear path was run; the linear path was only read.
+- **Trigger / Impact:** Fit a standard curve with "row means only" and interpolate unknowns. The calibration interval is too narrow, with no note.
+- **Suggested Fix:** Treat an unknown row as one observation in this mode. For single replicates, withhold the interval or add the within-row variance, and say so in a footnote.
+
+### CB-1634 — Horizontal-line comparison for a fully shared curve uses a null model that is not nested
+- **Severity:** `P2`
+- **Location:** `crates/fit/src/solver/comparison.rs` (`compare_vs_horizontal_line`, `horizontal_null_solver_config`, `classify_vs_horizontal`)
+- **Evidence:** The null fit has no parameter rules, so each data set gets its own mean even when every curve parameter is shared. Reproduced with X = 1..6, A: Y = X, B: Y = X + 4 and a shared line: curve SS 48 with 10 df, null also 10 df, so no F test is run (P = N/A), ΔAICc = +3.79, and the report says "Not distinguishable from horizontal line". Against one common mean (SS 83, 11 df) the nested test is F(1, 10) = 7.29, P ≈ 0.022 (hand calculation). `horizontal_mean` reports only the first data set's mean (3.5) under the label "Pooled datasets".
+- **Trigger / Impact:** Global fit with all parameters shared and data sets at different heights. A real slope is reported as flat, and the test is silently replaced by an AICc comparison.
+- **Suggested Fix:** Share the null mean when all curve parameters are shared; otherwise pick a nested null or state that none exists. Report every fitted mean.
+
+### CB-1635 — Fitting several polynomials with outlier detection on marks good fits as ambiguous
+- **Severity:** `P2`
+- **Location:** `crates/fit/src/solver/datasets.rs` (`solve_single_dataset_unit`, `solve_independent_batch`)
+- **Evidence:** The centred polynomial solve is used only when `seed_override` is `None`. The outlier prefilter always passes a seed, so the final fit runs on raw powers of X. Reproduced with two `polynomial_2` data sets, X = 2000..2019: without outlier detection both converge, dependency 0.557 / 0 / 0.557. With "count only" or "eliminate", estimates and SEs are the same but every dependency is 1.000000 and every parameter is flagged `Ambiguous` and `UnboundedCi`. One data set alone is unaffected.
+- **Trigger / Impact:** Turning on outlier detection for two or more data sets with X far from zero (years, temperatures in kelvin) makes a sound fit look unidentifiable.
+- **Suggested Fix:** Convert the seed to the centred basis and keep the centred solve.
+
+### CB-1636 — A curve with no residual degrees of freedom is reported as distinct from a horizontal line
+- **Severity:** `P2`
+- **Location:** `crates/fit/src/solver/comparison.rs` (`classify_vs_horizontal`), `crates/fit/src/solver/comparison_horizontal.rs` (`finalize_horizontal_line_report`)
+- **Evidence:** With df = 0 there is no P value and no AICc, and the missing result falls through to `DistinctFromHorizontalLine`. Reproduced with a straight line through two points: "Distinct from horizontal line (P = N/A, ΔAICc = N/A)". Two such data sets give "All 2 datasets significantly outperform a horizontal line (P < 0.05)".
+- **Trigger / Impact:** Any exactly determined fit. The report claims significance although no test was possible.
+- **Suggested Fix:** Add a "not testable" class for a missing P value and AICc, and exclude it from the summary's significance claim.
+
+### CB-1637 — The table of interpolated unknowns passed to later analyses carries the narrower interval without a label
+- **Severity:** `P3`
+- **Location:** `crates/fit/src/result/aux_tabs.rs` (`append_nonlinear_interpolated_tab`)
+- **Evidence:** The result tab shows both the mean-response interval and the calibration interval. The follow-on table copies only `ci_lower` / `ci_upper`. Reproduced for one replicate at Y = 7.0: the table holds 3.402–3.565, while the calibration interval is 3.190–3.777. The table has no notes and does not name the interval.
+- **Trigger / Impact:** Transforming or plotting interpolated concentrations from this table shows about a quarter of the calibration interval's width in this example.
+- **Suggested Fix:** Pass on the calibration interval, or name the interval in a floating note.
+
+### CB-1638 — Chi-square and F density curves start at zero where the density is infinite
+- **Severity:** `P3`
+- **Location:** `crates/fit/src/distribution_plot.rs` (`eval_continuous_point`)
+- **Evidence:** A non-finite density is replaced by 0.0. Reproduced at X = 0 with default ranges: chi-square df = 1 gives 0.0 then 1.669 at the next grid point; F(1, 10) gives 0.0 then 1.133. Chi-square df = 2 is correct (0.5).
+- **Trigger / Impact:** Plotting chi-square with df < 2 or F with numerator df < 2 draws a false rise from zero.
+- **Suggested Fix:** Start the grid just above zero, or leave the point out.
+
+##### Pass 2: hardening
+
+### CB-1639 — Strict constraints between parameters use a fixed gap that swamps very small values
+- **Severity:** `P3`
+- **Location:** `crates/fit/src/solver/layout.rs` (`strict_above`, `strict_below`, `u_init`)
+- **Evidence:** A strict `B > A` is enforced with a gap of at least `1e-12` in data units. Reproduced with `Y = A*X + B*(1-X)` and `B > A`, data scaled so the least-squares answer is A = 1.002, B = 1.502 times the scale. Scales 1 and 1e-9 are right. At 1e-12 the fit returns 0.752 and 1.752; at 1e-13 it returns −3.748 and 6.252. All report `Converged`. `u_init` also moves a start value by a fixed 0.01 when the bound is below 1e-6; that did not change the answers in this probe.
+- **Trigger / Impact:** Custom equations with strict constraints on picomolar or smaller values in molar units. The constraint then changes the estimates without warning.
+- **Suggested Fix:** Scale the gap and the start offset to the parameter values, or use the next representable number.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: curve-fitting solver
+
+One reviewer read all production code in `crates/fit/src`; test files were skipped apart from one horizontal-line test. All seven findings were reproduced with temporary probes in `curvebook-fit`, removed afterwards. Read as sound, not run: the main and simplex solver steps, Poisson and robust fitting, identifiability, pooled df, confidence and prediction bands, nesting guards in model comparison, contrasts, information criteria, runs test, lack of fit, linear least squares and Deming regression.
