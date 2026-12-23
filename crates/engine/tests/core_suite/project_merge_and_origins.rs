@@ -1032,3 +1032,177 @@ fn non_merge_table_imports_clear_file_path_and_authorized_external_links() {
         let _ = std::fs::remove_file(&trusted);
     }
 }
+
+#[test]
+fn external_donor_clone_and_apply_pipeline_isolate_unmapped_host_collisions_and_copy_images() {
+    use curvebook_doc::{
+        GraphAnnotation, GraphSheet, GraphSpec, ImageMimeKind, LayoutItem, LayoutSheet, LayoutSpec, ProjectImageAsset, RectPt,
+        content_addressed_asset_id,
+    };
+
+    let ws = TempWorkspace::new("external-donor-isolation-images");
+    let donor_path = ws.workdir.join("donor.curvebook");
+
+    // Minimal valid 1x1 PNG payload.
+    let png_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63,
+        0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60,
+        0x82,
+    ];
+    let asset_id = content_addressed_asset_id(&png_bytes);
+    let img_asset = ProjectImageAsset {
+        asset_id: asset_id.clone(),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (1, 1),
+        bytes: png_bytes,
+    };
+
+    // Build donor document containing `data-1`, `data-2`, an overlay graph referencing BOTH,
+    // an embedded image on the graph, and a layout referencing both the graph and `data-2`.
+    let mut donor = ProjectDocument::new("Donor").unwrap();
+    donor.upsert_image_asset(img_asset).unwrap();
+    let d1 = DataSheet::new("data-1", "Donor D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    let d2 = DataSheet::new("data-2", "Donor D2", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    let mut gspec = GraphSpec::default_for_data_sheet(&d1);
+    let mut extra_series = gspec.series[0].clone();
+    extra_series.source_sheet_id = SheetId::new("data-2");
+    gspec.series.push(extra_series);
+    gspec.annotations.push(GraphAnnotation::EmbeddedImage {
+        asset_id: asset_id.clone(),
+        bounds_pt: RectPt::new(10.0, 10.0, 40.0, 40.0),
+        rotation_deg: 0.0,
+        lock_aspect_ratio: true,
+        crop: Default::default(),
+        border: None,
+    });
+    let mut gs = GraphSheet::new_uninitialized_for_data("graph-1", &d1).unwrap();
+    gs.title = String::from("Overlay Graph");
+    gs.spec = gspec;
+    gs.initialized = true;
+    donor.add_data_sheet(d1).unwrap();
+    donor.add_data_sheet(d2).unwrap();
+    donor.add_graph_sheet(gs).unwrap();
+
+    let mut lspec = LayoutSpec::default();
+    lspec.items.push(LayoutItem::LiveGraph {
+        id: String::from("panel-g"),
+        graph_sheet_id: SheetId::new("graph-1"),
+        bounds_pt: RectPt::new(20.0, 20.0, 200.0, 150.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+    lspec.items.push(LayoutItem::LiveTable {
+        id: String::from("panel-t"),
+        source_sheet_id: SheetId::new("data-2"),
+        tab_id: None,
+        bounds_pt: RectPt::new(240.0, 20.0, 200.0, 150.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: Default::default(),
+    });
+    lspec.items.push(LayoutItem::EmbeddedImage {
+        id: String::from("panel-img"),
+        asset_id: asset_id.clone(),
+        bounds_pt: RectPt::new(20.0, 200.0, 80.0, 80.0),
+        rotation_deg: 0.0,
+        lock_aspect_ratio: true,
+        crop: Default::default(),
+        border: None,
+        badge_override: None,
+    });
+    donor.add_layout_sheet(LayoutSheet::new("layout-1", "Donor Layout", lspec).unwrap()).unwrap();
+
+    let donor_bytes = save_project_bytes(&donor).unwrap();
+    std::fs::write(&donor_path, donor_bytes).unwrap();
+
+    // Host project also holds `data-1` and `data-2` (unrelated sheets!).
+    let build_host = || {
+        let mut host = ProjectDocument::new("Host").unwrap();
+        let h1 = DataSheet::new("data-1", "Host D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+        let h2 = DataSheet::new("data-2", "Host D2", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+        host.add_data_sheet(h1).unwrap();
+        host.add_data_sheet(h2).unwrap();
+        Session::from_document(host)
+    };
+
+    // 1. `sheet.clonePipeline` from external donor must isolate `data-2`, warn, and copy image assets.
+    let mut sess_clone = build_host();
+    let clone_out = sess_clone
+        .execute(
+            "sheet.clonePipeline",
+            json!({
+                "sheet_id": "data-1",
+                "donor_path": donor_path.display().to_string(),
+                "clone_analyses": true,
+                "clone_graphs": true,
+                "clone_layouts": true,
+            }),
+        )
+        .unwrap();
+    assert!(
+        clone_out.warnings.iter().any(|w| w.contains("data-2") && w.contains("isolated")),
+        "clonePipeline must warn when isolating colliding external ref data-2; got {:?}",
+        clone_out.warnings
+    );
+    let cloned_graph_id = SheetId::new(clone_out.payload["graph_sheet_ids"][0].as_str().unwrap());
+    let cloned_data_id = SheetId::new(clone_out.payload["sheet_id"].as_str().unwrap());
+    let cloned_graph = sess_clone.document().graph_sheet(&cloned_graph_id).unwrap();
+    assert_eq!(cloned_graph.spec.series[0].source_sheet_id, cloned_data_id);
+    assert_ne!(
+        cloned_graph.spec.series[1].source_sheet_id.as_str(),
+        "data-2",
+        "cloned graph must NOT bind to host project's unrelated data-2"
+    );
+    assert!(cloned_graph.spec.series[1].source_sheet_id.as_str().starts_with("unlinked-data-2"));
+    let cloned_layout_id = SheetId::new(clone_out.payload["layout_sheet_ids"][0].as_str().unwrap());
+    let cloned_layout = sess_clone.document().layout_sheet(&cloned_layout_id).unwrap();
+    let layout_table_src = cloned_layout
+        .spec
+        .items
+        .iter()
+        .find_map(|item| match item {
+            LayoutItem::LiveTable { source_sheet_id, .. } => Some(source_sheet_id.as_str()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(layout_table_src.starts_with("unlinked-data-2"));
+    assert!(
+        sess_clone.document().image_asset(&asset_id).is_some(),
+        "clonePipeline from external donor must copy referenced embedded image asset"
+    );
+
+    // 2. `sheet.applyPipeline` from external donor onto host's `data-2` must map donor `data-1` -> host `data-2`
+    // while simultaneously isolating donor's unmapped `data-2` -> `unlinked-data-2-*`, warn, and copy image assets.
+    let mut sess_apply = build_host();
+    let apply_out = sess_apply
+        .execute(
+            "sheet.applyPipeline",
+            json!({
+                "donor_sheet_id": "data-1",
+                "donor_path": donor_path.display().to_string(),
+                "sheet_id": "data-2",
+                "apply_analyses": false,
+                "apply_graphs": true,
+                "apply_layouts": true,
+            }),
+        )
+        .unwrap();
+    assert!(
+        apply_out.warnings.iter().any(|w| w.contains("data-2") && w.contains("isolated")),
+        "applyPipeline must warn when isolating colliding external ref data-2; got {:?}",
+        apply_out.warnings
+    );
+    let applied_graph_id = SheetId::new(apply_out.payload["graph_sheet_ids"][0].as_str().unwrap());
+    let applied_graph = sess_apply.document().graph_sheet(&applied_graph_id).unwrap();
+    assert_eq!(applied_graph.spec.series[0].source_sheet_id.as_str(), "data-2", "donor data-1 must bind to target data-2");
+    assert!(
+        applied_graph.spec.series[1].source_sheet_id.as_str().starts_with("unlinked-data-2"),
+        "donor unmapped data-2 must be isolated, got {}",
+        applied_graph.spec.series[1].source_sheet_id
+    );
+    assert!(
+        sess_apply.document().image_asset(&asset_id).is_some(),
+        "applyPipeline from external donor must copy referenced embedded image asset"
+    );
+}

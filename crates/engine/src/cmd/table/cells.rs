@@ -189,6 +189,11 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
         .result_sheets
         .iter()
         .any(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty) || doc.upstream_dependencies(&res.id).contains(&sheet_id));
+    // Recalculation can prune `point_overrides` on any downstream graph (e.g. a filtered transform
+    // whose row count shrinks), and `SingleCellDelta` does not snapshot/restore graph sheets (`CB-1645`).
+    if has_dependents && doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
+        return Ok(None);
+    }
     // Pivot `SelectAndTransform` recalculations can mutate `doc.graph_sheets` via
     // `remap_pivot_dataset_order`, which `SingleCellDelta` does not snapshot/restore.
     if has_dependents
@@ -861,7 +866,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
     let spec = ImportLinkSpec { source: LinkSource::Clipboard, filter, placement };
     let raw_id = p.sheet_id.clone();
 
-    let (id, report, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, true, |doc, id| {
+    let (id, (report, remap_warnings), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, true, |doc, id| {
         let existing_rows_before = doc.data_sheet(id).map_or(0, |d| d.archetype.row_count());
         let other_project_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
         let outbound_insert_check = if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before {
@@ -916,10 +921,13 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
                 }
             }
         }
-        if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-            remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed);
-        }
-        Ok(report)
+        let remap_warnings =
+            if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
+                remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?
+            } else {
+                Vec::new()
+            };
+        Ok((report, remap_warnings))
     })?;
     let payload = if force_transposed {
         json!({
@@ -938,7 +946,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         })
     };
     let message = if force_transposed { "pasted transposed table data" } else { "pasted table data" };
-    Ok(recalc.outcome(command_id, message, payload))
+    Ok(recalc.outcome_with_warnings(command_id, message, payload, remap_warnings))
 }
 
 pub(crate) fn exec_paste(ctx: &mut Ctx<'_>, p: PasteParams) -> Result<CommandOutcome, EngineError> {

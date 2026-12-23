@@ -292,3 +292,447 @@ fn qol8_layout_canvas_presets_preflight_and_all_presets() {
     );
     assert_bad_input(&mut s, "layout.addPanel", json!({ "sheet_id": "lay-id", "kind": "text", "markdown": "Dup", "panel_id": "panel-2" }));
 }
+
+#[test]
+fn row_edits_remap_factorial_dunnett_baseline_window_and_refuse_split_baseline() {
+    use curvebook_doc::{AnalysisKind, BaselineKind, CellCoord, MultiplicityMethod, ResultStatus, TransformAnalysisSpec};
+
+    // 1. Grouped two-way ANOVA with Dunnett against row 0 ("Vehicle"): sorting by row title
+    //    moves Vehicle to row 2; Dunnett must still compare against Vehicle.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "g1", "kind": "grouped", "cols": 2, "rows": 3, "replicates": 2 }));
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "g1", "titles": ["Vehicle", "Low", "High"] }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "g1", "titles": ["C1", "C2"] }));
+    let grouped_vals = [
+        (0, 0, 0, 1.0), (0, 0, 1, 1.2), (0, 1, 0, 1.5), (0, 1, 1, 1.7),
+        (1, 0, 0, 4.0), (1, 0, 1, 4.3), (1, 1, 0, 4.8), (1, 1, 1, 5.0),
+        (2, 0, 0, 9.0), (2, 0, 1, 9.4), (2, 1, 0, 9.8), (2, 1, 1, 10.1),
+    ];
+    for (r, c, sc, v) in grouped_vals {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": sc, "value": v }));
+    }
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-dunnett",
+            "source_sheet_id": "g1",
+            "kind": "two_way_anova",
+            "multiplicity": "dunnett",
+            "control_column": 0
+        }),
+    );
+    let before_cmp = s.document().result_sheet(&SheetId::new("res-dunnett")).unwrap().pairwise_comparisons.clone();
+    assert!(!before_cmp.is_empty());
+    assert!(before_cmp.iter().all(|c| c.label_a.contains("Vehicle") || c.label_b.contains("Vehicle")));
+
+    ok_cmd(&mut s, "table.sortRows", json!({ "sheet_id": "g1", "by": "row_title", "direction": "asc" }));
+    let res_after = s.document().result_sheet(&SheetId::new("res-dunnett")).unwrap();
+    assert_eq!(res_after.status, ResultStatus::UpToDate);
+    if let AnalysisKind::FactorialAnova(fac) = &res_after.analysis.kind {
+        assert_eq!(fac.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 2 });
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    assert!(
+        res_after.pairwise_comparisons.iter().all(|c| c.label_a.contains("Vehicle") || c.label_b.contains("Vehicle")),
+        "Dunnett must still compare against Vehicle after sorting rows; got {:?}",
+        res_after.pairwise_comparisons
+    );
+
+    // 2. RemoveBaseline with RowRangeMean(0..=2) shifts on insertRows(at_row=0) and refuses split.
+    let mut s_base = Session::new();
+    ok_cmd(&mut s_base, "sheet.createData", json!({ "sheet_id": "c1", "kind": "column", "cols": 1, "rows": 5 }));
+    for (r, v) in [1.0, 2.0, 3.0, 10.0, 20.0].into_iter().enumerate() {
+        ok_cmd(&mut s_base, "table.setCell", json!({ "sheet_id": "c1", "row": r, "col": 0, "value": v }));
+    }
+    ok_cmd(
+        &mut s_base,
+        "transform.run",
+        json!({
+            "sheet_id": "res-base",
+            "source_sheet_id": "c1",
+            "kind": "remove_baseline",
+            "baseline_kind": { "RowRangeMean": { "start_row": 0, "end_row": 2 } }
+        }),
+    );
+    let base_vals = |sess: &Session, rows: &[usize]| -> Vec<f64> {
+        let ad = sess.document().result_sheet(&SheetId::new("res-base")).unwrap().analyzable_data.as_ref().unwrap();
+        rows.iter().map(|&r| ad.cell(CellCoord::new(r, 0, 0)).unwrap().active_number().unwrap()).collect()
+    };
+    assert_eq!(base_vals(&s_base, &[0, 1, 2, 3, 4]), vec![-1.0, 0.0, 1.0, 8.0, 18.0]);
+
+    ok_cmd(&mut s_base, "table.insertRows", json!({ "sheet_id": "c1", "at_row": 0, "count": 1 }));
+    let res_base = s_base.document().result_sheet(&SheetId::new("res-base")).unwrap();
+    if let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_kind: Some(BaselineKind::RowRangeMean { start_row, end_row }), .. }) =
+        &res_base.analysis.kind
+    {
+        assert_eq!((*start_row, *end_row), (1, 3));
+    } else {
+        panic!("expected RowRangeMean");
+    }
+    assert_eq!(base_vals(&s_base, &[1, 2, 3, 4, 5]), vec![-1.0, 0.0, 1.0, 8.0, 18.0]);
+
+    // Inserting inside the middle of the shifted window (at_row=2 splits 1..=3) must fail with Conflict.
+    let split_err = s_base.execute("table.insertRows", json!({ "sheet_id": "c1", "at_row": 2, "count": 1 })).expect_err("split baseline must fail");
+    assert_eq!(split_err.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn grouped_insert_column_preserves_dunnett_row_control_preselected_pairs_and_brackets() {
+    use curvebook_doc::{AnalysisKind, MultiplicityMethod, ResultStatus};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "g1", "kind": "grouped", "cols": 2, "rows": 3, "replicates": 2 }));
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "g1", "titles": ["Vehicle", "Low", "High"] }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "g1", "titles": ["C1", "C2"] }));
+    for (r, base) in [(0, 1.0), (1, 5.0), (2, 10.0)] {
+        for c in 0..2 {
+            let offset = (c as f64) * 3.0;
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": 0, "value": base + offset }));
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": 1, "value": base + offset + 0.4 }));
+        }
+    }
+
+    // 1. Dunnett against Low (row index 1, control_factor: None).
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-dunnett",
+            "source_sheet_id": "g1",
+            "kind": "two_way_anova",
+            "multiplicity": "dunnett",
+            "control_column": 1
+        }),
+    );
+
+    // 2. Preselected pair Vehicle:C1 (0*2+0=0) vs Low:C1 (1*2+0=2).
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-pre",
+            "source_sheet_id": "g1",
+            "kind": "two_way_anova",
+            "comparison_family_mode": "preselected_pairs",
+            "preselected_pairs": [[0, 2]],
+            "multiplicity": "bonferroni"
+        }),
+    );
+
+    // 3. Per-slice cell comparisons with brackets on all 3 rows: (0,1), (2,3), (4,5).
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-cells",
+            "source_sheet_id": "g1",
+            "kind": "two_way_anova",
+            "comparison_family_mode": "per_slice_families",
+            "multiplicity": "tukey"
+        }),
+    );
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr-1", "data_sheet_id": "g1" }));
+    for (a, b) in [(0, 1), (2, 3), (4, 5)] {
+        ok_cmd(
+            &mut s,
+            "graph.addComparisonBrackets",
+            json!({ "sheet_id": "gr-1", "result_sheet_id": "res-cells", "group_a": a, "group_b": b }),
+        );
+    }
+
+    // Insert a blank column at 0.
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "g1", "at_col": 0, "title": "New" }));
+
+    // CB-1641: Dunnett control stays row 1 ("Low").
+    let dunnett_rs = s.document().result_sheet(&SheetId::new("res-dunnett")).unwrap();
+    if let AnalysisKind::FactorialAnova(fac) = &dunnett_rs.analysis.kind {
+        assert_eq!(fac.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 1 });
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    assert!(dunnett_rs.pairwise_comparisons.iter().all(|c| c.label_a.contains("Low") || c.label_b.contains("Low")));
+
+    // CB-1554: All 3 brackets survive and remap from (0,1),(2,3),(4,5) -> (1,2),(4,5),(7,8).
+    let brackets: Vec<(usize, usize)> = s.document().graph_sheet(&SheetId::new("gr-1")).unwrap().spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
+    assert_eq!(brackets, vec![(1, 2), (4, 5), (7, 8)]);
+
+    // Fill the new column 0 so all 3 columns are active.
+    for (r, v) in [(0, 20.0), (1, 25.0), (2, 30.0)] {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 0, "subcol": 0, "value": v }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 0, "subcol": 1, "value": v + 0.5 }));
+    }
+
+    // CB-1641: preselected pair is now (1, 4) and compares Vehicle:C1 vs Low:C1.
+    let pre_rs = s.document().result_sheet(&SheetId::new("res-pre")).unwrap();
+    assert_eq!(pre_rs.status, ResultStatus::UpToDate);
+    if let AnalysisKind::FactorialAnova(fac) = &pre_rs.analysis.kind {
+        assert_eq!(fac.preselected_pairs, vec![(1, 4)]);
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    let cmp = &pre_rs.pairwise_comparisons[0];
+    assert!(
+        (cmp.label_a == "Vehicle:C1" && cmp.label_b == "Low:C1") || (cmp.label_b == "Vehicle:C1" && cmp.label_a == "Low:C1"),
+        "expected Vehicle:C1 vs Low:C1, got {} vs {}",
+        cmp.label_a,
+        cmp.label_b
+    );
+
+    // CB-1554: remapped brackets match recomputed cell comparison records.
+    let cell_pairs = &s.document().result_sheet(&SheetId::new("res-cells")).unwrap().pairwise_comparisons;
+    for (a, b) in brackets {
+        assert!(
+            cell_pairs.iter().any(|p| (p.group_a == a && p.group_b == b) || (p.group_a == b && p.group_b == a)),
+            "bracket ({a}, {b}) must match a recomputed comparison record"
+        );
+    }
+}
+
+#[test]
+fn transform_chain_and_default_two_group_remap_across_column_and_row_edits() {
+    use curvebook_doc::{PointStyleOverride, ResultStatus};
+
+    // CB-1642: table (A, B, C) -> log transform -> t-test(B vs C) + graph(A, B, C) with point override.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t1", "kind": "column", "cols": 3, "rows": 4 }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "t1", "titles": ["A", "B", "C"] }));
+    for (r, (a, b, c)) in [(1.0, 10.0, 30.0), (2.0, 12.0, 35.0), (3.0, 11.0, 32.0), (4.0, 13.0, 38.0)].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": r, "col": 0, "value": a }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": r, "col": 1, "value": b }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": r, "col": 2, "value": c }));
+    }
+    ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "tx-log", "source_sheet_id": "t1", "kind": "math", "y_transform": "log10" }));
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({ "sheet_id": "res-t", "source_sheet_id": "tx-log", "kind": "unpaired_t", "selected_data_sets": [1, 2] }),
+    );
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr-tx", "data_sheet_id": "tx-log" }));
+    {
+        let mut doc = s.document().clone();
+        doc.graph_sheet_mut(&SheetId::new("gr-tx")).unwrap().spec.point_overrides.push(PointStyleOverride {
+            series_index: 1,
+            point_index: 1,
+            subcol: None,
+            fill_color: Some(curvebook_palette::Rgba8::rgb(255, 0, 0)),
+            ..Default::default()
+        });
+        s = Session::from_document(doc);
+    }
+    let p_before = s
+        .document()
+        .result_sheet(&SheetId::new("res-t"))
+        .unwrap()
+        .scalars
+        .iter()
+        .find(|sc| sc.key == "PValue")
+        .unwrap()
+        .value;
+
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "t1", "at_col": 0, "title": "New" }));
+    let res_t = s.document().result_sheet(&SheetId::new("res-t")).unwrap();
+    assert_eq!(res_t.status, ResultStatus::UpToDate);
+    assert_eq!(res_t.analysis.selected_data_sets, vec![2, 3], "downstream t-test must shift from [1,2] to [2,3]");
+    let p_after = res_t.scalars.iter().find(|sc| sc.key == "PValue").unwrap().value;
+    assert!((p_before - p_after).abs() < 1e-12, "downstream t-test P value must stay unchanged ({p_before} vs {p_after})");
+
+    let series_cols: Vec<usize> = s.document().graph_sheet(&SheetId::new("gr-tx")).unwrap().spec.series.iter().map(|sr| sr.data_set_index).collect();
+    assert_eq!(series_cols, vec![1, 2, 3], "graph built on transform must shift series indices from [0,1,2] to [1,2,3]");
+
+    // Row edit propagates to point overrides on graph built on transform.
+    ok_cmd(&mut s, "table.insertRows", json!({ "sheet_id": "t1", "at_row": 0, "count": 1 }));
+    let ov_after = &s.document().graph_sheet(&SheetId::new("gr-tx")).unwrap().spec.point_overrides[0];
+    assert_eq!(ov_after.point_index, 2, "point override on transform graph must shift from row 1 to row 2");
+
+    // CB-1644: default two-group test (empty selected_data_sets) keeps comparing A vs B after insertColumn at 0.
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "c2", "kind": "column", "cols": 2, "rows": 4 }));
+    ok_cmd(&mut s2, "table.setGroupTitles", json!({ "sheet_id": "c2", "titles": ["A", "B"] }));
+    for (r, (a, b)) in [(1.0, 10.0), (2.0, 11.0), (3.0, 12.0), (4.0, 13.0)].into_iter().enumerate() {
+        ok_cmd(&mut s2, "table.setCell", json!({ "sheet_id": "c2", "row": r, "col": 0, "value": a }));
+        ok_cmd(&mut s2, "table.setCell", json!({ "sheet_id": "c2", "row": r, "col": 1, "value": b }));
+    }
+    ok_cmd(&mut s2, "stats.run", json!({ "sheet_id": "res-def", "source_sheet_id": "c2", "kind": "unpaired_t" }));
+    let p_def_before = s2
+        .document()
+        .result_sheet(&SheetId::new("res-def"))
+        .unwrap()
+        .scalars
+        .iter()
+        .find(|sc| sc.key == "PValue")
+        .unwrap()
+        .value;
+
+    ok_cmd(&mut s2, "table.insertColumn", json!({ "sheet_id": "c2", "at_col": 0, "title": "New" }));
+    for (r, v) in [100.0, 200.0, 300.0, 400.0].into_iter().enumerate() {
+        ok_cmd(&mut s2, "table.setCell", json!({ "sheet_id": "c2", "row": r, "col": 0, "value": v }));
+    }
+    let res_def = s2.document().result_sheet(&SheetId::new("res-def")).unwrap();
+    assert_eq!(res_def.status, ResultStatus::UpToDate);
+    assert_eq!(res_def.analysis.selected_data_sets, vec![1, 2]);
+    let p_def_after = res_def.scalars.iter().find(|sc| sc.key == "PValue").unwrap().value;
+    assert!((p_def_before - p_def_after).abs() < 1e-12, "default two-group test must still compare A vs B");
+}
+
+#[test]
+fn set_categorical_order_remaps_mv_factorial_dunnett_and_preselected_pairs() {
+    use curvebook_doc::{AnalysisKind, MultiplicityMethod, ResultStatus};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "cols": 3, "rows": 12 }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "mv1", "titles": ["Dose", "Sex", "Y"] }));
+    let rows = [
+        ("Vehicle", "M", 1.0), ("Vehicle", "M", 1.2), ("Vehicle", "F", 1.5), ("Vehicle", "F", 1.7),
+        ("Low", "M", 4.0), ("Low", "M", 4.2), ("Low", "F", 4.6), ("Low", "F", 4.8),
+        ("High", "M", 9.0), ("High", "M", 9.3), ("High", "F", 9.7), ("High", "F", 9.9),
+    ];
+    for (r, (dose, sex, y)) in rows.into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 0, "value": dose }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 1, "value": sex }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 2, "value": y }));
+    }
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-mv-dunnett",
+            "source_sheet_id": "mv1",
+            "kind": "two_way_anova",
+            "multifactor_columns": [0, 1],
+            "response_column": 2,
+            "multiplicity": "dunnett",
+            "control_column": 0
+        }),
+    );
+    // Vehicle:M = 0*2+0 = 0, Low:M = 1*2+0 = 2.
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-mv-pre",
+            "source_sheet_id": "mv1",
+            "kind": "two_way_anova",
+            "multifactor_columns": [0, 1],
+            "response_column": 2,
+            "comparison_family_mode": "preselected_pairs",
+            "preselected_pairs": [[0, 2]],
+            "multiplicity": "bonferroni"
+        }),
+    );
+
+    // Reorder Dose alphabetically: High=0, Low=1, Vehicle=2.
+    ok_cmd(&mut s, "table.setCategoricalOrder", json!({ "sheet_id": "mv1", "col": 0, "order": "alphabetical" }));
+
+    let dunnett_rs = s.document().result_sheet(&SheetId::new("res-mv-dunnett")).unwrap();
+    assert_eq!(dunnett_rs.status, ResultStatus::UpToDate);
+    if let AnalysisKind::FactorialAnova(fac) = &dunnett_rs.analysis.kind {
+        assert_eq!(fac.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 2 });
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    assert!(
+        dunnett_rs.pairwise_comparisons.iter().all(|c| c.label_a.contains("Vehicle") || c.label_b.contains("Vehicle")),
+        "Dunnett must still compare against Vehicle after setCategoricalOrder; got {:?}",
+        dunnett_rs.pairwise_comparisons
+    );
+
+    let pre_rs = s.document().result_sheet(&SheetId::new("res-mv-pre")).unwrap();
+    assert_eq!(pre_rs.status, ResultStatus::UpToDate);
+    // Vehicle:M is now 2*2+0 = 4, Low:M is still 1*2+0 = 2.
+    if let AnalysisKind::FactorialAnova(fac) = &pre_rs.analysis.kind {
+        assert_eq!(fac.preselected_pairs, vec![(4, 2)]);
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    let cmp = &pre_rs.pairwise_comparisons[0];
+    assert!(
+        (cmp.label_a == "Vehicle:M" && cmp.label_b == "Low:M") || (cmp.label_b == "Vehicle:M" && cmp.label_a == "Low:M"),
+        "expected Vehicle:M vs Low:M, got {} vs {}",
+        cmp.label_a,
+        cmp.label_b
+    );
+}
+
+#[test]
+fn grouped_append_and_duplicate_column_remap_preselected_pairs_and_brackets() {
+    // CB-1554 & CB-1641: appending a column at the end of a Grouped table (`table.insertColumn`
+    // without `at_col` or with `at_col == cols`, and `table.duplicateColumn`) changes the flat
+    // cell stride `row * cols + col` and must still remap preselected_pairs and graph brackets
+    // while extending matching graph series.
+    let mut s = Session::new();
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({ "sheet_id": "g1", "title": "Grouped", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 }),
+    );
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "g1", "titles": ["C1", "C2"] }));
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "g1", "titles": ["Vehicle", "Low"] }));
+    let vals = [
+        [(1.0, 1.2), (2.0, 2.3)],
+        [(5.0, 5.4), (7.0, 7.3)],
+    ];
+    for (r, row) in vals.iter().enumerate() {
+        for (c, (v0, v1)) in row.iter().enumerate() {
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": 0, "value": v0 }));
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": c, "subcol": 1, "value": v1 }));
+        }
+    }
+    // 2x2 flat indices: Vehicle:C1 = 0, Vehicle:C2 = 1, Low:C1 = 2, Low:C2 = 3.
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({
+            "sheet_id": "res-pre",
+            "source_sheet_id": "g1",
+            "kind": "two_way_anova",
+            "comparison_family_mode": "preselected_pairs",
+            "preselected_pairs": [[0, 2], [1, 3]],
+            "multiplicity": "bonferroni"
+        }),
+    );
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr1", "data_sheet_id": "g1" }));
+    for (a, b) in [(0, 2), (1, 3)] {
+        ok_cmd(
+            &mut s,
+            "graph.addComparisonBrackets",
+            json!({ "sheet_id": "gr1", "result_sheet_id": "res-pre", "group_a": a, "group_b": b }),
+        );
+    }
+
+    // 1) Append column at the end via default `at_col: None` (cols: 2 -> 3).
+    // Flat indices must shift: (0, 2) -> (0, 3), (1, 3) -> (1, 4).
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "g1", "title": "C3" }));
+    for r in 0..2 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 2, "subcol": 0, "value": 9.0 + r as f64 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 2, "subcol": 1, "value": 9.5 + r as f64 }));
+    }
+
+    let pre_rs = s.document().result_sheet(&SheetId::new("res-pre")).unwrap();
+    if let AnalysisKind::FactorialAnova(fac) = &pre_rs.analysis.kind {
+        assert_eq!(fac.preselected_pairs, vec![(0, 3), (1, 4)], "append column must remap Grouped flat indices");
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    let gr = s.document().graph_sheet(&SheetId::new("gr1")).unwrap();
+    assert_eq!(gr.spec.series.len(), 3, "append column must still extend matching graph series");
+    let pairs_after_append: Vec<(usize, usize)> = gr.spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
+    assert_eq!(pairs_after_append, vec![(0, 3), (1, 4)], "append column must remap Grouped graph brackets");
+
+    // 2) Duplicate a column (appends at end, cols: 3 -> 4).
+    // Flat indices must shift: (0, 3) -> (0, 4), (1, 4) -> (1, 5).
+    ok_cmd(&mut s, "table.duplicateColumn", json!({ "sheet_id": "g1", "col": 0, "title": "C4" }));
+
+    let pre_rs2 = s.document().result_sheet(&SheetId::new("res-pre")).unwrap();
+    assert_eq!(pre_rs2.status, ResultStatus::UpToDate);
+    if let AnalysisKind::FactorialAnova(fac) = &pre_rs2.analysis.kind {
+        assert_eq!(fac.preselected_pairs, vec![(0, 4), (1, 5)], "duplicateColumn must remap Grouped flat indices");
+    } else {
+        panic!("expected FactorialAnova");
+    }
+    let gr2 = s.document().graph_sheet(&SheetId::new("gr1")).unwrap();
+    assert_eq!(gr2.spec.series.len(), 4, "duplicateColumn must still extend matching graph series");
+    let pairs_after_dup: Vec<(usize, usize)> = gr2.spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
+    assert_eq!(pairs_after_dup, vec![(0, 4), (1, 5)], "duplicateColumn must remap Grouped graph brackets");
+}

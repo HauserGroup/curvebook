@@ -137,9 +137,7 @@ pub(crate) fn upsert_external_source_info_constants(
     let describes = |(want_file, want_location): &(String, String), n: usize| {
         let (file_key, location_key) = slot_names(n);
         let recorded = text(info, &location_key);
-        let same_location = recorded
-            .strip_prefix(want_location.as_str())
-            .is_some_and(|rest| rest.is_empty() || (has_range_suffix(want_location) && rest.starts_with(" (")));
+        let same_location = location_matches_identity(&recorded, want_location);
         text(info, &file_key) == *want_file && same_location
     };
     let is_free = |n: usize| {
@@ -163,11 +161,45 @@ fn has_range_suffix(location: &str) -> bool {
     location.starts_with("Table: ") || location.starts_with("Name: ")
 }
 
+fn normalize_location_sheet_quotes(s: &str) -> String {
+    let clean = s.trim().replace('$', "");
+    if let Some((sheet_part, range_part)) = clean.split_once('!') {
+        let unquoted = sheet_part
+            .strip_prefix('\'')
+            .and_then(|inner| inner.strip_suffix('\''))
+            .map_or_else(|| sheet_part.to_owned(), |inner| inner.replace("''", "'"));
+        format!("{unquoted}!{range_part}")
+    } else if let Some(inner) = clean.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
+        inner.replace("''", "'")
+    } else {
+        clean
+    }
+}
+
+fn location_matches_identity(recorded: &str, want_location: &str) -> bool {
+    let rec_norm = normalize_location_sheet_quotes(recorded).to_lowercase();
+    let want_norm = normalize_location_sheet_quotes(want_location).to_lowercase();
+    rec_norm.strip_prefix(want_norm.as_str()).is_some_and(|rest| {
+        rest.is_empty()
+            || (has_range_suffix(want_location) && rest.starts_with(" ("))
+            || (!has_range_suffix(want_location) && !want_norm.contains('!') && rest.starts_with('!'))
+    })
+}
+
+fn defined_name_location_prefix(name: &str, scope_sheet: Option<&str>) -> String {
+    match scope_sheet.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(scope) => format!("Name: {scope}!{name}"),
+        None => format!("Name: {name}"),
+    }
+}
+
 /// File name and stable location prefix that identify an external source on an info sheet.
 fn source_identity(source: &LinkSource) -> Option<(String, String)> {
     let file = extract_source_label(Some(source.external_path()?), "external");
     let location = match source {
-        LinkSource::ExternalXlsx { target: XlsxLinkTarget::DefinedName { name, .. }, .. } => format!("Name: {name}"),
+        LinkSource::ExternalXlsx { target: XlsxLinkTarget::DefinedName { name, scope_sheet }, .. } => {
+            defined_name_location_prefix(name, scope_sheet.as_deref())
+        }
         LinkSource::ExternalXlsx { target, .. } => target.display_label().replace('$', ""),
         _ => String::from("Delimited file"),
     };
@@ -181,10 +213,13 @@ fn format_xlsx_source_location(target: &XlsxLinkTarget, resolved_range: Option<&
             Some(r) => format!("Table: {table_name} ({r})"),
             None => format!("Table: {table_name}"),
         },
-        XlsxLinkTarget::DefinedName { name, .. } => match clean_resolved {
-            Some(r) => format!("Name: {name} ({r})"),
-            None => format!("Name: {name}"),
-        },
+        XlsxLinkTarget::DefinedName { name, scope_sheet } => {
+            let base = defined_name_location_prefix(name, scope_sheet.as_deref());
+            match clean_resolved {
+                Some(r) => format!("{base} ({r})"),
+                None => base,
+            }
+        }
         XlsxLinkTarget::WorksheetRange { .. } => clean_resolved.map_or_else(|| target.display_label(), str::to_owned),
     }
 }

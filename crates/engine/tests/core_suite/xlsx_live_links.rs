@@ -479,3 +479,97 @@ fn split_root_policy_blocks_reading_xlsx_from_write_only_root() {
         .expect_err("relinkSource from write-only root must fail");
     assert_eq!(relink_err.code, ErrorCode::PathEscape);
 }
+
+#[test]
+fn duplicate_sheet_and_relink_preserve_legacy_unverified_link_typed_cells() {
+    use curvebook_doc::{
+        Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind,
+        LegacyLinkRef, LinkSource, LinkedDataRegion, PlacementMode, SheetCellRange, TableArchetype,
+    };
+
+    // 1. `sheet.duplicate` copies `legacy_unverified_links` so manually typed cells inside the
+    //    legacy link bounding box survive recalculation on the duplicate.
+    let mut doc = ProjectDocument::new("Legacy Dup").unwrap();
+    let mut src = DataSheet::new("src", "Source", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    src.set_cell(CellCoord::new(0, 0, 0), Cell::number(10.0)).unwrap();
+    src.set_cell(CellCoord::new(1, 0, 0), Cell::number(20.0)).unwrap();
+    doc.add_data_sheet(src).unwrap();
+
+    let mut dst = DataSheet::new("dst", "Dest", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap())).unwrap();
+    dst.set_cell(CellCoord::new(0, 0, 0), Cell::number(10.0)).unwrap();
+    dst.set_cell(CellCoord::new(1, 0, 0), Cell::number(20.0)).unwrap();
+    dst.set_cell(CellCoord::new(2, 0, 0), Cell::number(999.0)).unwrap();
+    let region = LinkedDataRegion::new(
+        "lnk-legacy",
+        ImportLinkSpec {
+            source: LinkSource::InternalSheet {
+                sheet_id: SheetId::new("src"),
+                kind: InternalLinkKind::DataSheet,
+                tab_id: None,
+                range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+            },
+            filter: ImportFilterSpec::default(),
+            placement: ImportPlacementSpec { mode: PlacementMode::Overwrite, anchor: CellCoord::new(0, 0, 0), ..Default::default() },
+        },
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
+        "legacy link",
+        None,
+    );
+    dst.add_linked_region(region).unwrap();
+    doc.add_data_sheet(dst).unwrap();
+    doc.legacy_unverified_links.push(LegacyLinkRef { sheet_id: SheetId::new("dst"), region_id: String::from("lnk-legacy") });
+
+    let mut session = Session::from_document(doc);
+    let dup = session.execute("sheet.duplicate", json!({ "sheet_id": "dst", "new_sheet_id": "dst-copy" })).unwrap();
+    assert_eq!(dup.payload["sheet_id"], "dst-copy");
+    session.execute("project.recalculate", json!({})).unwrap();
+    let copy_typed = session.document().data_sheet(&SheetId::new("dst-copy")).unwrap().cell(CellCoord::new(2, 0, 0)).unwrap();
+    assert_eq!(copy_typed.active_number(), Some(999.0), "typed cell 999 in legacy link area must survive sheet.duplicate + recalc");
+
+    // 2. `table.relinkSource` preserves unwritten typed cells in a legacy unverified external link area.
+    let ws = TempWorkspace::new("legacy-relink-preserve");
+    let csv_a = ws.workdir.join("a.csv");
+    let csv_b = ws.workdir.join("b.csv");
+    fs::write(&csv_a, "10\n20\n").unwrap();
+    fs::write(&csv_b, "30\n40\n").unwrap();
+
+    let mut ext_doc = ProjectDocument::new("Legacy Relink").unwrap();
+    let mut ext_ds = DataSheet::new("ext", "Ext", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap())).unwrap();
+    ext_ds.set_cell(CellCoord::new(0, 0, 0), Cell::number(10.0)).unwrap();
+    ext_ds.set_cell(CellCoord::new(1, 0, 0), Cell::number(20.0)).unwrap();
+    ext_ds.set_cell(CellCoord::new(2, 0, 0), Cell::number(999.0)).unwrap();
+    let ext_region = LinkedDataRegion::new(
+        "lnk-ext-legacy",
+        ImportLinkSpec {
+            source: LinkSource::ExternalDelimitedFile {
+                path: csv_a.display().to_string(),
+                relative_path: None,
+                delimiter: ',',
+                decimal_separator: '.',
+            },
+            filter: ImportFilterSpec::default(),
+            placement: ImportPlacementSpec { mode: PlacementMode::Overwrite, anchor: CellCoord::new(0, 0, 0), ..Default::default() },
+        },
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
+        "legacy ext link",
+        None,
+    );
+    ext_ds.add_linked_region(ext_region).unwrap();
+    ext_doc.add_data_sheet(ext_ds).unwrap();
+    ext_doc.legacy_unverified_links.push(LegacyLinkRef { sheet_id: SheetId::new("ext"), region_id: String::from("lnk-ext-legacy") });
+
+    let mut ext_session = Session::from_document(ext_doc);
+    let relink_out = ext_session
+        .execute("table.relinkSource", json!({ "sheet_id": "ext", "region_id": "lnk-ext-legacy", "path": csv_b.display().to_string() }))
+        .unwrap();
+    assert!(
+        relink_out.warnings.iter().any(|w| w.contains("preserved 1 cell")),
+        "relinkSource must warn when preserving unwritten legacy cells; got {:?}",
+        relink_out.warnings
+    );
+    let relinked = ext_session.document().data_sheet(&SheetId::new("ext")).unwrap();
+    assert_eq!(relinked.cell(CellCoord::new(0, 0, 0)).unwrap().active_number(), Some(30.0));
+    assert_eq!(relinked.cell(CellCoord::new(1, 0, 0)).unwrap().active_number(), Some(40.0));
+    assert_eq!(relinked.cell(CellCoord::new(2, 0, 0)).unwrap().active_number(), Some(999.0), "typed cell 999 must survive table.relinkSource");
+    assert!(ext_session.document().legacy_unverified_links.is_empty(), "legacy marker should be cleared once relink verifies footprint");
+}

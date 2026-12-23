@@ -183,6 +183,84 @@ fn collect_graph_referenced_sheet_ids(gs: &curvebook_doc::GraphSheet, refs: &mut
     }
 }
 
+fn collect_info_referenced_sheet_ids(info: &curvebook_doc::InfoSheet, refs: &mut HashSet<SheetId>) {
+    for ds_id in &info.linked_data_sheets {
+        refs.insert(ds_id.clone());
+    }
+    collect_inline_hook_sheet_ids(&info.notes_markdown, refs);
+    for note in &info.floating_notes {
+        collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+    }
+}
+
+fn collect_result_referenced_sheet_ids(rs: &curvebook_doc::ResultSheet, refs: &mut HashSet<SheetId>) {
+    if let Some(src) = &rs.analysis.source_sheet_id {
+        refs.insert(src.clone());
+    }
+    for up in rs.analysis.kind.upstream_sheet_ids() {
+        refs.insert(up);
+    }
+    for o in &rs.eliminated_outliers {
+        refs.insert(o.sheet_id.clone());
+    }
+    for note in &rs.floating_notes {
+        collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+    }
+    if let Some(analyzable) = &rs.analyzable_data {
+        if let Some(iid) = &analyzable.info_sheet_id {
+            refs.insert(iid.clone());
+        }
+        for reg in &analyzable.linked_regions {
+            if let Some(up) = reg.spec.source.upstream_sheet_id() {
+                refs.insert(up.clone());
+            }
+        }
+        for note in &analyzable.floating_notes {
+            collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+        }
+    }
+}
+
+fn collect_layout_referenced_sheet_ids(ls: &curvebook_doc::LayoutSheet, refs: &mut HashSet<SheetId>) {
+    for item in &ls.spec.items {
+        match item {
+            curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => {
+                refs.insert(graph_sheet_id.clone());
+            }
+            curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => {
+                refs.insert(source_sheet_id.clone());
+            }
+            curvebook_doc::LayoutItem::TextCallout { markdown, .. } => collect_inline_hook_sheet_ids(markdown, refs),
+            curvebook_doc::LayoutItem::EmbeddedImage { .. } => {}
+        }
+    }
+    for note in &ls.floating_notes {
+        collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+    }
+}
+
+pub(in crate::cmd) fn collect_slice_referenced_sheet_ids(
+    info: Option<&curvebook_doc::InfoSheet>,
+    results: &[curvebook_doc::ResultSheet],
+    graphs: &[curvebook_doc::GraphSheet],
+    layouts: &[curvebook_doc::LayoutSheet],
+) -> HashSet<SheetId> {
+    let mut refs = HashSet::new();
+    if let Some(info_sheet) = info {
+        collect_info_referenced_sheet_ids(info_sheet, &mut refs);
+    }
+    for rs in results {
+        collect_result_referenced_sheet_ids(rs, &mut refs);
+    }
+    for gs in graphs {
+        collect_graph_referenced_sheet_ids(gs, &mut refs);
+    }
+    for ls in layouts {
+        collect_layout_referenced_sheet_ids(ls, &mut refs);
+    }
+    refs
+}
+
 fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
     let mut refs = HashSet::new();
     for ds in &doc.data_sheets {
@@ -199,49 +277,54 @@ fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
         }
     }
     for info in &doc.info_sheets {
-        for ds_id in &info.linked_data_sheets {
-            refs.insert(ds_id.clone());
-        }
-        collect_inline_hook_sheet_ids(&info.notes_markdown, &mut refs);
-        for note in &info.floating_notes {
-            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
-        }
+        collect_info_referenced_sheet_ids(info, &mut refs);
     }
     for rs in &doc.result_sheets {
-        if let Some(src) = &rs.analysis.source_sheet_id {
-            refs.insert(src.clone());
-        }
-        for up in rs.analysis.kind.upstream_sheet_ids() {
-            refs.insert(up);
-        }
-        for o in &rs.eliminated_outliers {
-            refs.insert(o.sheet_id.clone());
-        }
-        for note in &rs.floating_notes {
-            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
-        }
+        collect_result_referenced_sheet_ids(rs, &mut refs);
     }
     for gs in &doc.graph_sheets {
         collect_graph_referenced_sheet_ids(gs, &mut refs);
     }
     for ls in &doc.layout_sheets {
-        for item in &ls.spec.items {
-            match item {
-                curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => {
-                    refs.insert(graph_sheet_id.clone());
-                }
-                curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => {
-                    refs.insert(source_sheet_id.clone());
-                }
-                curvebook_doc::LayoutItem::TextCallout { markdown, .. } => collect_inline_hook_sheet_ids(markdown, &mut refs),
-                curvebook_doc::LayoutItem::EmbeddedImage { .. } => {}
-            }
-        }
-        for note in &ls.floating_notes {
-            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
-        }
+        collect_layout_referenced_sheet_ids(ls, &mut refs);
     }
     refs
+}
+
+/// Isolate external-donor sheet references outside `mapped_donor_ids` so cloned/applied donor
+/// sheets never silently bind to unrelated host sheets sharing the same ID (`CB-1516`).
+pub(in crate::cmd) fn plan_external_donor_isolation_remap(
+    host_ids: &HashSet<String>,
+    mapped_donor_ids: &HashSet<SheetId>,
+    referenced_donor_ids: &HashSet<SheetId>,
+    reserved: &mut HashSet<String>,
+) -> Result<(BTreeMap<SheetId, SheetId>, Vec<String>), EngineError> {
+    let mut remap = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut candidates: Vec<SheetId> = referenced_donor_ids.iter().cloned().collect();
+    candidates.sort();
+    for ref_id in candidates {
+        if mapped_donor_ids.contains(&ref_id) {
+            continue;
+        }
+        if host_ids.contains(ref_id.as_str()) || reserved.contains(ref_id.as_str()) {
+            let unlinked_base = SheetId::new(format!("unlinked-{}", ref_id.as_str()));
+            let isolated = next_collision_free_sheet_id(&unlinked_base, reserved)?;
+            warnings.push(format!(
+                "isolated unmapped external donor reference `{}` as `{}` so it does not silently bind to host sheet `{}`",
+                ref_id.as_str(),
+                isolated.as_str(),
+                ref_id.as_str()
+            ));
+            remap.insert(ref_id, isolated);
+        } else {
+            warnings.push(format!(
+                "external donor reference `{}` is outside the cloned family and remains unlinked",
+                ref_id.as_str()
+            ));
+        }
+    }
+    Ok((remap, warnings))
 }
 
 fn plan_dangling_host_collision_remap(

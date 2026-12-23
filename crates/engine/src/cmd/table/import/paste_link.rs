@@ -6,7 +6,7 @@ use curvebook_doc::{
     CellCoord, ImportLinkSpec, InternalLinkKind, LinkSource, PlacementMode, ProjectDocument, SheetCellRange, SheetId, SheetSection, XlsxLinkTarget,
 };
 use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, list_xlsx_sheets};
-use curvebook_transform::{ImportPipelineOptions, ImportPipelineReport};
+use curvebook_transform::ImportPipelineOptions;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -137,21 +137,59 @@ pub(super) fn summarize_link_source(source: &LinkSource) -> String {
     }
 }
 
+fn validate_internal_link_kind(doc: &ProjectDocument, src_id: &SheetId, kind: InternalLinkKind) -> Result<(), EngineError> {
+    match doc.sheet_section(src_id) {
+        Some(SheetSection::Data) => match kind {
+            InternalLinkKind::DataSheet => Ok(()),
+            InternalLinkKind::AnalyzableResultSheet | InternalLinkKind::TerminalResultSheet => Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("source sheet `{src_id}` is a Data sheet and cannot use link source kind `{kind:?}`"),
+            )
+            .with_remediation("Omit `source_kind` or pass `data` when linking from a Data sheet.")),
+        },
+        Some(SheetSection::Analyses) => match kind {
+            InternalLinkKind::DataSheet => Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("source sheet `{src_id}` is a Result sheet and cannot use link source kind `DataSheet`"),
+            )
+            .with_remediation("Omit `source_kind` or pass `result`, `analyzable_result`, or `terminal_result`.")),
+            InternalLinkKind::AnalyzableResultSheet => {
+                let res = doc
+                    .result_sheet(src_id)
+                    .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{src_id}` not found")))?;
+                if res.analyzable_data.is_none() {
+                    return Err(EngineError::with_code(
+                        ErrorCode::BadInput,
+                        format!("result sheet `{src_id}` has no analyzable data table and cannot use `AnalyzableResultSheet`"),
+                    )
+                    .with_remediation("Use `terminal_result` or omit `source_kind` to link from a result tab."));
+                }
+                Ok(())
+            }
+            InternalLinkKind::TerminalResultSheet => Ok(()),
+        },
+        Some(other) => Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{src_id}` in section {other:?} cannot be link source"))),
+        None => Err(EngineError::with_code(ErrorCode::NotFound, format!("source sheet `{src_id}` not found"))),
+    }
+}
+
 pub(super) fn resolve_internal_link_kind(doc: &ProjectDocument, src_id: &SheetId, explicit: Option<&str>) -> Result<InternalLinkKind, EngineError> {
     if let Some(raw) = explicit {
         let norm: String = raw.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-        return match norm.as_str() {
-            "data" | "datasheet" => Ok(InternalLinkKind::DataSheet),
-            "analyzableresult" | "analyzableresultsheet" => Ok(InternalLinkKind::AnalyzableResultSheet),
-            "terminalresult" | "terminalresultsheet" => Ok(InternalLinkKind::TerminalResultSheet),
+        let kind = match norm.as_str() {
+            "data" | "datasheet" => InternalLinkKind::DataSheet,
+            "analyzableresult" | "analyzableresultsheet" => InternalLinkKind::AnalyzableResultSheet,
+            "terminalresult" | "terminalresultsheet" => InternalLinkKind::TerminalResultSheet,
             "result" | "resultsheet" => {
                 let res = doc
                     .result_sheet(src_id)
                     .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{src_id}` not found")))?;
-                Ok(if res.analyzable_data.is_some() { InternalLinkKind::AnalyzableResultSheet } else { InternalLinkKind::TerminalResultSheet })
+                if res.analyzable_data.is_some() { InternalLinkKind::AnalyzableResultSheet } else { InternalLinkKind::TerminalResultSheet }
             }
-            _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown link source kind `{raw}`"))),
+            _ => return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown link source kind `{raw}`"))),
         };
+        validate_internal_link_kind(doc, src_id, kind)?;
+        return Ok(kind);
     }
     match doc.sheet_section(src_id) {
         Some(SheetSection::Data) => Ok(InternalLinkKind::DataSheet),
@@ -209,12 +247,15 @@ pub(super) fn build_paste_link_spec(
             err
         })?;
         policy.normalize_stored_link_source(&mut parsed.source)?;
-        if let LinkSource::InternalSheet { sheet_id, kind, tab_id: Some(raw_tab), .. } = &mut parsed.source
-            && matches!(kind, InternalLinkKind::AnalyzableResultSheet | InternalLinkKind::TerminalResultSheet)
-            && let Some(res) = doc.result_sheet(sheet_id)
-        {
-            let tab = select_result_tab(res, Some(raw_tab))?;
-            *raw_tab = tab.id.clone();
+        if let LinkSource::InternalSheet { sheet_id, kind, tab_id, .. } = &mut parsed.source {
+            validate_internal_link_kind(doc, sheet_id, *kind)?;
+            if matches!(kind, InternalLinkKind::AnalyzableResultSheet | InternalLinkKind::TerminalResultSheet)
+                && let Some(raw_tab) = tab_id.as_mut()
+                && let Some(res) = doc.result_sheet(sheet_id)
+            {
+                let tab = select_result_tab(res, Some(raw_tab))?;
+                *raw_tab = tab.id.clone();
+            }
         }
         if p.placement.anchor.is_some() {
             parsed.placement.anchor = p.placement.resolve_anchor();
@@ -377,7 +418,6 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     };
     let (target_idx, info_idx) = locate_target_and_info_indices(doc, &target_id, info_id.as_ref())?;
     let prev_ds = doc.data_sheets.get(target_idx).cloned();
-    let prev_info = info_idx.and_then(|idx| doc.info_sheets.get(idx).cloned());
 
     let existing_link_ids: HashSet<String> = prev_ds.as_ref().map(|d| d.linked_regions.iter().map(|r| r.id.clone()).collect()).unwrap_or_default();
     let link_id = if let Some(raw_id) = p.link_id {
@@ -411,49 +451,34 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         provenance_summary: Some(provenance_summary),
     };
 
-    let report = match (|| -> Result<ImportPipelineReport, EngineError> {
-        let rep = apply_pipeline_with_split_info(doc, target_idx, info_idx, &spec, &payload, &opts)?;
-        if let Some(old_ds) = prev_ds.as_ref()
-            && rep.rows_placed > 0
-            && rep.cols_placed > 0
-        {
-            ensure_range_outside_linked_regions(old_ds, rep.target_range, "paste-link over")?;
-            if matches!(spec.placement.mode, PlacementMode::InsertRows) {
-                let shift_span = SheetCellRange::new(
-                    CellCoord::new(spec.placement.anchor.row, rep.target_range.start.col, rep.target_range.start.subcol),
-                    CellCoord::new(usize::MAX, rep.target_range.end.col, rep.target_range.end.subcol),
-                );
-                ensure_range_outside_linked_regions(old_ds, shift_span, "insert linked rows into")?;
-                ensure_insert_rows_does_not_split_linked_regions(old_ds, spec.placement.anchor.row)?;
-                if spec.placement.anchor.row < existing_rows_before {
-                    validate_outbound_live_links_on_insert_rows(doc, &target_id, spec.placement.anchor.row)?;
-                }
+    // `Session::execute` rolls back the full document on any error (`CB-1648`).
+    let report = apply_pipeline_with_split_info(doc, target_idx, info_idx, &spec, &payload, &opts)?;
+    if let Some(old_ds) = prev_ds.as_ref()
+        && report.rows_placed > 0
+        && report.cols_placed > 0
+    {
+        ensure_range_outside_linked_regions(old_ds, report.target_range, "paste-link over")?;
+        if matches!(spec.placement.mode, PlacementMode::InsertRows) {
+            let shift_span = SheetCellRange::new(
+                CellCoord::new(spec.placement.anchor.row, report.target_range.start.col, report.target_range.start.subcol),
+                CellCoord::new(usize::MAX, report.target_range.end.col, report.target_range.end.subcol),
+            );
+            ensure_range_outside_linked_regions(old_ds, shift_span, "insert linked rows into")?;
+            ensure_insert_rows_does_not_split_linked_regions(old_ds, spec.placement.anchor.row)?;
+            if spec.placement.anchor.row < existing_rows_before {
+                validate_outbound_live_links_on_insert_rows(doc, &target_id, spec.placement.anchor.row)?;
             }
         }
-        if let (Some(old_ds), Some(new_ds)) = (prev_ds.as_ref(), doc.data_sheets.get(target_idx)) {
-            ensure_mv_edit_preserves_calculated(old_ds, new_ds, rep.cols_placed, rep.target_range)?;
-            if let Some(conflict_detail) = dag::find_linked_mv_header_conflict(doc, old_ds, new_ds) {
-                return Err(EngineError::with_code(ErrorCode::Conflict, conflict_detail)
-                    .with_remediation("Disable `propagate_title_header` or adjust calculated variable formulas before linking headers."));
-            }
+    }
+    if let (Some(old_ds), Some(new_ds)) = (prev_ds.as_ref(), doc.data_sheets.get(target_idx)) {
+        ensure_mv_edit_preserves_calculated(old_ds, new_ds, report.cols_placed, report.target_range)?;
+        if let Some(conflict_detail) = dag::find_linked_mv_header_conflict(doc, old_ds, new_ds) {
+            return Err(EngineError::with_code(ErrorCode::Conflict, conflict_detail)
+                .with_remediation("Disable `propagate_title_header` or adjust calculated variable formulas before linking headers."));
         }
-        validate_project_cell_budget(doc)?;
-        let _ = dag::topological_order(doc)?;
-        Ok(rep)
-    })() {
-        Ok(r) => r,
-        Err(e) => {
-            if let (Some(slot), Some(old)) = (doc.data_sheets.get_mut(target_idx), prev_ds) {
-                *slot = old;
-            }
-            if let (Some(idx), Some(old_info)) = (info_idx, prev_info)
-                && let Some(slot) = doc.info_sheets.get_mut(idx)
-            {
-                *slot = old_info;
-            }
-            return Err(e);
-        }
-    };
+    }
+    validate_project_cell_budget(doc)?;
+    let _ = dag::topological_order(doc)?;
 
     let record_source_constants = p.record_source_constants.unwrap_or(spec.source.is_external());
     let (payload_digest, payload_resolved_range) = match &payload {
@@ -477,8 +502,9 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         super::provenance::upsert_external_source_info_constants(info, &spec.source, None, payload_resolved_range.as_deref());
     }
 
+    let mut extra_warnings = Vec::new();
     if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-        remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed);
+        extra_warnings = remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?;
     }
 
     let mut dirty_seeds = vec![target_id.clone()];
@@ -489,6 +515,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     }
     let (recalc, mut link_warnings) =
         recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
+    link_warnings.extend(extra_warnings);
     prune_shortened_series_overrides(doc, &target_id, &before_active);
     let failed_count = recalc.failed_result_sheets.len();
     let failed_json = recalc.failed_json();

@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::cells::mutate_doc_data_sheet_and_recalc;
+use super::convert::{RowMap, remap_dependents_for_row_edit};
 use super::schema::{linked_region_conflict_error, normalize_range_bounds};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
-    bad_input, bad_input_ptr, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, remap_point_overrides_on_permute_rows,
-    require_data_sheet, require_unfrozen_data_sheet_mut, resolve_info_sheet_for_data_sheet,
+    bad_input, bad_input_ptr, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, require_data_sheet, require_unfrozen_data_sheet_mut,
+    resolve_info_sheet_for_data_sheet,
 };
 use crate::{CommandOutcome, EngineError};
 
@@ -510,6 +511,7 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
     let raw_id = p.sheet_id.clone();
     let mut materialized_generated_x = false;
     let mut pinned_entry_order_cols: Vec<String> = Vec::new();
+    let mut remap_warnings: Vec<String> = Vec::new();
     let (id, (), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let extra_x_cells = doc.data_sheet(id).map_or(0, |ds| match &ds.archetype {
             TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) && xy.x_cells.first().map_or(0, Vec::len) == 0 => {
@@ -521,6 +523,8 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             let total_cells = doc.total_allocated_cells()?;
             validate_project_cells(total_cells, extra_x_cells)?;
         }
+        let row_map = RowMap::Permute { inv_perm: inv_perm.clone() };
+        remap_dependents_for_row_edit(doc, id, &row_map, &mut remap_warnings)?;
         {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             materialized_generated_x = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }));
@@ -537,7 +541,6 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             }
             ds.permute_rows(&perm)?;
         }
-        remap_point_overrides_on_permute_rows(doc, id, &inv_perm);
         Ok(())
     })?;
 
@@ -551,6 +554,7 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             pinned_entry_order_cols.join(", ")
         ));
     }
+    warnings.extend(remap_warnings);
     Ok(recalc.outcome_with_warnings(
         "table.sortRows",
         "sorted table rows",

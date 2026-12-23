@@ -433,44 +433,51 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
     };
 
     let raw_id = p.sheet_id.clone();
-    let (id, (col_idx, applied_levels), recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
-        let mv = ds_mv_table_mut(ds)?;
-        let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
-        let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+    let (id, (col_idx, applied_levels), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let (col_idx, old_levels, applied_levels, col_level_counts_before) = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let mv = ds_mv_table_mut(ds)?;
+            let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
+            let col_level_counts_before: Vec<usize> = mv.variables.iter().map(|v| v.ordered_levels().len()).collect();
+            let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+            let old_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
 
-        let base_spec = match explicit_spec {
-            Some(spec) => spec,
-            None => {
-                let mut spec = var.level_order.clone();
-                if let Some(rev) = p.reversed {
-                    spec.reversed = rev;
-                }
-                spec
-            }
-        };
-        var.level_order = if let Some(ref_lvl) = ref_level {
-            let mut levels: Vec<String> = match base_spec.order {
-                LevelOrderKind::Explicit(mut list) => {
-                    if base_spec.reversed {
-                        list.reverse();
+            let base_spec = match explicit_spec {
+                Some(spec) => spec,
+                None => {
+                    let mut spec = var.level_order.clone();
+                    if let Some(rev) = p.reversed {
+                        spec.reversed = rev;
                     }
-                    for seen in var.ordered_levels_with(&LevelOrderSpec::default()) {
-                        if !list.contains(&seen.level) {
-                            list.push(seen.level);
-                        }
-                    }
-                    list
+                    spec
                 }
-                _ => var.ordered_levels_with(&base_spec).into_iter().map(|s| s.level).collect(),
             };
-            levels.retain(|lvl| lvl != &ref_lvl);
-            levels.insert(0, ref_lvl);
-            LevelOrderSpec { order: LevelOrderKind::Explicit(levels), reversed: false }
-        } else {
-            base_spec
-        };
+            var.level_order = if let Some(ref_lvl) = ref_level {
+                let mut levels: Vec<String> = match base_spec.order {
+                    LevelOrderKind::Explicit(mut list) => {
+                        if base_spec.reversed {
+                            list.reverse();
+                        }
+                        for seen in var.ordered_levels_with(&LevelOrderSpec::default()) {
+                            if !list.contains(&seen.level) {
+                                list.push(seen.level);
+                            }
+                        }
+                        list
+                    }
+                    _ => var.ordered_levels_with(&base_spec).into_iter().map(|s| s.level).collect(),
+                };
+                levels.retain(|lvl| lvl != &ref_lvl);
+                levels.insert(0, ref_lvl);
+                LevelOrderSpec { order: LevelOrderKind::Explicit(levels), reversed: false }
+            } else {
+                base_spec
+            };
 
-        let applied_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
+            let applied_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
+            (col_idx, old_levels, applied_levels, col_level_counts_before)
+        };
+        super::convert::remap_mv_categorical_level_order_dependents(doc, id, col_idx, &old_levels, &applied_levels, &col_level_counts_before);
         Ok((col_idx, applied_levels))
     })?;
     Ok(recalc.outcome(
