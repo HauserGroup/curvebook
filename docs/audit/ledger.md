@@ -491,13 +491,19 @@ _Line numbers in this wave refer to `66bcaf8d`. Scope: every line added or chang
 - **Trigger / Impact:** No list-changed notice after a non-atomic batch creates sheets and then fails, or when `create_project` is the first change.
 - **Suggested Fix:** Compare canonical tool names and include `create_project`.
 
-### CB-1477 — Withheld from the public ledger
+### CB-1477 — The single-instance handshake sent a reusable secret to any local program that connected
 - **Severity:** `P3`
-- **Evidence:** Handled privately under [SECURITY.md](../../SECURITY.md). Add the entry here once it is fixed.
+- **Location:** `apps/curvebook/src/single_instance.rs` (`write_hello`)
+- **Evidence:** Confirmed by test. The primary sent its fixed `hello` value before any authentication, and a secondary launch accepted any listener that repeated it.
+- **Trigger / Impact:** Another local account could collect the value, wait for a descriptor left behind by a crash, and then receive the token and the opened file paths.
+- **Fix:** Reuse the challenge-response in `crates/platform/src/control_auth.rs`; neither the token nor any reusable value crosses the socket.
 
-### CB-1478 — Withheld from the public ledger
+### CB-1478 — The control handshake let a local program test weak custom tokens offline
 - **Severity:** `P3`
-- **Evidence:** Handled privately under [SECURITY.md](../../SECURITY.md). Add the entry here once it is fixed.
+- **Location:** `crates/platform/src/control_auth.rs` (`from_token`, `server_proof`)
+- **Evidence:** Traced. The server returns a keyed proof to an unauthenticated peer, and user-supplied tokens had no minimum length.
+- **Trigger / Impact:** A short custom token could be guessed without meeting the retry limits. Generated tokens were unaffected.
+- **Fix:** Reject supplied tokens shorter than `MIN_CONTROL_TOKEN_BYTES`.
 
 ### CB-1479 — MCP error messages name tools that are no longer listed
 - **Severity:** `P3`
@@ -683,4 +689,4 @@ _Line numbers in this wave refer to `66bcaf8d`. Scope: every line added or chang
 
 _Wave method: eight area reviews by reading, then each recorded finding was re-checked against the source or by a throwaway test. The full test suites, linters and hosted CI were not run for this wave, and the desktop app was not driven by hand._
 
-_Remediation: every finding in this wave is fixed in the pull request that records it, except `CB-1477` and `CB-1478`, which stay withheld as described above._
+_Remediation: every finding in this wave is fixed in the pull request that records it, except `CB-1477` and `CB-1478`, which were first withheld and are fixed in a later change._

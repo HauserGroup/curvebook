@@ -5,6 +5,7 @@
 ## Action needed
 
 - **Project files saved by `<version>` use schema v15** — Live links to Excel workbooks, table formatting kept from `.prism` files and `.pzfx` files, and file-name placeholders are saved in a newer project format. CurveBook `<version>` opens every earlier `.curvebook` file, but CurveBook `0.3.0` and older refuse to open v15 files, so they cannot drop these settings without warning. Update shared lab installations, or keep a backup copy before sharing project files with people on `0.3.0`. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
+- **Control tokens you choose yourself must be at least 16 bytes long** — If you set `CURVEBOOK_CONTROL_TOKEN` or use `--control-token-file` with a shorter token, replace it with a longer random one in both the app and the client. Tokens that CurveBook generates are not affected. See [Control and batch](https://curvebook.org/manual/latest/automation/control-and-batch.html).
 
 ## Highlights
 

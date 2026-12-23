@@ -221,6 +221,7 @@ When reporting a Windows startup issue, attach `%LOCALAPPDATA%\CurveBook\startup
 | `code: "conflict"` on a `ui_*` tool | Headless mode has no desktop window | Attach to a desktop window with `--control-port` |
 | `code: "io_error"` (`failed to connect to desktop control port`) | No desktop control listener is running on that port | Start `curvebook --control <port>` first, or omit `--control-port` |
 | `code: "bad_input"` (`invalid or missing control authentication token`) | Desktop app rejected the control token | Pass the running instance's token in `CURVEBOOK_CONTROL_TOKEN` or the token file |
+| `control token must be at least 16 bytes long` | The token you chose is too short | Use a random token of at least 16 bytes in both the app and the client, or let CurveBook generate one |
 | `usage error: invalid --control-port` | Port is out of range | Choose an integer from `1` to `65535` |
 
 Connection notes:

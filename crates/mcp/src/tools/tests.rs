@@ -281,7 +281,7 @@ fn assert_mutual_handshake_wire_envelope() {
 
     let client_nonce = [0x42_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
     let server_nonce = [0x99_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
-    let auth = curvebook_platform::ControlAuth::from_token("secret-token-42").expect("auth");
+    let auth = curvebook_platform::ControlAuth::from_token("secret-token-0042").expect("auth");
     let server_proof_hex = curvebook_platform::encode_hex_32(&auth.server_proof(&client_nonce, &server_nonce));
     let server_nonce_hex = curvebook_platform::encode_hex_32(&server_nonce);
     let expected_client_proof_hex = curvebook_platform::encode_hex_32(&auth.client_proof(&client_nonce, &server_nonce));
@@ -295,7 +295,7 @@ fn assert_mutual_handshake_wire_envelope() {
     let res = super::live_control::send_control_with_nonce_on_io(
         &mut inbound,
         &mut outbound,
-        Some("secret-token-42"),
+        Some("secret-token-0042"),
         client_nonce,
         "ping",
         json!({}),
@@ -304,7 +304,7 @@ fn assert_mutual_handshake_wire_envelope() {
     .expect("token ok");
     assert_eq!(res["ok"], json!(true));
     let wire_text = std::str::from_utf8(&outbound).expect("utf8 wire");
-    assert!(!wire_text.contains("secret-token-42"), "raw bearer token must never be transmitted on the wire: {wire_text}");
+    assert!(!wire_text.contains("secret-token-0042"), "raw bearer token must never be transmitted on the wire: {wire_text}");
     let sent_lines: Vec<Value> = wire_text.lines().map(|l| serde_json::from_str(l).expect("sent json")).collect();
     assert_eq!(sent_lines.len(), 3);
     assert_eq!(
@@ -324,9 +324,9 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
     assert!(McpServerState::with_control_port(41234).expect("control port").with_control_token("bad token with space").is_err());
     assert!(McpServerState::with_control_port(41234).expect("control port").with_control_token("bad\nline").is_err());
     let mut state = McpServerState::with_control_port(41234).expect("control port");
-    state.set_control_token(Some("secret-token-42")).expect("valid token");
-    assert_eq!(state.control_token(), Some("secret-token-42"));
-    assert!(!format!("{state:?}").contains("secret-token-42"), "Debug output must not leak token");
+    state.set_control_token(Some("secret-token-0042")).expect("valid token");
+    assert_eq!(state.control_token(), Some("secret-token-0042"));
+    assert!(!format!("{state:?}").contains("secret-token-0042"), "Debug output must not leak token");
 
     assert_mutual_handshake_wire_envelope();
 
@@ -336,7 +336,7 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
         br#"{"id":"mcp-auth-1","ok":false,"error":"invalid token","error_detail":{"code":"unauthorized","message":"invalid or missing control authentication token"}}"#
             .as_slice(),
     );
-    let err = super::live_control::send_control_with_token_on_io(&mut unauth, &mut outbound, Some("wrong-token"), "ping", json!({}), 4096)
+    let err = super::live_control::send_control_with_token_on_io(&mut unauth, &mut outbound, Some("wrong-token-000001"), "ping", json!({}), 4096)
         .expect_err("unauthorized");
     assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
     assert!(err.remediation.as_deref().is_some_and(|r| r.contains("--control-token-file")));
@@ -362,21 +362,21 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
     assert_eq!(super::live_control::resolve_default_control_token_with_env(port, &fake_env).expect("missing file ok"), None);
 
     let tok_path = super::live_control::control_token_file_path_with_env(port, &fake_env).expect("token path");
-    curvebook_platform::private_fs::write_private_secret_file(&tok_path, b"file-token-99\n").expect("write private token file");
+    curvebook_platform::private_fs::write_private_secret_file(&tok_path, b"file-token-000099\n").expect("write private token file");
     assert_eq!(
         super::live_control::resolve_default_control_token_with_env(port, &fake_env).expect("read token file"),
-        Some(String::from("file-token-99"))
+        Some(String::from("file-token-000099"))
     );
 
     let env_override = |key: &str| -> Option<OsString> {
         if key == "CURVEBOOK_CONTROL_TOKEN" {
-            return Some(OsString::from("env-token-77"));
+            return Some(OsString::from("env-token-0000077"));
         }
         fake_env(key)
     };
     assert_eq!(
         super::live_control::resolve_default_control_token_with_env(port, &env_override).expect("env token"),
-        Some(String::from("env-token-77"))
+        Some(String::from("env-token-0000077"))
     );
 
     // When HOME/XDG are unset on Unix, MCP resolves a UID-scoped path (never shared `/tmp/curvebook`)
@@ -393,7 +393,7 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
         std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).expect("restore 0600");
 
         let real_tok_target = tmp_dir.join("real-token.txt");
-        std::fs::write(&real_tok_target, "sym-token-88\n").expect("write target");
+        std::fs::write(&real_tok_target, "sym-token-0000088\n").expect("write target");
         std::fs::set_permissions(&real_tok_target, std::fs::Permissions::from_mode(0o600)).expect("chmod target 0600");
         let sym_cfg = tmp_dir.join("sym-tok-cfg");
         std::fs::create_dir_all(&sym_cfg).expect("sym cfg");
@@ -528,7 +528,7 @@ fn live_control_rejects_mismatched_auth_response_id() {
     let large_params = json!({ "blob": "x".repeat(40 * 1024) });
     let client_nonce = [0x42_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
     let server_nonce = [0x77_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
-    let auth = curvebook_platform::ControlAuth::from_token("secret-token-42").expect("auth");
+    let auth = curvebook_platform::ControlAuth::from_token("secret-token-0042").expect("auth");
     let server_proof_hex = curvebook_platform::encode_hex_32(&auth.server_proof(&client_nonce, &server_nonce));
     let server_nonce_hex = curvebook_platform::encode_hex_32(&server_nonce);
 
@@ -543,7 +543,7 @@ fn live_control_rejects_mismatched_auth_response_id() {
     let err = super::live_control::send_control_with_nonce_on_io(
         &mut inbound,
         &mut outbound,
-        Some("secret-token-42"),
+        Some("secret-token-0042"),
         client_nonce,
         "engine.execute",
         large_params.clone(),
@@ -563,7 +563,7 @@ fn live_control_rejects_mismatched_auth_response_id() {
     let err2 = super::live_control::send_control_with_nonce_on_io(
         &mut inbound_bad2,
         &mut outbound_bad2,
-        Some("secret-token-42"),
+        Some("secret-token-0042"),
         client_nonce,
         "engine.execute",
         large_params.clone(),
@@ -584,7 +584,7 @@ fn live_control_rejects_mismatched_auth_response_id() {
     let ok = super::live_control::send_control_with_nonce_on_io(
         &mut inbound_ok,
         &mut outbound_ok,
-        Some("secret-token-42"),
+        Some("secret-token-0042"),
         client_nonce,
         "engine.execute",
         large_params,
@@ -693,7 +693,7 @@ fn pooled_control_connection_reuses_socket_recycles_after_idle_drops_on_quit_and
     let auth_c = Arc::clone(&auth_count);
 
     let server = thread::spawn(move || {
-        let server_auth = curvebook_platform::ControlAuth::from_token("fresh-tok").expect("server auth");
+        let server_auth = curvebook_platform::ControlAuth::from_token("fresh-token-000001").expect("server auth");
         let mut conn_idx = 0_usize;
         while let Ok((mut stream, _)) = listener.accept() {
             conn_idx += 1;
@@ -707,7 +707,10 @@ fn pooled_control_connection_reuses_socket_recycles_after_idle_drops_on_quit_and
                 if n == 0 {
                     break;
                 }
-                assert!(!line.contains("fresh-tok") && !line.contains("stale-tok"), "client must never transmit raw bearer token: {line}");
+                assert!(
+                    !line.contains("fresh-token-000001") && !line.contains("stale-token-000001"),
+                    "client must never transmit raw bearer token: {line}"
+                );
                 let req: Value = serde_json::from_str(&line).expect("req json");
                 let id = req["id"].as_str().unwrap_or("").to_owned();
                 let method = req["method"].as_str().unwrap_or("");
@@ -760,7 +763,7 @@ fn pooled_control_connection_reuses_socket_recycles_after_idle_drops_on_quit_and
     let resolve_c = Arc::clone(&resolve_calls);
     let mut resolver = move |_p: u16| {
         resolve_c.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(String::from("fresh-tok")))
+        Ok(Some(String::from("fresh-token-000001")))
     };
 
     let r1 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("r1");
@@ -779,7 +782,7 @@ fn pooled_control_connection_reuses_socket_recycles_after_idle_drops_on_quit_and
     assert_eq!(r4["id"], json!("mcp-1"), "recycled connection resets req sequence");
 
     // Stale token triggers server-proof mismatch -> disconnects without sending auth_response -> refreshes token once and succeeds.
-    state.seed_cached_default_token_for_test(Some(String::from("stale-tok")));
+    state.seed_cached_default_token_for_test(Some(String::from("stale-token-000001")));
     let r5 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("stale token must refresh once and succeed");
     assert_eq!(r5["conn"], json!(4), "conn #3 rejected stale token, conn #4 authenticated refreshed token");
     assert_eq!(resolve_calls.load(Ordering::SeqCst), 2, "unauthorized must re-read default token exactly once");

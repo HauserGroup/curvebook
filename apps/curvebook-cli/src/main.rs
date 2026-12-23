@@ -413,7 +413,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tok_dir);
         std::fs::create_dir_all(&tok_dir).unwrap();
         let tok_file = tok_dir.join("secret.token");
-        std::fs::write(&tok_file, "secret-tok\n").unwrap();
+        std::fs::write(&tok_file, "secret-token-0001\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -422,11 +422,15 @@ mod tests {
         }
         assert_eq!(
             parse_mcp_args(&[String::from("--control-token-file"), tok_file.display().to_string()]).unwrap(),
-            super::McpCliConfig { control_token: Some(String::from("secret-tok")), ..super::McpCliConfig::default() }
+            super::McpCliConfig { control_token: Some(String::from("secret-token-0001")), ..super::McpCliConfig::default() }
         );
         assert_eq!(
             parse_mcp_args(&[String::from("--control-port=49155"), format!("--control-token-file={}", tok_file.display())]).unwrap(),
-            super::McpCliConfig { control_port: Some(49155), control_token: Some(String::from("secret-tok")), ..super::McpCliConfig::default() }
+            super::McpCliConfig {
+                control_port: Some(49155),
+                control_token: Some(String::from("secret-token-0001")),
+                ..super::McpCliConfig::default()
+            }
         );
         #[cfg(unix)]
         {
@@ -439,7 +443,7 @@ mod tests {
             ));
             for bad_mode in [0o644u32, 0o660u32] {
                 let perm_file = tok_dir.join(format!("perm_{bad_mode:o}.token"));
-                std::fs::write(&perm_file, "secret-tok\n").unwrap();
+                std::fs::write(&perm_file, "secret-token-0001\n").unwrap();
                 std::fs::set_permissions(&perm_file, std::fs::Permissions::from_mode(bad_mode)).unwrap();
                 assert!(matches!(
                     parse_mcp_args(&[String::from("--control-token-file"), perm_file.display().to_string()]),

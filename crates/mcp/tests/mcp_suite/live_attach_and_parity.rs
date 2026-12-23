@@ -273,7 +273,7 @@ fn live_control_auth_resp_id_mismatch_rejected_over_tcp() -> TestResult {
         }
     });
 
-    let mut state = McpServerState::with_control_port(port)?.with_control_token("test-token-123")?;
+    let mut state = McpServerState::with_control_port(port)?.with_control_token("test-token-000123")?;
     let err = call_err_json(
         &mut state,
         "command_run",

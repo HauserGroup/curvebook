@@ -2417,12 +2417,13 @@ fn fa_sec13_control_io_export_atomic_batch_and_nav_immutability() -> TestRes {
         let mut app = UiApp::new();
         let payload = concat!(
             "{\"id\":\"bad-tok\",\"method\":\"ui.inspect\",\"token\":\"wrong-token\",\"params\":{\"metrics\":{\"width_pt\":800,\"height_pt\":600}}}\n",
-            "{\"id\":\"inspect-ok-tok\",\"method\":\"ui.inspect\",\"token\":\"good-tok\",\"params\":{\"metrics\":{\"width_pt\":800,\"height_pt\":600}}}\n",
-            "{\"id\":\"after-inspect\",\"method\":\"ping\",\"token\":\"good-tok\"}\n"
+            "{\"id\":\"inspect-ok-tok\",\"method\":\"ui.inspect\",\"token\":\"good-token-000001\",\"params\":{\"metrics\":{\"width_pt\":800,\"height_pt\":600}}}\n",
+            "{\"id\":\"after-inspect\",\"method\":\"ping\",\"token\":\"good-token-000001\"}\n"
         );
         let mut out = Vec::new();
-        let _ = serve_control_stream_with_quit_and_token(&mut app, &mut BufReader::new(Cursor::new(payload.as_bytes())), &mut out, "good-tok")
-            .map_err(err_str)?;
+        let _ =
+            serve_control_stream_with_quit_and_token(&mut app, &mut BufReader::new(Cursor::new(payload.as_bytes())), &mut out, "good-token-000001")
+                .map_err(err_str)?;
         let replies: Vec<Value> =
             String::from_utf8(out).map_err(err_str)?.lines().map(|l| serde_json::from_str(l).map_err(err_str)).collect::<Result<_, _>>()?;
         ensure(replies.len() == 3, format!("expected 3 replies, got {}", replies.len()))?;

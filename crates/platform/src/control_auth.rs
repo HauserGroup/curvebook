@@ -20,6 +20,12 @@ pub const CONTROL_AUTH_SERVER_DOMAIN: &[u8] = b"curvebook-control-v1:server";
 /// Domain separation label for the client's HMAC-SHA256 proof in the loopback control handshake.
 pub const CONTROL_AUTH_CLIENT_DOMAIN: &[u8] = b"curvebook-control-v1:client";
 
+/// Minimum accepted length in bytes for a caller-supplied control token.
+///
+/// The challenge-response handshake returns a proof keyed by the token, so a short token could be
+/// guessed without the connection's retry limits. Generated tokens are far longer.
+pub const MIN_CONTROL_TOKEN_BYTES: usize = 16;
+
 /// Hard upper bound on accepted control token length in bytes.
 pub const MAX_CONTROL_TOKEN_BYTES: usize = 512;
 
@@ -116,6 +122,8 @@ impl fmt::Debug for PendingControlChallenge {
 pub enum ControlAuthError {
     /// Provided token string was empty.
     Empty,
+    /// Provided token string was shorter than [`MIN_CONTROL_TOKEN_BYTES`].
+    TooShort { min_bytes: usize },
     /// Provided token string exceeded [`MAX_CONTROL_TOKEN_BYTES`].
     TooLong { max_bytes: usize },
     /// Provided token string contained whitespace or control characters.
@@ -126,6 +134,7 @@ impl fmt::Display for ControlAuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("control token must not be empty"),
+            Self::TooShort { min_bytes } => write!(f, "control token must be at least {min_bytes} bytes long; use a random value"),
             Self::TooLong { max_bytes } => write!(f, "control token exceeds {max_bytes} bytes"),
             Self::InvalidCharacters => f.write_str("control token must not contain whitespace or control characters"),
         }
@@ -166,7 +175,8 @@ impl ControlAuth {
     ///
     /// # Errors
     /// Returns [`ControlAuthError`] when `token` is empty, contains whitespace or control
-    /// characters, or exceeds [`MAX_CONTROL_TOKEN_BYTES`].
+    /// characters, is shorter than [`MIN_CONTROL_TOKEN_BYTES`], or exceeds
+    /// [`MAX_CONTROL_TOKEN_BYTES`].
     pub fn from_token(token: impl Into<String>) -> Result<Self, ControlAuthError> {
         let candidate = token.into();
         if candidate.is_empty() {
@@ -177,6 +187,9 @@ impl ControlAuth {
         }
         if candidate.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
             return Err(ControlAuthError::InvalidCharacters);
+        }
+        if candidate.len() < MIN_CONTROL_TOKEN_BYTES {
+            return Err(ControlAuthError::TooShort { min_bytes: MIN_CONTROL_TOKEN_BYTES });
         }
         Ok(Self { token: candidate })
     }
@@ -274,7 +287,7 @@ fn generate_entropy_bytes() -> io::Result<[u8; CONTROL_AUTH_TOKEN_BYTES]> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
+    use super::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, ControlAuthError, MAX_CONTROL_TOKEN_BYTES, MIN_CONTROL_TOKEN_BYTES};
 
     #[test]
     fn control_auth_validates_redacts_and_verifies() {
@@ -285,7 +298,13 @@ mod tests {
         assert!(!auth.verify("secret-token-124"));
         assert!(!auth.verify("secret-token-12"));
 
-        assert!(ControlAuth::from_token("").is_err());
+        assert_eq!(
+            ControlAuth::from_token("a".repeat(MIN_CONTROL_TOKEN_BYTES - 1)),
+            Err(ControlAuthError::TooShort { min_bytes: MIN_CONTROL_TOKEN_BYTES })
+        );
+        assert!(ControlAuth::from_token("a".repeat(MIN_CONTROL_TOKEN_BYTES)).is_ok());
+
+        assert_eq!(ControlAuth::from_token(""), Err(ControlAuthError::Empty));
         assert!(ControlAuth::from_token("has space").is_err());
         assert!(ControlAuth::from_token("has\nnewline").is_err());
         assert!(ControlAuth::from_token("a".repeat(MAX_CONTROL_TOKEN_BYTES + 1)).is_err());

@@ -389,7 +389,7 @@ pub fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpe
 }
 
 /// Inputs for resolving and displaying a hover tooltip on a control via
-/// [`show_resolved_tooltip`] or [`show_domain_help_tooltip`].
+/// `show_resolved_tooltip` or [`show_domain_help_tooltip`].
 #[derive(Debug, Clone, Copy)]
 pub struct ControlTooltipSpec<'a> {
     pub enabled: bool,
