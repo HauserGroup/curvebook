@@ -579,13 +579,12 @@ fn resolve_refresh_source<'a>(
     }
 }
 
-fn preserve_unwritten_legacy_cells(
+fn preserve_unwritten_legacy_cells_inner(
     target: &DataSheet,
     region: &LinkedDataRegion,
     pipe_report: &curvebook_transform::ImportPipelineReport,
     staged: &mut DataSheet,
-    report: &mut RecalcReport,
-) {
+) -> Option<String> {
     let written_set: Option<HashSet<CellCoord>> = pipe_report.owned_cells.as_ref().map(|coords| coords.iter().copied().collect());
     let (new_min_r, new_max_r, new_min_cs, new_max_cs) = normalized_range_bounds(pipe_report.target_range);
     let (min_row, max_row, (min_col, min_sub), (max_col, max_sub)) = normalized_range_bounds(region.target_range);
@@ -616,19 +615,40 @@ fn preserve_unwritten_legacy_cells(
             }
         }
     }
-    if let Some(first) = preserved.first() {
+    preserved.first().map(|first| {
+        format!(
+            "migrated linked region `{}` on `{}` had no recorded footprint; preserved {} cell(s) outside the refreshed link (first at row {}, col {})",
+            region.id,
+            target.id,
+            preserved.len(),
+            first.row + 1,
+            first.col + 1
+        )
+    })
+}
+
+pub(crate) fn preserve_unwritten_legacy_cells_for_relink(
+    target: &DataSheet,
+    region: &LinkedDataRegion,
+    pipe_report: &curvebook_transform::ImportPipelineReport,
+    staged: &mut DataSheet,
+) -> Option<String> {
+    preserve_unwritten_legacy_cells_inner(target, region, pipe_report, staged)
+}
+
+fn preserve_unwritten_legacy_cells(
+    target: &DataSheet,
+    region: &LinkedDataRegion,
+    pipe_report: &curvebook_transform::ImportPipelineReport,
+    staged: &mut DataSheet,
+    report: &mut RecalcReport,
+) {
+    if let Some(message) = preserve_unwritten_legacy_cells_inner(target, region, pipe_report, staged) {
         report.link_warnings.push(LinkRefreshWarning {
             target_sheet_id: target.id.clone(),
             region_id: region.id.clone(),
             kind: LinkRefreshWarningKind::LegacyFootprintPreserved,
-            message: format!(
-                "migrated linked region `{}` on `{}` had no recorded footprint; preserved {} cell(s) outside the refreshed link (first at row {}, col {})",
-                region.id,
-                target.id,
-                preserved.len(),
-                first.row + 1,
-                first.col + 1
-            ),
+            message,
         });
     }
 }

@@ -212,6 +212,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         }
     }
 
+    let is_legacy_unverified = doc.legacy_unverified_links.iter().any(|l| l.sheet_id == sheet_id && l.region_id == old_region.id);
     let mut source_warnings: Vec<String> = Vec::new();
     let (resolved_range, source_digest, provenance_summary, pipe_report, staged_ds) = {
         let target_ds = doc.data_sheets.get(ds_idx).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "missing target sheet"))?;
@@ -288,6 +289,12 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
             return Err(EngineError::with_code(ErrorCode::Conflict, conflict_detail)
                 .with_remediation("Adjust calculated variable formulas or disable header propagation before relinking."));
         }
+        if is_legacy_unverified
+            && old_region.owned_cells.is_none()
+            && let Some(warn) = dag::preserve_unwritten_legacy_cells_for_relink(target_ds, &old_region, &pipe_report, &mut staged)
+        {
+            source_warnings.push(warn);
+        }
         staged.prune_stale_exclusion_notes();
         staged.prune_stale_cell_metadata();
         let prov = pipe_report.provenance_summary.clone();
@@ -313,6 +320,9 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
             *slot = prev;
         }
         return Err(err);
+    }
+    if is_legacy_unverified {
+        doc.legacy_unverified_links.retain(|l| !(l.sheet_id == sheet_id && l.region_id == old_region.id));
     }
 
     let record_constants = p.record_source_constants.unwrap_or(old_region.record_source_constants);

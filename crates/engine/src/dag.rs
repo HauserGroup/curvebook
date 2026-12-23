@@ -17,6 +17,7 @@ pub(crate) use fingerprint::RecalcFingerprintCache;
 
 pub(crate) use links::{
     ResolvedInternalLinkSource, clear_linked_region_cells_for_relink, find_link_expansion_conflict_for_relink, find_linked_mv_header_conflict,
+    preserve_unwritten_legacy_cells_for_relink,
     resolve_internal_link_source,
 };
 pub use recalc::resolve_origin_info_sheet_id;

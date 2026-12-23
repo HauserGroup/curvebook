@@ -13,13 +13,15 @@ use serde_json::json;
 
 use super::clone_family::{
     TitleNaming, clone_downstream_graphs_from_slice, clone_downstream_layouts_from_slice, clone_downstream_results_from_slice,
-    graph_references_family, resolve_family_root_data_id,
+    copy_referenced_image_assets, graph_references_family, resolve_family_root_data_id,
 };
 use crate::cmd::Ctx;
 use crate::cmd::analysis::validate_and_resolve_spec_for_sheet;
 use crate::cmd::graph::default_series_like;
 use crate::cmd::helpers::{bad_input, parse_sheet_id};
-use crate::cmd::project::recalculate_dirty_with_links_and_warnings;
+use crate::cmd::project::{
+    collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
+};
 use crate::cmd::table::convert::{ConversionColPlan, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion};
 use crate::{CommandOutcome, EngineError};
 
@@ -374,6 +376,16 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
 
     let clean_prefix = parsed.prefix.as_deref().filter(|s| !s.trim().is_empty()).map(str::trim_start);
 
+    // For external donors, copy referenced image assets (`CB-1517`) and snapshot host IDs so
+    // unmapped external references are isolated rather than binding to unrelated host sheets (`CB-1516`).
+    let host_ids_before: Option<HashSet<String>> = external_donor.as_ref().map(|_| collect_all_sheet_ids(doc));
+    let donor_referenced_ids: Option<HashSet<SheetId>> = if let Some((ext_doc, _)) = external_donor.as_ref() {
+        copy_referenced_image_assets(doc, ext_doc, &donor_graphs, &donor_layouts)?;
+        Some(collect_slice_referenced_sheet_ids(None, &donor_results, &donor_graphs, &donor_layouts))
+    } else {
+        None
+    };
+
     let mut reserved: HashSet<String> = HashSet::new();
     let mut all_dirty_seeds: Vec<SheetId> = Vec::new();
     let mut all_created_results: Vec<String> = Vec::new();
@@ -394,12 +406,37 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             id_map.insert(d_info.clone(), t_info.clone());
         }
 
+        let mut isolation_map: Option<BTreeMap<SheetId, SheetId>> = None;
+        if let (Some(host_ids), Some(donor_refs)) = (host_ids_before.as_ref(), donor_referenced_ids.as_ref()) {
+            let mut mapped_keys: HashSet<SheetId> = id_map.keys().cloned().collect();
+            mapped_keys.extend(donor_results.iter().map(|r| r.id.clone()));
+            mapped_keys.extend(donor_graphs.iter().map(|g| g.id.clone()));
+            mapped_keys.extend(donor_layouts.iter().map(|l| l.id.clone()));
+            let mut isolation_reserved: HashSet<String> = host_ids.clone();
+            isolation_reserved.extend(reserved.iter().cloned());
+            let (iso_map, iso_warnings) = plan_external_donor_isolation_remap(host_ids, &mapped_keys, donor_refs, &mut isolation_reserved)?;
+            reserved.extend(iso_map.values().map(|id| id.as_str().to_owned()));
+            if !iso_map.is_empty() {
+                isolation_map = Some(iso_map);
+            }
+            warnings.extend(iso_warnings);
+        }
+
         let (col_plan, plan_warnings) = ConversionColPlan::between_same_kind_sheets(&donor_ds, target_ds);
         warnings.extend(plan_warnings);
 
         let id_prefix = target_data_id.as_str();
         let result_ids = if apply_analyses && !donor_results.is_empty() {
-            clone_downstream_results_from_slice(doc, &donor_results, &mut id_map, &mut reserved, id_prefix, true, title_naming)?
+            clone_downstream_results_from_slice(
+                doc,
+                &donor_results,
+                &mut id_map,
+                isolation_map.as_ref(),
+                &mut reserved,
+                id_prefix,
+                true,
+                title_naming,
+            )?
         } else {
             Vec::new()
         };
@@ -447,7 +484,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
 
         // Track donor_graph_id -> new_graph_id so we can inspect series template metadata.
         let graph_ids = if apply_graphs && !donor_graphs.is_empty() {
-            clone_downstream_graphs_from_slice(doc, &donor_graphs, &mut id_map, &mut reserved, id_prefix, title_naming)?
+            clone_downstream_graphs_from_slice(doc, &donor_graphs, &mut id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
         } else {
             Vec::new()
         };
@@ -524,7 +561,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         };
 
         let layout_ids = if apply_layouts && !donor_layouts.is_empty() {
-            clone_downstream_layouts_from_slice(doc, &donor_layouts, &id_map, &mut reserved, id_prefix, title_naming)?
+            clone_downstream_layouts_from_slice(doc, &donor_layouts, &id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
         } else {
             Vec::new()
         };
