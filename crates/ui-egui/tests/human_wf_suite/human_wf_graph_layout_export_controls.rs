@@ -157,9 +157,14 @@ fn wf_human_graph_inspector_series_axes_legend_brackets_and_figure_style() -> Te
         run.document().graph_sheet(&g1).is_some_and(|g| g.spec.hide_excluded_points),
         "turning off Show excluded points must set hide_excluded_points = true",
     )?;
-    if let Some(node) = run.frame_meta().find_by_widget_id("inspector.graph.show_excluded_points") {
-        run.wheel(Pos2::new(node.clipped_rect.center().x, 420.0), Vec2::new(0.0, -160.0))?;
-    }
+    let x = run
+        .frame_meta()
+        .find_by_widget_id("inspector.graph.show_excluded_points")
+        .ok_or("missing inspector.graph.show_excluded_points")?
+        .clipped_rect
+        .center()
+        .x;
+    run.wheel(Pos2::new(x, 420.0), Vec2::new(0.0, -160.0))?;
     maybe_capture_shot(&mut run, "graph_inspector_data_light")?;
     run.inspector_click("inspector.graph.show_excluded_points")?;
     ensure(
@@ -177,9 +182,8 @@ fn wf_human_graph_inspector_series_axes_legend_brackets_and_figure_style() -> Te
         "linking Y axis must join g1 and g2 in one AxisLinkGroup",
     )?;
     run.scroll_inspector_to("inspector.graph.axes.unlink")?;
-    if let Some(node) = run.frame_meta().find_by_widget_id("inspector.graph.axes.unlink") {
-        run.wheel(Pos2::new(node.clipped_rect.center().x, 420.0), Vec2::new(0.0, -160.0))?;
-    }
+    let x = run.frame_meta().find_by_widget_id("inspector.graph.axes.unlink").ok_or("missing inspector.graph.axes.unlink")?.clipped_rect.center().x;
+    run.wheel(Pos2::new(x, 420.0), Vec2::new(0.0, -160.0))?;
     maybe_capture_shot(&mut run, "graph_inspector_axes_linked_light")?;
     run.inspector_click("inspector.graph.axes.unlink")?;
     ensure(run.document().axis_link_group_for_graph(&g1, AxisSlot::Y).is_none(), "Unlink Axis must remove g1 from its Y-axis link group")?;
@@ -328,11 +332,16 @@ fn wf_human_layout_shared_grid_labels_and_export_figure_defaults() -> TestRes {
         ensure(ls.spec.panel_keeps_own_axis_labels(panel1_id), format!("panel `{panel1_id}` should opt out via keep_own_axis_label_panel_ids"))?;
     }
     scroll_layout_inspector_to(&mut run, "inspector.layout.keep_own_axis_labels.1")?;
-    if let Some(node) = run.frame_meta().find_by_widget_id("inspector.layout.keep_own_axis_labels.1") {
-        let p = Pos2::new(node.clipped_rect.center().x, 420.0);
-        run.wheel(p, Vec2::new(0.0, -240.0))?;
-        run.wheel(p, Vec2::new(0.0, -240.0))?;
-    }
+    let x = run
+        .frame_meta()
+        .find_by_widget_id("inspector.layout.keep_own_axis_labels.1")
+        .ok_or("missing inspector.layout.keep_own_axis_labels.1")?
+        .clipped_rect
+        .center()
+        .x;
+    let p = Pos2::new(x, 420.0);
+    run.wheel(p, Vec2::new(0.0, -240.0))?;
+    run.wheel(p, Vec2::new(0.0, -240.0))?;
     maybe_capture_shot(&mut run, "page_layout_shared_grid_labels_light")?;
 
     // Export Figure dialog: verify open-folder toggle (inside More options) + Restore Original Defaults.
