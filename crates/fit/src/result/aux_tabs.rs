@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell};
 use curvebook_doc::{
-    Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveContrastFamily, DataSheet, IdentifiabilityMode,
-    NonlinearFitSpec, OutlierHandling, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultTabKind, SourceCellId, SubcolumnMode,
-    TableArchetype, XColumnMode, XyTable, format_significant_digits,
+    Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveContrastFamily, DataSheet, FloatingNote, IdentifiabilityMode,
+    NonlinearFitSpec, OutlierHandling, RectPt, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultTabKind, SourceCellId,
+    SubcolumnMode, TableArchetype, XColumnMode, XyTable, format_significant_digits,
 };
 use curvebook_math::dist::norm_ppf;
 use curvebook_math::{PValueFormat, format_adaptive_scalar};
@@ -1000,7 +1000,12 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
                 }
             }
             let sheet_id = bounded_suffixed_str(result.id.as_str(), "_interpolated", curvebook_doc::error::MAX_SHEET_ID_BYTES);
-            if let Ok(ds_sheet) = DataSheet::new(sheet_id, "Interpolated Unknowns", TableArchetype::Xy(xy)) {
+            if let Ok(mut ds_sheet) = DataSheet::new(sheet_id, "Interpolated Unknowns", TableArchetype::Xy(xy)) {
+                ds_sheet.floating_notes.push(FloatingNote::new(
+                    "interp-interval-note",
+                    RectPt::new(12.0, 12.0, 280.0, 72.0),
+                    "X upper/lower limits carry the mean-response inverse confidence interval (curve uncertainty only). See the 'Calibration / Prediction Interval' column on the Interpolated Mean X / Replicates tabs for intervals that include unknown-observation scatter.",
+                ));
                 result.analyzable_data = Some(ds_sheet);
             }
         }

@@ -492,7 +492,9 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
 /// Hougaard (1985) skewness in the form given by Ratkowsky (1990):
 /// `g_{1,i} = -s * sum_{jkl} L_ij L_ik L_il (W_jkl + W_kjl + W_ljk) / L_ii^{3/2}`, with
 /// `L = (J^T J)^{-1}` and `W_jkl = sum_m (d f_m / d theta_j)(d^2 f_m / d theta_k d theta_l)`
-/// (weighted). Second derivatives use central differences with step `1e-4 * max(|theta|, 1)`.
+/// (weighted). Second derivatives use central differences with exact power-of-two step
+/// `max(2^-12 * |theta_j|, 2^-10 * SE_j)` (Press et al. 2007, §5.7) so small-unit parameters
+/// stay unit-invariant while near-zero location parameters do not amplify rounding noise.
 /// Entries are `f64::NAN` whenever skewness cannot be computed (e.g., non-positive or non-finite
 /// `sigma`, failed model evaluation, non-positive covariance diagonal, or non-finite result).
 pub fn compute_hougaard_skewness<F>(
@@ -540,16 +542,24 @@ where
         return vec![f64::NAN; p];
     }
 
-    // Press et al. (2007, §5.7): choose an exact power-of-two step near eps^(1/4) * |t| = 2^-13 * |t|
-    // so `t + h` and `t - h` are representable without step-rounding asymmetry across all scales.
+    // Press et al. (2007, §5.7): choose an exact power-of-two step from both parameter magnitude
+    // (~2^-12 * |t|) and parameter standard error (~2^-10 * SE_j = 2^-10 * sigma * sqrt(L_jj)).
+    // Using both preserves unit invariance for tiny physical units (e.g. nanomolar Km) while
+    // preventing near-zero location parameters (e.g. Bottom ~ 1e-6 or LogEC50 ~ 0) from taking
+    // an excessively tiny step that divides floating-point rounding noise by h^2 into W_jkl.
     let steps: Vec<f64> = theta
         .iter()
-        .map(|&t| {
-            let at = t.abs();
-            if at > 0.0 && at.is_finite() {
-                let exp2 = at.log2().floor() as i32;
-                let h = 2.0_f64.powi(exp2 - 12);
-                if h > 0.0 { h } else { at }
+        .enumerate()
+        .map(|(j, &t)| {
+            let at = if t.is_finite() { t.abs() } else { 0.0 };
+            let se_j = cov_unscaled.get(j, j).filter(|&v| v.is_finite() && v > 0.0).map_or(0.0, |v| sigma * v.sqrt());
+            let base_t = if at > 0.0 { 2.0_f64.powi(at.log2().floor() as i32 - 12) } else { 0.0 };
+            let base_se = if se_j > 0.0 && se_j.is_finite() { 2.0_f64.powi(se_j.log2().floor() as i32 - 10) } else { 0.0 };
+            let h = base_t.max(base_se);
+            if h > 0.0 && h.is_finite() {
+                h
+            } else if at > 0.0 {
+                at
             } else {
                 2.0_f64.powi(-13)
             }
