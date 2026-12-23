@@ -1049,24 +1049,7 @@ fn attach_positive_dependence_note(out: &mut ResultSheet, kind: &AnalysisKind) {
     }
 }
 
-/// Format a *P*-value clause from a pre-formatted string (`"P = 0.0423"`, `"P < 0.0001"`, or
-/// `"P > 0.9999"`), omitting `=` whenever `formatted_p` starts with `<` or `>` (`CB-1546`).
-#[must_use]
-pub fn format_p_clause_from_str(label: &str, formatted_p: &str) -> String {
-    if formatted_p.starts_with('<') || formatted_p.starts_with('>') {
-        format!("{label} {formatted_p}")
-    } else {
-        format!("{label} = {formatted_p}")
-    }
-}
-
-/// Format a checklist *P*-value clause (`"P = 0.0423"`, `"P < 0.0001"`, or `"P > 0.9999"`),
-/// omitting `=` whenever [`curvebook_math::format_checklist_p_value`] returns a `< ...` or `> ...`
-/// bound (`CB-1546`).
-#[must_use]
-pub fn format_checklist_p_clause(label: &str, p: f64) -> String {
-    format_p_clause_from_str(label, &curvebook_math::format_checklist_p_value(p))
-}
+pub use curvebook_math::{format_checklist_p_clause, format_p_clause_from_str};
 
 #[cfg(test)]
 mod tests {
