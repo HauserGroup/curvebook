@@ -446,13 +446,10 @@ pub(crate) fn validate_mv_title_edits_no_formula_collision(
         let ref_trimmed = ref_name.trim();
         let old_trimmed = old_titles.get(orig_col).map_or("", |s| s.trim());
         let new_trimmed = proposed_titles.get(orig_col).map_or("", |s| s.trim());
-        let matches_old = if is_role {
-            old_trimmed == ref_trimmed
-                || (old_trimmed.eq_ignore_ascii_case(ref_trimmed)
-                    && old_titles.iter().filter(|t| t.trim().eq_ignore_ascii_case(old_trimmed)).count() == 1)
-        } else {
-            old_trimmed == ref_trimmed
-        };
+        let old_lower = old_trimmed.to_lowercase();
+        let matches_old = old_trimmed == ref_trimmed
+            || (old_lower == ref_trimmed.to_lowercase()
+                && old_titles.iter().filter(|t| t.trim().to_lowercase() == old_lower).count() == 1);
         let is_rewritten_by_propagate = !old_trimmed.is_empty()
             && !new_trimmed.is_empty()
             && matches_old
@@ -478,8 +475,39 @@ pub(crate) fn validate_mv_title_edits_no_formula_collision(
     Ok(())
 }
 
+fn rewrite_mv_formula_with_case_aliases(
+    formula: &str,
+    old_titles: &[String],
+    base_renames: &[(String, String)],
+    identity_titles: &[String],
+) -> Option<String> {
+    let mut owned_pairs: Vec<(String, String)> = base_renames.to_vec();
+    for unchanged in identity_titles {
+        owned_pairs.push((unchanged.clone(), unchanged.clone()));
+    }
+    if let Ok(expr) = parse_formula(formula) {
+        for dep in extract_dependencies(&expr) {
+            if let DependencyTarget::ColumnName(name) = dep {
+                let needle = name.trim();
+                let needle_lower = needle.to_lowercase();
+                if needle.is_empty()
+                    || owned_pairs.iter().any(|(o, _)| o == needle)
+                    || old_titles.iter().filter(|t| t.trim().to_lowercase() == needle_lower).count() != 1
+                {
+                    continue;
+                }
+                if let Some((_, new_t)) = base_renames.iter().find(|(old_t, _)| old_t.to_lowercase() == needle_lower) {
+                    owned_pairs.push((needle.to_owned(), new_t.clone()));
+                }
+            }
+        }
+    }
+    let refs: Vec<(&str, &str)> = owned_pairs.iter().map(|(o, n)| (o.as_str(), n.as_str())).collect();
+    curvebook_transform::formula::rewrite_formula_column_refs(formula, &refs)
+}
+
 pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, old_titles: &[String]) {
-    let renames: Vec<(String, String)> = {
+    let (renames, identity_titles): (Vec<(String, String)>, Vec<String>) = {
         let Some(ds) = doc.data_sheet(sheet_id) else {
             return;
         };
@@ -487,6 +515,7 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
             return;
         };
         let mut pairs = Vec::new();
+        let mut unchanged = Vec::new();
         for (idx, old_title) in old_titles.iter().enumerate() {
             let old_t = old_title.trim();
             if old_t.is_empty() || old_titles.get(..idx).is_some_and(|prevs| prevs.iter().any(|prev| prev.trim() == old_t)) {
@@ -496,21 +525,22 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
                 let new_t = var.title.trim();
                 if !new_t.is_empty() && old_t != new_t {
                     pairs.push((old_t.to_owned(), new_t.to_owned()));
+                } else if !new_t.is_empty() {
+                    unchanged.push(old_t.to_owned());
                 }
             }
         }
-        pairs
+        (pairs, unchanged)
     };
     if renames.is_empty() {
         return;
     }
-    let rename_refs: Vec<(&str, &str)> = renames.iter().map(|(o, n)| (o.as_str(), n.as_str())).collect();
     if let Some(ds) = doc.data_sheet_mut(sheet_id)
         && let TableArchetype::MultipleVariables(mv) = &mut ds.archetype
     {
         for var in &mut mv.variables {
             if let VariableSource::Calculated { formula } = &mut var.source
-                && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(formula, &rename_refs)
+                && let Some(rewritten) = rewrite_mv_formula_with_case_aliases(formula, old_titles, &renames, &identity_titles)
             {
                 *formula = rewritten;
             }
@@ -522,12 +552,12 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
                 &mut rs.analysis.kind
         {
             if let Some(f) = filter_formula.as_mut()
-                && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(f, &rename_refs)
+                && let Some(rewritten) = rewrite_mv_formula_with_case_aliases(f, old_titles, &renames, &identity_titles)
             {
                 *f = rewritten;
             }
             for dc in derived_columns.iter_mut() {
-                if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(&dc.formula, &rename_refs) {
+                if let Some(rewritten) = rewrite_mv_formula_with_case_aliases(&dc.formula, old_titles, &renames, &identity_titles) {
                     dc.formula = rewritten;
                 }
             }
@@ -537,9 +567,11 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
                         && !is_derived_extract_role(name, derived_columns, old_titles)
                     {
                         let needle = name.trim();
+                        let needle_lower = needle.to_lowercase();
                         if let Some((_, new_t)) = renames.iter().find(|(old_t, _)| old_t == needle).or_else(|| {
                             renames.iter().find(|(old_t, _)| {
-                                old_t.eq_ignore_ascii_case(needle) && old_titles.iter().filter(|t| t.trim().eq_ignore_ascii_case(old_t)).count() == 1
+                                old_t.to_lowercase() == needle_lower
+                                    && old_titles.iter().filter(|t| t.trim().to_lowercase() == needle_lower).count() == 1
                             })
                         }) {
                             *name = new_t.clone();

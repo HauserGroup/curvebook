@@ -189,6 +189,11 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
         .result_sheets
         .iter()
         .any(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty) || doc.upstream_dependencies(&res.id).contains(&sheet_id));
+    // Recalculation can prune `point_overrides` on any downstream graph (e.g. a filtered transform
+    // whose row count shrinks), and `SingleCellDelta` does not snapshot/restore graph sheets (`CB-1645`).
+    if has_dependents && doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
+        return Ok(None);
+    }
     // Pivot `SelectAndTransform` recalculations can mutate `doc.graph_sheets` via
     // `remap_pivot_dataset_order`, which `SingleCellDelta` does not snapshot/restore.
     if has_dependents
