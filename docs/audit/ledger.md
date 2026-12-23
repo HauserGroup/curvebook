@@ -682,3 +682,5 @@ _Line numbers in this wave refer to `66bcaf8d`. Scope: every line added or chang
 - Not reviewed: many added-only test bodies; translations outside Danish, German, Spanish and French; PowerShell scripts were read, not run.
 
 _Wave method: eight area reviews by reading, then each recorded finding was re-checked against the source or by a throwaway test. The full test suites, linters and hosted CI were not run for this wave, and the desktop app was not driven by hand._
+
+_Remediation: every finding in this wave is fixed in the pull request that records it, except `CB-1477` and `CB-1478`, which stay withheld as described above._
