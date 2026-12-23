@@ -75,13 +75,13 @@ Completes the institutional release-authority and GDPR controller disclosures fo
 Closes remaining pipeline-cloning, headless-only desktop GUI, and `.pzfx`/`.prism` import gaps identified during the 2026-12-14 specification-vs-implementation audit across `docs/` and `crates/*` / `apps/*` (`R34.1`, `R34.2`, `R34.4`, `R34.9`, `R34.11`, `R34.12`, and `R34.14` are done and preserved in git history). Items are scoped to one pull request each; any change that alters persisted schema follows [`file-formats.md`](file-formats.md#3-adding-a-versionstep-migration--updating-schemas), any new statistical calculation adds `D1` oracles, and new user-facing strings go through `crates/i18n/locales/catalog.tsv`.
 
 ### R34.3 Apply analysis pipelines to populated tables and cross-file donors
-Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: done · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Extends `sheet.clonePipeline` and `graph.applyStyleFrom` beyond single-project cloning into a new empty table.
 
-- [ ] **Apply pipeline onto an already-populated table (`crates/engine`, `crates/ui-egui`):** Add an undoable engine command and desktop dialog to attach a donor data table's downstream analyses and graphs (and optional layout) onto an existing populated `DataSheet`, validating archetype and column compatibility cleanly without overwriting existing cells.
-- [ ] **Cross-file and recent-project donors:** Allow selecting donor pipelines in Welcome Hub / Clone Pipeline and donor graph styles in `Apply Style From` (coordinating with [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)) from another `.curvebook` / `.cbtemplate` file on disk or recent projects.
-- [ ] **Clone Options UI completeness (`welcome_hub/gallery/clone_pipeline.rs`):** Expose checkboxes for the already-implemented `clone_clear_column_titles` and `clone_clear_row_titles` fields, and extend subcolumn override beyond raw replicate count `N` to compatible `SubcolumnMode` conversions.
+- [x] **Apply pipeline onto an already-populated table (`crates/engine`, `crates/ui-egui`):** Add an undoable engine command and desktop dialog to attach a donor data table's downstream analyses and graphs (and optional layout) onto an existing populated `DataSheet`, validating archetype and column compatibility cleanly without overwriting existing cells.
+- [x] **Cross-file and recent-project donors:** Allow selecting donor pipelines in Welcome Hub / Clone Pipeline and donor graph styles in `Apply Style From` (coordinating with [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)) from another `.curvebook` / `.cbtemplate` file on disk or recent projects.
+- [x] **Clone Options UI completeness (`welcome_hub/gallery/clone_pipeline.rs`):** Expose checkboxes for the already-implemented `clone_clear_column_titles` and `clone_clear_row_titles` fields, and extend subcolumn override beyond raw replicate count `N` to compatible `SubcolumnMode` conversions.
 
 ### R34.5 Wire headless graphing, layout and export controls into the desktop GUI
 Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: `R34.2` (done) · Gate: post-Beta (non-blocking)

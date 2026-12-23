@@ -987,3 +987,333 @@ fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
     cyc_doc.add_data_sheet(ds).unwrap();
     assert_eq!(crate::dag::topological_order(&cyc_doc).unwrap_err().code, ErrorCode::CycleDetected);
 }
+
+struct CrossFileDonorFixture {
+    base: std::path::PathBuf,
+    workdir: std::path::PathBuf,
+    read_root: std::path::PathBuf,
+    write_root: std::path::PathBuf,
+    donor_project_bytes: Vec<u8>,
+    workdir_donor: std::path::PathBuf,
+    workdir_donor_str: String,
+    workdir_tpl_str: String,
+    workdir_corrupt_str: String,
+    read_donor: std::path::PathBuf,
+    write_donor: std::path::PathBuf,
+    outside_donor_str: String,
+}
+
+fn setup_cross_file_donor_fixture(tag: &str) -> CrossFileDonorFixture {
+    let base = std::env::temp_dir().join(format!("cb-cross-file-{tag}-{}", std::process::id()));
+    let workdir = base.join("workdir");
+    let read_root = base.join("read_root");
+    let write_root = base.join("write_root");
+    let outside_dir = base.join("outside");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&workdir).unwrap();
+    std::fs::create_dir_all(&read_root).unwrap();
+    std::fs::create_dir_all(&write_root).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let mut donor_session = new_session("External Donor Study");
+    exec_cmd(
+        &mut donor_session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "xy-1", "title": "Donor Dose", "kind": "xy", "cols": 2, "rows": 3, "replicates": 2, "auto_graph": false }),
+    )
+    .unwrap();
+    exec_cmd(&mut donor_session, "table.setTitles", Caller::Ui, json!({ "sheet_id": "xy-1", "titles": ["Vehicle", "Drug"] })).unwrap();
+    exec_cmd(&mut donor_session, "table.setRowTitles", Caller::Ui, json!({ "sheet_id": "xy-1", "titles": ["R1", "R2", "R3"] })).unwrap();
+    exec_cmd(&mut donor_session, "table.setXCells", Caller::Ui, json!({ "sheet_id": "xy-1", "start_row": 0, "values": [1.0, 2.0, 3.0] })).unwrap();
+    exec_cmd(
+        &mut donor_session,
+        "table.setCells",
+        Caller::Ui,
+        json!({
+            "sheet_id": "xy-1",
+            "edits": [
+                { "row": 0, "col": 0, "subcol": 0, "value": 10.0 },
+                { "row": 1, "col": 0, "subcol": 0, "value": 20.0 },
+                { "row": 2, "col": 0, "subcol": 0, "value": 30.0 },
+                { "row": 0, "col": 1, "subcol": 0, "value": 15.0 },
+                { "row": 1, "col": 1, "subcol": 0, "value": 25.0 },
+                { "row": 2, "col": 1, "subcol": 0, "value": 35.0 }
+            ]
+        }),
+    )
+    .unwrap();
+    exec_cmd(&mut donor_session, "stats.run", Caller::Ui, json!({ "sheet_id": "res-donor", "source_sheet_id": "xy-1", "kind": "descriptive" }))
+        .unwrap();
+    exec_cmd(
+        &mut donor_session,
+        "graph.create",
+        Caller::Ui,
+        json!({ "sheet_id": "g-donor", "data_sheet_id": "xy-1", "title": "Donor Styled Graph" }),
+    )
+    .unwrap();
+    exec_cmd(
+        &mut donor_session,
+        "graph.setSpec",
+        Caller::Ui,
+        json!({ "sheet_id": "g-donor", "palette": "PaulTolVibrant", "frame_preset": "PlainBoxed" }),
+    )
+    .unwrap();
+    exec_cmd(
+        &mut donor_session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "col-1", "title": "Donor Column", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false }),
+    )
+    .unwrap();
+    exec_cmd(&mut donor_session, "table.setTitles", Caller::Ui, json!({ "sheet_id": "col-1", "titles": ["Ctrl", "Trt"] })).unwrap();
+    exec_cmd(
+        &mut donor_session,
+        "table.setCells",
+        Caller::Ui,
+        json!({
+            "sheet_id": "col-1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 },
+                { "row": 0, "col": 1, "value": 4.0 }, { "row": 1, "col": 1, "value": 5.0 }, { "row": 2, "col": 1, "value": 6.0 }
+            ]
+        }),
+    )
+    .unwrap();
+
+    let donor_project_bytes = curvebook_format::save_project_bytes(donor_session.document()).unwrap();
+    let donor_template_bytes = curvebook_format::save_template_bytes(donor_session.document()).unwrap();
+
+    let workdir_donor = workdir.join("donor.curvebook");
+    let workdir_tpl = workdir.join("donor.cbtemplate");
+    let workdir_corrupt = workdir.join("corrupt.curvebook");
+    let read_donor = read_root.join("donor.curvebook");
+    let write_donor = write_root.join("donor.curvebook");
+    let outside_donor = outside_dir.join("outside.curvebook");
+    std::fs::write(&workdir_donor, &donor_project_bytes).unwrap();
+    std::fs::write(&workdir_tpl, &donor_template_bytes).unwrap();
+    std::fs::write(&workdir_corrupt, b"not a valid curvebook archive").unwrap();
+    std::fs::write(&read_donor, &donor_project_bytes).unwrap();
+    std::fs::write(&write_donor, &donor_project_bytes).unwrap();
+    std::fs::write(&outside_donor, &donor_project_bytes).unwrap();
+
+    CrossFileDonorFixture {
+        base,
+        workdir,
+        read_root,
+        write_root,
+        donor_project_bytes,
+        workdir_donor_str: workdir_donor.to_string_lossy().into_owned(),
+        workdir_donor,
+        workdir_tpl_str: workdir_tpl.to_string_lossy().into_owned(),
+        workdir_corrupt_str: workdir_corrupt.to_string_lossy().into_owned(),
+        read_donor,
+        write_donor,
+        outside_donor_str: outside_donor.to_string_lossy().into_owned(),
+    }
+}
+
+#[test]
+fn cross_file_apply_pipeline_and_style_round_trip_with_undo() {
+    use curvebook_doc::FramePreset;
+    use curvebook_palette::PaletteId;
+
+    let fx = setup_cross_file_donor_fixture("apply-style");
+
+    // 1. Confined session: applyPipeline from external .curvebook onto a populated table sharing the SAME ID (`xy-1`).
+    let mut target_session = new_session("Target Study");
+    target_session.set_path_policy(crate::ExternalPathPolicy::workdir(&fx.workdir).unwrap());
+    exec_cmd(
+        &mut target_session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "xy-1", "title": "Populated Target", "kind": "xy", "cols": 2, "rows": 3, "replicates": 2, "auto_graph": true }),
+    )
+    .unwrap();
+    exec_cmd(&mut target_session, "table.setXCells", Caller::Ui, json!({ "sheet_id": "xy-1", "start_row": 0, "values": [10.0, 20.0, 30.0] }))
+        .unwrap();
+    exec_cmd(
+        &mut target_session,
+        "table.setCells",
+        Caller::Ui,
+        json!({
+            "sheet_id": "xy-1",
+            "edits": [
+                { "row": 0, "col": 0, "subcol": 0, "value": 100.0 },
+                { "row": 1, "col": 0, "subcol": 0, "value": 200.0 },
+                { "row": 2, "col": 0, "subcol": 0, "value": 300.0 },
+                { "row": 0, "col": 1, "subcol": 0, "value": 400.0 },
+                { "row": 1, "col": 1, "subcol": 0, "value": 500.0 },
+                { "row": 2, "col": 1, "subcol": 0, "value": 600.0 }
+            ]
+        }),
+    )
+    .unwrap();
+
+    let apply_out = target_session
+        .execute(
+            "sheet.applyPipeline",
+            json!({
+                "donor_path": fx.workdir_donor_str,
+                "donor_sheet_id": "xy-1",
+                "sheet_id": "xy-1",
+                "prefix": "Ext "
+            }),
+        )
+        .unwrap();
+    assert_eq!(apply_out.payload["donor_path"], json!(fx.workdir_donor_str));
+    let created_res_id = apply_out.payload["result_sheet_ids"][0].as_str().unwrap().to_owned();
+    let created_graph_id = apply_out.payload["graph_sheet_ids"][0].as_str().unwrap().to_owned();
+    let target_ds = target_session.document().data_sheet(&SheetId::new("xy-1")).unwrap();
+    assert_eq!(target_ds.cell(curvebook_doc::CellCoord::new(0, 0, 0)).unwrap().active_number(), Some(100.0));
+    let target_rs = target_session.document().result_sheet(&SheetId::new(&created_res_id)).unwrap();
+    assert!((target_rs.lookup_scalar("mean", Some(0)).unwrap() - 200.0).abs() < 1e-9);
+    let target_gs = target_session.document().graph_sheet(&SheetId::new(&created_graph_id)).unwrap();
+    assert_eq!(target_gs.spec.palette, PaletteId::PaulTolVibrant);
+    assert_eq!(target_gs.spec.frame_preset, FramePreset::PlainBoxed);
+
+    target_session.undo().unwrap();
+    assert!(target_session.document().result_sheet(&SheetId::new(&created_res_id)).is_none());
+    target_session.redo().unwrap();
+    assert!(target_session.document().result_sheet(&SheetId::new(&created_res_id)).is_some());
+
+    let tpl_out = target_session
+        .execute(
+            "sheet.applyPipeline",
+            json!({ "donor_path": fx.workdir_tpl_str, "donor_sheet_id": "xy-1", "sheet_id": "xy-1", "apply_graphs": false }),
+        )
+        .unwrap();
+    assert_eq!(tpl_out.payload["result_sheet_ids"].as_array().unwrap().len(), 1);
+
+    // 2. Cross-file graph.applyStyleFrom onto a target graph sharing the SAME ID (`g-donor`).
+    let mut style_session = new_session("Style Target");
+    style_session.set_path_policy(crate::ExternalPathPolicy::workdir(&fx.workdir).unwrap());
+    exec_cmd(
+        &mut style_session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "d-local", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false }),
+    )
+    .unwrap();
+    exec_cmd(&mut style_session, "graph.create", Caller::Ui, json!({ "sheet_id": "g-donor", "data_sheet_id": "d-local" })).unwrap();
+    let style_out = style_session
+        .execute("graph.applyStyleFrom", json!({ "donor_path": fx.workdir_donor_str, "donor_sheet_id": "g-donor", "sheet_id": "g-donor" }))
+        .unwrap();
+    assert_eq!(style_out.payload["donor_path"], json!(fx.workdir_donor_str));
+    let styled_gs = style_session.document().graph_sheet(&SheetId::new("g-donor")).unwrap();
+    assert_eq!(styled_gs.spec.palette, PaletteId::PaulTolVibrant);
+    assert_eq!(styled_gs.spec.frame_preset, FramePreset::PlainBoxed);
+    assert_eq!(styled_gs.spec.primary_source_sheet_id, SheetId::new("d-local"));
+    style_session.undo().unwrap();
+    assert_ne!(style_session.document().graph_sheet(&SheetId::new("g-donor")).unwrap().spec.frame_preset, FramePreset::PlainBoxed);
+    style_session.redo().unwrap();
+    assert_eq!(style_session.document().graph_sheet(&SheetId::new("g-donor")).unwrap().spec.frame_preset, FramePreset::PlainBoxed);
+
+    assert_eq!(std::fs::read(&fx.workdir_donor).unwrap(), fx.donor_project_bytes);
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn cross_file_clone_pipeline_options_and_confinement_rejections() {
+    use curvebook_doc::{ColumnDesignHint, SubcolumnMode, TableArchetype};
+
+    let fx = setup_cross_file_donor_fixture("clone-confinement");
+
+    // 1. Cross-file clonePipeline with clear_column_titles, clear_row_titles, and override_subcolumn_mode.
+    let mut clone_session = new_session("Fresh Target");
+    clone_session.set_path_policy(crate::ExternalPathPolicy::workdir(&fx.workdir).unwrap());
+    let clone_xy = clone_session
+        .execute(
+            "sheet.clonePipeline",
+            json!({
+                "donor_path": fx.workdir_donor_str,
+                "sheet_id": "xy-1",
+                "new_sheet_id": "xy-cloned",
+                "title": "Run 2",
+                "clear_y_values": true,
+                "clear_column_titles": true,
+                "clear_row_titles": true,
+                "override_subcolumn_mode": "mean_sd_n"
+            }),
+        )
+        .unwrap();
+    assert_eq!(clone_xy.payload["sheet_id"], json!("xy-cloned"));
+    assert_eq!(clone_xy.payload["donor_path"], json!(fx.workdir_donor_str));
+    let cloned_ds = clone_session.document().data_sheet(&SheetId::new("xy-cloned")).unwrap();
+    let TableArchetype::Xy(xy_t) = &cloned_ds.archetype else { panic!("expected Xy") };
+    assert_eq!(xy_t.y_subcolumn_mode, SubcolumnMode::MeanSdN);
+    assert_eq!(xy_t.data_sets[0].title, "A");
+    assert_eq!(xy_t.data_sets[1].title, "B");
+    assert!(xy_t.row_titles.iter().all(String::is_empty));
+    assert_eq!(clone_xy.payload["result_sheet_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(clone_xy.payload["graph_sheet_ids"].as_array().unwrap().len(), 1);
+
+    let col_err = clone_session
+        .execute(
+            "sheet.clonePipeline",
+            json!({ "donor_path": fx.workdir_donor_str, "sheet_id": "col-1", "clear_y_values": false, "override_subcolumn_mode": "mean_sem_n" }),
+        )
+        .unwrap_err();
+    assert_eq!(col_err.code, ErrorCode::BadInput);
+
+    let clone_col = clone_session
+        .execute(
+            "sheet.clonePipeline",
+            json!({
+                "donor_path": fx.workdir_donor_str,
+                "sheet_id": "col-1",
+                "new_sheet_id": "col-summary",
+                "clear_y_values": true,
+                "override_subcolumn_mode": "mean_sem_n"
+            }),
+        )
+        .unwrap();
+    let TableArchetype::Column(col_t) = &clone_session.document().data_sheet(&SheetId::new("col-summary")).unwrap().archetype else {
+        panic!("expected Column");
+    };
+    assert_eq!(col_t.subcolumn_mode, SubcolumnMode::MeanSemN);
+    assert_eq!(col_t.design_hint, ColumnDesignHint::PrecomputedError);
+    assert_eq!(clone_col.payload["sheet_id"], json!("col-summary"));
+    clone_session.undo().unwrap();
+    assert!(clone_session.document().data_sheet(&SheetId::new("col-summary")).is_none());
+
+    // 2. Negative security & confinement tests: outside-workdir, parent traversal, RejectExternal, SplitRoots, missing & corrupt files.
+    exec_cmd(&mut clone_session, "graph.create", Caller::Ui, json!({ "sheet_id": "g-local", "data_sheet_id": "xy-cloned" })).unwrap();
+    for (cmd, params) in [
+        ("sheet.applyPipeline", json!({ "donor_path": fx.outside_donor_str, "donor_sheet_id": "xy-1", "sheet_id": "xy-cloned" })),
+        ("sheet.applyPipeline", json!({ "donor_path": "../outside/outside.curvebook", "donor_sheet_id": "xy-1", "sheet_id": "xy-cloned" })),
+        ("sheet.clonePipeline", json!({ "donor_path": fx.outside_donor_str, "sheet_id": "xy-1" })),
+        ("graph.applyStyleFrom", json!({ "donor_path": fx.outside_donor_str, "donor_sheet_id": "g-donor", "sheet_id": "g-local" })),
+    ] {
+        let err = clone_session.execute(cmd, params).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathEscape, "{cmd} must reject outside path with PathEscape");
+    }
+
+    let missing_err = clone_session
+        .execute(
+            "sheet.applyPipeline",
+            json!({ "donor_path": fx.workdir.join("missing.curvebook").to_string_lossy(), "donor_sheet_id": "xy-1", "sheet_id": "xy-cloned" }),
+        )
+        .unwrap_err();
+    assert!(matches!(missing_err.code, ErrorCode::NotFound | ErrorCode::IoError), "got {:?}", missing_err.code);
+
+    let corrupt_err = clone_session
+        .execute("sheet.applyPipeline", json!({ "donor_path": fx.workdir_corrupt_str, "donor_sheet_id": "xy-1", "sheet_id": "xy-cloned" }))
+        .unwrap_err();
+    assert_eq!(corrupt_err.code, ErrorCode::CorruptData, "got {:?}", corrupt_err.code);
+
+    let mut reject_session = new_session("Reject External");
+    reject_session.set_path_policy(crate::ExternalPathPolicy::RejectExternal);
+    let rej_err = reject_session.execute("sheet.clonePipeline", json!({ "donor_path": fx.workdir_donor_str, "sheet_id": "xy-1" })).unwrap_err();
+    assert_eq!(rej_err.code, ErrorCode::PathEscape);
+
+    let mut split_session = new_session("Split Roots");
+    split_session.set_path_policy(crate::ExternalPathPolicy::split_roots(&[fx.read_root], &[fx.write_root]).unwrap());
+    split_session.execute("sheet.clonePipeline", json!({ "donor_path": fx.read_donor.to_string_lossy(), "sheet_id": "xy-1" })).unwrap();
+    let split_err =
+        split_session.execute("sheet.clonePipeline", json!({ "donor_path": fx.write_donor.to_string_lossy(), "sheet_id": "xy-1" })).unwrap_err();
+    assert_eq!(split_err.code, ErrorCode::PathEscape);
+
+    assert_eq!(std::fs::read(&fx.workdir_donor).unwrap(), fx.donor_project_bytes);
+    let _ = std::fs::remove_dir_all(&fx.base);
+}

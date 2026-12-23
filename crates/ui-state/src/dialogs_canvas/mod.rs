@@ -37,7 +37,9 @@ pub use analyze_dialog::{
     AnalyzeDialogState, AnalyzeDuplicateChoice, DoseResponseXScale, DuplicateChoice, VariableCandidate, VariableRoleFilter,
     collect_variable_candidates, format_duplicate_result_labels, variable_role_badge, variable_role_badge_fg, variable_role_color,
 };
-pub use apply_pipeline::{ApplyPipelineDonorCandidate, ApplyPipelineState, count_live_pipeline_sheets, has_applicable_pipeline_pair};
+pub use apply_pipeline::{
+    ApplyPipelineDonorCandidate, ApplyPipelineState, count_live_pipeline_sheets, discover_pipeline_donor_candidates, has_applicable_pipeline_pair,
+};
 pub use data_generation::{
     RandomSampleRowsDialogState, RandomizationSchemeKind, RandomizeGroupsDialogState, SimDistKind, SimulateDistributionsDialogState,
     SimulatedDistColumnDraft,

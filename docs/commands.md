@@ -182,11 +182,11 @@ Registered commands: 142
 
 ### `sheet.applyPipeline` — Apply Pipeline From
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Analyze/Apply Pipeline From`
 - **Summary:** Apply a donor table's live analyses, graphs, and optional layouts onto one or more already-populated data tables.
 - **Beginner note:** Repeats an existing table's analyses and styled graphs onto one or more populated data tables of the same type.
-- **Parameters:** `apply_analyses` (boolean|null), `apply_graphs` (boolean|null), `apply_layouts` (boolean|null), `donor_sheet_id*` (string), `prefix` (string|null), `replace_uninitialized_graphs` (boolean|null), `reset_manual_axis_limits` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
+- **Parameters:** `apply_analyses` (boolean|null), `apply_graphs` (boolean|null), `apply_layouts` (boolean|null), `donor_path` (string|null), `donor_sheet_id*` (string), `prefix` (string|null), `replace_uninitialized_graphs` (boolean|null), `reset_manual_axis_limits` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
 
 ### `sheet.clearOrigin` — Clear Origin Badge
 
@@ -198,11 +198,11 @@ Registered commands: 142
 
 ### `sheet.clonePipeline` — Clone Pipeline
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Insert/Clone Pipeline`
 - **Summary:** Clone a table structure and downstream analysis/graph/layout pipeline for a new experimental run.
 - **Beginner note:** Creates a new table preserving X coordinates, analyses, graphs, and layouts while clearing Y replicates for new measurements.
-- **Parameters:** `clear_column_titles` (boolean|null), `clear_data` (boolean|null), `clear_results` (boolean|null), `clear_row_titles` (boolean|null), `clear_y_values` (boolean|null), `clone_analyses` (boolean|null), `clone_graphs` (boolean|null), `clone_layouts` (boolean|null), `keep_x_values` (boolean|null), `new_sheet_id` (string|null), `override_replicates` (integer|null), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
+- **Parameters:** `clear_column_titles` (boolean|null), `clear_data` (boolean|null), `clear_results` (boolean|null), `clear_row_titles` (boolean|null), `clear_y_values` (boolean|null), `clone_analyses` (boolean|null), `clone_graphs` (boolean|null), `clone_layouts` (boolean|null), `donor_path` (string|null), `keep_x_values` (boolean|null), `new_sheet_id` (string|null), `override_replicates` (integer|null), `override_subcolumn_mode` (any), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
 
 ### `sheet.createData` — New Data Table
 
@@ -818,11 +818,11 @@ Registered commands: 142
 
 ### `graph.applyStyleFrom` — Apply Graph Style From
 
-- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `Change/Apply Style From`
 - **Summary:** Copy visual styling (palette, frame, axis styling, legend, and series appearances) from a donor graph.
 - **Beginner note:** Copies the visual style of another graph sheet onto this graph without changing its data.
-- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_marks_and_annotations` (boolean|null), `clone_palette` (boolean|null), `donor_sheet_id*` (string), `reset_target_overrides` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
+- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_marks_and_annotations` (boolean|null), `clone_palette` (boolean|null), `donor_path` (string|null), `donor_sheet_id*` (string), `reset_target_overrides` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
 
 ### `graph.create` — New Graph
 

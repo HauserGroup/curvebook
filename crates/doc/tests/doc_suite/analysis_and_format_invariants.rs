@@ -412,6 +412,7 @@ fn set_cell_and_clone_structure_prune_stale_exclusion_notes() {
         clear_column_titles: false,
         clear_row_titles: false,
         override_replicates: None,
+        override_subcolumn_mode: None,
     };
     let cleared_clone = sheet.clone_structure("ds-ex-clone-clear", &clear_opts).unwrap();
     assert!(cleared_clone.exclusion_notes.is_empty(), "cleared clone must not retain orphaned exclusion notes");

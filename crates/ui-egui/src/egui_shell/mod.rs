@@ -55,7 +55,8 @@ pub mod widgets;
 pub use column_profile::ColumnProfileCache;
 pub use frame_meta::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, GeometryStamp, MODAL_INSPECT_MIN_CLIP_EXTENT_PT};
 pub use intents::{
-    AnalyzePickerIntent, BatchErrorSummary, FitUserEquationIntent, PendingUiIntents, StatParamsIntent, UiIntent, UiIntentBatchResult, UiIntentOutcome,
+    AnalyzePickerIntent, BatchErrorSummary, DonorPickerTarget, FitUserEquationIntent, PendingUiIntents, StatParamsIntent, UiIntent,
+    UiIntentBatchResult, UiIntentOutcome,
 };
 pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
 pub use memory_gc::{EguiMemoryGc, insert_temp_gc, keep_alive_in_ctx, keep_alive_temp};

@@ -614,8 +614,18 @@ impl BubblePlotInspectorState {
 }
 
 /// `Apply Style From...` cross-graph style cloning dialog (`graph.applyStyleFrom`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ApplyStyleFromState {
+    #[serde(default)]
+    pub donor_source_external: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor_path: Option<String>,
+    #[serde(default)]
+    pub donor_path_draft: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor_error: Option<String>,
+    #[serde(skip)]
+    pub external_donor_specs: Vec<(SheetId, GraphSpec)>,
     pub target_graph_id: Option<SheetId>,
     #[serde(default)]
     pub target_graph_ids: Vec<SheetId>,
@@ -640,6 +650,11 @@ impl ApplyStyleFromState {
 
     /// Discover candidate donor & target graph sheets in `doc` for one or more targets.
     pub fn open_for_graphs(&mut self, targets: &[SheetId], doc: &ProjectDocument) {
+        self.donor_source_external = false;
+        self.donor_path = None;
+        self.donor_path_draft.clear();
+        self.donor_error = None;
+        self.external_donor_specs.clear();
         self.target_candidates = doc.graph_sheets.iter().map(|g| (g.id.clone(), g.title.clone())).collect();
         let mut selected: Vec<SheetId> = Vec::new();
         for tid in targets {
@@ -660,6 +675,10 @@ impl ApplyStyleFromState {
         self.clone_marks_and_annotations = true;
         self.reset_target_overrides = false;
 
+        self.refresh_current_project_donors();
+    }
+
+    fn refresh_current_project_donors(&mut self) {
         self.donor_candidates = if let [single] = self.target_graph_ids.as_slice() {
             self.target_candidates.iter().filter(|(id, _)| id != single).cloned().collect()
         } else {
@@ -669,6 +688,47 @@ impl ApplyStyleFromState {
             non_targets
         };
         self.donor_graph_id = self.donor_candidates.first().map(|(id, _)| id.clone());
+    }
+
+    /// Switch back to donor graphs from the current project.
+    pub fn use_current_project(&mut self, doc: &ProjectDocument) {
+        self.donor_source_external = false;
+        self.donor_path = None;
+        self.donor_error = None;
+        self.external_donor_specs.clear();
+        self.target_candidates = doc.graph_sheets.iter().map(|g| (g.id.clone(), g.title.clone())).collect();
+        self.refresh_current_project_donors();
+    }
+
+    /// Populate cached external donor graph candidates and their specs loaded from `path` (read-only).
+    pub fn set_external_donors(&mut self, path: String, graphs: Vec<(SheetId, String, GraphSpec)>) {
+        self.donor_source_external = true;
+        self.donor_path_draft = path.clone();
+        self.donor_path = Some(path);
+        self.donor_error = None;
+        self.donor_candidates = graphs.iter().map(|(id, title, _)| (id.clone(), title.clone())).collect();
+        self.external_donor_specs = graphs.into_iter().map(|(id, _, spec)| (id, spec)).collect();
+        self.donor_graph_id = self.donor_candidates.first().map(|(id, _)| id.clone());
+    }
+
+    /// Record a failed external donor file load.
+    pub fn set_external_error(&mut self, path: String, error: String) {
+        self.donor_source_external = true;
+        self.donor_path_draft = path;
+        self.donor_path = None;
+        self.donor_candidates.clear();
+        self.external_donor_specs.clear();
+        self.donor_graph_id = None;
+        self.donor_error = Some(error);
+    }
+
+    fn resolve_donor_spec<'a>(&'a self, doc: &'a ProjectDocument) -> Option<&'a GraphSpec> {
+        let donor_id = self.donor_graph_id.as_ref()?;
+        if self.donor_path.is_some() {
+            self.external_donor_specs.iter().find(|(id, _)| id == donor_id).map(|(_, spec)| spec)
+        } else {
+            doc.graph_sheet(donor_id).map(|gs| &gs.spec)
+        }
     }
 
     /// Return the currently toggled four-group copy switches (`F6.1`).
@@ -686,9 +746,9 @@ impl ApplyStyleFromState {
     #[must_use]
     pub fn preview_applied_spec(&self, doc: &ProjectDocument) -> Option<GraphSpec> {
         let target = doc.graph_sheet(self.target_graph_id.as_ref()?)?;
-        let donor = doc.graph_sheet(self.donor_graph_id.as_ref()?)?;
+        let donor_spec = self.resolve_donor_spec(doc)?;
         let mut preview = target.spec.clone();
-        let _ = preview.apply_style_from_with_reset(&donor.spec, self.style_copy_groups(), self.reset_target_overrides);
+        let _ = preview.apply_style_from_with_reset(donor_spec, self.style_copy_groups(), self.reset_target_overrides);
         Some(preview)
     }
 
@@ -699,7 +759,7 @@ impl ApplyStyleFromState {
         let Some(donor_id) = self.donor_graph_id.as_ref() else {
             return 0;
         };
-        let Some(donor) = doc.graph_sheet(donor_id) else {
+        let Some(donor_spec) = self.resolve_donor_spec(doc) else {
             return 0;
         };
         let groups = self.style_copy_groups();
@@ -711,14 +771,15 @@ impl ApplyStyleFromState {
             Vec::new()
         };
         let is_batch = targets.len() > 1;
+        let external = self.donor_path.is_some();
         let mut total: usize = 0;
         for tid in targets {
-            if is_batch && tid == donor_id {
+            if is_batch && !external && tid == donor_id {
                 continue;
             }
             if let Some(target) = doc.graph_sheet(tid) {
                 let mut preview = target.spec.clone();
-                let outcome = preview.apply_style_from_selective(&donor.spec, groups);
+                let outcome = preview.apply_style_from_selective(donor_spec, groups);
                 total = total.saturating_add(outcome.preserved_override_count);
             }
         }
@@ -728,6 +789,9 @@ impl ApplyStyleFromState {
     /// Emit `graph.applyStyleFrom` command intent.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
+        if self.donor_source_external && self.donor_path.is_none() {
+            return None;
+        }
         let donor = self.donor_graph_id.as_ref()?;
         let mut payload = json!({
             "donor_sheet_id": donor.as_str(),
@@ -738,6 +802,9 @@ impl ApplyStyleFromState {
             "reset_target_overrides": self.reset_target_overrides,
         });
         let obj = payload.as_object_mut()?;
+        if let Some(ref dp) = self.donor_path {
+            obj.insert(String::from("donor_path"), json!(dp));
+        }
         if self.target_graph_ids.len() > 1 {
             let target_ids: Vec<&str> = self.target_graph_ids.iter().map(SheetId::as_str).collect();
             obj.insert(String::from("target_sheet_ids"), json!(target_ids));

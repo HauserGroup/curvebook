@@ -1,6 +1,6 @@
 //! `Apply Style From` modal body (`gui-layout-spec.md` §8.11, `figure-design.md` `F6.1`).
 
-use crate::egui_shell::UiIntent;
+use crate::egui_shell::{DonorPickerTarget, UiIntent};
 use curvebook_doc::{FramePreset, GraphSpec, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
@@ -9,6 +9,7 @@ use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
+use super::donor_picker::{DonorSourceAction, DonorSourcePickerSpec, render_donor_source_picker};
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 
 fn frame_preset_label(locale: &str, preset: FramePreset) -> &'static str {
@@ -122,9 +123,58 @@ fn render_compact_style_preview(ui: &mut Ui, gctx: &GraphModalCtx<'_>, preview: 
 
 pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>) {
     let asf = &gctx.app.canvas_dialogs.apply_style;
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.apply_style.donor")).strong());
+    let locale = gctx.locale;
+    ui.label(egui::RichText::new(tr(locale, "r13.apply_style.donor")).strong());
+    let picker_action = render_donor_source_picker(
+        ui,
+        gctx,
+        &DonorSourcePickerSpec {
+            target: DonorPickerTarget::ApplyStyle,
+            id_prefix: "apply_style",
+            is_external: asf.donor_source_external,
+            loaded_path: asf.donor_path.as_deref(),
+            path_draft: &asf.donor_path_draft,
+            error: asf.donor_error.as_deref(),
+            str_source_current: tr(locale, "apply_style.source_current"),
+            str_source_external: tr(locale, "apply_style.source_external"),
+            str_recent_label: tr(locale, "apply_style.recent_label"),
+            str_recent_placeholder: tr(locale, "apply_style.recent_placeholder"),
+            str_no_recent: tr(locale, "apply_style.no_recent"),
+            str_file_label: tr(locale, "apply_style.file_label"),
+            str_file_hint: tr(locale, "apply_style.file_hint"),
+            str_load: tr(locale, "apply_style.load_file"),
+            str_browse: tr(locale, "apply_style.browse"),
+            str_external_loaded: tr(locale, "apply_style.external_loaded"),
+            str_external_pick_prompt: tr(locale, "apply_style.external_pick_prompt"),
+        },
+    );
+    match picker_action {
+        DonorSourceAction::None => {}
+        DonorSourceAction::SwitchToExternal => {
+            let mut next = asf.clone();
+            next.donor_source_external = true;
+            if next.donor_path.is_none() {
+                next.donor_candidates.clear();
+                next.external_donor_specs.clear();
+                next.donor_graph_id = None;
+            }
+            gctx.intents.push(UiIntent::UpdateApplyStyleState(Box::new(next)));
+        }
+        DonorSourceAction::UpdateDraft(draft) => {
+            let mut next = asf.clone();
+            next.donor_path_draft = draft;
+            next.donor_error = None;
+            gctx.intents.push(UiIntent::UpdateApplyStyleState(Box::new(next)));
+        }
+    }
+
+    ui.add_space(gctx.tokens.metrics.space_xs);
     if asf.donor_candidates.is_empty() {
-        ui.label(egui::RichText::new(tr(gctx.locale, "r13.apply_style.no_donor_hint")).color(gctx.tokens.text_muted));
+        if !asf.donor_source_external {
+            ui.label(egui::RichText::new(tr(locale, "r13.apply_style.no_donor_hint")).color(gctx.tokens.text_muted));
+        } else if asf.donor_path.is_some() {
+            ui.label(egui::RichText::new(tr(locale, "apply_style.external_no_donors")).color(gctx.tokens.text_muted));
+        }
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(gctx.body_w);
@@ -175,8 +225,13 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
             .clicked()
             {
                 let mut next = asf.clone();
-                let mut all_targets: Vec<SheetId> =
-                    asf.target_candidates.iter().filter(|(id, _)| asf.donor_graph_id.as_ref() != Some(id)).map(|(id, _)| id.clone()).collect();
+                let external = asf.donor_path.is_some();
+                let mut all_targets: Vec<SheetId> = asf
+                    .target_candidates
+                    .iter()
+                    .filter(|(id, _)| external || asf.donor_graph_id.as_ref() != Some(id))
+                    .map(|(id, _)| id.clone())
+                    .collect();
                 if all_targets.is_empty() {
                     all_targets = asf.target_candidates.iter().map(|(id, _)| id.clone()).collect();
                 }
@@ -225,6 +280,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
     #[derive(Clone, PartialEq, Eq)]
     struct ApplyStylePreviewCacheKey {
         mutation_seq: u64,
+        donor_path: Option<String>,
         donor_graph_id: Option<SheetId>,
         target_graph_id: Option<SheetId>,
         target_graph_ids: Vec<SheetId>,
@@ -242,6 +298,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
     }
     let cache_key = ApplyStylePreviewCacheKey {
         mutation_seq: gctx.app.mutation_seq(),
+        donor_path: asf.donor_path.clone(),
         donor_graph_id: asf.donor_graph_id.clone(),
         target_graph_id: asf.target_graph_id.clone(),
         target_graph_ids: asf.target_graph_ids.clone(),

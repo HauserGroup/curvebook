@@ -15,6 +15,20 @@ use super::{
 use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, CanvasDialogState, EditAnalysisParametersState};
 use crate::power_wizard::PowerWizardStage;
 
+fn dialog_supports_action(active: &ActiveDialog, norm: &str) -> bool {
+    match active {
+        ActiveDialog::None => true,
+        ActiveDialog::PowerAndSampleSize => matches!(norm, "ok" | "create" | "next" | "back"),
+        ActiveDialog::EditAnalysisParameters { .. }
+        | ActiveDialog::ChangeGraphType { .. }
+        | ActiveDialog::PairwiseComparisons { .. }
+        | ActiveDialog::FormatEmbeddedTable { .. }
+        | ActiveDialog::FormatImage { .. } => matches!(norm, "ok" | "apply"),
+        ActiveDialog::ConvertArchetype { .. } => matches!(norm, "ok" | "preview"),
+        _ => norm == "ok",
+    }
+}
+
 /// Evaluate dialog footer buttons (`ok`, `apply`, `cancel`, `back`, `next`, `create`, `preview`)
 /// for `ui.inspect` and dialog action validation.
 #[must_use]
@@ -25,33 +39,8 @@ pub fn evaluate_dialog_button<P>(dialogs: &CanvasDialogState<P>, doc: &ProjectDo
         "ok" | "apply" | "create" | "next" | "back" | "preview" => {}
         _ => return None,
     }
-
-    match &dialogs.active_dialog {
-        ActiveDialog::None => {}
-        ActiveDialog::PowerAndSampleSize => {
-            if !matches!(norm.as_str(), "ok" | "create" | "next" | "back") {
-                return None;
-            }
-        }
-        ActiveDialog::EditAnalysisParameters { .. }
-        | ActiveDialog::ChangeGraphType { .. }
-        | ActiveDialog::PairwiseComparisons { .. }
-        | ActiveDialog::FormatEmbeddedTable { .. }
-        | ActiveDialog::FormatImage { .. } => {
-            if !matches!(norm.as_str(), "ok" | "apply") {
-                return None;
-            }
-        }
-        ActiveDialog::ConvertArchetype { .. } => {
-            if !matches!(norm.as_str(), "ok" | "preview") {
-                return None;
-            }
-        }
-        _ => {
-            if norm != "ok" {
-                return None;
-            }
-        }
+    if !dialog_supports_action(&dialogs.active_dialog, &norm) {
+        return None;
     }
 
     Some(match &dialogs.active_dialog {
@@ -112,9 +101,15 @@ pub fn evaluate_dialog_button<P>(dialogs: &CanvasDialogState<P>, doc: &ProjectDo
                 ControlEnablement::enabled()
             }
         }
+        ActiveDialog::ApplyStyleFrom { .. } => {
+            if matches!(norm.as_str(), "ok" | "apply") && dialogs.apply_style.commit_intent().is_none() {
+                ControlEnablement::disabled("Select a donor graph and at least one target graph.")
+            } else {
+                ControlEnablement::enabled()
+            }
+        }
         ActiveDialog::ChangeGraphType { .. }
         | ActiveDialog::BubblePlotInspector { .. }
-        | ActiveDialog::ApplyStyleFrom { .. }
         | ActiveDialog::PageLayoutComposer { .. }
         | ActiveDialog::ExportFigure { .. }
         | ActiveDialog::ConvertArchetype { .. }

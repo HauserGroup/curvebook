@@ -25,7 +25,14 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
         marks_and_annotations: params.clone_marks_and_annotations.unwrap_or(!any_legacy_flag_set),
     };
     let donor_id = parse_sheet_id(&params.donor_sheet_id)?;
-    let donor_spec = require_graph_sheet(ctx.session.document(), &donor_id)?.spec.clone();
+    let external_donor = match params.donor_path.as_deref() {
+        Some(donor_path) => Some(ctx.session.path_policy.open_donor_document_via_policy(donor_path)?),
+        None => None,
+    };
+    let (donor_spec, external_warnings) = match external_donor.as_ref() {
+        Some((ext_doc, warnings)) => (require_graph_sheet(ext_doc, &donor_id)?.spec.clone(), warnings.clone()),
+        None => (require_graph_sheet(ctx.session.document(), &donor_id)?.spec.clone(), Vec::new()),
+    };
 
     let has_batch = params.target_sheet_ids.is_some();
     let mut raw_targets = Vec::new();
@@ -56,7 +63,7 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
     let mut total_preserved_overrides: usize = 0;
     let mut total_reset_overrides: usize = 0;
     for tid in deduped {
-        if has_batch && tid == donor_id {
+        if has_batch && external_donor.is_none() && tid == donor_id {
             skipped_ids.push(tid.as_str().to_owned());
             continue;
         }
@@ -92,26 +99,26 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
     } else {
         base_msg
     };
-    Ok(CommandOutcome {
-        command_id: String::from("graph.applyStyleFrom"),
-        mutated,
-        message: msg,
-        payload: json!({
-            "sheet_id": primary_target_id,
-            "applied_sheet_ids": applied_ids,
-            "skipped_sheet_ids": skipped_ids,
-            "donor_sheet_id": donor_id.as_str(),
-            "primary_source_sheet_id": primary_source_sheet_id,
-            "clone_palette": groups.palette,
-            "clone_frame_and_axes": groups.frame_and_axes,
-            "clone_error_bars_and_legend": groups.error_bars_and_legend,
-            "clone_marks_and_annotations": groups.marks_and_annotations,
-            "reset_target_overrides": reset_target_overrides,
-            "preserved_override_count": total_preserved_overrides,
-            "reset_override_count": total_reset_overrides,
-        }),
-        warnings: Vec::new(),
-    })
+    let mut payload = json!({
+        "sheet_id": primary_target_id,
+        "applied_sheet_ids": applied_ids,
+        "skipped_sheet_ids": skipped_ids,
+        "donor_sheet_id": donor_id.as_str(),
+        "primary_source_sheet_id": primary_source_sheet_id,
+        "clone_palette": groups.palette,
+        "clone_frame_and_axes": groups.frame_and_axes,
+        "clone_error_bars_and_legend": groups.error_bars_and_legend,
+        "clone_marks_and_annotations": groups.marks_and_annotations,
+        "reset_target_overrides": reset_target_overrides,
+        "preserved_override_count": total_preserved_overrides,
+        "reset_override_count": total_reset_overrides,
+    });
+    if let Some(ref dp) = params.donor_path
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from("donor_path"), json!(dp));
+    }
+    Ok(CommandOutcome { command_id: String::from("graph.applyStyleFrom"), mutated, message: msg, payload, warnings: external_warnings })
 }
 
 pub(crate) fn exec_graph_apply_style(ctx: &mut Ctx<'_>, params: GraphApplyStyleParams) -> Result<CommandOutcome, EngineError> {

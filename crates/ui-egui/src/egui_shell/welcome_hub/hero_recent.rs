@@ -5,7 +5,7 @@ use egui::{Align, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, Strok
 use serde_json::json;
 
 use super::gallery::{
-    STARTER_TEMPLATES, apply_archetype_selection, build_empty_create_params, build_starter_template_bytes, clone_override_replicates_capability,
+    STARTER_TEMPLATES, apply_archetype_selection, build_clone_pipeline_params, build_empty_create_params, build_starter_template_bytes,
     dispatch_sample_by_index, ensure_clone_source_default,
 };
 use super::recent_summary::{format_recent_status_badge, format_recent_summary_line, resolve_recent_card_data};
@@ -563,7 +563,7 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
             ("welcome.btn.create", tr(locale, "welcome.btn.instantiate_template"), Some("project.instantiateTemplate"), enabled, None)
         }
         WelcomeLeftMode::ClonePipeline => {
-            let has_src = state.schema.clone_source_sheet_id.is_some();
+            let has_src = state.schema.clone_source_sheet_id.is_some() && (!state.clone_donor.external || state.clone_donor.path.is_some());
             (
                 "welcome.btn.create",
                 tr(locale, "welcome.btn.clone_pipeline"),
@@ -741,36 +741,7 @@ pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHu
             }
         }
         WelcomeLeftMode::ClonePipeline => {
-            if let Some(ref src_id) = state.schema.clone_source_sheet_id {
-                let override_replicates = app
-                    .document()
-                    .data_sheet(src_id)
-                    .and_then(|ds| clone_override_replicates_capability(ds, state.schema.clone_clear_values).ok())
-                    .filter(|_| state.schema.clone_override_replicates)
-                    .map(|range| state.schema.clone_override_replicates_count.clamp_or_lo(*range.start(), *range.end()));
-                if override_replicates.is_none() {
-                    state.schema.clone_override_replicates = false;
-                }
-                let mut params = json!({
-                    "sheet_id": src_id.as_str(),
-                    "keep_x_values": state.schema.clone_keep_x,
-                    "clear_y_values": state.schema.clone_clear_values,
-                    "clear_column_titles": state.schema.clone_clear_column_titles,
-                    "clear_row_titles": state.schema.clone_clear_row_titles,
-                    "clone_analyses": state.schema.clone_include_downstream,
-                    "clone_graphs": state.schema.clone_include_downstream && state.schema.clone_graphs,
-                    "clone_layouts": state.schema.clone_include_downstream && state.schema.clone_layouts,
-                    "clear_results": !state.schema.clone_rerun_analyses,
-                });
-                if let Some(map) = params.as_object_mut() {
-                    if let Some(reps) = override_replicates {
-                        map.insert(String::from("override_replicates"), json!(reps));
-                    }
-                    let title_trim = state.schema.title.trim();
-                    if !title_trim.is_empty() {
-                        map.insert(String::from("title"), json!(title_trim));
-                    }
-                }
+            if let Some(params) = build_clone_pipeline_params(app, state) {
                 intents.push_engine("sheet.clonePipeline", params);
                 state.schema.clone_override_replicates = false;
                 intents.push(UiIntent::SetLauncherOpen { open: false });

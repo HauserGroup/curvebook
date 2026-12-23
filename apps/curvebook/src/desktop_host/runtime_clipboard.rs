@@ -34,6 +34,37 @@ fn clipboard_bundle_meta_json(sheet_id: &SheetId, bundle: &ClipboardBundle) -> s
 }
 
 impl DesktopHostRuntime {
+    /// Open the native file dialog for selecting an external `.curvebook` / `.cbtemplate` donor file
+    /// and load its read-only donor metadata into the target modal (`R34.3`).
+    ///
+    /// # Errors
+    /// Returns [`DesktopHostError`] if the window is unknown, the file picker fails, or the chosen path violates host confinement.
+    pub fn handle_donor_browse_request(
+        &mut self,
+        window_id: DesktopWindowId,
+        target: curvebook_ui_egui::egui_shell::DonorPickerTarget,
+    ) -> Result<(), DesktopHostError> {
+        let Some(adapter) = self.file_dialog_adapter.as_ref().map(std::sync::Arc::clone) else {
+            return Ok(());
+        };
+        let req = super::file_ops::file_dialog_req(
+            "ui.donor.browse",
+            super::NativeFileDialogKind::OpenFile,
+            "CurveBook Projects & Templates (.curvebook, .cbtemplate)",
+            &["curvebook", "cbtemplate"],
+            None,
+        );
+        let Some(chosen) = adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? else {
+            return Ok(());
+        };
+        let validated = self.validate_host_path_for_window(Some(window_id), &chosen)?;
+        let win = self.window_mut(window_id)?;
+        let mut batch = curvebook_ui_egui::egui_shell::PendingUiIntents::default();
+        batch.push(curvebook_ui_egui::egui_shell::UiIntent::LoadDonorProjectFile { target, path: validated.to_string_lossy().into_owned() });
+        let _ = win.commit_ui_intent_batch(&mut batch);
+        Ok(())
+    }
+
     /// Copy from the active inline editor, selected table cells, or active graph/layout into both
     /// the OS pasteboard and the host's fallback clipboard state.
     ///

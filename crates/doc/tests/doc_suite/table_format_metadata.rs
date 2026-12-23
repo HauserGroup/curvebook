@@ -69,6 +69,7 @@ fn table_format_metadata_and_info_alert_text_roundtrip_and_queries() {
                 clear_column_titles: false,
                 clear_row_titles: false,
                 override_replicates: None,
+                override_subcolumn_mode: None,
             },
         )
         .unwrap();

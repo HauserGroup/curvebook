@@ -9,6 +9,7 @@ mod apply_style;
 mod bubble_plot;
 mod canvas_modals;
 mod change_graph_type;
+pub(crate) mod donor_picker;
 mod helpers;
 mod insert_equation;
 mod page_layout;
@@ -151,6 +152,7 @@ pub fn render_graph_modal(
     spec.max_size = Vec2::new(inner_w, max_h);
     spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
     spec.scroll_max_height = Some(body_h);
+    spec.constrain_to_screen = true;
 
     let mut shared = (state, intents);
     let out = show_modal_shell(

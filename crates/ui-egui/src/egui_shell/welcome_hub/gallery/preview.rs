@@ -169,8 +169,14 @@ fn active_preview_archetype(app: &UiApp, state: &WelcomeHubEguiState) -> Welcome
             .schema
             .clone_source_sheet_id
             .as_ref()
-            .and_then(|id| app.document().data_sheet(id))
-            .map_or(state.schema.archetype, |ds| WelcomeArchetypeChoice::from_table_kind(ds.archetype.kind())),
+            .and_then(|id| {
+                if state.clone_donor.external {
+                    state.clone_donor.donors.iter().find(|d| &d.sheet_id == id).map(|d| d.kind)
+                } else {
+                    app.document().data_sheet(id).map(|ds| ds.archetype.kind())
+                }
+            })
+            .map_or(state.schema.archetype, WelcomeArchetypeChoice::from_table_kind),
         WelcomeLeftMode::OpenFile | WelcomeLeftMode::ImportData => state.schema.archetype,
     }
 }

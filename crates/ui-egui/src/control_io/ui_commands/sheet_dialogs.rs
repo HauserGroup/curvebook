@@ -425,10 +425,14 @@ pub(super) fn dispatch_ui_clone_pipeline_open(app: &mut UiApp, params: &Value) -
     } else {
         doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).or_else(|| doc.data_sheets.first()).map(|ds| (ds.id.clone(), ds.title.clone()))
     };
+    app.egui_views.welcome_hub.left_mode = crate::egui_shell::welcome_hub::WelcomeLeftMode::ClonePipeline;
+    app.egui_views.welcome_hub.reuse_prefers_clone = true;
     if let Some((source_id, title)) = target {
+        app.egui_views.welcome_hub.schema.clone_source_sheet_id = Some(source_id.clone());
         app.nav.welcome.trigger_clone_pipeline(source_id.clone(), title);
         Ok(json!({ "dialog": "ClonePipeline", "open": true, "source_sheet_id": source_id.as_str() }))
     } else {
+        app.egui_views.welcome_hub.clone_donor.external = true;
         app.nav.welcome.open = true;
         app.nav.welcome.mode = WelcomeMode::ClonePipeline;
         Ok(json!({ "dialog": "ClonePipeline", "open": true, "source_sheet_id": Value::Null }))

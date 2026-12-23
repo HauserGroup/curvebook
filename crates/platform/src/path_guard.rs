@@ -39,6 +39,8 @@ pub const PATH_PARAM_KEYS: &[&str] = &[
     "inputPath",
     "source_path",
     "sourcePath",
+    "donor_path",
+    "donorPath",
     "target_path",
     "targetPath",
     "template_path",
