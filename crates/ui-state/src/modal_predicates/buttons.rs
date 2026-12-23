@@ -5,12 +5,14 @@ use curvebook_doc::{
 };
 
 use super::{
-    ControlEnablement, is_reml_mixed_effects_active, r_km_trend_test, r1_paired_or_matched_allowed, r1_repeated_measures_tab,
-    r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed,
-    r2_post_hoc_option_enabled, r2_two_group_lognormal_allowed, r3_control_column_picker, r4_row_t_lognormal_mode, r4_two_group_bayes_factor,
-    r4_two_group_diagnostics, r4_two_group_graph_differences, r4_two_group_nonparametric_options, r4_two_group_welch_correction,
-    r5_contingency_2x2_effect_sizes, r5_contingency_cochran_armitage_trend, r6_contingency_ci_selector, r7_correlation_heatmap_toggle,
-    r8_subcolumn_aggregation, r9_pvalue_precision_spinner, r10_pcr_outcome_column, source_table_shape, survival_group_count,
+    ControlEnablement, is_reml_mixed_effects_active, r_km_trend_test, r_power_retrodesign_family, r1_paired_or_matched_allowed,
+    r1_repeated_measures_tab, r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed,
+    r2_one_way_lognormal_allowed, r2_one_way_lognormal_allowed_for_method, r2_post_hoc_option_enabled, r2_trimmed_or_robust_raw_allowed,
+    r2_two_group_lognormal_allowed, r3_control_column_picker, r4_row_t_lognormal_mode, r4_two_group_bayes_factor, r4_two_group_diagnostics,
+    r4_two_group_graph_differences, r4_two_group_nonparametric_options, r4_two_group_paired_yuen_estimand, r4_two_group_trim_controls,
+    r4_two_group_welch_correction, r5_contingency_2x2_effect_sizes, r5_contingency_cochran_armitage_trend, r6_contingency_ci_selector,
+    r7_correlation_heatmap_toggle, r8_subcolumn_aggregation, r9_pvalue_precision_spinner, r10_pcr_outcome_column, source_table_shape,
+    survival_group_count,
 };
 use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, CanvasDialogState, EditAnalysisParametersState};
 use crate::power_wizard::PowerWizardStage;
@@ -325,13 +327,29 @@ pub(super) fn evaluate_edit_params_button(
                 return ControlEnablement::disabled("JZS prior scale r must be a finite number strictly greater than 0.");
             }
         }
+        if matches!(two.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT)
+            && (!two.trim_proportion.is_finite() || !(0.0..0.5).contains(&two.trim_proportion))
+        {
+            return ControlEnablement::disabled("Trimming per tail must be >= 0% and strictly less than 50%.");
+        }
+    }
+    if let AnalysisKind::OneWayAnova(anova) = &spec.kind
+        && anova.method == curvebook_doc::OneWayMethod::TrimmedMeansAnova
+        && (!anova.trim_proportion.is_finite() || !(0.0..0.5).contains(&anova.trim_proportion))
+    {
+        return ControlEnablement::disabled("Trimming per tail must be >= 0% and strictly less than 50%.");
     }
     if let AnalysisKind::DescriptiveStats(desc) = &spec.kind
         && !desc.normality_only
-        && let Some(boot) = desc.bootstrap_ci
-        && let Some(disabled) = validate_bootstrap_ci(boot, is_pre_summarized)
     {
-        return disabled;
+        if desc.visible_metrics.trimmed_mean && (!desc.trim_proportion.is_finite() || !(0.0..0.5).contains(&desc.trim_proportion)) {
+            return ControlEnablement::disabled("Trimming per tail must be >= 0% and strictly less than 50%.");
+        }
+        if let Some(boot) = desc.bootstrap_ci
+            && let Some(disabled) = validate_bootstrap_ci(boot, is_pre_summarized)
+        {
+            return disabled;
+        }
     }
     if let AnalysisKind::Contingency(cont) = &spec.kind {
         if cont.method == curvebook_doc::ContingencyMethod::CochranArmitageTrend {
@@ -394,7 +412,16 @@ pub(super) fn evaluate_edit_params_widget(
         return r2_assume_gaussian_allowed(doc, edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
     }
     if norm == "editanovalognormal" {
-        return r2_one_way_lognormal_allowed(edit.assume_gaussian, doc, edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+        let src = edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
+        if let Some(AnalysisKind::OneWayAnova(anova)) = edit.draft.as_ref().map(|d| &d.kind) {
+            return r2_one_way_lognormal_allowed_for_method(edit.assume_gaussian, anova.method, doc, src);
+        }
+        return r2_one_way_lognormal_allowed(edit.assume_gaussian, doc, src);
+    }
+    if widget_id == "edit.anova.trimmed"
+        || matches!(widget_id, "edit.desc.metric.trimmed_mean" | "edit.desc.metric.robust_spread" | "edit.desc.quantile.harrell_davis")
+    {
+        return r2_trimmed_or_robust_raw_allowed(doc, edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
     }
     if norm.starts_with("editrowtlognormal")
         && let Some(AnalysisKind::MultipleRowTTests(m)) = edit.draft.as_ref().map(|s| &s.kind)
@@ -446,6 +473,12 @@ pub(super) fn evaluate_edit_params_widget(
         }
         if widget_id == "edit.two_group.bayes_factor" || widget_id.starts_with("edit.tg.bf_") || norm.contains("bayesfactor") {
             return r4_two_group_bayes_factor(two.method);
+        }
+        if widget_id == "edit.tg.trim_percent" {
+            return r4_two_group_trim_controls(two.method);
+        }
+        if widget_id.starts_with("edit.tg.paired_estimand.") {
+            return r4_two_group_paired_yuen_estimand(two.method);
         }
     }
     if norm.starts_with("editcont")
@@ -655,6 +688,9 @@ pub(super) fn evaluate_power_wizard_widget(pw: &crate::power_wizard::PowerWizard
     let norm = normalize_key(widget_id);
     if (norm.contains("onetailed") || norm.contains("onesided")) && !pw.family.supports_one_sided() {
         return ControlEnablement::disabled(format!("{} supports two-tailed significance testing only.", pw.family.label()));
+    }
+    if widget_id.starts_with("power.retrodesign.") {
+        return r_power_retrodesign_family(pw.family);
     }
     ControlEnablement::enabled()
 }

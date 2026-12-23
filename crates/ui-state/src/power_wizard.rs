@@ -209,6 +209,18 @@ pub struct PowerWizardState {
     pub survival_method: SurvivalPowerMethod,
     #[serde(default)]
     pub target_events: Option<f64>,
+
+    // Gelman & Carlin (2014) design analysis / retrodesign inputs (R26.15 / R26.19)
+    #[serde(default)]
+    pub retrodesign_enabled: bool,
+    #[serde(default)]
+    pub retrodesign_range_mode: bool,
+    #[serde(default)]
+    pub assumed_true_effect: Option<f64>,
+    #[serde(default)]
+    pub assumed_true_effect_range: Option<[f64; 2]>,
+    #[serde(default)]
+    pub assumed_effect_source: Option<String>,
 }
 
 const fn default_pilot_mean1() -> f64 {
@@ -274,6 +286,11 @@ impl Default for PowerWizardState {
             survival_event_prob_group2: None,
             survival_method: SurvivalPowerMethod::Schoenfeld,
             target_events: None,
+            retrodesign_enabled: false,
+            retrodesign_range_mode: false,
+            assumed_true_effect: Some(0.30),
+            assumed_true_effect_range: Some([0.20, 0.50]),
+            assumed_effect_source: None,
         };
         let _ = state.recalculate();
         state
@@ -473,6 +490,17 @@ impl PowerWizardState {
             req.num_groups = Some(k);
         }
         req.effect = self.build_effect_spec();
+        if self.retrodesign_enabled {
+            let src = self.assumed_effect_source.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+            req.assumed_effect_source = src;
+            if self.retrodesign_range_mode {
+                req.assumed_true_effect = None;
+                req.assumed_true_effect_range = self.assumed_true_effect_range;
+            } else {
+                req.assumed_true_effect = self.assumed_true_effect;
+                req.assumed_true_effect_range = None;
+            }
+        }
         req
     }
 
@@ -500,9 +528,9 @@ impl PowerWizardState {
             target_events: req.target_events,
             event_prob_group1: req.event_prob_group1,
             event_prob_group2: req.event_prob_group2,
-            assumed_true_effect: None,
-            assumed_true_effect_range: None,
-            assumed_effect_source: None,
+            assumed_true_effect: req.assumed_true_effect,
+            assumed_true_effect_range: req.assumed_true_effect_range,
+            assumed_effect_source: req.assumed_effect_source,
         }
     }
 
@@ -606,6 +634,11 @@ impl PowerWizardState {
                 }
             }
         }
+        self.retrodesign_enabled = spec.assumed_true_effect.is_some() || spec.assumed_true_effect_range.is_some();
+        self.retrodesign_range_mode = spec.assumed_true_effect.is_none() && spec.assumed_true_effect_range.is_some();
+        self.assumed_true_effect = spec.assumed_true_effect.or(Some(0.30));
+        self.assumed_true_effect_range = spec.assumed_true_effect_range.or(Some([0.20, 0.50]));
+        self.assumed_effect_source.clone_from(&spec.assumed_effect_source);
         self.created_sheets = None;
         self.clear_hover();
         let _ = self.recalculate();
@@ -1009,168 +1042,5 @@ const fn solve_target_label(target: PowerSolveTarget) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use curvebook_doc::ProjectDocument;
-
-    #[test]
-    fn all_eight_families_solve_and_produce_curve_and_sensitivity() {
-        let mut wizard = PowerWizardState::default();
-        for family in PowerTestFamily::ALL {
-            wizard.set_family(family);
-            wizard.alpha = 0.05;
-            wizard.target_power = 0.80;
-            wizard.two_tailed = true;
-            match family {
-                PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => {
-                    wizard.effect_mode = PowerEffectInputMode::Standardized;
-                    wizard.standardized_effect = 0.65;
-                }
-                PowerTestFamily::OneWayAnova => {
-                    wizard.effect_mode = PowerEffectInputMode::Standardized;
-                    wizard.standardized_effect = 0.40;
-                    wizard.anova_groups = 3;
-                }
-                PowerTestFamily::TwoProportions => {
-                    wizard.effect_mode = PowerEffectInputMode::Proportions;
-                    wizard.p1 = 0.25;
-                    wizard.p2 = 0.55;
-                }
-                PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => {
-                    wizard.effect_mode = PowerEffectInputMode::Standardized;
-                    wizard.standardized_effect = 0.35;
-                }
-                PowerTestFamily::SimpleLinearRegression => {
-                    wizard.effect_mode = PowerEffectInputMode::Standardized;
-                    wizard.standardized_effect = 0.15;
-                }
-                PowerTestFamily::LogRankSurvival => {
-                    wizard.effect_mode = PowerEffectInputMode::HazardRatio;
-                    wizard.survival_hazard_ratio = 0.65;
-                    wizard.survival_event_prob = 0.60;
-                }
-            }
-            let res = wizard.recalculate().unwrap_or_else(|e| panic!("{family:?} failed: {e}"));
-            assert!(res.total_n >= res.n_per_group);
-            assert!(res.achieved_power >= 0.80);
-            assert!(!res.power_curve.is_empty());
-            assert!(!res.sensitivity_table.is_empty());
-        }
-    }
-
-    #[test]
-    fn paired_correlation_converts_sigma_to_sigma_d() {
-        let mut wizard = PowerWizardState::default();
-        wizard.set_family(PowerTestFamily::TwoSamplePairedT);
-        wizard.effect_mode = PowerEffectInputMode::MeansAndSd;
-        wizard.mean_diff = 1.0;
-        wizard.sd = 2.0;
-        wizard.within_pair_correlation = 0.50;
-        // sigma_d = 2 * sqrt(2 * (1 - 0.5)) = 2.0 -> d_z = 1.0 / 2.0 = 0.50
-        let sigma_d = wizard.computed_paired_sigma_d().expect("finite sigma_d");
-        assert!((sigma_d - 2.0).abs() < 1e-12);
-        let dz = wizard.derived_standardized_effect().expect("finite dz");
-        assert!((dz - 0.5).abs() < 1e-12);
-        let res = wizard.recalculate().expect("paired t solves cleanly");
-        assert_eq!(res.n_per_group, 34);
-    }
-
-    #[test]
-    fn stage4_hover_and_live_recalc_work_consistently() {
-        let mut wizard = PowerWizardState { standardized_effect: 0.80, ..Default::default() };
-        let _ = wizard.advance().expect("stage 1 -> 2");
-        let _ = wizard.advance().expect("stage 2 -> 3");
-        let _ = wizard.advance().expect("stage 3 -> 4");
-        assert_eq!(wizard.stage, PowerWizardStage::Results);
-
-        let n_at_80 = wizard.result.as_ref().expect("result").n_per_group;
-        let (hn, hp) = wizard.hover_at_fraction(0.5).expect("hover");
-        assert!(hn > 0.0);
-        assert!((0.0..=1.0).contains(&hp));
-
-        wizard.alpha = 0.01;
-        let res_01 = wizard.recalculate().expect("recalc at alpha=0.01");
-        assert!(res_01.n_per_group > n_at_80);
-        assert!(wizard.hover_power.is_some());
-    }
-
-    #[test]
-    fn create_emits_linked_result_and_graph() {
-        let mut doc = ProjectDocument::new("Power Plan").expect("doc");
-        let ds = curvebook_doc::DataSheet::new(
-            SheetId::try_new("data-base").expect("id"),
-            "Base",
-            curvebook_doc::TableArchetype::Column(
-                curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 4).expect("col"),
-            ),
-        )
-        .expect("ds");
-        doc.add_data_sheet(ds).expect("add");
-        let mut session = Session::from_document(doc);
-
-        let mut wizard = PowerWizardState::default();
-        let created = wizard.execute_create(&mut session).expect("gui create succeeds");
-        assert!(session.document().result_sheet(&created.result_sheet_id).is_some());
-        let graph_id = created.graph_sheet_id.expect("linked graph created");
-        let graph = session.document().graph_sheet(&graph_id).expect("graph present");
-        assert!(graph.initialized);
-        assert!(graph.title.contains("Power Curve"));
-        let info_id = created.info_sheet_id.expect("info sheet created");
-        let info = session.document().info_sheet(&info_id).expect("info sheet present");
-        assert!(
-            !info.constants.iter().any(|c| c.name.eq_ignore_ascii_case("achieved power")),
-            "InfoSheet must not use 'Achieved Power' constant name"
-        );
-        assert!(info.constants.iter().any(|c| c.name.starts_with("Power at n = ")), "InfoSheet must label planned power as 'Power at n = ...'");
-        assert!(
-            info.notes_markdown.contains("For study planning only") && info.notes_markdown.contains("confidence intervals or equivalence tests"),
-            "InfoSheet notes must include planning-only guidance"
-        );
-    }
-
-    #[test]
-    fn derived_standardized_effect_incorporates_sd_group2_and_allocation_ratio() {
-        let mut wizard = PowerWizardState::default();
-        wizard.set_family(PowerTestFamily::TwoSampleUnpairedT);
-        wizard.effect_mode = PowerEffectInputMode::MeansAndSd;
-        wizard.mean_diff = 3.0;
-        wizard.sd = 2.0;
-        wizard.sd_group2 = Some(4.0);
-        wizard.allocation_ratio = 2.0;
-        let expected_eff_sd = ((2.0_f64 * 4.0 + 16.0) / 3.0).sqrt();
-        let expected_d = 3.0 / expected_eff_sd;
-        let got = wizard.derived_standardized_effect().expect("finite standardized effect");
-        assert!((got - expected_d).abs() < 1e-12);
-    }
-
-    #[test]
-    fn regression_slope_rejects_non_finite_and_overflowing_inputs() {
-        let mut wizard = PowerWizardState::default();
-        wizard.set_family(PowerTestFamily::SimpleLinearRegression);
-        wizard.effect_mode = PowerEffectInputMode::RegressionSlope;
-        wizard.stage = PowerWizardStage::EffectSize;
-
-        wizard.beta1 = 1.0;
-        wizard.sigma_x = f64::INFINITY;
-        wizard.sigma_eps = 1.0;
-        assert_eq!(wizard.derived_standardized_effect(), None);
-        assert!(wizard.can_advance().is_err());
-
-        wizard.sigma_x = 1.0;
-        wizard.sigma_eps = f64::INFINITY;
-        assert_eq!(wizard.derived_standardized_effect(), None);
-        assert!(wizard.can_advance().is_err());
-
-        wizard.beta1 = 1e200;
-        wizard.sigma_x = 1e200;
-        wizard.sigma_eps = 1.0;
-        assert_eq!(wizard.derived_standardized_effect(), None);
-        assert!(wizard.can_advance().is_err());
-
-        wizard.beta1 = 2.0;
-        wizard.sigma_x = 3.0;
-        wizard.sigma_eps = 1.5;
-        assert_eq!(wizard.derived_standardized_effect(), Some(16.0));
-        assert!(wizard.can_advance().is_ok());
-    }
-}
+#[path = "power_wizard_tests.rs"]
+mod tests;

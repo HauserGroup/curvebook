@@ -115,6 +115,8 @@ pub struct AnovaModalEguiState {
     pub selected_pairs_cache: Option<SelectedPairsFilterCache>,
     pub more_post_hoc_open: bool,
     pub why_welch_open: bool,
+    pub numeric_field_errors: std::collections::BTreeMap<String, String>,
+    pub open_generation: u64,
 }
 
 impl Default for AnovaModalEguiState {
@@ -130,6 +132,8 @@ impl Default for AnovaModalEguiState {
             selected_pairs_cache: None,
             more_post_hoc_open: false,
             why_welch_open: false,
+            numeric_field_errors: std::collections::BTreeMap::new(),
+            open_generation: 0,
         }
     }
 }
@@ -230,8 +234,17 @@ pub fn render_one_way_anova_modal(
     let ep = &app.canvas_dialogs.edit_params;
     let doc = app.document();
     let is_create_mode = ep.pending_create || doc.result_sheet(result_sheet_id).is_none();
-    let ok_enablement = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
-    let apply_enablement = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| ok_enablement.clone());
+    let base_ok_enablement = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
+    let base_apply_enablement = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| base_ok_enablement.clone());
+    let first_num_err = state.numeric_field_errors.values().next().cloned();
+    let ok_enablement = match first_num_err.as_ref() {
+        Some(err) if base_ok_enablement.enabled => ControlEnablement::disabled(err.clone()),
+        _ => base_ok_enablement,
+    };
+    let apply_enablement = match first_num_err.as_ref() {
+        Some(err) if base_apply_enablement.enabled => ControlEnablement::disabled(err.clone()),
+        _ => base_apply_enablement,
+    };
     let (modal_w, modal_h) = compute_modal_dimensions(screen_rect);
     let inner_w = (modal_w - 24.0).max(240.0);
     let inner_h = (modal_h - 24.0).max(180.0);
@@ -326,6 +339,7 @@ fn reset_inactive_modal_state(ctx: &Context, state: &mut AnovaModalEguiState) {
     state.selected_pairs_cache = None;
     state.more_post_hoc_open = false;
     state.why_welch_open = false;
+    state.numeric_field_errors.clear();
     super::ui_kit::dismiss_active_term_definition_popover(ctx);
 }
 
@@ -351,11 +365,13 @@ fn sync_modal_state_from_app(
 
     if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.open_generation = state.open_generation.wrapping_add(1);
         state.show_method_reference = false;
         state.method_reference_focus = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.why_welch_open = false;
+        state.numeric_field_errors.clear();
         super::ui_kit::dismiss_active_term_definition_popover(ctx);
         state.more_post_hoc_open = !is_create_mode
             && matches!(

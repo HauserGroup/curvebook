@@ -11,6 +11,7 @@ use crate::power_wizard::PowerWizardState;
 use super::super::form_ctx::{FormCtx, StepperRowSpec};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::retrodesign::render_sidebar_retrodesign_readout;
 use super::{PowerStudioEguiState, edit_power_state};
 
 pub(super) fn localized_planned_power_label(locale: &str, res: &PowerAnalysisResult) -> String {
@@ -128,6 +129,7 @@ pub(super) fn render_live_sidebar(
                 });
             });
         }
+        render_sidebar_retrodesign_readout(&mut form, res, preset);
         form.ui.add_space(6.0);
         let planning_note = tr(locale, "pw.note.planning_only");
         let note_resp = form.ui.add(egui::Label::new(egui::RichText::new(planning_note).small().color(tokens.text_muted)).wrap());

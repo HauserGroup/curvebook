@@ -19,6 +19,7 @@ mod human_wf_59_65;
 mod human_wf_donors_and_cloning;
 mod human_wf_extract_roles;
 mod human_wf_import_export;
+mod human_wf_robust_retrodesign_contrasts;
 mod human_wf_user_equations_and_options;
 mod workflow_run_failure_png;
 mod xlsx_live_link_wf;

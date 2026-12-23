@@ -13,6 +13,7 @@ use crate::power_wizard::PowerWizardState;
 use super::super::form_ctx::{FormCtx, SegmentItem};
 use super::super::stats_modals::{ModalActionButtonSpec, render_modal_action_button};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::retrodesign::render_retrodesign_tab;
 use super::{PowerResultsSubTab, PowerStudioEguiState, edit_power_state};
 
 pub(super) fn render_stage4_results(
@@ -45,6 +46,12 @@ pub(super) fn render_stage4_results(
             PowerResultsSubTab::SensitivityMatrix,
             state.results_tab == PowerResultsSubTab::SensitivityMatrix,
         ),
+        SegmentItem::new(
+            "power.tab.retrodesign",
+            tr(locale, "power.retrodesign.tab"),
+            PowerResultsSubTab::DesignAnalysis,
+            state.results_tab == PowerResultsSubTab::DesignAnalysis,
+        ),
     ]) {
         state.results_tab = tab;
     }
@@ -53,7 +60,7 @@ pub(super) fn render_stage4_results(
     let Some(res) = &pw.result else {
         if let Some(err) = pw.validation_error.as_deref() {
             let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.error)).wrap().selectable(true));
-            form.record_response(
+            form.record_if_visible(
                 &resp,
                 crate::egui_shell::FrameInspectEntryInput::new("power.validation_error", "alert", err).value(Some(json!(err))),
             );
@@ -84,7 +91,7 @@ pub(super) fn render_stage4_results(
                     );
                     card.ui.add_space(4.0);
                     let resp = card.ui.label(egui::RichText::new(&narrative).color(tokens.text_primary));
-                    card.record_response(
+                    card.record_if_visible(
                         &resp,
                         crate::egui_shell::FrameInspectEntryInput::new("power.narrative.text", "label", &narrative).value(Some(json!(narrative))),
                     );
@@ -124,7 +131,7 @@ pub(super) fn render_stage4_results(
             if let Some(copy_err) = state.narrative_copy_error.as_deref() {
                 form.ui.add_space(4.0);
                 let err_resp = form.ui.label(egui::RichText::new(copy_err).color(tokens.error).size(tokens.metrics.font_ui_section_pt));
-                form.record_response(
+                form.record_if_visible(
                     &err_resp,
                     crate::egui_shell::FrameInspectEntryInput::new("power.copy_narrative.error", "status", copy_err).value(Some(json!(copy_err))),
                 );
@@ -135,6 +142,9 @@ pub(super) fn render_stage4_results(
         }
         PowerResultsSubTab::SensitivityMatrix => {
             render_sensitivity_matrix_table(&mut form, pw, res, &app.locale_preset, intents);
+        }
+        PowerResultsSubTab::DesignAnalysis => {
+            render_retrodesign_tab(&mut form, app, pw, res, state, intents);
         }
     }
 }
@@ -220,7 +230,7 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, pr
 
     let ak_label = format!("{}: {hover_desc}", tr(tokens.locale, "pw.results.curve_title"));
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, ak_label.clone()));
-    form.record_response(
+    form.record_if_visible(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new("power.curve_hover", "image", &hover_desc)
             .value(Some(json!({ "hover_n": state.hover_n, "sensitivity_len": res.sensitivity_table.len() }))),

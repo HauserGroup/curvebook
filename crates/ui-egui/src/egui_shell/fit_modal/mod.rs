@@ -527,7 +527,7 @@ pub fn render_fit_modal(
                         ),
                         FitModalTab::Compare => render_fit_compare_tab(
                             ui,
-                            &FitCompareTabCtx { spec, nl, param_names: &param_names, locale, locale_preset },
+                            &FitCompareTabCtx { doc: Some(doc), spec, nl, param_names: &param_names, locale, locale_preset },
                             state,
                             tokens,
                             meta,
