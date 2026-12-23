@@ -638,6 +638,7 @@ pub(in crate::egui_shell) fn trigger_horizontal_line_comparison(
                     curvebook_fit::HorizontalLineClassification::NotApplicableInRobustMode => "Not applicable (Robust)",
                     curvebook_fit::HorizontalLineClassification::NotApplicableInPredictedYIrls => "Not applicable (Predicted-Y IRLS)",
                     curvebook_fit::HorizontalLineClassification::PrimaryFitDidNotConverge => "Did not converge",
+                    curvebook_fit::HorizontalLineClassification::NotTestable => "Not testable",
                 };
                 detail_lines.push(format!("{} — {}: {}", ds.label, tag, ds.summary));
             }

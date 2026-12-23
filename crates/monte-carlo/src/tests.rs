@@ -434,6 +434,7 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
         },
     ];
     let vals = crate::chain::extract_tracked_values(&scratch, Some(&sim_ds), &tracked);
+    // oracle: exact closed-form moments for [2, 4, 6, 8, 20]: mean = 8, s = sqrt(200 / 4) = sqrt(50) = 7.0710678118654755, median = 6
     assert!((vals[0].unwrap() - 8.0).abs() < 1e-12);
     assert!((vals[1].unwrap() - 7.071_067_811_865_475_5).abs() < 1e-10);
     assert!((vals[2].unwrap() - 6.0).abs() < 1e-12);

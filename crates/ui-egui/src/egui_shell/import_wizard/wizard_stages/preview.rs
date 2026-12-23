@@ -4,7 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use curvebook_doc::{Cell, CellValue, ImportFilterSpec, SheetCellRange, SheetId, infer_number_separators};
+use curvebook_doc::{Cell, CellValue, ImportFilterSpec, SheetCellRange, SheetId, resolve_delimited_number_separators};
 use curvebook_format::{CsvOptions, collapse_merged_header_rows, write_delimited_records};
 use curvebook_math::SafeClamp;
 use egui::{Context, RichText, Stroke, Ui, vec2};
@@ -453,8 +453,7 @@ fn build_wizard_grid_from_records(
         raw_body_rows
     };
 
-    let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
-    let thousands_sep = crate::i18n::effective_thousands_separator(wiz.decimal_separator, detected_thousands);
+    let resolved_sep = resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, wiz.decimal_separator);
 
     let mut out = Vec::with_capacity(body_rows.len() + usize::from(collapsed_hdr.is_some()));
     if let Some(hdr) = collapsed_hdr {
@@ -468,7 +467,12 @@ fn build_wizard_grid_from_records(
                     if missing_tokens.iter().any(|m| m.eq_ignore_ascii_case(trimmed)) {
                         Cell::empty()
                     } else {
-                        Cell::parse_import_token_with_thousands(trimmed, wiz.decimal_separator, thousands_sep, wiz.filter.parse_asterisk_exclusions)
+                        Cell::parse_import_token_with_thousands(
+                            trimmed,
+                            resolved_sep.decimal_separator,
+                            resolved_sep.thousands_separator,
+                            wiz.filter.parse_asterisk_exclusions,
+                        )
                     }
                 })
                 .collect(),

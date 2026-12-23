@@ -1,6 +1,6 @@
 //! Spreadsheet and delimited preview evaluation, delimited import preparation, and plate extraction.
 
-use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, infer_number_separators};
+use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, resolve_delimited_number_separators};
 use curvebook_format::{
     CsvFilteredImportSpec, CsvOptions, FormulaCellCounts, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter,
     import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
@@ -132,8 +132,11 @@ impl ImportState {
                 let raw_body_rows = records.get(hdr_n..).unwrap_or(&[]);
                 let body_rows =
                     if raw_body_rows.len() > preview_rows { raw_body_rows.get(..preview_rows).unwrap_or(raw_body_rows) } else { raw_body_rows };
-                let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
-                let thousands_sep = crate::i18n::effective_thousands_separator(self.decimal_separator, detected_thousands);
+                let resolved_sep = resolve_delimited_number_separators(
+                    body_rows.iter().flatten().map(String::as_str),
+                    delim,
+                    self.decimal_separator,
+                );
                 let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
                 if let Some(hdr) = collapsed_header {
                     out_rows.push(hdr.into_iter().map(Cell::text).collect());
@@ -144,8 +147,8 @@ impl ImportState {
                             .map(|tok| {
                                 Cell::parse_import_token_with_thousands(
                                     tok,
-                                    self.decimal_separator,
-                                    thousands_sep,
+                                    resolved_sep.decimal_separator,
+                                    resolved_sep.thousands_separator,
                                     self.filter.parse_asterisk_exclusions,
                                 )
                             })
