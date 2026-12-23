@@ -370,9 +370,9 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - CB-1564 and CB-1568 were reproduced with temporary probe tests, since removed. The others were confirmed by reading.
 - With this area, every changed production area of `70a9bb6d..770073d4` has been reviewed, within the limits given in each coverage note.
 
-### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
+### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Passes 1–4)
 
-_Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
+_Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. The entries directly below come from Pass 1 (bugs and unintended behaviour); Passes 2–4 follow at the end of this section. Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
 
 #### PR #599 (`03f3da18`)
 
@@ -444,6 +444,92 @@ _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Sc
 - Reviewed line by line with no further findings: `#604` dirty-rect partial patching (stale worker results commit only on an exact `RasterRequestKey` match), premultiplied `RasterWords` path, gallery thumbnail settle delay, pan reuse, i18n deflate catalog, screen-density PPI probe; `#605` closed-form gradients and D'Agostino rationalization; `#603`; `#602` nextest serialization; `#600` doc links; `c64707f1`; `bf3ec824`; open `#607` (SHA-pinned Actions bumps only).
 - Mechanical refactors checked for removed-but-not-re-added lines: `#592`, `#594`, `#597`, `#598` (bodies identical apart from visibility, tupled parameters, and `get()` in place of indexing); `#593` (tests moved to `telemetry_tests.rs`, gate logic unchanged); `#591` (duplicate helpers were byte-identical); `#596` (127 named tests merged into matrix tests; sampled `audit_74_*` and `fa_sec13_*` assertions survive verbatim).
 - Pass 2 (hunks no finding touched) found nothing new: `#599` gutter `Option` plumbing, `is_computed_readable` methods-report switch, Monte Carlo scratch unfreeze, Apply Style From error-bar roles; `#601` v13→v14 error-bar/bracket/CLD sentinel stripping and `style_overrides` flags; `#595` accept-errno split and batch-eligibility parse; `#603` checklist copy; `#605` D'Agostino `w2 - 1` rewrite.
+
+#### Passes 2–4 for PRs `#595`–`#606`
+
+_Added later than the Pass 1 entries above and checked against `ba7c061d`._
+
+### CB-1570 — "Actual Print Size" is wrong at any interface scale other than 100%
+- **Severity:** P2
+- **Location:** `apps/curvebook/src/gui_window/screen_density.rs` (`resolve_effective_ppi`); `crates/ui-egui/src/egui_shell/canvas_view/state.rs` (`actual_print_size_scale`)
+- **Evidence:** The zoom is `ppi / 72` in interface points, and an interface point grows with the interface scale (`ctx.set_zoom_factor`). The operating-system probe divides by the full scale factor, but the 96 PPI fallback and `display_ppi_override` are used unchanged. The override can be set only by editing the preferences file. Introduced in `#604`.
+- **Trigger / Impact:** Whenever the fallback is used, a 150% interface scale draws the page 1.5 times the size it has at 100%, although the command promises physical size.
+- **Suggested Fix:** Divide the fallback and the override by the zoom factor, and add a calibration control or document the preference.
+
+### CB-1571 — Graphs with two or three replicates per row take quadratic time to build
+- **Severity:** P2
+- **Location:** `crates/chart-core/src/xy/series.rs` (`emit_xy_markers`)
+- **Evidence:** For each row whose default error bar is omitted, the loop walks every replicate in the series and skips those of other rows. A temporary probe timed `compile_graph` in a development build. With duplicates it took 0.07 s, 0.24 s, 0.95 s and 3.8 s for 5,000, 10,000, 20,000 and 40,000 rows. With four replicates, which avoid this path, 40,000 rows took 0.43 s. Introduced in `#599`.
+- **Trigger / Impact:** A large XY table with duplicates or triplicates and default error bars is slow to draw, and slow again each time the scene is rebuilt.
+- **Suggested Fix:** Replicates are stored in row order, so find each row's range once or with a binary search.
+
+### CB-1572 — The ambiguous-fit banner shortens data set names that contain brackets
+- **Severity:** P3
+- **Location:** `crates/ui-state/src/dialogs_canvas/workspace_dialogs/assumption_banner.rs` (`extract_bracketed_dataset_name`)
+- **Evidence:** Row labels have the form `name [data set]`, and the function splits at the last `[`. Introduced in `#603`.
+- **Trigger / Impact:** `LogEC50 [Drug A [nM]]` is reported as `nM]`. Data sets with the same ending merge, so the count can be wrong too. This path is used only when the checklist text does not list the data sets.
+- **Suggested Fix:** Split at the first ` [`.
+
+### CB-1573 — A second launch is told its files were accepted even when they are dropped
+- **Severity:** P3
+- **Location:** `apps/curvebook/src/single_instance.rs` (`enqueue_paths`, `handle_handoff_connection`)
+- **Evidence:** `enqueue_paths` uses `try_send` on a queue of 16 and only logs a failure. The handler then always replies `ok: true`. Introduced in `#595`.
+- **Trigger / Impact:** If the queue is full or its thread has ended, the second process exits successfully and the files never open. Unlikely in practice.
+- **Suggested Fix:** Return the queue result and reply `ok: false` on failure.
+
+### CB-1574 — Gallery cards copy the whole thumbnail cache every frame while waiting
+- **Severity:** P3
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/async_raster/gallery_thumb.rs` (callers of `get_stale_entry` and `get_stale_texture`)
+- **Evidence:** Both calls use `get_temp`, which clones the cache to read one entry. The lines just above read it in place. The first call came with `#604`; the second is older.
+- **Trigger / Impact:** Every visible card does this on each frame while a pointer is held, an edit settles or a render is pending.
+- **Suggested Fix:** Read in place through `data_mut`, and merge the two near-identical getters.
+
+### CB-1575 — Partial canvas redraw is budgeted from the wrong timings
+- **Severity:** P3
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/async_raster/partial_patch.rs` (`try_apply_dirty_rect_patch`)
+- **Evidence:** The estimate uses the worker's shared `last_render_ms`, which any render overwrites, including a thumbnail. The other limit, `last_patch_ms_per_mpx`, changes only after a successful patch and is carried over full renders. Introduced in `#604`.
+- **Trigger / Impact:** After a cheap thumbnail, a first patch of a heavy graph can run on the interface thread. After one slow small patch, larger patches on that sheet stay off.
+- **Suggested Fix:** Keep the full-render time per canvas and clear the patch rate after a full render.
+
+### CB-1576 — The Apply Style dialog copies its cached preview graph every frame
+- **Severity:** P3
+- **Location:** `crates/ui-egui/src/egui_shell/graph_modals/apply_style.rs` (`ApplyStylePreviewCache`)
+- **Evidence:** `get_temp` clones the key and a full `GraphSpec` on every frame, whether or not the key matches. CB-1526 covers the key of the same cache. Introduced in `#599`.
+- **Trigger / Impact:** Repeated copying while the dialog is open, largest for graphs with many series or point overrides.
+- **Suggested Fix:** Keep the preview in an `Arc`.
+
+### CB-1577 — The font warm-up is never started, so font discovery runs on the interface thread
+- **Severity:** P3
+- **Location:** `crates/ui-os/src/font_discovery.rs` (`start_host_font_warmup`, `wait_for_host_fonts`); `crates/ui-egui/src/egui_shell/fonts/mod.rs` (`follow_locale`, `build_egui_font_definitions_for_locale`)
+- **Evidence:** Only a unit test starts the warm-up, although the comment on `wait_for_host_fonts` relies on it. If fonts have not been loaded yet, `follow_locale` reads them on the interface thread. `build_egui_font_definitions_for_locale` has no caller. Introduced in `#604`.
+- **Trigger / Impact:** A pause when fonts are first needed. At launch in Japanese, Korean or Chinese, the default font set is built first and then replaced.
+- **Suggested Fix:** Start the warm-up early in `main` and install the fonts for the saved language once, or delete the unused functions.
+
+### CB-1578 — The raster refactor left an unused flag, an unused method and test-only functions
+- **Severity:** P3
+- **Location:** `crates/render/src/rasterizer/mod.rs` (`RasterWords`); `crates/render/src/rasterizer/session.rs` (`render_scene_viewport`); conversions in `crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs`; `crates/i18n/src/lib.rs` (`try_tr_in_slices`)
+- **Evidence:** `premultiplied` is only ever set to `true`, `expected_pixel_len` has no caller, and `render_scene_viewport` is called only from tests. Introduced in `#604`.
+- **Trigger / Impact:** The renderer tests exercise an entry point the app does not use.
+- **Suggested Fix:** Remove the flag and unused functions, share one conversion, and point the tests at `render_viewport_words`.
+
+### CB-1579 — Removing a tooltip helper copied its body into 11 places
+- **Severity:** P3
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/` (`checkpoints.rs`, `import_dialogs.rs`, `data_export_dialogs.rs`, `preferences.rs`, `print.rs`)
+- **Evidence:** Each former call is now the same block starting with `let _btn = ...`. The same change added `FormCtx::modal_button_with_tooltip` but did not use it here. Introduced in `#601`.
+- **Trigger / Impact:** Changes to button or tooltip behaviour must be repeated by hand.
+- **Suggested Fix:** Use one `FormCtx` method for these dialogs.
+
+### CB-1580 — The Help and Cite dialogs contain untranslated text
+- **Severity:** P3
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/help_modals.rs`; `crates/ui-egui/src/egui_shell/app_modals/about_cite.rs`
+- **Evidence:** "Copy environment info", "(opens in browser)", "Opens …" and "Plain text for Methods and Acknowledgments" are English literals, and the catalogue has no `dialog.help` or `dialog.manual` keys. Introduced in `#606`.
+- **Trigger / Impact:** Mixed-language dialogs in every other language, including the names read by screen readers.
+- **Suggested Fix:** Add catalogue keys.
+
+#### Coverage: Passes 2–4 for PRs `#595`–`#606`
+- Read: `#604`, `#605`, `#603`, `c64707f1` and `bf3ec824` in full; `#599` in all changed crates; `#601` in the chart, document, engine and format crates; and the production code of `#595`.
+- Read in part: the interface changes in `#601`, where repeated tooltip and translation call sites were sampled, and the citation dialog in `#606`. Renamed tests in `#595` were not all opened. `#602` has no application code. PRs that only moved code were not read again.
+- CB-1571 was measured with a temporary probe test, since removed. The others were confirmed by reading.
 
 ### Audit wave `v0.3.0..66bcaf8d` (Passes 1–4)
 
