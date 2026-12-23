@@ -603,6 +603,30 @@ fn run_one_factor_diff_posthoc(
     Ok(())
 }
 
+/// Whether `mode` can be combined with the post-hoc test and comparison subset in `mult_spec`.
+///
+/// Newman–Keuls and Duncan step through complete sets of ordered means, so they need a family that
+/// contains every pair of its cells. Comparisons with a control or between chosen levels select
+/// within one factor, which a family that spans several factors cannot express.
+///
+/// References: Keuls, M. (1952), *Euphytica* 1:112–122; Duncan, D. B. (1955), *Biometrics* 11(1):1–42.
+#[must_use]
+pub const fn factorial_family_mode_is_supported(mode: FactorialComparisonFamilyMode, mult_spec: &MultiplicitySpec) -> bool {
+    if matches!(mult_spec.method, MultiplicityMethod::None) {
+        return true;
+    }
+    let targeted = mult_spec.effective_control_column().is_some() || mult_spec.selected_pairs.is_some();
+    match mode {
+        FactorialComparisonFamilyMode::Standard
+        | FactorialComparisonFamilyMode::PerSliceFamilies
+        | FactorialComparisonFamilyMode::TwoFactorFamilies => true,
+        FactorialComparisonFamilyMode::SingleGrandFamily => !targeted,
+        FactorialComparisonFamilyMode::CellsDifferingByOneFactor | FactorialComparisonFamilyMode::PreselectedPairs => {
+            !targeted && !matches!(mult_spec.method, MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan)
+        }
+    }
+}
+
 pub(crate) fn run_factorial_multiplicity_with_options(
     out: &mut ResultSheet,
     obs: &FactorialObservations,

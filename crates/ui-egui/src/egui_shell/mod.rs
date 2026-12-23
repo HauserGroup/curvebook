@@ -206,6 +206,14 @@ pub fn doc_sheet_title<'a>(doc: &'a curvebook_doc::ProjectDocument, id: &SheetId
 }
 
 impl EguiShellViewState {
+    /// Whether an inspector edit or a canvas nudge is still waiting to be committed. Undo takes it back first.
+    #[must_use]
+    pub fn has_pending_edit(&self, doc: &curvebook_doc::ProjectDocument) -> bool {
+        self.trailing_studio.has_effective_pending_edit(doc)
+            || self.canvas_view.has_pending_nudge()
+            || self.center_stage.secondary_canvas_view.has_pending_nudge()
+    }
+
     /// Record an active sheet visit onto `< >` navigation history unless already at the cursor.
     pub fn record_active_sheet_visit(&mut self, sheet_id: &SheetId) {
         if let Some(current) = self.active_sheet_history.get(self.history_cursor)

@@ -1,10 +1,10 @@
 //! Canvas viewport state types, focused-pane zoom helpers, and overlay coordinate/grid utilities.
 
-use curvebook_chart::PointPt;
+use curvebook_chart::{PointPt, RectPt};
 use curvebook_doc::{LayoutItem, RectPt as DocRectPt, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_tools::bbox::{BboxCursor, BboxHandle};
-use curvebook_tools::canvas::PhysicalUnit;
+use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation};
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -605,6 +605,23 @@ pub(super) fn constrain_move_delta_45(dx: f64, dy: f64) -> (f64, f64) {
         let diag = (ax + ay) * 0.5;
         (diag.copysign(dx), diag.copysign(dy))
     }
+}
+
+/// Keep a snapped move on the axis chosen by [`constrain_move_delta_45`].
+///
+/// `delta` is the constrained move, `raw` the unsnapped rectangle. A diagonal move cannot follow a
+/// snap on either axis, so it keeps the raw position.
+pub(super) fn keep_snap_on_constrained_axis(delta: (f64, f64), raw: RectPt, snapped: RectPt, guides: Vec<SnapGuide>) -> (RectPt, Vec<SnapGuide>) {
+    let (x_free, y_free) = (delta.1 == 0.0 && delta.0 != 0.0, delta.0 == 0.0 && delta.1 != 0.0);
+    let rect = RectPt::new(if x_free { snapped.x } else { raw.x }, if y_free { snapped.y } else { raw.y }, raw.width, raw.height);
+    let guides = guides
+        .into_iter()
+        .filter(|g| match g.orientation {
+            SnapOrientation::Vertical => x_free,
+            SnapOrientation::Horizontal => y_free,
+        })
+        .collect();
+    (rect, guides)
 }
 
 pub(super) fn shift_modifier_held(ui: &egui::Ui) -> bool {

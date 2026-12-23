@@ -676,3 +676,27 @@ fn derived_scalar_ci_non_log_x_scale_warning_equal_bounds_comparison_and_scale_i
     assert_eq!(molar_wide, nm_wide, "N8-6: Very wide CI masking must be unit-scale invariant (molar={molar_wide}, nm={nm_wide})");
     assert!(molar_wide, "expected Very wide CI masking for collinear C at both scales");
 }
+
+#[test]
+fn comparison_drops_an_ordering_constraint_the_alternative_cannot_hold_and_says_so() {
+    use curvebook_doc::{RelationalConstraint, RelationalConstraintOp};
+
+    let xs: Vec<f64> = (0..16).map(|i| f64::from(i) * 0.75).collect();
+    let ys: Vec<f64> =
+        xs.iter().enumerate().map(|(i, x)| 5.0 + 60.0 * (-1.4 * x).exp() + 35.0 * (-0.15 * x).exp() + if i % 2 == 0 { 0.3 } else { -0.3 }).collect();
+    let sheet = xy_sheet_single("xy", "Decay", "Signal", &xs, &ys);
+    let mut nl = nl_fast("two_phase_decay");
+    nl.relational_constraints = vec![RelationalConstraint {
+        lhs_param: String::from("KFast"),
+        op: RelationalConstraintOp::GreaterThan,
+        rhs_param: String::from("KSlow"),
+        margin: 0.0,
+    }];
+    nl.comparison = Some(curvebook_doc::ModelComparisonSpec::Aicc { alternative_equation_id: String::from("one_phase_decay") });
+
+    let res = exec_nl(&sheet, nl);
+    assert!(res.tabs.iter().any(|t| t.kind == curvebook_doc::ResultTabKind::ModelComparison), "{:?}", res.checklist);
+    let note = res.checklist.iter().find(|c| c.assumption == "Model comparison constraints").expect("dropped constraint is reported");
+    assert_eq!(note.status, ChecklistStatus::Info);
+    assert!(note.explanation.contains("KFast > KSlow"), "{}", note.explanation);
+}

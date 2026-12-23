@@ -5,6 +5,7 @@ use curvebook_math::SafeClamp;
 use curvebook_transform::formula::parser::parse_formula;
 use egui::RichText;
 
+use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{CheckItem, FormCtx};
@@ -32,6 +33,19 @@ fn push_select_transform_draft(
         *derived_columns = derived;
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
     }
+}
+
+/// The row-filter formula that the listed rules stand for; empty when there are none.
+fn formula_from_rules(rules: &[MvFilterPredicateRow], ds: Option<&curvebook_doc::DataSheet>) -> String {
+    rules
+        .iter()
+        .map(|rule| {
+            let name = ds.map_or_else(|| format!("V{}", rule.left_col + 1), |s| s.title_at(rule.left_col));
+            let right = if rule.compare_variable { format!("[{}]", rule.right_value_or_col.trim()) } else { rule.right_value_or_col.clone() };
+            format!("[{name}] {} {right}", rule.op)
+        })
+        .collect::<Vec<_>>()
+        .join(" && ")
 }
 
 pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
@@ -301,26 +315,25 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
             if let Some(rm) = remove_idx
                 && rm < state.mv_filter.filter_rows.len()
             {
+                // The formula is what filters the rows. Keep it in step unless the user has edited it.
+                rebuild_synth |= filter_formula.trim() == formula_from_rules(&state.mv_filter.filter_rows, ds).trim();
                 state.mv_filter.filter_rows.remove(rm);
             }
             if rebuild_synth {
-                let synth = state
-                    .mv_filter
-                    .filter_rows
-                    .iter()
-                    .map(|row_p| {
-                        let lname = ds.map_or_else(|| format!("V{}", row_p.left_col + 1), |s| s.title_at(row_p.left_col));
-                        let rpart =
-                            if row_p.compare_variable { format!("[{}]", row_p.right_value_or_col.trim()) } else { row_p.right_value_or_col.clone() };
-                        format!("[{lname}] {} {rpart}", row_p.op)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" && ");
+                let synth = formula_from_rules(&state.mv_filter.filter_rows, ds);
                 state.mv_filter.filter_formula_draft = synth.clone();
                 filter_formula = synth.clone();
                 if from_edit {
                     push_select_transform_draft(&mut draft_spec, &synth, target_arch, derived.clone(), intents);
                 }
+            }
+            if !state.mv_filter.filter_rows.is_empty() && filter_formula.trim() != formula_from_rules(&state.mv_filter.filter_rows, ds).trim() {
+                let note = tr(tokens.locale, "transform.filter.formula_differs");
+                let resp = form.ui.add(egui::Label::new(RichText::new(note).small().color(tokens.text_muted)).wrap());
+                form.record_visible(
+                    &resp,
+                    crate::egui_shell::FrameInspectEntryInput::new("edit.transform.mv_filter.formula_differs", "status", note),
+                );
             }
         }
         2 => {

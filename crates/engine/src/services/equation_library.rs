@@ -392,8 +392,8 @@ impl UserEquationLibrary {
         }
         let name = validate_non_empty_text("name", &req.name, MAX_USER_EQUATION_NAME_LEN)?;
         let category = match req.category {
-            Some(raw) if !raw.trim().is_empty() => validate_non_empty_text("category", &raw, MAX_USER_EQUATION_NAME_LEN)?,
-            _ => default_user_category(),
+            Some(raw) if !raw.trim().is_empty() => Some(validate_non_empty_text("category", &raw, MAX_USER_EQUATION_NAME_LEN)?),
+            _ => None,
         };
         let description = match req.description {
             Some(raw) => {
@@ -404,9 +404,9 @@ impl UserEquationLibrary {
                         format!("`description` exceeds maximum length ({MAX_USER_EQUATION_DESC_LEN} bytes)"),
                     ));
                 }
-                trimmed.to_owned()
+                Some(trimmed.to_owned())
             }
-            None => String::new(),
+            None => None,
         };
 
         let cloned_from_builtin = match req.cloned_from_builtin {
@@ -427,20 +427,22 @@ impl UserEquationLibrary {
         };
 
         let validated = validate_user_equation_dsl(&id, &req.dsl_source)?;
+        let mut store = self.load_store_with_direction(true)?;
+        // Overwriting keeps whatever the caller did not mention.
+        let previous = store.equations.iter().find(|e| e.id == id).cloned();
         let entry = UserEquationEntry {
             id: id.clone(),
             name,
-            category,
-            description,
+            category: category.or_else(|| previous.as_ref().map(|p| p.category.clone())).unwrap_or_else(default_user_category),
+            description: description.or_else(|| previous.as_ref().map(|p| p.description.clone())).unwrap_or_default(),
             dsl_source: req.dsl_source.trim().to_owned(),
-            cloned_from_builtin,
+            cloned_from_builtin: cloned_from_builtin.or_else(|| previous.and_then(|p| p.cloned_from_builtin)),
             param_names: validated.param_names,
             mandatory_constants: validated.mandatory_constants,
             relational_constraints_count: validated.relational_constraints_count,
             transforms_count: validated.transforms_count,
         };
 
-        let mut store = self.load_store_with_direction(true)?;
         if let Some(slot) = store.equations.iter_mut().find(|e| e.id == id) {
             if !req.overwrite {
                 return Err(EngineError::with_code(

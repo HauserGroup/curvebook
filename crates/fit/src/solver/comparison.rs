@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     FitFlagRules, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, OutlierHandling, ParameterRule, ParameterScope,
-    ReplicateFitMode, WeightingScheme,
+    RelationalConstraintOp, ReplicateFitMode, WeightingScheme,
 };
 
 use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compute_information_criteria};
@@ -130,8 +130,37 @@ fn resolve_nested_roles_for_relation<'a>(
 fn filter_config_rules_for_alt_model(config: &SolverConfig, alt_model: &dyn ParametricModel) -> SolverConfig {
     let alt_params = alt_model.param_names();
     let mut alt_config = config.clone();
-    alt_config.parameter_rules.retain(|rule| alt_params.iter().any(|p| p.eq_ignore_ascii_case(&rule.name)));
+    let has_param = |name: &str| alt_params.iter().any(|p| p.eq_ignore_ascii_case(name));
+    alt_config.parameter_rules.retain(|rule| has_param(&rule.name));
+    alt_config.relational_constraints.retain(|c| has_param(&c.lhs_param) && has_param(&c.rhs_param));
     alt_config
+}
+
+const fn constraint_symbol(op: RelationalConstraintOp) -> &'static str {
+    match op {
+        RelationalConstraintOp::GreaterThan => ">",
+        RelationalConstraintOp::GreaterOrEqual => ">=",
+        RelationalConstraintOp::LessThan => "<",
+        RelationalConstraintOp::LessOrEqual => "<=",
+    }
+}
+
+/// Ordering constraints in `config` that the alternative equation cannot apply because it lacks one
+/// of the two parameters, written as `lhs op rhs`. They are not used in the alternative fit.
+pub(crate) fn constraints_dropped_for_alternative(config: &SolverConfig, question: &ModelComparisonQuestion) -> Vec<String> {
+    let ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } = question else {
+        return Vec::new();
+    };
+    let Some(alt_model) = get_builtin_model(alternative_equation_id) else {
+        return Vec::new();
+    };
+    let kept = filter_config_rules_for_alt_model(config, alt_model.as_ref()).relational_constraints;
+    config
+        .relational_constraints
+        .iter()
+        .filter(|c| !kept.contains(c))
+        .map(|c| format!("{} {} {}", c.lhs_param, constraint_symbol(c.op), c.rhs_param))
+        .collect()
 }
 
 /// Compare primary fitted model against an alternative nested/non-nested model via Extra-SS *F*,

@@ -80,6 +80,23 @@ fn refresh_user_equations_list(app: &mut UiApp) {
     }
 }
 
+/// Point the dialog at the entry just saved. The equation is the one already in the editor, so the
+/// parameter rules, constraints and typed starting values stay.
+fn adopt_saved_user_equation(app: &mut UiApp, entry: &UserEquationEntry) {
+    let fm = &mut app.egui_views.fit_modal;
+    fm.selected_user_equation_id = Some(entry.id.clone());
+    fm.custom_dsl_enabled = true;
+    fm.user_eq_id_draft = entry.id.clone();
+    fm.user_eq_name_draft = entry.name.clone();
+    fm.user_eq_category_draft = entry.category.clone();
+    if let Some(spec) = app.canvas_dialogs.edit_params.draft.as_mut()
+        && let AnalysisKind::NonlinearRegression(fit) = &mut spec.kind
+    {
+        fit.equation_id = entry.id.clone();
+        fit.custom_dsl = Some(entry.dsl_source.clone());
+    }
+}
+
 fn apply_loaded_user_equation_to_modal(app: &mut UiApp, entry: &UserEquationEntry) {
     {
         let fm = &mut app.egui_views.fit_modal;
@@ -151,10 +168,38 @@ pub(crate) fn apply_fit_user_equation_intent(app: &mut UiApp, action: FitUserEqu
             match app.execute_session_ui_cmd("fit.saveUserEquation", params) {
                 Ok(out) => {
                     if let Some(entry) = parse_single_equation(&out.payload) {
-                        apply_loaded_user_equation_to_modal(app, &entry);
+                        adopt_saved_user_equation(app, &entry);
                         app.egui_views.fit_modal.user_eq_status_message = Some(format!("Saved \u{201c}{}\u{201d} ({}).", entry.name, entry.id));
                         app.egui_views.fit_modal.user_eq_error_message = None;
                     }
+                    refresh_user_equations_list(app);
+                }
+                Err(err) => {
+                    app.egui_views.fit_modal.user_eq_status_message = None;
+                    app.egui_views.fit_modal.user_eq_error_message = Some(err.to_string());
+                }
+            }
+        }
+        FitUserEquationIntent::RestoreDeleted => {
+            let Some(entry) = app.egui_views.fit_modal.deleted_user_equation.clone() else {
+                return Ok(UiIntentOutcome::ShellUpdated);
+            };
+            let params = json!({
+                "id": entry.id,
+                "name": entry.name,
+                "category": entry.category,
+                "description": entry.description,
+                "dsl_source": entry.dsl_source,
+                "cloned_from_builtin": entry.cloned_from_builtin,
+                "overwrite": false,
+            });
+            match app.execute_session_ui_cmd("fit.saveUserEquation", params) {
+                Ok(_) => {
+                    let msg = tr(&app.locale, "fit.eq.user.restored").replace("{name}", &entry.name);
+                    let fm = &mut app.egui_views.fit_modal;
+                    fm.deleted_user_equation = None;
+                    fm.user_eq_status_message = Some(msg);
+                    fm.user_eq_error_message = None;
                     refresh_user_equations_list(app);
                 }
                 Err(err) => {
@@ -168,6 +213,9 @@ pub(crate) fn apply_fit_user_equation_intent(app: &mut UiApp, action: FitUserEqu
                 let deleted = out.payload.get("deleted").and_then(Value::as_bool).unwrap_or(false);
                 {
                     let fm = &mut app.egui_views.fit_modal;
+                    if deleted && let Some(entry) = fm.user_equations.iter().find(|e| e.id == id) {
+                        fm.deleted_user_equation = Some(entry.clone());
+                    }
                     if fm.selected_user_equation_id.as_deref() == Some(id.as_str()) {
                         fm.selected_user_equation_id = None;
                     }
@@ -365,6 +413,21 @@ pub(super) fn render_user_equation_library_panel(
                 {
                     intents.push(UiIntent::FitUserEquation(FitUserEquationIntent::Delete { id: del_id }));
                 }
+                if state.deleted_user_equation.is_some() {
+                    let restore_resp = row.modal_button(ModalButtonSpec {
+                        widget_id: "fit.eq.user.restore",
+                        label: tr(locale, "fit.eq.user.restore"),
+                        command_id: Some("fit.saveUserEquation"),
+                        selected: false,
+                        primary: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        ranked: false,
+                    });
+                    if restore_resp.clicked() {
+                        intents.push(UiIntent::FitUserEquation(FitUserEquationIntent::RestoreDeleted));
+                    }
+                }
                 let ref_resp = row.modal_button(ModalButtonSpec {
                     widget_id: "fit.eq.user.refresh",
                     label: tr(locale, "fit.eq.user.refresh"),
@@ -497,6 +560,17 @@ mod tests {
         )
         .expect("spec");
         app.canvas_dialogs.edit_params.draft = Some(spec);
+        let rule = curvebook_doc::ParameterRule {
+            name: String::from("Kd"),
+            scope: curvebook_doc::ParameterScope::Local,
+            initial_override: Some(3.0),
+            lower_bound: Some(0.0),
+            upper_bound: None,
+        };
+        if let Some(AnalysisKind::NonlinearRegression(fit)) = app.canvas_dialogs.edit_params.draft.as_mut().map(|s| &mut s.kind) {
+            fit.parameter_rules.push(rule.clone());
+        }
+        app.egui_views.fit_modal.initial_override_drafts.insert(String::from("Kd"), String::from("3"));
 
         // Save custom equation
         let _ = apply_fit_user_equation_intent(
@@ -514,6 +588,14 @@ mod tests {
         assert_eq!(app.egui_views.fit_modal.user_equations.len(), 1);
         assert_eq!(app.egui_views.fit_modal.selected_user_equation_id.as_deref(), Some("my_binding"));
         assert!(app.egui_views.fit_modal.user_eq_error_message.is_none());
+        match app.canvas_dialogs.edit_params.draft.as_ref().map(|s| &s.kind) {
+            Some(AnalysisKind::NonlinearRegression(fit)) => {
+                assert_eq!(fit.equation_id, "my_binding");
+                assert_eq!(fit.parameter_rules, vec![rule], "saving must keep the parameter settings");
+            }
+            other => panic!("expected nonlinear regression draft, got {other:?}"),
+        }
+        assert_eq!(app.egui_views.fit_modal.initial_override_drafts.get("Kd").map(String::as_str), Some("3"));
 
         // Clone built-in equation
         let _ = apply_fit_user_equation_intent(
@@ -539,6 +621,13 @@ mod tests {
         let _ = apply_fit_user_equation_intent(&mut app, FitUserEquationIntent::Delete { id: String::from("my_binding") }).expect("delete intent");
         assert_eq!(app.egui_views.fit_modal.user_equations.len(), 1);
         assert!(app.egui_views.fit_modal.selected_user_equation_id.is_none());
+
+        // Put it back
+        let before = app.egui_views.fit_modal.deleted_user_equation.clone().expect("deleted entry is kept");
+        let _ = apply_fit_user_equation_intent(&mut app, FitUserEquationIntent::RestoreDeleted).expect("restore intent");
+        assert_eq!(app.egui_views.fit_modal.user_eq_error_message, None);
+        assert_eq!(app.egui_views.fit_modal.user_equations.iter().find(|e| e.id == "my_binding"), Some(&before));
+        assert!(app.egui_views.fit_modal.deleted_user_equation.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

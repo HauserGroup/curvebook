@@ -25,8 +25,9 @@ use super::state::{
     CanvasOverlayCtx, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState, active_gesture_bounds, active_gesture_line_pts,
     active_gesture_rotation, alt_modifier_held, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, bbox_screen_handle_rects,
     cancel_active_canvas_drag_on_escape, clamp_point_to_scene, command_modifier_held, constrain_move_delta_45, doc_rect_to_screen,
-    focused_pane_sheet_and_slot, line_bounds_doc, line_endpoint_handle_rects, paint_line_or_arrow_preview, point_to_segment_dist_sq,
-    scene_tuple_to_screen, shift_modifier_held, snap_suppressed_by_command, soft_clamp_line_to_scene, soft_clamp_rect_to_scene,
+    focused_pane_sheet_and_slot, keep_snap_on_constrained_axis, line_bounds_doc, line_endpoint_handle_rects, paint_line_or_arrow_preview,
+    point_to_segment_dist_sq, scene_tuple_to_screen, shift_modifier_held, snap_suppressed_by_command, soft_clamp_line_to_scene,
+    soft_clamp_rect_to_scene,
 };
 use super::task_bar::render_graph_task_bar;
 use direct_series_labels::render_direct_series_label_handles;
@@ -259,7 +260,8 @@ fn handle_graph_annotation_body_drag(
         let sc = ov.screen_to_scene(ptr);
         let raw_dx = sc.x - g.start_scene_pt[0];
         let raw_dy = sc.y - g.start_scene_pt[1];
-        let (dx, dy) = if shift_modifier_held(ui) { constrain_move_delta_45(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
+        let constrained = shift_modifier_held(ui);
+        let (dx, dy) = if constrained { constrain_move_delta_45(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
         if let Some([init_s, init_e]) = g.initial_line_pts {
             let (cs, ce) = soft_clamp_line_to_scene((init_s.0 + dx, init_s.1 + dy), (init_e.0 + dx, init_e.1 + dy), scene.width_pt, scene.height_pt);
             let next_s = (round_tenth_pt(cs.0), round_tenth_pt(cs.1));
@@ -277,7 +279,7 @@ fn handle_graph_annotation_body_drag(
             let user_guides = state.user_guides.get(&gs.id).map_or(&[][..], Vec::as_slice);
             let snap_on = crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx())
                 && !snap_suppressed_by_command(command_modifier_held(ui), g.cmd_held_at_start);
-            let snap_out = if snap_on {
+            let mut snap_out = if snap_on {
                 solve_snap_guides(&SnapSolveInput {
                     candidate: raw_cand,
                     page_bounds: Some(scene.plot_rect_pt),
@@ -294,6 +296,10 @@ fn handle_graph_annotation_body_drag(
             } else {
                 curvebook_tools::guides::SnapSolveOutput { snapped_rect: raw_cand, guides: Vec::new(), snapped_x: false, snapped_y: false }
             };
+            if constrained {
+                (snap_out.snapped_rect, snap_out.guides) =
+                    keep_snap_on_constrained_axis((dx, dy), raw_cand, snap_out.snapped_rect, std::mem::take(&mut snap_out.guides));
+            }
             let clamped = soft_clamp_rect_to_scene(
                 DocRectPt::new(snap_out.snapped_rect.x, snap_out.snapped_rect.y, g.initial_bounds_pt.width, g.initial_bounds_pt.height),
                 scene.width_pt,

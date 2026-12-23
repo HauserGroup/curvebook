@@ -590,6 +590,12 @@ pub fn format_canvas_moved(locale: &str, object: &str, x_pt: f64, y_pt: f64) -> 
     tr(locale, "a11y.canvas.edit.moved").replace("{object}", object).replace("{x}", &fmt_pt(x_pt)).replace("{y}", &fmt_pt(y_pt))
 }
 
+/// Format a localized `Live::Polite` announcement for placing a copy of a canvas object.
+#[must_use]
+pub fn format_canvas_duplicated(locale: &str, object: &str, x_pt: f64, y_pt: f64) -> String {
+    tr(locale, "a11y.canvas.edit.duplicated").replace("{object}", object).replace("{x}", &fmt_pt(x_pt)).replace("{y}", &fmt_pt(y_pt))
+}
+
 /// Format a localized `Live::Polite` announcement for resizing a canvas object.
 #[must_use]
 pub fn format_canvas_resized(locale: &str, object: &str, w_pt: f64, h_pt: f64) -> String {

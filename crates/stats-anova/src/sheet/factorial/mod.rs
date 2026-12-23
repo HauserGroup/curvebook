@@ -6,6 +6,7 @@
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum.
 //! - Searle, S. R. (1987). *Linear Models for Unbalanced Data*. Wiley.
 
+mod cells;
 mod grouped;
 mod mv;
 mod reml;
@@ -28,6 +29,7 @@ use curvebook_stats_core::common::{
 };
 use curvebook_stats_core::error::StatsError;
 
+pub use cells::{FactorialCell, factorial_design_cells};
 use grouped::{GroupedFactorialOutcome, append_spearman_heteroscedasticity, build_consolidated_data_tab, run_grouped_factorial};
 use mv::run_multifactor_mv;
 pub(crate) use reml::push_reml_df_scalars;

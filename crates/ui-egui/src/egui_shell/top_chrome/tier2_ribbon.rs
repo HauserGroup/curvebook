@@ -366,7 +366,7 @@ impl RibbonGroupsCacheKey {
             locale: app.locale.clone(),
             shortcut_rev: app.shortcuts.revision(),
             modal_enabled,
-            has_pending_edit: ctx_in.has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc),
+            has_pending_edit: ctx_in.has_pending_edit || app.egui_views.has_pending_edit(doc),
             host_draws_menu_bar: ctx_in.host_draws_menu_bar,
             layout_dpi: ctx_in.layout_dpi,
             include_trailing_utility,

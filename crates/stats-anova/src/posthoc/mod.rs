@@ -30,6 +30,7 @@ mod families;
 #[cfg(test)]
 mod tests;
 
+pub use factorial_families::factorial_family_mode_is_supported;
 pub(crate) use factorial_families::{FactorialMultiplicityOpts, run_factorial_multiplicity_with_options};
 pub use families::executed_one_way_multiplicity_method;
 pub(crate) use families::{

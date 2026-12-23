@@ -733,6 +733,12 @@ impl UiApp {
         }
     }
 
+    /// Take the commands that commit arrow-key nudges still waiting for their pause, so an undo,
+    /// save or close that arrives first acts on what the user sees.
+    pub fn take_pending_nudge_commands(&mut self) -> Vec<(String, serde_json::Value)> {
+        egui_shell::canvas_view::take_pending_nudge_commands(self)
+    }
+
     /// Prepare the active data sheet's clipboard selection as TSV using disjoint field borrows,
     /// avoiding a full [`curvebook_doc::ProjectDocument`] clone (`CB-344`).
     ///

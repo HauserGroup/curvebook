@@ -260,7 +260,7 @@ pub(super) fn collect_ribbon_zones(input: RibbonZonesInput<'_>) -> Tier2RibbonZo
     let doc = app.document();
     let locale = app.locale.as_str();
     let context = detect_tier2_context(app);
-    let has_pending = input.has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc);
+    let has_pending = input.has_pending_edit || app.egui_views.has_pending_edit(doc);
     let can_undo = app.session().undo_depth() > 0 || has_pending;
     let can_redo = !has_pending && app.session().redo_depth() > 0;
     let active_id_str = doc.active_sheet_id.as_ref().map_or("", SheetId::as_str);

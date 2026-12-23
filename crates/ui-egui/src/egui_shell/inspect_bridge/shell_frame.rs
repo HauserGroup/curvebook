@@ -188,7 +188,7 @@ pub fn render_egui_shell_frame_with_host(
         .and_then(|p| p.file_name())
         .and_then(|s| s.to_str())
         .unwrap_or_else(|| crate::i18n::tr(&app.locale, "w6.view.shell.filter_project"));
-    let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
+    let has_pending_edit = views.has_pending_edit(app.document());
     let live_top_chrome = TopChromeLiveViews::from_app_and_views(app, views);
     let (is_fullscreen, is_maximized) = ctx.input(|i| {
         let vp = i.viewport();
@@ -424,6 +424,11 @@ pub fn render_egui_shell_frame_with_host(
         for (cmd_id, params) in views.trailing_studio.take_all_pending_buffered_commands(app.document()).into_iter().rev() {
             intents.prepend_engine(cmd_id, params);
         }
+    }
+    // The same holds for an arrow-key nudge still waiting for its pause.
+    if !intents.is_empty() {
+        crate::egui_shell::canvas_view::flush_pending_nudge(app, &mut views.canvas_view, intents);
+        crate::egui_shell::canvas_view::flush_pending_nudge(app, &mut views.center_stage.secondary_canvas_view, intents);
     }
 
     report

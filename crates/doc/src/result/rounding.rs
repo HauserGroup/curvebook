@@ -108,12 +108,16 @@ impl ResultTabSeContext {
         }
 
         let se_cols: Vec<usize> = tab.column_headers.iter().enumerate().filter_map(|(idx, h)| is_se_header(h).then_some(idx)).collect();
+        // Only the fitted-parameters table has these diagnostics. Other tabs can carry the user's
+        // own column titles, which may contain the same words.
+        let is_parameter_table = tab.column_headers.first().is_some_and(|h| h == "Best-fit value");
+        let diagnostic_label = |label: &str| if is_parameter_table { classify_diagnostic_fixed_label(label) } else { None };
         let diag_cols: Vec<(usize, DiagnosticFixedKind)> =
-            tab.column_headers.iter().enumerate().filter_map(|(idx, h)| classify_diagnostic_fixed_label(h).map(|k| (idx, k))).collect();
+            tab.column_headers.iter().enumerate().filter_map(|(idx, h)| diagnostic_label(h).map(|k| (idx, k))).collect();
 
         let has_kv_se = tab.row_labels.iter().any(|lbl| classify_kv_se_row(lbl).is_some());
         let diag_rows: Vec<(usize, DiagnosticFixedKind)> =
-            tab.row_labels.iter().enumerate().filter_map(|(idx, lbl)| classify_diagnostic_fixed_label(lbl).map(|k| (idx, k))).collect();
+            tab.row_labels.iter().enumerate().filter_map(|(idx, lbl)| diagnostic_label(lbl).map(|k| (idx, k))).collect();
 
         if se_cols.is_empty() && !has_kv_se && diag_cols.is_empty() && diag_rows.is_empty() {
             return Self::default();
@@ -616,6 +620,24 @@ mod tests {
         assert_eq!(ctx.decimals_for_cell(1, 3), Some(4));
         assert_eq!(ctx.decimals_for_cell(2, 3), None);
         assert_eq!(ctx.decimals_for_cell(3, 3), None);
+    }
+
+    #[test]
+    fn user_columns_named_like_fit_diagnostics_keep_their_own_precision() {
+        let small = ResultCell::Number { value: 3.2e-5, prefix: None, units: None };
+        let tab = ResultTab {
+            id: String::from("descriptive"),
+            title: String::from("Descriptive statistics"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Dependency score"), String::from("Control")],
+            row_labels: vec![String::from("Mean"), String::from("Hougaard cohort")],
+            rows: vec![vec![small.clone(), small.clone()], vec![small.clone(), small]],
+            footnotes: Vec::new(),
+        };
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert_eq!(ctx.decimals_for_cell(row, col), None, "cell ({row}, {col})");
+        }
     }
 
     #[test]

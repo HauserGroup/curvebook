@@ -93,7 +93,7 @@ pub(super) fn render_tier1_menu_bar(
                     }
                 }
             }
-            let effective_pending = ctx_in.has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+            let effective_pending = ctx_in.has_pending_edit || app.egui_views.has_pending_edit(app.document());
             for sec in &mut built {
                 for item in &mut sec.items {
                     apply_live_item_override(app, effective_pending, ctx_in.live, item);

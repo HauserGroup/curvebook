@@ -128,12 +128,12 @@ pub(super) fn render_normalize_body(form: &mut FormCtx<'_>, cx: &mut TransformMo
         if from_edit {
             push_normalize_edit_draft(app, state, Some(normalize_zero_anchor_from_idx(idx)), None, intents);
         }
-        if state.normalize.zero_idx.is_none()
-            && let Some(anchor) = &custom_anchors.0
-        {
-            let custom_lbl = format!("(Custom: {})", format_normalize_anchor(anchor, app.document(), ds, &app.locale_preset));
-            form.ui.label(RichText::new(custom_lbl).color(tokens.text_muted).size(tokens.metrics.font_ui_small_pt));
-        }
+    }
+    if state.normalize.zero_idx.is_none()
+        && let Some(anchor) = &custom_anchors.0
+    {
+        let custom_lbl = format!("(Custom: {})", format_normalize_anchor(anchor, app.document(), ds, &app.locale_preset));
+        form.ui.label(RichText::new(custom_lbl).color(tokens.text_muted).size(tokens.metrics.font_ui_small_pt));
     }
     form.ui.add_space(tokens.metrics.space_xs);
     form.ui.label("100% Anchor:");

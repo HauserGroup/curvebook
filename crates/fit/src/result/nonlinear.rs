@@ -298,7 +298,23 @@ pub fn execute_nonlinear_analysis_cancellable(
                 flag_rules: nl_spec.fit_flag_rules.as_ref(),
             };
             match compare_models_question_cancellable(&comp_req, cancelled) {
-                Ok(comp) => append_comparison_tab(&mut result, &comp, contrast_report.as_ref(), spec.p_value_format),
+                Ok(comp) => {
+                    append_comparison_tab(&mut result, &comp, contrast_report.as_ref(), spec.p_value_format);
+                    let dropped = crate::solver::constraints_dropped_for_alternative(&config, &comp_question);
+                    if !dropped.is_empty() {
+                        result.checklist.push(ChecklistItem {
+                            assumption: "Model comparison constraints".to_owned(),
+                            status: ChecklistStatus::Info,
+                            diagnostic_metric: None,
+                            explanation: format!(
+                                "{} was fitted without the constraint {} because it does not have both parameters.",
+                                comp.model_b_label,
+                                dropped.join(", ")
+                            ),
+                            remediation: None,
+                        });
+                    }
+                }
                 Err(FitError::InvalidParameter { name: "comparison", reason }) => {
                     result.checklist.push(ChecklistItem {
                         assumption: "Model comparison".to_owned(),

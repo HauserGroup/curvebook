@@ -808,3 +808,75 @@ fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
         "PreselectedPairs + Dunnett conflict must populate numeric_field_errors"
     );
 }
+
+#[test]
+fn emptied_pca_seed_keeps_parallel_analysis_and_unsupported_family_is_flagged() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, MultivariateSpec, PcaRetentionRule, SubcolumnMode};
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let frame = |app: &crate::UiApp, state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        (meta, intents)
+    };
+
+    let (doc, mv_id) = make_mv_doc(&["X1", "X2", "X3"]);
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let pca = AnalysisSpec::new(
+        "res-pca",
+        mv_id,
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            parallel_analysis_seed: Some(7),
+            pcr_outcome_column: None,
+            retention_rule: PcaRetentionRule::CumulativeVariancePercent(85.0),
+            emit_extra_matrices: false,
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-pca") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(pca), ..Default::default() };
+    let mut state = StatsModalsEguiState::default();
+    let _ = frame(&app, &mut state, Vec::new());
+    let (meta, _) = frame(&app, &mut state, Vec::new());
+    let pos = meta.find_by_widget_id("edit.pca.parallel_seed").expect("seed field").clipped_rect.right_center() - egui::vec2(4.0, 0.0);
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let _ = frame(&app, &mut state, vec![egui::Event::PointerMoved(pos), button(true)]);
+    let _ = frame(&app, &mut state, vec![button(false)]);
+    let (_, intents) = frame(&app, &mut state, vec![key(egui::Key::End), key(egui::Key::Backspace)]);
+    assert!(state.numeric_field_errors.contains_key("edit.pca.parallel_seed"), "an empty seed must block OK");
+    assert!(intents.is_empty(), "an empty seed must not switch parallel analysis off: {:?}", intents.intents());
+    let (_, intents) = frame(&app, &mut state, vec![egui::Event::Text(String::from("9"))]);
+    assert!(!state.numeric_field_errors.contains_key("edit.pca.parallel_seed"));
+    assert!(matches!(intents.intents(), [UiIntent::SetEditParamsDraft { .. }]), "{:?}", intents.intents());
+
+    let mut doc = ProjectDocument::new("Family").unwrap();
+    let grouped = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
+    doc.add_data_sheet(DataSheet::new("grp-1", "Two-Way", TableArchetype::Grouped(grouped)).unwrap()).unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let mut fac = FactorialAnovaSpec { comparison_family_mode: FactorialComparisonFamilyMode::CellsDifferingByOneFactor, ..Default::default() };
+    for (method, conflict) in [(MultiplicityMethod::Duncan, true), (MultiplicityMethod::Bonferroni, false)] {
+        fac.multiplicity.method = method;
+        let spec = AnalysisSpec::new("res-fac", "grp-1", AnalysisKind::FactorialAnova(fac.clone())).unwrap();
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-fac") };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
+        let mut state = StatsModalsEguiState::default();
+        let _ = frame(&app, &mut state, Vec::new());
+        state.active_tab = String::from("multiple_comparisons");
+        let _ = frame(&app, &mut state, Vec::new());
+        assert_eq!(state.numeric_field_errors.contains_key("edit.fac.comparison_family_mode"), conflict, "{method:?}");
+    }
+}

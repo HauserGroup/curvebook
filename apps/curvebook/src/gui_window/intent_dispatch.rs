@@ -192,6 +192,15 @@ impl CurveBookNativeApp {
                     }
                 }
             }
+            if result.is_ok() {
+                for (cmd_id, params) in win.app_mut().take_pending_nudge_commands() {
+                    if let Err(err) = win.execute_and_journal_engine(&cmd_id, params) {
+                        result = Err((err.to_string(), err.remediation));
+                        break;
+                    }
+                    flushed_any = true;
+                }
+            }
             result
         };
         if let Err((message, remediation)) = flush_res {

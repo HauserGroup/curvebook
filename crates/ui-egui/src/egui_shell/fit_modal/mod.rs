@@ -242,6 +242,8 @@ pub struct FitModalEguiState {
     pub relational_margin_drafts: Vec<String>,
     pub user_equations: Vec<curvebook_engine::UserEquationEntry>,
     pub user_equations_loaded: bool,
+    /// Last equation deleted while the dialog is open, for the Restore button.
+    pub deleted_user_equation: Option<curvebook_engine::UserEquationEntry>,
     pub selected_user_equation_id: Option<String>,
     pub user_eq_name_draft: String,
     pub user_eq_id_draft: String,
@@ -283,6 +285,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.constant_drafts.clear();
     state.relational_margin_drafts.clear();
     state.user_equations_loaded = false;
+    state.deleted_user_equation = None;
     state.selected_user_equation_id = None;
     state.user_eq_name_draft.clear();
     state.user_eq_id_draft.clear();

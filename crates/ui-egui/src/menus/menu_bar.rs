@@ -318,7 +318,7 @@ fn push_history_action(
 fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.history")));
-    let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+    let has_pending_edit = app.egui_views.has_pending_edit(app.document());
     let undo_meta = (!has_pending_edit).then(|| app.session().undo_metadata()).flatten();
     let redo_meta = (!has_pending_edit).then(|| app.session().redo_metadata()).flatten();
     push_history_action(&mut nodes, app, "edit.undo", "menu.edit.undo", "menu.edit.undo_action", undo_meta);

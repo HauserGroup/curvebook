@@ -73,12 +73,12 @@ pub(crate) mod poly;
 mod profile;
 mod results;
 
-pub(crate) use comparison::comparison_refit_config;
 pub use comparison::{
     HorizontalLineClassification, HorizontalLineComparisonReport, HorizontalLineDatasetDiagnostic, HorizontalLineModel,
     ModelComparisonQuestionRequest, ModelComparisonQuestionResult, SynchronizedComparisonRequest, compare_models, compare_models_checked,
     compare_models_question, compare_models_question_cancellable, compare_models_synchronized, compare_vs_horizontal_line, ordered_nested_roles,
 };
+pub(crate) use comparison::{comparison_refit_config, constraints_dropped_for_alternative};
 pub use contrasts::{
     ContrastCiMethod, CurveParameterContrastReport, ParameterContrastEntry, adjust_contrast_p_values, compute_curve_parameter_contrasts,
     compute_curve_parameter_contrasts_cancellable, is_log10_potency_parameter,

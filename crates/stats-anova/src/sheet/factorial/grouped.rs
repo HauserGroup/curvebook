@@ -685,7 +685,7 @@ pub(crate) fn run_grouped_factorial(
                     aux_tabs: sph_tab.into_iter().collect(),
                     estimator_note: Some(format!("Estimator: {estimator_desc}.")),
                     factor_source_indices: vec![Some(vec![0, 1]), Some(vec![0, 1]), Some(active_rows)],
-                    source_factor_radices: vec![2, 2, grouped.row_count()],
+                    source_factor_radices: super::cells::grouped_cell_radices(grouped, true),
                     accounting,
                     ignored_non_numeric,
                 });
@@ -752,7 +752,7 @@ pub(crate) fn run_grouped_factorial(
             aux_tabs: Vec::new(),
             estimator_note: Some(String::from("Estimator: Ordinary least-squares three-way factorial ANOVA.")),
             factor_source_indices: vec![Some(active_a), Some(active_b), Some(active_rows)],
-            source_factor_radices: vec![2, 2, grouped.row_count()],
+            source_factor_radices: super::cells::grouped_cell_radices(grouped, true),
             accounting,
             ignored_non_numeric,
         });
@@ -925,7 +925,7 @@ pub(crate) fn run_grouped_factorial(
             aux_tabs: sph_tab.into_iter().collect(),
             estimator_note: Some(format!("Estimator: {estimator_desc}.")),
             factor_source_indices: vec![Some(active_rows), Some(active_cols)],
-            source_factor_radices: vec![grouped.row_count(), grouped.data_sets.len()],
+            source_factor_radices: super::cells::grouped_cell_radices(grouped, false),
             accounting,
             ignored_non_numeric,
         });
@@ -959,7 +959,7 @@ pub(crate) fn run_grouped_factorial(
         aux_tabs: Vec::new(),
         estimator_note: Some(String::from("Estimator: Ordinary least-squares two-way factorial ANOVA.")),
         factor_source_indices: vec![Some(active_rows), Some(active_cols)],
-        source_factor_radices: vec![grouped.row_count(), grouped.data_sets.len()],
+        source_factor_radices: super::cells::grouped_cell_radices(grouped, false),
         accounting,
         ignored_non_numeric,
     })

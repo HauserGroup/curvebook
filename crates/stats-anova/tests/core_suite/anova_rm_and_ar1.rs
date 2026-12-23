@@ -945,3 +945,117 @@ fn three_way_rm_anova_populates_error_strata_and_stratum_partial_eta_cis() {
         }
     }
 }
+
+/// Compare the first design cell with every other one and check that the analysis compares the
+/// cells the dialog names.
+fn assert_cells_are_numbered_like_the_analysis(sheet: &DataSheet, spec: &FactorialAnovaSpec, expected_cells: usize) {
+    use curvebook_doc::FactorialComparisonFamilyMode;
+
+    let cells = curvebook_stats_anova::factorial_design_cells(&sheet.archetype, &[], spec, 256);
+    assert_eq!(cells.len(), expected_cells, "{}", sheet.id);
+    let first = &cells[0];
+    for other in &cells[1..] {
+        let res = run_kind(
+            sheet,
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+                preselected_pairs: vec![(first.index, other.index)],
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+                ..spec.clone()
+            }),
+        )
+        .unwrap();
+        let tab = tab_by_id(&res, "multiple-comparisons-preselected");
+        assert_eq!(tab.row_labels, vec![format!("{} vs. {}", first.levels.join(":"), other.levels.join(":"))]);
+    }
+}
+
+#[test]
+fn factorial_design_cells_name_the_cells_the_analysis_compares() {
+    use curvebook_doc::VariableRole;
+    use curvebook_testkit::stats_fixtures::mv_cells_sheet;
+
+    assert_cells_are_numbered_like_the_analysis(&build_grouped_grid("two-way", 3, 4, 3), &FactorialAnovaSpec::default(), 12);
+
+    // An empty first row leaves gaps in the numbering.
+    let mut gap = build_grouped_grid("two-way-gap", 3, 3, 3);
+    if let TableArchetype::Grouped(g) = &mut gap.archetype {
+        for col in &mut g.data_sets {
+            col.cells[0].fill(Cell::empty());
+        }
+    }
+    assert_cells_are_numbered_like_the_analysis(&gap, &FactorialAnovaSpec::default(), 6);
+
+    let mut three = build_grouped_grid("three-way", 3, 4, 3);
+    if let TableArchetype::Grouped(g) = &mut three.archetype {
+        g.three_way_grouping = Some(ThreeWayColumnGrouping {
+            factor_1_name: "Sex".into(),
+            factor_1_levels: ["F".into(), "M".into()],
+            factor_2_name: "Diet".into(),
+            factor_2_levels: ["Low".into(), "High".into()],
+        });
+    }
+    assert_cells_are_numbered_like_the_analysis(&three, &FactorialAnovaSpec { three_way: true, ..Default::default() }, 12);
+
+    let mv = mv_cells_sheet(
+        "multiple-variables",
+        &[
+            ("Y", Some(VariableRole::Continuous), &[10.1, 10.5, 14.2, 14.8, 12.0, 12.6, 19.1, 19.7].map(Cell::number)),
+            ("A", Some(VariableRole::Categorical), &["A0", "A0", "A0", "A0", "A1", "A1", "A1", "A1"].map(Cell::text)),
+            ("B", Some(VariableRole::Categorical), &["B1", "B1", "B0", "B0", "B1", "B1", "B0", "B0"].map(Cell::text)),
+        ],
+    );
+    let spec = FactorialAnovaSpec { response_column: Some(0), multifactor_columns: vec![1, 2], ..Default::default() };
+    assert_cells_are_numbered_like_the_analysis(&mv, &spec, 4);
+}
+
+#[test]
+fn factorial_family_mode_support_matches_what_the_analysis_accepts() {
+    use curvebook_doc::FactorialComparisonFamilyMode as Mode;
+    use curvebook_stats_anova::factorial_family_mode_is_supported;
+
+    let sheet = build_grouped_grid("family-modes", 3, 3, 4);
+    let plain = |method| MultiplicitySpec { method, ..Default::default() };
+    let specs = [
+        plain(MultiplicityMethod::None),
+        plain(MultiplicityMethod::TukeyHsd),
+        plain(MultiplicityMethod::Dunnett { control_column: 0 }),
+        plain(MultiplicityMethod::Sidak),
+        plain(MultiplicityMethod::Bonferroni),
+        plain(MultiplicityMethod::HolmSidak),
+        plain(MultiplicityMethod::Duncan),
+        plain(MultiplicityMethod::NewmanKeuls),
+        plain(MultiplicityMethod::GamesHowell),
+        plain(MultiplicityMethod::FisherLsd),
+        MultiplicitySpec { control_column: Some(1), ..plain(MultiplicityMethod::Bonferroni) },
+        MultiplicitySpec { selected_pairs: Some(vec![(0, 1)]), ..plain(MultiplicityMethod::Bonferroni) },
+    ];
+    for mode in [
+        Mode::Standard,
+        Mode::CellsDifferingByOneFactor,
+        Mode::PerSliceFamilies,
+        Mode::TwoFactorFamilies,
+        Mode::SingleGrandFamily,
+        Mode::PreselectedPairs,
+    ] {
+        for multiplicity in &specs {
+            let res = run_kind(
+                &sheet,
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    comparison_family_mode: mode,
+                    preselected_pairs: vec![(0, 1), (0, 4)],
+                    multiplicity: multiplicity.clone(),
+                    ..Default::default()
+                }),
+            );
+            let supported = factorial_family_mode_is_supported(mode, multiplicity);
+            match res {
+                Ok(_) => assert!(supported, "{mode:?} with {multiplicity:?} runs but is reported as unsupported"),
+                Err(StatsError::IncompatibleAnalysisSpec { .. }) => {
+                    assert!(!supported, "{mode:?} with {multiplicity:?} is refused but reported as supported");
+                }
+                Err(other) => panic!("{mode:?} with {multiplicity:?}: {other}"),
+            }
+        }
+    }
+}

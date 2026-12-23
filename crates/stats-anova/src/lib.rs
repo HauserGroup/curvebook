@@ -132,7 +132,7 @@ pub use nonparametric::{KruskalWallisPMethod, friedman_test, kruskal_wallis_test
 pub use one_way::{
     ordinary_one_way_anova, ordinary_one_way_from_summary, rm_one_way_anova, trimmed_means_one_way_anova, unequal_variance_one_way_anova,
 };
-pub use posthoc::executed_one_way_multiplicity_method;
+pub use posthoc::{executed_one_way_multiplicity_method, factorial_family_mode_is_supported};
 pub use reml::{
     Ar1RemlSpec, fit_ar1_rm_reml, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_multi_vc_reml, fit_multi_vc_reml_with_df_method,
     fit_multi_vc_reml_with_policy, fit_random_intercept_reml, fit_random_intercept_reml_with_df_method, fit_random_intercept_reml_with_policy,
@@ -146,7 +146,7 @@ pub use results::{
 };
 pub use rm_two_way::{fit_rm_three_way_anova, fit_rm_two_way_anova, fit_rm_two_way_anova_with_sphericity, fit_rm_two_way_split_plot_anova};
 pub use run_blocked::{RunBlockInput, RunBlockedComparisonResult, RunBlockedContrast, run_blocked_comparison};
-pub use sheet::factorial::{grouped_rm_has_incomplete_subjects, run_factorial_anova};
+pub use sheet::factorial::{FactorialCell, factorial_design_cells, grouped_rm_has_incomplete_subjects, run_factorial_anova};
 pub use sheet::nested::run_nested_analysis;
 pub use sheet::one_way::run_one_way_anova;
 
