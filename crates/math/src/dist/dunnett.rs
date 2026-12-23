@@ -21,6 +21,9 @@ use crate::roots::{RootOptions, brent_root};
 const Z0_LIMIT: f64 = 9.5;
 const HUGE_DF_CUTOFF: f64 = 1e8;
 const MAX_BRACKET_STEPS: usize = 64;
+/// Threshold on `inv_compl = sqrt(1 + n_i / n_control)` above which `integrate_z0_with_scales`
+/// inserts transition-aligned quadrature breakpoints around `±w / lambda_i` (ratio `n_i / n_control > 5.25`).
+const UNBALANCED_INV_COMPL_THRESHOLD: f64 = 2.5;
 
 /// Convert control sample size `n_control > 0` and treatment sample sizes `n_treatments` (`n_i > 0`)
 /// into Dunnett 1-factor correlation loadings `lambda_i = sqrt(n_i / (n_control + n_i))`.
@@ -69,7 +72,7 @@ fn validate_loadings_and_df(loadings: &[f64], df: f64) -> Result<(), MathError> 
 }
 
 fn integrate_z0_with_scales<F: FnMut(f64) -> f64>(mut integrand: F, w: f64, scales: &[(f64, f64)], two_sided: bool) -> f64 {
-    if !scales.iter().any(|&(_, inv_compl)| inv_compl > 25.0) {
+    if !scales.iter().any(|&(_, inv_compl)| inv_compl > UNBALANCED_INV_COMPL_THRESHOLD) {
         let i1 = gauss_legendre_32(&mut integrand, -Z0_LIMIT, -2.5);
         let i2 = gauss_legendre_32(&mut integrand, -2.5, 0.0);
         let i3 = gauss_legendre_32(&mut integrand, 0.0, 2.5);
@@ -79,7 +82,7 @@ fn integrate_z0_with_scales<F: FnMut(f64) -> f64>(mut integrand: F, w: f64, scal
     let mut pts = Vec::with_capacity(5 + 6 * scales.len());
     pts.extend_from_slice(&[-Z0_LIMIT, -2.5, 0.0, 2.5, Z0_LIMIT]);
     for &(lam, inv_compl) in scales {
-        if inv_compl <= 25.0 || lam <= 0.0 {
+        if inv_compl <= UNBALANCED_INV_COMPL_THRESHOLD || lam <= 0.0 {
             continue;
         }
         let z_step = w / lam;
@@ -493,5 +496,62 @@ mod tests {
         // Extreme lower tail for one-sided Dunnett (alpha close to 1.0, tiny df).
         let d_lo = dunnett_one_sided_crit(1.0 - 1e-12, 0.2, 5.0, &[5.0, 5.0]).unwrap();
         assert!(!d_lo.is_nan() && d_lo < 0.0, "one-sided lower: d_lo={d_lo}");
+    }
+
+    #[test]
+    fn dunnett_unbalanced_far_tail_matches_dense_reference_quadrature() {
+        use crate::dist::core::{norm_pdf, norm_sf};
+        use crate::quad::gauss_legendre_32;
+
+        // Dense 200-panel composite GL32 reference of Dunnett (1955) integral on [-10, 10].
+        let ref_gaussian_sf = |w: f64, ratio: f64, m: usize| -> f64 {
+            let r = ratio.sqrt();
+            let inv_compl = 1.0_f64.hypot(r);
+            let lam = r / inv_compl;
+            let panels = 200_usize;
+            let lo = -10.0_f64;
+            let hi = 10.0_f64;
+            let h = (hi - lo) / (panels as f64);
+            let mut sum = 0.0_f64;
+            for k in 0..panels {
+                let a = lo + (k as f64) * h;
+                let b = a + h;
+                sum += gauss_legendre_32(
+                    |z0| {
+                        let tau = (norm_sf((w - lam * z0) * inv_compl) + norm_sf((w + lam * z0) * inv_compl)).min(1.0);
+                        let keep = (1.0 - tau).powi(m as i32);
+                        norm_pdf(z0) * (1.0 - keep)
+                    },
+                    a,
+                    b,
+                );
+            }
+            sum
+        };
+
+        // Ratios 99 (5 treatments) and 600 (2 treatments) at df = inf, d = 4.0 previously drifted by 9.8% and -21.5%.
+        for &(ratio, m, d) in &[(9.0_f64, 3_usize, 4.0_f64), (99.0, 5, 4.0), (600.0, 2, 4.0)] {
+            let treatments = vec![ratio; m];
+            let got = dunnett_two_sided_p(d, f64::INFINITY, 1.0, &treatments).unwrap();
+            let expected = ref_gaussian_sf(d, ratio, m);
+            let rel_err = (got - expected).abs() / expected;
+            assert!(
+                rel_err < 1e-8,
+                "unbalanced Dunnett df=inf ratio={ratio} m={m} d={d}: got={got:e}, ref={expected:e}, rel_err={rel_err:e}"
+            );
+        }
+
+        // Finite-df unbalanced cases (n_control=2 vs n_t=1200, df=2399, d=3.5; and n_control=10 vs n_t=1000, df=3006, d=4.0).
+        for &(n_ctrl, n_t, m, df, d) in &[(2.0_f64, 1200.0_f64, 2_usize, 2399.0_f64, 3.5_f64), (10.0, 1000.0, 3, 3006.0, 4.0)] {
+            let treatments = vec![n_t; m];
+            let got = dunnett_two_sided_p(d, df, n_ctrl, &treatments).unwrap();
+            let ratio = n_t / n_ctrl;
+            let expected = integrate_over_chi_scale(df, |u| ref_gaussian_sf(d * u, ratio, m)).unwrap();
+            let rel_err = (got - expected).abs() / expected;
+            assert!(
+                rel_err < 1e-6,
+                "unbalanced Dunnett n_ctrl={n_ctrl} n_t={n_t} m={m} df={df} d={d}: got={got:e}, ref={expected:e}, rel_err={rel_err:e}"
+            );
+        }
     }
 }

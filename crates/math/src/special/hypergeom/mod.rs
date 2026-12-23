@@ -196,6 +196,7 @@ where
     }
     let mut prev_ln = if max_p.is_finite() && total > 0.0 { max_p + (step * total).ln() } else { f64::NEG_INFINITY };
 
+    let mut last_diff = f64::INFINITY;
     for _ in 0..7 {
         n_steps *= 2;
         step = span / (n_steps as f64);
@@ -204,12 +205,13 @@ where
             accum_log_point(phi(s_lo + (k as f64) * step), &mut max_p, &mut total);
         }
         let curr_ln = if max_p.is_finite() && total > 0.0 { max_p + (step * total).ln() } else { f64::NEG_INFINITY };
-        if curr_ln.is_finite() && prev_ln.is_finite() && (curr_ln - prev_ln).abs() <= 1e-13 {
+        last_diff = if curr_ln.is_finite() && prev_ln.is_finite() { (curr_ln - prev_ln).abs() } else { f64::INFINITY };
+        if last_diff <= 1e-13 {
             return Ok(curr_ln);
         }
         prev_ln = curr_ln;
     }
-    if !prev_ln.is_finite() {
+    if !prev_ln.is_finite() || !last_diff.is_finite() || last_diff > 1e-8 {
         return Err(MathError::NotConverged { algorithm: cfg.algorithm, iterations: n_steps });
     }
     Ok(prev_ln)
@@ -397,6 +399,25 @@ mod tests {
         assert!(a.abs() > 1e-150 && a.abs() < 1.0);
         assert!((a.ln() + ln_scale - small_a.ln()).abs() < 1e-13);
         assert!((b.ln() + ln_scale - small_b.ln()).abs() < 1e-13);
+    }
+
+    #[test]
+    fn hyp2f1_rejects_unconverged_extreme_parameter_integrals() {
+        // Large-parameter limit: 2F1(1, b; k*b; x) -> 1 / (1 - x / k) as b -> inf (DLMF §15.12).
+        // Moderate large parameter b = 1e8 still converges accurately.
+        let ok_val = hyp2f1(1.0, 1e8, 2e8, 0.9).unwrap();
+        let limit_2 = 1.0 / (1.0 - 0.9 / 2.0);
+        assert!((ok_val - limit_2).abs() <= 1e-7 * limit_2, "hyp2f1(1, 1e8, 2e8, 0.9)={ok_val}, limit={limit_2}");
+
+        // Extreme parameters where the fixed-depth trapezoidal rule does not settle must return
+        // NotConverged rather than silently returning an inaccurate estimate.
+        for &(b, c) in &[(1e12_f64, 2e12_f64), (1e13_f64, 3e13_f64)] {
+            let res = hyp2f1(1.0, b, c, 0.9);
+            assert!(
+                matches!(res, Err(crate::error::MathError::NotConverged { .. })),
+                "expected NotConverged for hyp2f1(1, {b:e}, {c:e}, 0.9), got {res:?}"
+            );
+        }
     }
 
     #[test]
