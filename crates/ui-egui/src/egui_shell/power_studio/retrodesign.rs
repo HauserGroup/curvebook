@@ -577,7 +577,7 @@ fn render_retrodesign_companion_graph(
                     Align2::LEFT_TOP,
                     format!(">{y_exag_max:.0}\u{00d7}"),
                     FontId::proportional(m.font_ui_small_pt),
-                    tokens.accent,
+                    tokens.text_strong,
                 );
             }
         }
