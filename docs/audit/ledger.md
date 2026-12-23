@@ -694,3 +694,7 @@ _Remediation: every finding in this wave is fixed in the pull request that recor
 ### Audit wave `66bcaf8d..ba7c061d` (Passes 1–4)
 
 _Line numbers in this wave refer to `ba7c061d`. Scope: every non-moved line added or changed in the eight commits after `66bcaf8d`: `bb6e4b23` (#635), `946341ed` (#638), `a24226ba` (#637), `15e75692` (#636, including whether each `CB-1429`–`CB-1501` fix is complete), `3106c5dc` (#640), `fd0a12d9` (#641), `29328652` (#642) and `ba7c061d` (#639). An incomplete fix is recorded as a new finding. Findings are appended as each area is verified; until a coverage note appears below, the wave is in progress._
+
+#### Local handshakes (`29328652` / #642)
+
+- Coverage: `apps/curvebook/src/single_instance.rs`, `crates/platform/src/control_auth.rs` and every caller of `ControlAuth::from_token` read in full, all four passes. `CB-1477` and `CB-1478` are completely fixed: the proof is bound to both nonces and to a role-specific label, the pending challenge is single-use, one deadline covers both lines, and every path that accepts a supplied token applies the minimum length. No new findings.
