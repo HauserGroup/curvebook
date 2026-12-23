@@ -34,8 +34,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, DataSheet, LognormalRowTestMode, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec,
-    OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultSheet, ResultStatus, SheetId, TableArchetype, TransformAnalysisSpec,
+    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, DataSheet, FractionDenominator, LognormalRowTestMode, MonteCarloHitOp,
+    MonteCarloHitRule, MonteCarloSpec, OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultSheet, ResultStatus, SheetId, TableArchetype,
+    TransformAnalysisSpec,
 };
 use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable};
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,7 @@ use chain::{
     resolve_tracked_scalars,
 };
 use report::{MonteCarloSummaryInput, build_monte_carlo_result_sheet};
-use resample::bootstrap_resample_datasheet;
+use resample::{bootstrap_resample_datasheet, validate_bootstrap_source_table};
 
 /// Maximum number of downstream `ResultSheet`s allowed in a single chained Monte Carlo pipeline.
 pub const MAX_MC_CHAIN_SHEETS: usize = 16;
@@ -209,7 +210,7 @@ where
         )));
     }
 
-    let tracked = resolve_tracked_scalars(doc, mc, &chain_ids)?;
+    let tracked = resolve_tracked_scalars(doc, mc, &chain_ids, source_ds)?;
     validate_sample_budget(mc.iterations, tracked.len())?;
     validate_hit_rules(&mc.hit_rules, tracked.len())?;
 
@@ -237,11 +238,14 @@ where
 
     let mut completed_iters = 0_usize;
     let mut retained_iters = 0_usize;
+    let mut retained_flagged_iters = 0_usize;
     let mut excluded_flagged_iters = 0_usize;
     let mut failed_iters = 0_usize;
     let mut missing_scalar_iters = 0_usize;
     let mut hits_count = 0_usize;
     let mut not_hits_count = 0_usize;
+    let mut first_failure_message: Option<String> = None;
+    let mut first_missing_scalar_message: Option<String> = None;
 
     let mut scratch = scratch_template;
     let has_builtin_fallback = tracked.iter().any(|ts| ts.builtin_fallback.is_some());
@@ -252,8 +256,11 @@ where
         let sim_ds = match generate_iteration_sheet(doc, &generator, iter_seed, cancelled) {
             Ok(ds) => ds,
             Err(MonteCarloExecError::Cancelled(err)) => return Err(MonteCarloExecError::Cancelled(err)),
-            Err(MonteCarloExecError::Domain(_)) => {
+            Err(MonteCarloExecError::Domain(msg)) => {
                 failed_iters = failed_iters.saturating_add(1);
+                if first_failure_message.is_none() {
+                    first_failure_message = Some(msg);
+                }
                 if preview_all.len() < MAX_MC_PREVIEW_ROWS {
                     preview_all.push(PreviewRow {
                         iteration_1based: iter_idx + 1,
@@ -268,39 +275,18 @@ where
 
         completed_iters = completed_iters.saturating_add(1);
 
-        let mut iter_failed = false;
-        let mut iter_flagged = false;
-
-        let sim_ds_for_extract = if !chain_ids.is_empty() {
+        let (sim_ds_for_extract, iter_failed, iter_flagged) = if !chain_ids.is_empty() {
             let saved = if has_builtin_fallback { Some(sim_ds.clone()) } else { None };
             inject_simulated_source(&mut scratch, source_id, sim_ds);
-            for cid in &chain_ids {
-                check_cancelled(cancelled)?;
-                match recompute_sheet(&mut scratch, cid, cancelled) {
-                    Ok(_) => {}
-                    Err(MonteCarloSheetError::Cancelled(msg)) => {
-                        return Err(MonteCarloExecError::Cancelled(msg));
-                    }
-                    Err(MonteCarloSheetError::Failed(_)) => {
-                        iter_failed = true;
-                        break;
-                    }
-                }
-                let Some(rs) = scratch.result_sheet(cid) else {
-                    iter_failed = true;
-                    break;
-                };
-                if matches!(rs.status, ResultStatus::Failed { .. }) {
-                    iter_failed = true;
-                    break;
-                }
-                if is_fit_flagged_or_unconverged(rs) {
-                    iter_flagged = true;
-                }
+            let outcome = run_chain_iteration(&mut scratch, &chain_ids, cancelled, &mut recompute_sheet)?;
+            if first_failure_message.is_none()
+                && let Some(msg) = outcome.failure_message
+            {
+                first_failure_message = Some(msg);
             }
-            saved
+            (saved, outcome.failed, outcome.flagged)
         } else {
-            Some(sim_ds)
+            (Some(sim_ds), false, false)
         };
 
         if iter_failed {
@@ -323,11 +309,16 @@ where
 
         let mut finite_vals = Vec::with_capacity(n_scalars);
         let mut all_present = true;
-        for opt_v in &extracted {
+        for (s_idx, opt_v) in extracted.iter().enumerate() {
             if let Some(v) = opt_v.filter(|x| x.is_finite()) {
                 finite_vals.push(v);
             } else {
                 all_present = false;
+                if first_missing_scalar_message.is_none()
+                    && let Some(ts) = tracked.get(s_idx)
+                {
+                    first_missing_scalar_message = Some(format!("tracked scalar `{}` (`{}`) was missing or non-finite", ts.label, ts.parameter_key));
+                }
                 break;
             }
         }
@@ -341,6 +332,9 @@ where
 
         let is_hit = evaluate_hit_rules(&mc.hit_rules, &finite_vals);
         retained_iters = retained_iters.saturating_add(1);
+        if iter_flagged {
+            retained_flagged_iters = retained_flagged_iters.saturating_add(1);
+        }
         if is_hit {
             hits_count = hits_count.saturating_add(1);
         } else {
@@ -381,12 +375,14 @@ where
         requested: mc.iterations,
         completed: completed_iters,
         retained: retained_iters,
+        retained_flagged: retained_flagged_iters,
         excluded_flagged: excluded_flagged_iters,
         failed: failed_iters,
         missing_scalar: missing_scalar_iters,
         hits: hits_count,
         not_hits: not_hits_count,
     };
+    let diagnostic_failure = first_failure_message.as_deref().or(first_missing_scalar_message.as_deref());
     build_monte_carlo_result_sheet(MonteCarloSummaryInput {
         existing,
         mc,
@@ -394,6 +390,7 @@ where
         tracked: &tracked,
         exclude_flagged,
         counts: &counts,
+        first_failure_message: diagnostic_failure,
         all_samples: &all_samples,
         hit_samples: &hit_samples,
         not_hit_samples: &not_hit_samples,
@@ -404,10 +401,55 @@ where
     })
 }
 
+struct ChainIterationOutcome {
+    failed: bool,
+    flagged: bool,
+    failure_message: Option<String>,
+}
+
+fn run_chain_iteration<F>(
+    scratch: &mut ProjectDocument,
+    chain_ids: &[SheetId],
+    cancelled: Option<&AtomicBool>,
+    recompute_sheet: &mut F,
+) -> Result<ChainIterationOutcome, MonteCarloExecError>
+where
+    F: FnMut(&mut ProjectDocument, &SheetId, Option<&AtomicBool>) -> Result<bool, MonteCarloSheetError>,
+{
+    let mut flagged = false;
+    for cid in chain_ids {
+        check_cancelled(cancelled)?;
+        match recompute_sheet(scratch, cid, cancelled) {
+            Ok(_) => {}
+            Err(MonteCarloSheetError::Cancelled(msg)) => {
+                return Err(MonteCarloExecError::Cancelled(msg));
+            }
+            Err(MonteCarloSheetError::Failed(msg)) => {
+                return Ok(ChainIterationOutcome { failed: true, flagged, failure_message: Some(msg) });
+            }
+        }
+        let Some(rs) = scratch.result_sheet(cid) else {
+            return Ok(ChainIterationOutcome {
+                failed: true,
+                flagged,
+                failure_message: Some(format!("downstream result sheet `{cid}` missing after recomputation")),
+            });
+        };
+        if let ResultStatus::Failed { ref message, .. } = rs.status {
+            return Ok(ChainIterationOutcome { failed: true, flagged, failure_message: Some(message.clone()) });
+        }
+        if is_fit_flagged_or_unconverged(rs) {
+            flagged = true;
+        }
+    }
+    Ok(ChainIterationOutcome { failed: false, flagged, failure_message: None })
+}
+
 struct MonteCarloCounts {
     requested: usize,
     completed: usize,
     retained: usize,
+    retained_flagged: usize,
     excluded_flagged: usize,
     failed: usize,
     missing_scalar: usize,
@@ -537,27 +579,67 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
             continue;
         };
         match &rs.analysis.kind {
-            AnalysisKind::TwoGroupComparison(tg) if tg.method.is_paired() => {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                if tg.method.is_paired() {
+                    column_paired = true;
+                }
+            }
+            AnalysisKind::BlandAltman(_)
+            | AnalysisKind::PassingBablok(_)
+            | AnalysisKind::Multivariate(_)
+            | AnalysisKind::GeneralizedLinearModel(_)
+            | AnalysisKind::Ancova(_)
+            | AnalysisKind::Manova(_)
+            | AnalysisKind::RowStatistics(_) => {
+                // Row-wise multivariate/regression/summary analyses treat each row across columns
+                // as a joint observation vector; preserve row pairing on Column tables.
                 column_paired = true;
             }
-            AnalysisKind::BlandAltman(_) | AnalysisKind::PassingBablok(_) => {
-                column_paired = true;
+            AnalysisKind::FractionOfTotal(fot) => {
+                if matches!(fot.denominator, FractionDenominator::RowTotal | FractionDenominator::AllThree) {
+                    column_paired = true;
+                }
             }
-            AnalysisKind::OneWayAnova(ow)
+            AnalysisKind::OneWayAnova(ow) => {
                 if matches!(
                     ow.method,
                     OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
-                ) =>
-            {
-                column_paired = true;
+                ) {
+                    column_paired = true;
+                }
             }
             AnalysisKind::FactorialAnova(fa) => {
                 grouped_rm = combine_rm_designs(grouped_rm, fa.repeated_measures);
             }
-            AnalysisKind::MultipleRowTTests(mr) if mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired => {
-                grouped_rm = combine_rm_designs(grouped_rm, RepeatedMeasuresDesign::ColumnFactorMatched);
+            AnalysisKind::MultipleRowTTests(mr) => {
+                // On Column tables each row is a separate feature/timepoint split across columns,
+                // so resampling columns independently would scramble rows across features.
+                column_paired = true;
+                if mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired {
+                    grouped_rm = combine_rm_designs(grouped_rm, RepeatedMeasuresDesign::ColumnFactorMatched);
+                }
             }
-            _ => {}
+            AnalysisKind::Transform(_)
+            | AnalysisKind::DescriptiveStats(_)
+            | AnalysisKind::OutlierDetection(_)
+            | AnalysisKind::NestedComparison(_)
+            | AnalysisKind::Contingency(_)
+            | AnalysisKind::CochranMantelHaenszel(_)
+            | AnalysisKind::Survival(_)
+            | AnalysisKind::CompetingRisks(_)
+            | AnalysisKind::RocCurve(_)
+            | AnalysisKind::LinearRegression(_)
+            | AnalysisKind::NonlinearRegression(_)
+            | AnalysisKind::FitSplineLowess(_)
+            | AnalysisKind::PValueStack(_)
+            | AnalysisKind::PowerAnalysis(_)
+            | AnalysisKind::SimpleLogisticRegression(_)
+            | AnalysisKind::LeveneTest(_)
+            | AnalysisKind::AreaUnderCurve(_)
+            | AnalysisKind::ImportedSnapshot(_)
+            | AnalysisKind::CurveCalculus(_)
+            | AnalysisKind::MonteCarloSimulation(_)
+            | AnalysisKind::FrequencyDistribution(_) => {}
         }
     }
     BootstrapDesignContext { column_paired, grouped_rm }
@@ -694,6 +776,7 @@ fn build_iteration_generator(
             "bootstrap resampling requires raw replicate observations; pre-summarized tables cannot be bootstrapped without raw data",
         )));
     }
+    validate_bootstrap_source_table(resolved_source_ds)?;
     Ok(IterationGenerator::BootstrapDataSheet { template_ds: resolved_source_ds.clone(), design })
 }
 
