@@ -694,7 +694,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             | TwoGroupMethod::OneSampleRatioT { .. } => EffectMode::ArithmeticMeanDiff,
         };
         if matches!(tg.method, TwoGroupMethod::KolmogorovSmirnov) {
-            warnings.push(ChartWarning::new(
+            warnings.push(ChartWarning::notice(
                 "estimation_plot_ks_median_shift",
                 "Kolmogorov-Smirnov tests distributional equality; floating difference axis displays Hodges-Lehmann median shift",
             ));

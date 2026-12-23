@@ -242,7 +242,9 @@ fn collect_graph_clipping_warnings(
     if let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas") {
         for w in &scene.warnings {
             match w.severity {
-                curvebook_chart::ChartWarningSeverity::Error => push_unique_notice(&mut notices, &w.code, &w.message),
+                curvebook_chart::ChartWarningSeverity::Error | curvebook_chart::ChartWarningSeverity::Notice => {
+                    push_unique_notice(&mut notices, &w.code, &w.message);
+                }
                 curvebook_chart::ChartWarningSeverity::Advisory => {
                     let message = humanize_graph_notice(&w.message);
                     if !message.is_empty() && !advisories.iter().any(|a: &GraphAdvisoryNotice| a.code == w.code) {
@@ -282,7 +284,7 @@ fn collect_layout_clipping_warnings(ctx: &egui::Context, app: &UiApp, ls: &curve
     let mut notices = Vec::new();
     if let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &ls.id, "canvas") {
         for w in &scene.warnings {
-            if matches!(w.severity, curvebook_chart::ChartWarningSeverity::Error) {
+            if !matches!(w.severity, curvebook_chart::ChartWarningSeverity::Advisory) {
                 push_unique_notice(&mut notices, &w.code, &w.message);
             }
         }

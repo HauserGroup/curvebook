@@ -3481,6 +3481,7 @@ fn nested_bar_suppresses_inferential_error_bars_for_single_unit() -> TestResult 
 
 #[test]
 fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -> TestResult {
+    use curvebook_chart::ChartWarningSeverity::{Error, Notice};
     let mixed = build_nested_table_with_unit_counts(&[
         ("OneUnit", &[&[10.0, 30.0, 50.0, 70.0]]),
         ("TwoUnits", &[&[28.0, 30.0, 32.0, 30.0], &[48.0, 50.0, 52.0, 50.0]]),
@@ -3576,7 +3577,7 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
         assert!(all_points_finite(&scene2), "{label}: n=2 scene finite");
         assert_eq!(scene2.plotted_points.len(), 4, "{label}: 2 groups x 2 experimental units = 4 raw unit-mean points");
         assert!(
-            scene2.warnings.iter().any(|w| w.code == "nested_summary_level" && w.message.contains("SuperPlot")),
+            scene2.warnings.iter().any(|w| w.severity == Error && w.code == "nested_summary_level" && w.message.contains("SuperPlot")),
             "{label}: expected SuperPlot hint in nested_summary_level warning, got {:?}",
             scene2.warnings
         );
@@ -3593,7 +3594,7 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
         let scene5 = compile_graph(&gs5, &doc5)?;
         assert!(all_points_finite(&scene5), "{label}: n=5 scene finite");
         assert!(
-            scene5.warnings.iter().any(|w| w.code == "nested_summary_level" && !w.message.contains("raw unit-mean points")),
+            scene5.warnings.iter().any(|w| w.severity == Notice && w.code == "nested_summary_level" && !w.message.contains("raw unit-mean points")),
             "{label}: n=5 should draw full unit-level distribution without raw-point fallback, got {:?}",
             scene5.warnings
         );

@@ -11,7 +11,7 @@ Registered commands: 142
 - **Shortcut:** `Cmd+N`
 - **Summary:** Create a fresh empty CurveBook project.
 - **Beginner note:** Replaces the active workspace with an empty project document (preserving undo history in this session).
-- **Parameters:** `title` (string|null)
+- **Parameters:** `discard_unsaved` (boolean|null), `title` (string|null)
 
 ### `project.createCheckpoint` — Create Checkpoint
 
@@ -82,7 +82,7 @@ Registered commands: 142
 - **Menu:** `File/New Project`
 - **Summary:** Create a fresh empty CurveBook project.
 - **Beginner note:** Creates a clean empty project document with an optional title; alias for `file.new`.
-- **Parameters:** `title` (string|null)
+- **Parameters:** `discard_unsaved` (boolean|null), `title` (string|null)
 
 ### `project.open` — Open Project
 

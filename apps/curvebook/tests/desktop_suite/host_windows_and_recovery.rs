@@ -187,6 +187,37 @@ fn menu_ui_command_checkpoints_recovery_journal_across_crash() -> Result<(), Box
 }
 
 #[test]
+fn pasted_graph_style_survives_a_crash() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-paste-style-checkpoint")?;
+    let rec_root = dir.child("recovery");
+    let vp = ViewportMetrics::new(1280.0, 800.0, 2.0);
+    let palette = |rt: &DesktopHostRuntime, id| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(rt.window(id)?.app().document().graph_sheet(&curvebook_doc::SheetId::new("g2")).ok_or("missing graph")?.spec.palette)
+    };
+    let pasted = {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(rec_root.clone()), ..DesktopHostConfig::default() });
+        let win_id = rt.open_window(None, vp)?;
+        let win = rt.window_mut(win_id)?;
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "d", "kind": "xy", "auto_graph": false }))?;
+        win.execute_and_journal("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d", "kind": "xy" }))?;
+        win.execute_and_journal("graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d", "kind": "xy" }))?;
+        win.execute_and_journal("graph.setSpec", json!({ "sheet_id": "g1", "spec": { "palette": "PaulTolMuted" } }))?;
+        for (sheet, command) in [("g1", "edit.copyGraphStyle"), ("g2", "edit.pasteGraphStyle")] {
+            rt.window_mut(win_id)?.execute_and_journal("sheet.select", json!({ "sheet_id": sheet }))?;
+            rt.dispatch(DesktopHostEvent::MenuAction { window_id: win_id, command_id: String::from(command) })?;
+        }
+        palette(&rt, win_id)?
+    };
+
+    let mut rec_rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let rec_id = rec_rt.recover_window_from_dir(rec_root, vp, u64::MAX / 2)?;
+    assert_eq!(format!("{pasted:?}"), "PaulTolMuted");
+    assert_eq!(palette(&rec_rt, rec_id)?, pasted);
+    rec_rt.close_all_force()?;
+    Ok(())
+}
+
+#[test]
 fn render_frame_shares_rgba_arc_zero_copy_with_last_frame() -> Result<(), Box<dyn std::error::Error>> {
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
     let wid = rt.open_window(None, ViewportMetrics::new(640.0, 400.0, 2.0))?;

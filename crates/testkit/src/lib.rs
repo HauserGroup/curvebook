@@ -31,6 +31,7 @@ pub mod null_oracle;
 pub mod oracle;
 pub mod relations;
 pub mod render_parity;
+pub mod sfnt;
 pub mod sha256;
 pub mod skip;
 pub mod stats_fixtures;

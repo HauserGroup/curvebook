@@ -551,7 +551,16 @@ pub(super) mod control_client {
             return Err(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("mismatched control auth response id '{}'", challenge_resp.id)));
         }
         if !challenge_resp.ok {
-            return Err(parse_control_error(challenge_resp.error, challenge_resp.error_detail));
+            let refused = parse_control_error(challenge_resp.error, challenge_resp.error_detail);
+            // The first step does not carry the token, so a desktop app that refuses it as unauthorized
+            // does not know this handshake.
+            return Err(if is_unauthorized_error(&refused) {
+                refused.with_remediation(
+                    "The running CurveBook app is probably older than this client: update both to the same version and restart the app. If the versions match, pass matching --control-token-file <path>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
+                )
+            } else {
+                refused
+            });
         }
         let server_nonce =
             challenge_resp.result.get("server_nonce").and_then(Value::as_str).and_then(curvebook_platform::decode_hex_32).ok_or_else(|| {

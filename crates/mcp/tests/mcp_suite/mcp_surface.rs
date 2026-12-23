@@ -1128,3 +1128,21 @@ fn canonical_verb_noun_core_tools_and_legacy_aliases_share_semantics() {
     assert_eq!(task_reply["result"]["resultType"], json!("task"));
     assert_eq!(task_reply["result"]["status"], json!("working"));
 }
+
+#[test]
+fn unknown_tool_errors_only_recommend_listed_tools() {
+    let mut state = McpServerState::new();
+    let reply = rpc_roundtrip(&mut state, 899, "tools/list", json!({})).expect("tools/list");
+    let tools = reply["result"]["tools"].as_array().expect("tools").clone();
+    let listed: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    for unknown in ["graph_create", "run_comand", "zzz_nothing_like_it"] {
+        let reply = rpc_roundtrip(&mut state, 900, "tools/call", json!({ "name": unknown, "arguments": {} })).expect("reply");
+        let message = reply["error"]["message"].as_str().expect("message").to_owned();
+        let named: Vec<&str> = message.split('`').skip(1).step_by(2).filter(|t| t.contains('_')).collect();
+        assert!(!named.is_empty(), "{message}");
+        for tool in named {
+            // `command_id: "graph.create"` is a parameter, not a tool.
+            assert!(tool.starts_with("command_id") || listed.contains(&tool), "`{tool}` is not listed: {message}");
+        }
+    }
+}

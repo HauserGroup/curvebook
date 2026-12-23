@@ -225,3 +225,51 @@ fn strict_export_succeeds_when_clean_and_refuses_degraded_exports_without_writin
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn strict_export_ignores_notices_but_not_degradation() {
+    use curvebook_chart::ChartWarning;
+
+    let artifact = |warnings: Vec<ChartWarning>| super::ExportedArtifact {
+        target_id: String::from("g"),
+        bytes: Vec::new(),
+        page_count: 1,
+        width_pt: None,
+        height_pt: None,
+        warnings,
+        raster: None,
+    };
+    let healthy = artifact(vec![
+        ChartWarning::notice("nested_summary_level", "means of experimental units"),
+        ChartWarning::advisory("many_colors", "many colors", "use fewer"),
+    ]);
+    assert!(super::enforce_strict_export(&healthy, "test").is_ok());
+
+    // Only the real problem is listed.
+    let mut degraded = healthy;
+    degraded.warnings.push(ChartWarning::new("missing_export_font", "substituted"));
+    let err = super::enforce_strict_export(&degraded, "test").unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(err.details.as_ref().and_then(|d| d.get("issue_count")), Some(&json!(1)));
+}
+
+#[test]
+fn strict_export_accepts_imported_results_until_their_data_change() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ResultProvenance, ResultSheet, ResultStatus};
+
+    let spec = AnalysisSpec::new("r", "d", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap();
+    let mut sheet = ResultSheet::new(spec).unwrap();
+    sheet.provenance = ResultProvenance::Imported {
+        source_format: String::from("pzfx"),
+        original_kind_label: String::from("Fit"),
+        reason: String::from("snapshot"),
+    };
+    for (status, severity) in [
+        (ResultStatus::Imported, curvebook_chart::ChartWarningSeverity::Notice),
+        (ResultStatus::ImportedStale, curvebook_chart::ChartWarningSeverity::Error),
+    ] {
+        sheet.status = status;
+        let warning = super::imported_result_warning(&sheet, String::from("imported"));
+        assert_eq!((warning.code.as_str(), warning.severity), ("imported_result_provenance", severity));
+    }
+}

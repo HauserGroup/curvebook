@@ -1413,3 +1413,70 @@ fn canonical_script_headless_vs_live_attach_schema_parity() -> TestResult {
 
     Ok(())
 }
+
+/// Desktop stand-in that runs engine commands, batches and inspection on a real session.
+fn live_session_state(desktop: &Arc<Mutex<Session>>) -> Result<McpServerState, String> {
+    let desktop = Arc::clone(desktop);
+    Ok(McpServerState::with_control_port(49377)?.with_control_handler(move |method, params| {
+        let mut session = desktop.lock_or_recover().map_err(|e| format!("lock: {e}"))?;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut run = |step: &Value| {
+            let id = step.get("command_id").and_then(Value::as_str).unwrap_or_default();
+            let step_params = step.get("params").cloned().unwrap_or_else(|| json!({}));
+            session.execute_with_caller(id, step_params, Caller::Control, &cancel).map_err(|e| format!("{}: {}", e.code.as_str(), e.message()))
+        };
+        match method {
+            "engine.execute" => run(&params).map(|out| json!({ "command_id": out.command_id, "mutated": out.mutated, "payload": out.payload })),
+            "command.batch" => {
+                for step in params.get("commands").and_then(Value::as_array).into_iter().flatten() {
+                    run(step)?;
+                }
+                Ok(json!({ "atomic": false, "count": 0, "results": [] }))
+            }
+            "doc.inspect" => {
+                let sheets: Vec<Value> = session.document().data_sheets.iter().map(|s| json!({ "id": s.id.as_str(), "title": s.title })).collect();
+                Ok(json!({ "title": session.document().title, "dirty": false, "data_sheets": sheets, "sheets": sheets }))
+            }
+            other => Err(format!("unexpected live method {other}")),
+        }
+    }))
+}
+
+#[test]
+fn live_attach_announces_sheets_from_a_failed_batch_and_a_new_project() -> TestResult {
+    let desktop = Arc::new(Mutex::named("test.live_inventory.desktop", Session::new()));
+    let announced = |state: &mut McpServerState, name: &str, arguments: Value| -> TestResult<bool> {
+        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+        let mut output = Vec::new();
+        curvebook_mcp::serve(&mut std::io::Cursor::new(format!("{request}\n")), &mut output, state).map_err(|e| format!("serve: {e}"))?;
+        Ok(String::from_utf8_lossy(&output).contains("notifications/resources/list_changed"))
+    };
+    let mut state = live_session_state(&desktop)?;
+    let first = json!({ "atomic": true, "commands": [{ "command_id": "sheet.createData", "params": { "sheet_id": "old", "title": "Old" } }] });
+    let _ = announced(&mut state, "run_command_batch", first)?;
+    assert!(announced(&mut state, "create_project", json!({ "title": "Empty" }))?);
+    // The first step stays when the second one fails.
+    let batch = json!({ "commands": [
+        { "command_id": "sheet.createData", "params": { "sheet_id": "kept", "title": "Kept" } },
+        { "command_id": "nonexistent.command", "params": {} }
+    ] });
+    assert!(announced(&mut state, "run_command_batch", batch)?);
+    Ok(())
+}
+
+#[test]
+fn live_create_project_leaves_the_refusal_to_the_desktop() -> TestResult {
+    let desktop = Arc::new(Mutex::named("test.live_new_project.desktop", Session::new()));
+    {
+        let mut session = desktop.lock_or_recover().map_err(|e| format!("lock: {e}"))?;
+        session.execute("sheet.createData", json!({ "sheet_id": "edit", "title": "Edit" })).map_err(|e| e.to_string())?;
+    }
+    // The stand-in reports a clean project, as if the edit came right after the inspection.
+    let mut state = live_session_state(&desktop)?;
+    let refused = call_tool(&mut state, "create_project", json!({ "title": "New", "discard_unsaved": false })).map_err(|e| format!("{e:?}"))?;
+    assert!(refused.is_error);
+    assert_eq!(desktop.lock_or_recover().map_err(|e| format!("lock: {e}"))?.document().data_sheets.len(), 1, "the edit must survive");
+    let created = call_ok_json(&mut state, "create_project", json!({ "title": "New" }))?;
+    assert_eq!(created["discarded_unsaved"], json!(true));
+    Ok(())
+}

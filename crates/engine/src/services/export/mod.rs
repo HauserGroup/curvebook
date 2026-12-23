@@ -2,8 +2,8 @@
 
 use std::sync::atomic::AtomicBool;
 
-use curvebook_chart::ChartWarning;
-use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_chart::{ChartWarning, ChartWarningSeverity};
+use curvebook_doc::{ErrorCode, ProjectDocument, ResultSheet, ResultStatus, SheetId};
 use curvebook_format::{CsvOptions, ImportWarning, OoxmlVectorFormat, PptxSlideSize, PzfxExportWarning};
 use curvebook_pdf::{MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfExportOptions};
 use curvebook_render::TiffCompression;
@@ -363,8 +363,15 @@ impl ExportArtifactRequest {
     }
 }
 
-fn is_informational_export_warning(code: &str) -> bool {
-    code == "custom_bracket_labels"
+/// Notices and dismissible design suggestions do not mean that the output is degraded.
+fn is_informational_export_warning(warning: &ChartWarning) -> bool {
+    warning.severity != ChartWarningSeverity::Error || warning.code == "custom_bracket_labels"
+}
+
+/// Warning for exporting an imported result: a notice, unless its source data changed after the import.
+fn imported_result_warning(sheet: &ResultSheet, message: String) -> ChartWarning {
+    let build = if matches!(sheet.status, ResultStatus::ImportedStale) { ChartWarning::new } else { ChartWarning::notice };
+    build("imported_result_provenance", message)
 }
 
 /// Enforce strict publication export mode on a compiled/rendered [`ExportedArtifact`].
@@ -373,7 +380,7 @@ fn is_informational_export_warning(code: &str) -> bool {
 /// Returns [`EngineError`] with [`ErrorCode::Conflict`] and structured `details.issues` whenever
 /// `artifact.warnings` contains any non-informational degradation warning.
 pub fn enforce_strict_export(artifact: &ExportedArtifact, context: &str) -> Result<(), EngineError> {
-    let issues: Vec<&ChartWarning> = artifact.warnings.iter().filter(|w| !is_informational_export_warning(&w.code)).collect();
+    let issues: Vec<&ChartWarning> = artifact.warnings.iter().filter(|w| !is_informational_export_warning(w)).collect();
     if issues.is_empty() {
         return Ok(());
     }

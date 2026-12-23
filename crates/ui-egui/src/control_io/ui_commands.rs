@@ -233,6 +233,12 @@ fn resolve_target_linked_region(app: &UiApp, params: &Value, external_only: bool
 }
 
 fn dispatch_ui_links_unlink_region(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let doc = app.document();
+    let named = opt_non_empty_str_param(params, &["sheet_id"]).map_err(ControlCallError::from)?.map(curvebook_doc::SheetId::new);
+    let target = named.or_else(|| doc.active_sheet_id.clone()).and_then(|id| doc.data_sheet(&id));
+    if params.get("region_id").is_none_or(Value::is_null) && target.is_some_and(|ds| ds.linked_regions.is_empty()) {
+        return Ok(json!({ "unlinked": false }));
+    }
     let (sheet_id, region_id) = resolve_target_linked_region(app, params, false)?;
     let cmd_params = json!({ "sheet_id": sheet_id.as_str(), "cells": [], "unlink": true, "region_id": region_id });
     let outcome = app.execute_command("table.clearCells", cmd_params).map_err(ControlCallError::from)?;

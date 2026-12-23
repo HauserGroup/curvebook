@@ -77,8 +77,9 @@ fn unlink_acts_on_the_selected_range_and_never_on_another_sheet() -> TestRes {
     let plain = linked_sheet(&mut app, "No links", &[]);
 
     app.execute_command("sheet.select", json!({ "sheet_id": plain.as_str() })).expect("activate");
-    let err = dispatch_ui_command(&mut app, "ui.links.unlinkRegion", &json!({})).expect_err("active sheet has no link");
-    assert!(err.contains("no matching linked region"), "{err}");
+    let done = dispatch_ui_command(&mut app, "ui.links.unlinkRegion", &json!({})).expect("nothing to unlink on the active sheet");
+    assert_eq!(done, Some(json!({ "unlinked": false })));
+    assert_eq!(region_columns(&app, &two), vec![0, 2], "links on another sheet stay");
 
     app.execute_command("sheet.select", json!({ "sheet_id": two.as_str() })).expect("activate");
     app.grid.select_single_for_sheet(&two, GridCellCoord { row: 0, col: 1, subcol: 0 });

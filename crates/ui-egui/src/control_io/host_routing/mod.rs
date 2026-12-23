@@ -43,6 +43,57 @@ mod tests {
     }
 
     #[test]
+    fn commands_listed_as_read_only_leave_the_document_alone() -> Result<(), String> {
+        let build = || -> Result<UiApp, String> {
+            let mut app = UiApp::new();
+            app.set_clipboard_adapter(std::sync::Arc::new(crate::StubPlatformClipboardAdapter::new()));
+            for (id, params) in [
+                ("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 3, "rows": 3, "auto_graph": false })),
+                ("table.setCells", json!({ "sheet_id": "d", "rows": [[1.0, 2.0, 3.0], [2.0, 4.0, 3.5], [3.0, 5.0, 1.0]] })),
+                (
+                    "stats.run",
+                    json!({ "sheet_id": "r", "source_sheet_id": "d", "kind": "one_way_anova", "confidence_percent": 95.0, "multiplicity": "tukey", "alpha": 0.05, "report_confidence_intervals": false }),
+                ),
+                ("graph.create", json!({ "sheet_id": "donor", "data_sheet_id": "d" })),
+                ("graph.setSpec", json!({ "sheet_id": "donor", "spec": { "palette": "PaulTolMuted" } })),
+                ("graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d" })),
+                ("layout.create", json!({ "sheet_id": "l", "width": 500.0, "height": 300.0, "unit": "pt" })),
+                ("layout.addPanel", json!({ "sheet_id": "l", "graph_sheet_id": "g", "bounds_pt": [10.0, 20.0, 60.0, 50.0] })),
+                ("layout.addPanel", json!({ "sheet_id": "l", "graph_sheet_id": "g", "bounds_pt": [80.0, 20.0, 60.0, 50.0] })),
+                ("layout.addPanel", json!({ "sheet_id": "l", "graph_sheet_id": "g", "bounds_pt": [250.0, 20.0, 60.0, 50.0] })),
+            ] {
+                app.execute_command(id, params).map_err(|e| format!("{id}: {e}"))?;
+            }
+            let copied = crate::control_io::dispatch_ui_command(&mut app, "edit.copyGraphStyle", &json!({ "sheet_id": "donor" }))?;
+            assert!(copied.is_some());
+            Ok(app)
+        };
+        // Going to another sheet is navigation, not an edit.
+        let content = |app: &UiApp| {
+            let mut doc = app.document().clone();
+            doc.active_sheet_id = None;
+            doc.family_anchor_sheet_id = None;
+            serde_json::to_string(&doc).map_err(|e| e.to_string())
+        };
+        let mut changed = Vec::new();
+        for spec in crate::menus::UI_COMMANDS.iter().filter(|spec| is_read_only_ui_command(spec.id)) {
+            for sheet in ["d", "r", "g", "l"] {
+                let mut app = build()?;
+                app.execute_command("sheet.select", json!({ "sheet_id": sheet })).map_err(|e| e.to_string())?;
+                let before = content(&app)?;
+                let params = contextual_command_params(&app, spec.id);
+                // A command that does not apply to this sheet may refuse; it must still change nothing.
+                let _ = crate::control_io::dispatch_ui_command(&mut app, spec.id, &params);
+                if content(&app)? != before {
+                    changed.push(format!("{} on `{sheet}`", spec.id));
+                }
+            }
+        }
+        assert!(changed.is_empty(), "listed as read-only but changed the document: {changed:?}");
+        Ok(())
+    }
+
+    #[test]
     fn canvas_preset_params_are_pascal_case_across_routing_tables() -> Result<(), String> {
         let mut app = UiApp::new();
         let _ = app

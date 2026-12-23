@@ -169,17 +169,19 @@ pub(super) fn extract_nested_items(
     }
 
     if has_distribution_series {
-        let message = if low_n_dist_groups.is_empty() {
-            String::from(
+        warnings.push(if low_n_dist_groups.is_empty() {
+            ChartWarning::notice(
+                "nested_summary_level",
                 "nested box/violin graph summarizes experimental-unit means across all groups (each observation is one biological unit mean)",
             )
         } else {
-            format!(
+            // Some groups are not drawn as the box or violin that was asked for.
+            let message = format!(
                 "nested box/violin graph summarizes experimental-unit means across all groups (never mixing technical replicates); groups below n = {NESTED_DISTRIBUTION_MIN_UNITS} experimental units ({}) are shown as raw unit-mean points. Use a SuperPlot view to inspect technical-replicate spread alongside unit means.",
                 low_n_dist_groups.join(", "),
-            )
-        };
-        warnings.push(ChartWarning::new("nested_summary_level", message));
+            );
+            ChartWarning::new("nested_summary_level", message)
+        });
     }
 
     items

@@ -121,9 +121,22 @@ fn handle_create_project(state: &mut McpServerState, args: &Map<String, Value>) 
         return Ok(errors::result_from_engine_error(&EngineError::with_code(ErrorCode::Cancelled, "create_project cancelled").with_retryable(true)));
     }
 
-    let params = match title.as_deref() {
-        Some(t) => json!({ "title": t }),
-        None => json!({}),
+    // `project.new` itself refuses to discard, so no edit can slip in between a check and the reset.
+    let mut params = Map::new();
+    if let Some(t) = title.as_deref() {
+        params.insert(String::from("title"), json!(t));
+    }
+    if !discard_unsaved {
+        params.insert(String::from("discard_unsaved"), json!(false));
+    }
+    let explain = |payload: StructuredErrorPayload| {
+        if payload.code == ErrorCode::Conflict {
+            payload.with_remediation(
+                "Save changes with `save_file` first, or call `create_project` with `discard_unsaved: true` to discard unsaved edits.",
+            )
+        } else {
+            payload
+        }
     };
 
     if let Some(port) = state.control_port() {
@@ -131,19 +144,15 @@ fn handle_create_project(state: &mut McpServerState, args: &Map<String, Value>) 
             Ok(snap) => snap.get("dirty").and_then(Value::as_bool).unwrap_or(false),
             Err(err) => return Ok(errors::result_from_payload(&err)),
         };
-        if was_dirty && !discard_unsaved {
-            let err = EngineError::with_code(ErrorCode::Conflict, "active project has unsaved changes; refusing to discard").with_remediation(
-                "Save changes with `save_file` first, or call `create_project` with `discard_unsaved: true` to discard unsaved edits.",
-            );
-            return Ok(errors::result_from_engine_error(&err));
-        }
-        let remote = match execute_remote_command(state, "project.new", params) {
+        let remote = match execute_remote_command(state, "project.new", Value::Object(params)) {
             Ok(v) => v,
-            Err(err) => return Ok(errors::result_from_payload(&err)),
+            Err(err) => return Ok(errors::result_from_payload(&explain(err))),
         };
         let created_title =
             remote.pointer("/payload/title").and_then(Value::as_str).map(str::to_owned).or(title).unwrap_or_else(|| String::from("Untitled Project"));
         let dirty = remote.get("dirty").and_then(Value::as_bool).unwrap_or(false);
+        // Desktops up to 0.3.0 do not report this themselves.
+        let discarded = remote.pointer("/payload/discarded_unsaved").and_then(Value::as_bool).unwrap_or(was_dirty);
         return ToolCallResult::ok_json(&json!({
             "created": true,
             "mode": "live_attach",
@@ -152,19 +161,13 @@ fn handle_create_project(state: &mut McpServerState, args: &Map<String, Value>) 
             "file_path": Value::Null,
             "dirty": dirty,
             "total_sheet_count": 0,
-            "discarded_unsaved": was_dirty,
+            "discarded_unsaved": discarded,
         }));
     }
 
     let was_dirty = state.session().is_dirty();
-    if was_dirty && !discard_unsaved {
-        let err = EngineError::with_code(ErrorCode::Conflict, "active project has unsaved changes; refusing to discard")
-            .with_remediation("Save changes with `save_file` first, or call `create_project` with `discard_unsaved: true` to discard unsaved edits.");
-        return Ok(errors::result_from_engine_error(&err));
-    }
-
-    if let Err(err) = execute_single_command(state, "project.new", params) {
-        return Ok(errors::result_from_engine_error(&err));
+    if let Err(err) = execute_single_command(state, "project.new", Value::Object(params)) {
+        return Ok(errors::result_from_payload(&explain(StructuredErrorPayload::from_engine_error(&err))));
     }
     let doc = state.session().document();
     ToolCallResult::ok_json(&json!({
