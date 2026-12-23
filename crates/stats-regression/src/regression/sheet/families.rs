@@ -198,8 +198,14 @@ pub(super) fn populate_logistic_glm_sheet(
         let red_df = red_b.result.n.saturating_sub(red_b.result.terms.len()) as f64;
         append_deviance_nested_comparison(
             out,
-            DevianceModelSummary { deviance: res.deviance_residual, df: full_df, aicc: res.aicc, converged: res.converged },
-            DevianceModelSummary { deviance: red_b.result.deviance_residual, df: red_df, aicc: red_b.result.aicc, converged: red_b.result.converged },
+            DevianceModelSummary { deviance: res.deviance_residual, df: full_df, aicc: res.aicc, converged: res.converged, x_mat: &design.x_mat },
+            DevianceModelSummary {
+                deviance: red_b.result.deviance_residual,
+                df: red_df,
+                aicc: red_b.result.aicc,
+                converged: red_b.result.converged,
+                x_mat: &nested.x_mat,
+            },
             None,
             p_fmt,
             confidence.alpha(),
@@ -347,19 +353,7 @@ pub(super) fn populate_poisson_glm_sheet(
     let mut resid_tab = TabBuilder::new("glm-poisson-residuals", "Poisson regression Pearson and deviance residuals", ResultTabKind::Residuals)
         .headers(["Observed Y", "Predicted count", "Pearson residual", "Deviance residual"]);
     for (lbl, (&yi, &mui)) in design.row_labels.iter().zip(design.y_vec.iter().zip(res.predicted_means.iter())) {
-        let (pearson, dev_res) = if mui.is_finite() && mui > 0.0 {
-            let p_r = (yi - mui) / mui.sqrt();
-            let dev_sq = if yi > 0.0 { 2.0 * (yi * (yi / mui).ln() - (yi - mui)) } else { 2.0 * mui };
-            let d_r = if dev_sq.is_finite() {
-                let mag = dev_sq.max(0.0).sqrt();
-                if yi >= mui { mag } else { -mag }
-            } else {
-                f64::NAN
-            };
-            (p_r, d_r)
-        } else {
-            (f64::NAN, f64::NAN)
-        };
+        let (_, pearson, _, dev_res) = crate::glm_ext::diagnostics_oos::poisson_row_stats(yi, mui);
         resid_tab.push_row(lbl.clone(), [num_cell(yi), num_cell(mui), num_cell(pearson), num_cell(dev_res)]);
     }
     out.tabs.push(resid_tab.build());
@@ -402,12 +396,19 @@ pub(super) fn populate_poisson_glm_sheet(
         };
         append_deviance_nested_comparison(
             out,
-            DevianceModelSummary { deviance: res.deviance_residual, df: res.df_residual, aicc: full_aicc, converged: res.converged },
+            DevianceModelSummary {
+                deviance: res.deviance_residual,
+                df: res.df_residual,
+                aicc: full_aicc,
+                converged: res.converged,
+                x_mat: &design.x_mat,
+            },
             DevianceModelSummary {
                 deviance: red_b.result.deviance_residual,
                 df: red_b.result.df_residual,
                 aicc: red_aicc,
                 converged: red_b.result.converged,
+                x_mat: &nested.x_mat,
             },
             quasi_phi,
             p_fmt,
@@ -566,35 +567,9 @@ pub(super) fn populate_negbin_glm_sheet(
 
     let mut resid_tab = TabBuilder::new("glm-negbin-residuals", "Negative Binomial Pearson and deviance residuals", ResultTabKind::Residuals)
         .headers(["Observed Y", "Predicted count", "Pearson residual", "Deviance residual"]);
+    let eff_theta = if res.poisson_limit_reached { f64::INFINITY } else { res.theta };
     for (lbl, (&yi, &mui)) in design.row_labels.iter().zip(design.y_vec.iter().zip(res.predicted_means.iter())) {
-        let (pearson, dev_res) = if mui.is_finite() && mui > 0.0 {
-            let (p_r, dev_sq) = if res.poisson_limit_reached {
-                let p_r = (yi - mui) / mui.sqrt();
-                let d_sq = if yi > 0.0 { 2.0 * (yi * (yi / mui).ln() - (yi - mui)) } else { 2.0 * mui };
-                (p_r, d_sq)
-            } else if res.theta.is_finite() && res.theta > 0.0 {
-                let th = res.theta;
-                let var = mui * (1.0 + mui / th);
-                let p_r = if var.is_finite() && var > 0.0 { (yi - mui) / var.sqrt() } else { f64::NAN };
-                let d_sq = if yi > 0.0 {
-                    2.0 * (yi * (yi / mui).ln() - (yi + th) * ((yi - mui) / (mui + th)).ln_1p())
-                } else {
-                    2.0 * th * (mui / th).ln_1p()
-                };
-                (p_r, d_sq)
-            } else {
-                (f64::NAN, f64::NAN)
-            };
-            let d_r = if dev_sq.is_finite() {
-                let mag = dev_sq.max(0.0).sqrt();
-                if yi >= mui { mag } else { -mag }
-            } else {
-                f64::NAN
-            };
-            (p_r, d_r)
-        } else {
-            (f64::NAN, f64::NAN)
-        };
+        let (_, pearson, _, dev_res) = crate::glm_ext::diagnostics_oos::negbin_row_stats(yi, mui, eff_theta);
         resid_tab.push_row(lbl.clone(), [num_cell(yi), num_cell(mui), num_cell(pearson), num_cell(dev_res)]);
     }
     out.tabs.push(resid_tab.build());
@@ -626,8 +601,14 @@ pub(super) fn populate_negbin_glm_sheet(
         let red_dev = -2.0 * red_b.result.log_lik_model;
         append_deviance_nested_comparison(
             out,
-            DevianceModelSummary { deviance: full_dev, df: res.df_residual, aicc: res.aicc, converged: res.converged },
-            DevianceModelSummary { deviance: red_dev, df: red_b.result.df_residual, aicc: red_b.result.aicc, converged: red_b.result.converged },
+            DevianceModelSummary { deviance: full_dev, df: res.df_residual, aicc: res.aicc, converged: res.converged, x_mat: &design.x_mat },
+            DevianceModelSummary {
+                deviance: red_dev,
+                df: red_b.result.df_residual,
+                aicc: red_b.result.aicc,
+                converged: red_b.result.converged,
+                x_mat: &nested.x_mat,
+            },
             None,
             p_fmt,
             confidence.alpha(),

@@ -748,6 +748,12 @@ pub(super) fn append_km_endpoint_comparisons(
             let (i0, i1) = (positions[0], positions[1]);
             let hr = hazard_ratio_from_stats(obs_tot, exp_tot, cov, mh, confidence)?;
             push_two_cohort_hr_rows(out, &mut hr_tab, &prefix_label, &hr, &km_results[i0], &km_results[i1]);
+            // CB-1629: Disclose Group A vs Group B identities and hazard-ratio direction.
+            let ep_prefix = ep_title.as_deref().map_or_else(String::new, |t| format!("{t}: "));
+            hr_tab.push_footnote(format!(
+                "{ep_prefix}Group A = \"{}\", Group B = \"{}\". Hazard ratio is Group A relative to Group B (HR = hazard(A) / hazard(B); HR > 1 indicates higher hazard in Group A).",
+                km_results[i0].label, km_results[i1].label
+            ));
             hr_rows += 3;
 
             if ratio_median_ci {

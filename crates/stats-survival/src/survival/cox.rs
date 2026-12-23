@@ -193,7 +193,7 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
 
     let zero_beta = vec![0.0_f64; p];
     let (ll_null, grad_null, info_null) = cox_eval(&ordered, &clusters, &zero_beta, tie_method, p)?;
-    let score_chi2 = solve_quad_form(&info_null, &grad_null, p).unwrap_or(f64::NAN);
+    let (score_chi2, score_p) = cox_score_stat_and_p(&info_null, &grad_null, p)?;
 
     let mut beta_std = vec![0.0_f64; p];
     let mut ll_curr = ll_null;
@@ -280,7 +280,6 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     } else {
         (f64::NAN, f64::NAN)
     };
-    let score_p = if score_chi2.is_finite() { chi2_sf(score_chi2, df)? } else { f64::NAN };
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let (schoenfeld_rhos, schoenfeld_ps, global_sch_chi2) =
@@ -922,6 +921,13 @@ fn cox_eval(
     cox_eval_ordered_with_offset(ordered, clusters, beta, None, tie_method, p)
 }
 
+/// Compute the Cox null score chi-square statistic and upper-tail *P* value (`CB-1545`).
+pub(super) fn cox_score_stat_and_p(info: &[f64], grad: &[f64], p: usize) -> Result<(f64, f64), StatsError> {
+    let score_chi2 = solve_quad_form(info, grad, p).unwrap_or(f64::NAN);
+    let score_p = if score_chi2.is_finite() { chi2_sf(score_chi2, p as f64)? } else { f64::NAN };
+    Ok((score_chi2, score_p))
+}
+
 fn solve_quad_form(mat_data: &[f64], vec: &[f64], p: usize) -> Result<f64, StatsError> {
     let m = DenseMatrix::from_row_major(p, p, mat_data.to_vec())?;
     let sol = if let Ok(chol) = cholesky(&m) {
@@ -1111,46 +1117,45 @@ fn schoenfeld_schur_score_tests(
         }
     }
 
-    // Schur complement: I_score = I_tt - I_tb * I_bb^{-1} * I_bt (I_tb and I_bb are symmetric).
     let mut i_score = i_tt.clone();
     let i_bb_mat = DenseMatrix::from_row_major(p, p, i_bb)?;
     if let Ok(chol_bb) = cholesky(&i_bb_mat) {
         for col_idx in 0..p {
-            let rhs: Vec<f64> = (0..p).map(|row_idx| i_tb[row_idx * p + col_idx]).collect();
+            let rhs: Vec<f64> = (0..p).map(|r| i_tb[r * p + col_idx]).collect();
             if let Ok(sol) = chol_bb.solve(&rhs) {
                 for row_idx in 0..p {
-                    let mut quad = 0.0_f64;
-                    for m in 0..p {
-                        quad += i_tb[row_idx * p + m] * sol[m];
-                    }
-                    i_score[row_idx * p + col_idx] -= quad;
+                    i_score[row_idx * p + col_idx] -= (0..p).map(|m| i_tb[row_idx * p + m] * sol[m]).sum::<f64>();
                 }
             }
         }
     } else {
         let i_tb_mat = DenseMatrix::from_row_major(p, p, i_tb)?;
         let quad = i_tb_mat.matmul(cov_beta)?.matmul(&i_tb_mat)?;
-        for (dst, &q) in i_score.iter_mut().zip(quad.as_slice()) {
-            *dst -= q;
-        }
+        for (dst, &q) in i_score.iter_mut().zip(quad.as_slice()) { *dst -= q; }
     }
     for j in 0..p {
         for k in (j + 1)..p {
             let sym = 0.5 * (i_score[j * p + k] + i_score[k * p + j]);
-            i_score[j * p + k] = sym;
-            i_score[k * p + j] = sym;
+            (i_score[j * p + k], i_score[k * p + j]) = (sym, sym);
         }
     }
 
-    let mut ps = vec![1.0_f64; p];
+    let mut ps = vec![f64::NAN; p];
+    let (mut max_init, mut max_score) = (0.0_f64, f64::NEG_INFINITY);
     for j in 0..p {
-        let v_jj = i_score[j * p + j];
-        let z2 = if v_jj.is_finite() && v_jj > 0.0 { (u_score[j] * u_score[j]) / v_jj } else { 0.0 };
-        ps[j] = chi2_sf(z2.max(0.0), 1.0)?;
+        let (v_init, v_jj) = (i_tt[j * p + j], i_score[j * p + j]);
+        max_init = max_init.max(v_init.abs());
+        max_score = max_score.max(v_jj);
+        if v_init.is_finite() && v_init > 0.0 && v_jj.is_finite() && v_jj > 1e-12 * v_init {
+            ps[j] = chi2_sf(((u_score[j] * u_score[j]) / v_jj).max(0.0), 1.0)?;
+        }
     }
-
-    let global_chi2 = solve_quad_form(&i_score, &u_score, p)?;
-    Ok((ps, global_chi2.max(0.0)))
+    let global_chi2 = if max_init.is_finite() && max_init > 0.0 && max_score.is_finite() && max_score > 1e-12 * max_init {
+        solve_quad_form(&i_score, &u_score, p).ok().filter(|q| q.is_finite()).map_or(f64::NAN, |q| q.max(0.0))
+    } else {
+        f64::NAN
+    };
+    Ok((ps, global_chi2))
 }
 
 /// Martingale residuals `M_i = delta_i - exp(x_i' beta) H0(t_i)` and deviance residuals

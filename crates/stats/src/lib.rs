@@ -124,6 +124,12 @@ pub fn run_analysis_cancellable(
         AnalysisKind::Survival(_) | AnalysisKind::CompetingRisks(_) => {
             return curvebook_stats_survival::run_survival_and_cif_analysis_cancellable(sheet, spec, cancelled);
         }
+        AnalysisKind::OneWayAnova(_)
+        | AnalysisKind::FactorialAnova(_)
+        | AnalysisKind::NestedComparison(_)
+        | AnalysisKind::Ancova(_) => {
+            return anova::run_anova_analysis(sheet, spec).map_err(CancellableStatsError::from);
+        }
         AnalysisKind::Transform(_)
         | AnalysisKind::FitSplineLowess(_)
         | AnalysisKind::AreaUnderCurve(_)
@@ -157,12 +163,8 @@ pub fn run_analysis_cancellable(
         | AnalysisKind::TwoGroupComparison(_)
         | AnalysisKind::BlandAltman(_)
         | AnalysisKind::MultipleRowTTests(_)
-        | AnalysisKind::OneWayAnova(_)
-        | AnalysisKind::FactorialAnova(_)
-        | AnalysisKind::NestedComparison(_)
         | AnalysisKind::PValueStack(_)
-        | AnalysisKind::LeveneTest(_)
-        | AnalysisKind::Ancova(_) => {}
+        | AnalysisKind::LeveneTest(_) => {}
     }
     common::enforce_summary_mode_matrix(sheet, &spec.kind)?;
     let mut out = match &spec.kind {
@@ -171,13 +173,13 @@ pub fn run_analysis_cancellable(
         AnalysisKind::TwoGroupComparison(t) => two_group::run_two_group_analysis_cancellable(sheet, spec, t, cancelled),
         AnalysisKind::BlandAltman(ba) => two_group::run_bland_altman_analysis(sheet, spec, ba).map_err(CancellableStatsError::from),
         AnalysisKind::MultipleRowTTests(mr) => two_group::run_multiple_row_t_tests_analysis(sheet, spec, mr).map_err(CancellableStatsError::from),
-        AnalysisKind::OneWayAnova(a) => anova::run_one_way_anova(sheet, spec, a).map_err(CancellableStatsError::from),
-        AnalysisKind::FactorialAnova(f) => anova::run_factorial_anova(sheet, spec, f).map_err(CancellableStatsError::from),
-        AnalysisKind::NestedComparison(n) => anova::run_nested_analysis(sheet, spec, n).map_err(CancellableStatsError::from),
         AnalysisKind::PValueStack(ps) => pvalue_stack::run_pvalue_stack_analysis(sheet, spec, ps).map_err(CancellableStatsError::from),
         AnalysisKind::LeveneTest(lt) => variance_homogeneity::run_levene_analysis(sheet, spec, lt).map_err(CancellableStatsError::from),
-        AnalysisKind::Ancova(anc) => anova::run_ancova_analysis(sheet, spec, anc).map_err(CancellableStatsError::from),
-        AnalysisKind::Contingency(_)
+        AnalysisKind::OneWayAnova(_)
+        | AnalysisKind::FactorialAnova(_)
+        | AnalysisKind::NestedComparison(_)
+        | AnalysisKind::Ancova(_)
+        | AnalysisKind::Contingency(_)
         | AnalysisKind::CochranMantelHaenszel(_)
         | AnalysisKind::RocCurve(_)
         | AnalysisKind::FrequencyDistribution(_)

@@ -44,11 +44,12 @@ pub(super) struct GlmDiagTabMeta<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct DevianceModelSummary {
+pub(super) struct DevianceModelSummary<'a> {
     pub(super) deviance: f64,
     pub(super) df: f64,
     pub(super) aicc: f64,
     pub(super) converged: bool,
+    pub(super) x_mat: &'a DenseMatrix,
 }
 
 fn append_linear_type_iii_tab(
@@ -220,28 +221,29 @@ pub(super) fn append_glm_influence_diagnostics_tab(
 
 pub(super) fn append_deviance_nested_comparison(
     out: &mut ResultSheet,
-    full: DevianceModelSummary,
-    reduced: DevianceModelSummary,
+    full: DevianceModelSummary<'_>,
+    reduced: DevianceModelSummary<'_>,
     quasi_phi: Option<f64>,
     p_fmt: PValueFormat,
     alpha: f64,
 ) -> Result<(), StatsError> {
-    let DevianceModelSummary { deviance: full_dev, df: full_df, aicc: full_aicc, converged: full_converged } = full;
-    let DevianceModelSummary { deviance: red_dev, df: red_df, aicc: red_aicc, converged: red_converged } = reduced;
-    let (dev_big, dev_small, df_big, df_small, aicc_big, aicc_small) = if red_df >= full_df {
-        (full_dev, red_dev, full_df, red_df, full_aicc, red_aicc)
+    let DevianceModelSummary { deviance: full_dev, df: full_df, aicc: full_aicc, converged: full_converged, x_mat: full_x } = full;
+    let DevianceModelSummary { deviance: red_dev, df: red_df, aicc: red_aicc, converged: red_converged, x_mat: red_x } = reduced;
+    let (dev_big, dev_small, df_big, df_small, aicc_big, aicc_small, x_big, x_small) = if red_df >= full_df {
+        (full_dev, red_dev, full_df, red_df, full_aicc, red_aicc, full_x, red_x)
     } else {
-        (red_dev, full_dev, red_df, full_df, red_aicc, full_aicc)
+        (red_dev, full_dev, red_df, full_df, red_aicc, full_aicc, red_x, full_x)
     };
     let df_diff = df_small - df_big;
     let delta_aicc = aicc_big - aicc_small;
     let both_converged = full_converged && red_converged;
     let dev_tol = 1e-6 * dev_small.abs().max(dev_big.abs()).max(1.0);
     let dev_order_ok = dev_big.is_finite() && dev_small.is_finite() && dev_big <= dev_small + dev_tol;
+    let is_nested = curvebook_stats_core::primitives::regression::is_column_space_nested(x_big, x_small)?;
 
     if let Some(phi) = quasi_phi {
         let phi_ok = phi.is_finite() && phi > 0.0;
-        let (scaled_dev, quasi_f, p_val) = if df_diff > 0.0 && df_big > 0.0 && both_converged && dev_order_ok && phi_ok {
+        let (scaled_dev, quasi_f, p_val) = if is_nested && df_diff > 0.0 && df_big > 0.0 && both_converged && dev_order_ok && phi_ok {
             let s_dev = (dev_small - dev_big).max(0.0) / phi;
             let f_val = s_dev / df_diff;
             (s_dev, f_val, f_sf(f_val, df_diff, df_big)?)
@@ -272,7 +274,9 @@ pub(super) fn append_deviance_nested_comparison(
                 .num("Full model QAICc", aicc_big)
                 .num("Reduced model QAICc", aicc_small)
                 .num("Delta QAICc (full - reduced)", delta_aicc);
-        if df_diff <= 0.0 {
+        if !is_nested {
+            kv = kv.footnote("Nested quasi-F test omitted because the reduced design matrix column space is not nested inside the full model; compare models using QAICc.");
+        } else if df_diff <= 0.0 {
             kv = kv.footnote("Nested quasi-F comparison requires strictly different residual degrees of freedom between the two models.");
         } else if !both_converged {
             kv = kv.footnote("Nested quasi-F test omitted because at least one model did not converge.");
@@ -283,7 +287,7 @@ pub(super) fn append_deviance_nested_comparison(
         return Ok(());
     }
 
-    let (chi2, p_val) = if df_diff > 0.0 && both_converged && dev_order_ok {
+    let (chi2, p_val) = if is_nested && df_diff > 0.0 && both_converged && dev_order_ok {
         let c = (dev_small - dev_big).max(0.0);
         (c, chi2_sf(c, df_diff)?)
     } else {
@@ -306,7 +310,9 @@ pub(super) fn append_deviance_nested_comparison(
             .num("Full model AICc", aicc_big)
             .num("Reduced model AICc", aicc_small)
             .num("Delta AICc (full - reduced)", delta_aicc);
-    if df_diff <= 0.0 {
+    if !is_nested {
+        kv = kv.footnote("Nested deviance LRT omitted because the reduced design matrix column space is not nested inside the full model; compare models using AICc.");
+    } else if df_diff <= 0.0 {
         kv = kv.footnote("Nested deviance LRT requires strictly different residual degrees of freedom between the two models.");
     } else if !both_converged {
         kv = kv.footnote("Nested deviance LRT omitted because at least one model did not converge.");
@@ -321,14 +327,27 @@ fn append_linear_nested_comparison(
     out: &mut ResultSheet,
     res_primary: &MultipleLinearResult,
     res_nested: &MultipleLinearResult,
+    primary_x: &DenseMatrix,
+    nested_x: &DenseMatrix,
     p_fmt: PValueFormat,
     alpha: f64,
 ) -> Result<(), StatsError> {
-    let (full, red) = if res_nested.df_residual >= res_primary.df_residual { (res_primary, res_nested) } else { (res_nested, res_primary) };
+    let (full, red, full_x, red_x) = if res_nested.df_residual >= res_primary.df_residual {
+        (res_primary, res_nested, primary_x, nested_x)
+    } else {
+        (res_nested, res_primary, nested_x, primary_x)
+    };
     let df1 = red.df_residual - full.df_residual;
     let df2 = full.df_residual;
     let delta_aicc = full.aicc - red.aicc;
-    let (f_val, p_val) = if df1 > 0.0 && df2 > 0.0 && full.rss > 0.0 {
+    let is_nested = if df1 > 0.0 {
+        curvebook_stats_core::primitives::regression::is_column_space_nested(full_x, red_x)?
+    } else {
+        false
+    };
+    let rss_tol = 1e-6 * red.rss.abs().max(full.rss.abs()).max(1.0);
+    let rss_order_ok = red.rss.is_finite() && full.rss.is_finite() && red.rss + rss_tol >= full.rss;
+    let (f_val, p_val) = if df1 > 0.0 && df2 > 0.0 && full.rss > 0.0 && is_nested && rss_order_ok {
         let num = ((red.rss - full.rss).max(0.0)) / df1;
         let den = full.rss / df2;
         let f = num / den;
@@ -357,6 +376,10 @@ fn append_linear_nested_comparison(
             .num("Delta AICc (full - reduced)", delta_aicc);
     if df1 <= 0.0 {
         kv = kv.footnote("Nested Extra-SS F-test requires strictly different residual degrees of freedom between the two models.");
+    } else if !is_nested {
+        kv = kv.footnote("Nested Extra-SS F-test omitted because the candidate models are not nested (the smaller model's design columns do not lie in the column space of the larger model); compare models via AICc instead.");
+    } else if !rss_order_ok {
+        kv = kv.footnote("Nested Extra-SS F-test omitted because the larger model had higher residual sum of squares than the reduced model (models may not be strictly nested).");
     }
     out.tabs.push(kv.build());
     Ok(())
@@ -587,7 +610,7 @@ fn populate_linear_glm_sheet(
                 confidence,
             },
         )?;
-        append_linear_nested_comparison(out, res, &red_ext.core, p_fmt, confidence.alpha())?;
+        append_linear_nested_comparison(out, res, &red_ext.core, &design.x_mat, &nested.x_mat, p_fmt, confidence.alpha())?;
     }
 
     append_linear_oos_predictions(out, res, &design, glm_spec, confidence)?;

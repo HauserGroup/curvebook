@@ -192,8 +192,7 @@ fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedT
             format!("No violation detected by the {diagnostic} at the chosen alpha. Small samples can give this check low power."),
         ),
     };
-    let p_str = curvebook_math::format_checklist_p_value(p_value);
-    let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
+    let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", p_value);
     checklist.push(checklist_item(
         "Variance homogeneity check",
         status,
@@ -229,8 +228,7 @@ pub(super) fn append_unpaired_normality_checklist(
     let min_sw = [sw_a.as_ref(), sw_b.as_ref()].into_iter().flatten().min_by(|x, y| x.p_value.total_cmp(&y.p_value));
     if let Some(worst) = min_sw {
         let violated = !worst.passed;
-        let p_str = curvebook_math::format_checklist_p_value(worst.p_value);
-        let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
+        let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", worst.p_value);
         checklist.push(checklist_item(
             if is_lognormal { "Lognormality of group values" } else { "Normality of group values" },
             if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
@@ -255,8 +253,7 @@ pub(super) fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistIte
         && let Ok(sw) = shapiro_wilk(&diffs, alpha)
     {
         let violated = !sw.passed;
-        let p_str = curvebook_math::format_checklist_p_value(sw.p_value);
-        let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
+        let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", sw.p_value);
         checklist.push(checklist_item(
             "Normality of paired differences",
             if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
@@ -503,8 +500,7 @@ pub(super) fn populate_one_sample_ratio_t_sheet(
     let (status, metric, explanation) = if let Ok(sw) = shapiro_wilk(&logs, conf.alpha())
         && !sw.passed
     {
-        let p_str = curvebook_math::format_checklist_p_value(sw.p_value);
-        let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
+        let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", sw.p_value);
         (
             ChecklistStatus::Warn,
             Some(format!("n = {}, Shapiro-Wilk(ln) W = {:.4}, {p_clause}", out.n, sw.statistic)),

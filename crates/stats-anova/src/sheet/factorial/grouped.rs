@@ -384,31 +384,15 @@ pub(super) fn active_grouped_rows(grouped: &curvebook_doc::GroupedTable, selecte
 }
 
 fn collect_dropped_row_tp_labels(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<String> {
-    let first_active = active_rows.first().copied().unwrap_or(0);
-    let last_active = active_rows.last().copied().unwrap_or(0);
-    let row_count = grouped.row_count();
-    let mut is_active = vec![false; row_count];
+    let mut is_active = vec![false; grouped.row_count()];
     for &r in active_rows {
         if let Some(slot) = is_active.get_mut(r) {
             *slot = true;
         }
     }
-    (0..row_count)
-        .filter(|&r| {
-            if is_active[r] {
-                return false;
-            }
-            let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
-            let has_entry = selected_cols.iter().any(|&c| {
-                grouped
-                    .data_sets
-                    .get(c)
-                    .and_then(|ds| ds.cells.get(r))
-                    .is_some_and(|subs| subs.iter().any(|cell| cell.excluded || !cell.value.is_empty()))
-            });
-            let is_interior = r > first_active && r < last_active;
-            has_title || has_entry || is_interior
-        })
+    super::reml::declared_grouped_rows(grouped, selected_cols, active_rows)
+        .into_iter()
+        .filter(|&r| !is_active.get(r).copied().unwrap_or(false))
         .map(|r| grouped.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
         .collect()
 }

@@ -491,6 +491,18 @@ fn run_blocked_emits_sphericity_footnote_and_honors_multiplicity_method() {
         assert!((pb - (pn * 3.0).min(1.0)).abs() < 1e-10, "Bonferroni p={pb} should equal min(1, 3*raw) for raw={pn}");
         assert!(pd >= pn - 1e-12 && pd <= pb + 1e-12, "Dunnett p={pd} should lie between raw={pn} and Bonferroni={pb}");
     }
+    for unsupported in [MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan, MultiplicityMethod::DunnRankSum] {
+        let err = run_kind(
+            &sh,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                multiplicity: MultiplicitySpec { method: unsupported, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+            }),
+        )
+        .expect_err("all-pairs step-down and rank-sum methods must be rejected on vs-control run-blocked contrasts");
+        assert!(matches!(err, StatsError::IncompatibleAnalysisSpec { .. }), "method={unsupported:?} got {err:?}");
+    }
 }
 
 #[test]

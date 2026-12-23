@@ -214,13 +214,13 @@ pub(crate) fn avg_factorial_design_over(
     sum_vec
 }
 
-pub(crate) fn factorial_pair_cells_exist(
-    observed: &BTreeSet<Vec<usize>>,
+pub(crate) fn pair_cells_exist_with(
     n_factors: usize,
     other_factors: &[usize],
     tup: &[usize],
     fixed_a: &[(usize, usize)],
     fixed_b: &[(usize, usize)],
+    contains: impl Fn(&[usize]) -> bool,
 ) -> bool {
     let mut cell = vec![0_usize; n_factors];
     for (&f, &v) in other_factors.iter().zip(tup.iter()) {
@@ -229,13 +229,24 @@ pub(crate) fn factorial_pair_cells_exist(
     for &(f, lvl) in fixed_a {
         cell[f] = lvl;
     }
-    if !observed.contains(&cell) {
+    if !contains(&cell) {
         return false;
     }
     for &(f, lvl) in fixed_b {
         cell[f] = lvl;
     }
-    observed.contains(&cell)
+    contains(&cell)
+}
+
+pub(crate) fn factorial_pair_cells_exist(
+    observed: &BTreeSet<Vec<usize>>,
+    n_factors: usize,
+    other_factors: &[usize],
+    tup: &[usize],
+    fixed_a: &[(usize, usize)],
+    fixed_b: &[(usize, usize)],
+) -> bool {
+    pair_cells_exist_with(n_factors, other_factors, tup, fixed_a, fixed_b, |c| observed.contains(c))
 }
 
 impl OlsPostHocModel {
@@ -244,20 +255,7 @@ impl OlsPostHocModel {
     }
 
     pub(crate) fn pair_cells_exist(&self, other_factors: &[usize], tup: &[usize], fixed_a: &[(usize, usize)], fixed_b: &[(usize, usize)]) -> bool {
-        let mut cell = vec![0_usize; self.factor_levels.len()];
-        for (&f, &v) in other_factors.iter().zip(tup.iter()) {
-            cell[f] = v;
-        }
-        for &(f, lvl) in fixed_a {
-            cell[f] = lvl;
-        }
-        if !self.cell_stats.contains_key(&cell) {
-            return false;
-        }
-        for &(f, lvl) in fixed_b {
-            cell[f] = lvl;
-        }
-        self.cell_stats.contains_key(&cell)
+        pair_cells_exist_with(self.factor_levels.len(), other_factors, tup, fixed_a, fixed_b, |c| self.cell_stats.contains_key(c))
     }
 
     pub(crate) fn eval_contrast_from_tuples(

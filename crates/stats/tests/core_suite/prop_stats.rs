@@ -2,18 +2,18 @@
 //! and algebraic identities across `curvebook-stats`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::common::{assert_all_sheet_numbers_finite, cell_ci_finite, cell_num, run_kind, tab_by_id};
+use crate::common::{assert_all_sheet_numbers_finite, cell_ci_finite, cell_num, col_sheet, run_kind, scalar, tab_by_id};
 use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, Cell, ClusterDistance, CoxTieMethod, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec, KMeansAlgorithm, MultipleVariablesTable,
-    RegressionCiMethod, SheetId, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TableArchetype,
+    OneWayAnovaSpec, OneWayMethod, RegressionCiMethod, SheetId, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TableArchetype,
 };
 use curvebook_math::sum::SummaryMoments;
 use curvebook_stats::anova::ordinary_one_way_anova;
 use curvebook_stats::categorical::fisher_exact_2x2;
 use curvebook_stats::column::{normality_battery, one_sample_t_test, one_sample_wilcoxon, summarize_column};
 use curvebook_stats::glm_ext::{LinearRegressionOptions, multiple_linear_regression_weighted};
-use curvebook_stats::lognormal::{lognormal_one_way_ordinary, lognormal_welch_t_test, one_sample_ratio_t_test};
+use curvebook_stats::lognormal::{lognormal_welch_t_test, one_sample_ratio_t_test};
 use curvebook_stats::multivariate::{consensus_optimal_k, pca_analysis, pearson_correlation, spearman_correlation};
 use curvebook_stats::power::{PowerAnalysisRequest, solve_power};
 use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression};
@@ -188,7 +188,8 @@ proptest! {
         bad[0] = nonpos;
         prop_assert!(one_sample_ratio_t_test(&bad, 1.0, true, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(lognormal_welch_t_test(&bad, &g2, true, ConfidenceLevel::DEFAULT_95).is_err());
-        prop_assert!(lognormal_one_way_ordinary(&[("G1", &bad), ("G2", &g2)], ConfidenceLevel::DEFAULT_95).is_err());
+        let bad_sheet = col_sheet("ln-bad", &[("G1", &bad), ("G2", &g2)]);
+        prop_assert!(run_kind(&bad_sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::LognormalOrdinary))).is_err());
         let bat = normality_battery(&bad, 0.05).unwrap();
         prop_assert!(bat.n_impossible_nonpositive >= 1);
         prop_assert!(bat.lognormal_shapiro_wilk.is_none());
@@ -200,7 +201,7 @@ proptest! {
         prop_assert!(one_sample_ratio_t_test(&[1.0, f64::NAN, 3.0], 1.0, true, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(one_sample_ratio_t_test(&[1.0, f64::INFINITY, 3.0], 1.0, true, ConfidenceLevel::DEFAULT_95).is_err());
 
-        // Row permutation invariance for lognormal one-way ANOVA and lognormal Welch t-test.
+        // Row permutation invariance for lognormal one-way ANOVA (via production run_analysis) and lognormal Welch t-test.
         let mut g1_rev = g1.clone();
         g1_rev.reverse();
         let mut g2_rev = g2.clone();
@@ -214,12 +215,12 @@ proptest! {
             assert_approx_eq(w1.t_statistic, w2.t_statistic, 1e-11, 1e-11, "ln Welch permutation t");
             assert_approx_eq(w1.geometric_mean_ratio.unwrap(), w2.geometric_mean_ratio.unwrap(), 1e-11, 1e-11, "ln Welch permutation GMR");
         }
-        if let (Ok(a1), Ok(a2)) = (
-            lognormal_one_way_ordinary(&[("A", &g1), ("B", &g2), ("C", &g3)], ConfidenceLevel::DEFAULT_95),
-            lognormal_one_way_ordinary(&[("A", &g1_rev), ("B", &g2_rev), ("C", &g3_rev)], ConfidenceLevel::DEFAULT_95),
-        ) {
-            assert_approx_eq(a1.log_anova.f_statistic, a2.log_anova.f_statistic, 1e-10, 1e-10, "ln ANOVA permutation F");
-            assert_approx_eq(a1.log_anova.p_value, a2.log_anova.p_value, 1e-10, 1e-10, "ln ANOVA permutation p");
+        let sh_a1 = col_sheet("ln-perm-1", &[("A", &g1), ("B", &g2), ("C", &g3)]);
+        let sh_a2 = col_sheet("ln-perm-2", &[("A", &g1_rev), ("B", &g2_rev), ("C", &g3_rev)]);
+        let ln_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::LognormalOrdinary));
+        if let (Ok(a1), Ok(a2)) = (run_kind(&sh_a1, ln_kind.clone()), run_kind(&sh_a2, ln_kind)) {
+            assert_approx_eq(scalar(&a1, "F"), scalar(&a2, "F"), 1e-10, 1e-10, "ln ANOVA permutation F");
+            assert_approx_eq(scalar(&a1, "P value"), scalar(&a2, "P value"), 1e-10, 1e-10, "ln ANOVA permutation p");
         }
     }
 

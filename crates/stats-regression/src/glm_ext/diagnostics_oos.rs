@@ -187,7 +187,9 @@ fn compute_glm_row_diagnostics(
         leverage.push(hi);
         cx_rows.push(cx);
 
-        pearson_chi2 += rp * rp;
+        if rp.is_finite() {
+            pearson_chi2 += rp * rp;
+        }
         pearson.push(rp);
         deviance.push(rd);
         let std_denom = phi_sqrt * omh.sqrt();
@@ -268,13 +270,51 @@ pub fn compute_poisson_diagnostics(
     compute_glm_row_diagnostics(x, y, mus, cov_canonical, phi, dfbeta_scale, poisson_row_stats)
 }
 
-/// Poisson (log link) working weight, Pearson residual, unit deviance and deviance residual.
-fn poisson_row_stats(yi: f64, mui: f64) -> (f64, f64, f64, f64) {
-    let mu = mui.max(1e-12);
-    let rp = (yi - mu) / mu.sqrt();
-    let dev_i = if yi > 0.0 { (2.0 * (yi * (yi / mu).ln() - (yi - mu))).max(0.0) } else { (2.0 * mu).max(0.0) };
-    let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
-    (mu, rp, dev_i, rd)
+/// Poisson (log link) working weight, Pearson residual, unit deviance, and deviance residual (`CB-1590`).
+///
+/// Uses one consistent vanishing-mean rule across residual and diagnostic tables: when `mui` is
+/// non-finite or `<= 0`, returns `(0.0, NaN, NaN, NaN)` without clamping positive rare-event means.
+pub(crate) fn poisson_row_stats(yi: f64, mui: f64) -> (f64, f64, f64, f64) {
+    if !mui.is_finite() || mui <= 0.0 || !yi.is_finite() {
+        return (0.0, f64::NAN, f64::NAN, f64::NAN);
+    }
+    let rp = (yi - mui) / mui.sqrt();
+    let dev_sq = if yi > 0.0 { 2.0 * (yi * (yi / mui).ln() - (yi - mui)) } else { 2.0 * mui };
+    let (dev_i, rd) = if dev_sq.is_finite() {
+        let d = dev_sq.max(0.0);
+        let mag = d.sqrt();
+        (d, if yi >= mui { mag } else { -mag })
+    } else {
+        (f64::NAN, f64::NAN)
+    };
+    (mui, rp, dev_i, rd)
+}
+
+/// Negative Binomial (NB2, log link) working weight, Pearson residual, unit deviance, and deviance
+/// residual (`CB-1590`), matching `poisson_row_stats` at the Poisson limit (`theta == +Inf`).
+pub(crate) fn negbin_row_stats(yi: f64, mui: f64, theta: f64) -> (f64, f64, f64, f64) {
+    if theta.is_infinite() && theta.is_sign_positive() {
+        return poisson_row_stats(yi, mui);
+    }
+    if !mui.is_finite() || mui <= 0.0 || !yi.is_finite() || !theta.is_finite() || theta <= 0.0 {
+        return (0.0, f64::NAN, f64::NAN, f64::NAN);
+    }
+    let var_y = mui * (1.0 + mui / theta);
+    let w = (theta * mui) / (theta + mui);
+    let rp = if var_y.is_finite() && var_y > 0.0 { (yi - mui) / var_y.sqrt() } else { f64::NAN };
+    let dev_sq = if yi > 0.0 {
+        2.0 * (yi * (yi / mui).ln() - (yi + theta) * ((yi - mui) / (mui + theta)).ln_1p())
+    } else {
+        2.0 * theta * (mui / theta).ln_1p()
+    };
+    let (dev_i, rd) = if dev_sq.is_finite() {
+        let d = dev_sq.max(0.0);
+        let mag = d.sqrt();
+        (d, if yi >= mui { mag } else { -mag })
+    } else {
+        (f64::NAN, f64::NAN)
+    };
+    (if w.is_finite() && w > 0.0 { w } else { 0.0 }, rp, dev_i, rd)
 }
 
 /// Compute Negative Binomial (NB2, log link) row-level influence diagnostics (leverage, Pearson
@@ -296,22 +336,7 @@ pub fn compute_negbin_diagnostics(
     if !theta.is_finite() || theta <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "negbin_theta", value: theta });
     }
-    let th = theta;
-    compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, |yi, mui| {
-        let mu = mui.max(1e-12);
-        let var_y = mu + (mu * mu) / th;
-        let w = (th * mu) / (th + mu);
-        let rp = (yi - mu) / var_y.sqrt();
-        let dev_i = if yi > 0.0 {
-            let term1 = yi * (yi / mu).ln();
-            let term2 = (yi + th) * ((yi - mu) / (mu + th)).ln_1p();
-            (2.0 * (term1 - term2)).max(0.0)
-        } else {
-            (2.0 * th * (mu / th).ln_1p()).max(0.0)
-        };
-        let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
-        (w.max(1e-12), rp, dev_i, rd)
-    })
+    compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, |yi, mui| negbin_row_stats(yi, mui, theta))
 }
 
 /// Partition fitted logistic probabilities into Hosmer–Lemeshow quantile bins for observed-vs-expected

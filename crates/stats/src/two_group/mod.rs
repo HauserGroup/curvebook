@@ -127,7 +127,6 @@ pub use nonparametric::{
     brunner_munzel_with_options, ks_two_sample, mann_whitney_u, mann_whitney_u_with_alternative, mann_whitney_u_with_method, paired_sign_test,
     paired_sign_test_with_alternative, wilcoxon_matched_pairs, wilcoxon_matched_pairs_with_alternative,
 };
-pub(crate) use parametric::ratio_paired_t_test_with_arm_means;
 pub use parametric::{
     PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test,
     lognormal_unpaired_t_test_with_alternative, one_sample_t_test_from_summary, one_sample_t_test_from_summary_with_alternative, paired_t_test,

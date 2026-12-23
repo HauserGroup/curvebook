@@ -226,7 +226,7 @@ fn resolve_unstructured_rm_clusters(ctx: &UnstructuredClusterCtx<'_>) -> Result<
     Ok(UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels })
 }
 
-fn declared_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<usize> {
+pub(super) fn declared_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<usize> {
     let first_active = active_rows.first().copied().unwrap_or(0);
     let last_active = active_rows.last().copied().unwrap_or(0);
     let row_count = grouped.row_count();

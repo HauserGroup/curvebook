@@ -428,7 +428,7 @@ impl CriticalValueMemo {
         Self { cached: HashMap::new(), range_cache: StudentizedRangeCache::new() }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) fn get(&mut self, r: usize, c: usize, df: f64, compute: impl FnOnce(f64) -> Result<f64, StatsError>) -> Result<f64, StatsError> {
         let key = (0_u64, r, c, df.to_bits());
         if let Some(&value) = self.cached.get(&key) {

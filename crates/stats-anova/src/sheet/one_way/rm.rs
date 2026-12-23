@@ -498,6 +498,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
         }
         OneWayMethod::Friedman => {
             let fr = friedman_test(blocks)?;
+            out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare);
             push_scalar(out, "Friedman Q", None, fr.q_statistic);
             push_scalar(out, "P value", None, fr.p_value);
             push_scalar(out, "Kendall's W", None, fr.kendalls_w);
@@ -514,14 +515,15 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                             count_cell(fr.n_blocks),
                         ],
                     )
+                    .footnote("Omnibus P value uses the tie-corrected asymptotic chi-square(k - 1) approximation (which can be conservative for very small block counts).")
                     .build(),
             );
             append_friedman_multiplicity(out, col_tab, &indices, blocks, &anova_spec.multiplicity, p_fmt, confidence)?;
             out.checklist.push(checklist_item(
                 "Matched nonparametric blocks",
                 ChecklistStatus::Info,
-                Some(format!("{} complete subject blocks, W = {:.3}", fr.n_blocks, fr.kendalls_w)),
-                "Friedman ranks conditions within each matched subject block.",
+                Some(format!("{} complete subject blocks, W = {:.3} (asymptotic chi-square P)", fr.n_blocks, fr.kendalls_w)),
+                "Friedman ranks conditions within each matched subject block; the omnibus P value is computed from the asymptotic chi-square(k - 1) approximation.",
             ));
         }
         _ => {}
@@ -683,9 +685,9 @@ fn run_grouped_run_blocked_anova_sheet(
     if mult_method == MultiplicityMethod::LinearTrend {
         append_rm_subject_linear_trend(out, &rb.run_cell_means, rb.anova.ss_total, p_fmt, confidence.alpha())?;
     } else if mult_method != MultiplicityMethod::None {
-        if mult_method == MultiplicityMethod::DunnRankSum {
+        if matches!(mult_method, MultiplicityMethod::DunnRankSum | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan) {
             return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "parametric post-hoc procedure for run-blocked within-run contrasts (Dunn's rank-sum test applies to Kruskal-Wallis / Friedman)",
+                expected: "parametric vs-control post-hoc procedure for run-blocked contrasts (Dunn's rank-sum applies to Kruskal-Wallis / Friedman; Newman-Keuls and Duncan require complete all-pairs comparisons)",
             });
         }
         let levels: Vec<(usize, String)> = indices.iter().enumerate().map(|(pos, &col)| (col, cond_labels[pos].clone())).collect();

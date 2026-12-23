@@ -323,3 +323,46 @@ fn three_way_rm_discloses_reduced_interaction_order_and_rejects_formula() {
     .expect_err("custom formula must be rejected on classical 3-way RM ANOVA");
     assert!(matches!(err, StatsError::IncompatibleAnalysisSpec { .. }), "got {err:?}");
 }
+
+#[test]
+fn swap_direction_preserves_vs_inside_level_names_and_friedman_marks_asymptotic_p() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GroupedTable, RuntimePValueMethod, SubcolumnMode, TableArchetype};
+
+    // 1. CB-1618: Swapping direction with level names containing `" vs. "` must not scramble labels.
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    g.row_titles = vec![String::from("R1"), String::from("R2")];
+    g.data_sets[0].title = String::from("WT vs. KO");
+    g.data_sets[1].title = String::from("X");
+    for r in 0..2 {
+        for c in 0..2 {
+            for s in 0..3 {
+                g.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 4.0 + (s as f64) * 0.3);
+            }
+        }
+    }
+    let sh_swap = DataSheet::new("swap-vs", "Swap VS", TableArchetype::Grouped(g)).unwrap();
+    let rs_swap = run_kind(
+        &sh_swap,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            swap_direction: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let mc_b = tab_by_id(&rs_swap, "multiple-comparisons-factor-b");
+    assert_eq!(mc_b.row_labels, vec!["X vs. WT vs. KO"], "CB-1618 scrambled swapped label: {:?}", mc_b.row_labels);
+
+    // 2. CB-1619: Friedman result marks p_value_method = AsymptoticChiSquare and adds footnote.
+    let mut ct = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
+    for s in 0..4 {
+        ct.data_sets[0].cells[s][0] = Cell::number(1.0 + s as f64);
+        ct.data_sets[1].cells[s][0] = Cell::number(5.0 + s as f64);
+        ct.data_sets[2].cells[s][0] = Cell::number(9.0 + s as f64);
+    }
+    let sh_fr = DataSheet::new("friedman-pm", "Friedman P Method", TableArchetype::Column(ct)).unwrap();
+    let rs_fr = run_kind(&sh_fr, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::Friedman))).unwrap();
+    assert_eq!(rs_fr.p_value_method, Some(RuntimePValueMethod::AsymptoticChiSquare));
+    let fr_tab = tab_by_id(&rs_fr, "friedman");
+    assert!(fr_tab.footnotes.iter().any(|f| f.contains("asymptotic chi-square")), "footnotes={:?}", fr_tab.footnotes);
+}

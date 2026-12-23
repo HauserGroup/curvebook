@@ -11,8 +11,9 @@
 //!   confidence intervals. *Journal of the Royal Statistical Society, Series C (Applied
 //!   Statistics)*, 37(1), 87–94. `doi:10.2307/2347496`.
 
+use crate::error::StatsError;
 use curvebook_math::SafeClamp;
-use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares};
+use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd};
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::SummaryMoments;
 
@@ -165,6 +166,62 @@ pub fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
     if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
 }
 
+/// Verify that every column of `reduced_x` lies in the column space of `full_x` (CB-1624).
+///
+/// Uses an orthonormal basis for `col(full_x)` from its thin SVD and checks that the relative
+/// orthogonal projection residual `||v - U_r U_r^T v||_2 / ||v||_2` does not exceed `1e-7`.
+/// Returns `Ok(false)` when row counts differ or any reduced column has a non-trivial component
+/// outside `col(full_x)`.
+pub fn is_column_space_nested(full_x: &DenseMatrix, reduced_x: &DenseMatrix) -> Result<bool, StatsError> {
+    let n = full_x.nrows();
+    if n == 0 || reduced_x.nrows() != n {
+        return Ok(false);
+    }
+    let p_red = reduced_x.ncols();
+    if p_red == 0 {
+        return Ok(true);
+    }
+    if full_x.ncols() == 0 {
+        return Ok(reduced_x.as_slice().iter().all(|&v| v == 0.0));
+    }
+    let svd_full = svd(full_x)?;
+    let rank = svd_full.rank();
+    let u = &svd_full.u;
+    for col in 0..p_red {
+        let mut norm_sq = 0.0_f64;
+        for row in 0..n {
+            let v = reduced_x.get(row, col).unwrap_or(0.0);
+            if !v.is_finite() {
+                return Ok(false);
+            }
+            norm_sq += v * v;
+        }
+        let norm_v = norm_sq.sqrt();
+        if norm_v == 0.0 {
+            continue;
+        }
+        let mut proj = vec![0.0_f64; n];
+        for k in 0..rank {
+            let mut dot = 0.0_f64;
+            for row in 0..n {
+                dot += u.get(row, k).unwrap_or(0.0) * reduced_x.get(row, col).unwrap_or(0.0);
+            }
+            for (row, dst) in proj.iter_mut().enumerate() {
+                *dst += dot * u.get(row, k).unwrap_or(0.0);
+            }
+        }
+        let mut resid_sq = 0.0_f64;
+        for (row, &pj) in proj.iter().enumerate() {
+            let diff = reduced_x.get(row, col).unwrap_or(0.0) - pj;
+            resid_sq += diff * diff;
+        }
+        if resid_sq.sqrt() > 1e-7 * norm_v {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_math::linalg::DenseMatrix;
@@ -231,5 +288,14 @@ mod tests {
         assert_eq!(weighted[0], None);
         assert!((weighted[1].expect("vif1") - 1.0).abs() < 1e-12);
         assert!((weighted[2].expect("vif2") - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn is_column_space_nested_distinguishes_nested_and_non_nested_designs() {
+        let full = DenseMatrix::from_row_major(4, 2, vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0]).unwrap();
+        let nested_sub = DenseMatrix::from_row_major(4, 1, vec![1.0, 2.0, 3.0, 4.0]).unwrap(); // col0 + 2*col1
+        let non_nested = DenseMatrix::from_row_major(4, 1, vec![0.0, 0.0, 0.0, 1.0]).unwrap();
+        assert!(super::is_column_space_nested(&full, &nested_sub).unwrap());
+        assert!(!super::is_column_space_nested(&full, &non_nested).unwrap());
     }
 }

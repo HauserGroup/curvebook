@@ -1315,4 +1315,50 @@ fn regression_constant_y_weighted_oos_no_intercept_logistic_poisson_boundary_and
     assert!(rs_p0.checklist.iter().any(|c| c.assumption == "Poisson IRLS convergence" && c.status == ChecklistStatus::Warn));
     let p_params = tab_by_id(&rs_p0, "glm-poisson-params");
     assert!(p_params.footnotes.iter().any(|f| f.contains("Zero-count boundary separation")));
+
+    // 6. CB-1624: Non-nested linear GLM comparison (x1 + x2 vs x3) omits Extra-SS F/P with footnote and keeps Delta AICc.
+    use curvebook_doc::{FormulaTerm, ModelFormulaSpec};
+    let x1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let x2 = [2.0, 1.0, 4.0, 3.0, 6.0, 5.0, 8.0, 7.0, 10.0, 9.0];
+    let x3 = [5.0, 1.0, 8.0, 2.0, 9.0, 3.0, 7.0, 4.0, 6.0, 10.0];
+    let y_nn: Vec<f64> = (0..10).map(|i| 1.0 + 2.0 * x1[i] - 0.5 * x2[i] + 0.1 * ((i % 3) as f64)).collect();
+    let sh_nn = mv_num_sheet("lin-nn", &[("Y", &y_nn), ("X1", &x1), ("X2", &x2), ("X3", &x3)]);
+    let rs_nn = run_kind(
+        &sh_nn,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1, 2, 3],
+            formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1), FormulaTerm::Main(2)] }),
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(3)] }),
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(rs_nn.lookup_scalar("Nested P value", None).is_none_or(f64::is_nan), "non-nested linear F P must be omitted/NaN");
+    assert!(rs_nn.lookup_scalar("Delta AICc (full - reduced)", None).is_some_and(f64::is_finite));
+    let nn_tab = tab_by_id(&rs_nn, "glm-nested-comparison");
+    assert!(nn_tab.footnotes.iter().any(|f| f.contains("not nested")), "expected not-nested footnote: {:?}", nn_tab.footnotes);
+
+    // 7. CB-1590: Poisson residual tab and diagnostics tab agree on Pearson/deviance residuals for rare-event means.
+    let y_rare = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 5.0, 12.0];
+    let x_rare = [-30.0, -25.0, -20.0, -15.0, 0.0, 1.0, 2.0, 3.0];
+    let sh_rare = mv_num_sheet("pois-rare-parity", &[("Y", &y_rare), ("X", &x_rare)]);
+    let rs_rare = run_kind(
+        &sh_rare,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Poisson,
+            response_column: 0,
+            predictor_columns: vec![1],
+            emit_influence_diagnostics: true,
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    let res_tab = tab_by_id(&rs_rare, "glm-poisson-residuals");
+    let diag_tab = tab_by_id(&rs_rare, "glm-poisson-diagnostics");
+    for r in 0..res_tab.rows.len() {
+        assert_eq!(res_tab.rows[r][2], diag_tab.rows[r][2], "row {r} Pearson residual mismatch between residuals and diagnostics tabs");
+        assert_eq!(res_tab.rows[r][3], diag_tab.rows[r][3], "row {r} Deviance residual mismatch between residuals and diagnostics tabs");
+    }
 }

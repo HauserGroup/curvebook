@@ -575,8 +575,7 @@ fn run_contingency_analysis_inner(
     append_contingency_percentage_tabs(&mut out, &counts, &row_labels, &col_labels)?;
 
     if let Some(br) = &barnard_res {
-        let p_str = p_fmt.format_p(br.p_value);
-        let p_clause = if p_str.starts_with('<') || p_str.starts_with('>') { format!("max P {p_str}") } else { format!("max P = {p_str}") };
+        let p_clause = curvebook_stats_core::common::format_p_clause_from_str("max P", &p_fmt.format_p(br.p_value));
         out.checklist.push(checklist_item(
             "Barnard unconditional nuisance maximization",
             ChecklistStatus::Info,

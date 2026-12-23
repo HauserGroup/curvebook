@@ -39,6 +39,7 @@
 
 mod clustering;
 mod correlation;
+mod kmeans_anova;
 mod kmeans_consensus;
 mod mice;
 mod pca;
