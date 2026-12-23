@@ -33,13 +33,11 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
         "project.open"
             | "file.open"
             | "file.open_unpacked_dir"
-            | "file.openUnpackedDir"
             | "ui.links.authorizeExternal"
             | "ui.links.relinkExternal"
             | "project.merge"
             | "project.saveAs"
             | "file.save_as"
-            | "file.saveAs"
             | "project.saveTemplate"
             | "project.instantiateTemplate"
             | "project.createCheckpoint"
@@ -111,10 +109,8 @@ pub const DESKTOP_HOST_ROUTED_COMMANDS: &[&str] = &[
     "project.instantiateTemplate",
     "file.open",
     "file.open_unpacked_dir",
-    "file.openUnpackedDir",
     "file.save",
     "file.save_as",
-    "file.saveAs",
     "ui.import.data.open",
     "table.importCsv",
     "table.importPrism",

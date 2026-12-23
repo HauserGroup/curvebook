@@ -550,6 +550,12 @@ pub(super) fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: 
     let out = app
         .execute_command("layout.reorderPanel", json!({ "sheet_id": layout_id.as_str(), "panel_index": panel_index, "action": action }))
         .map_err(|e| e.message().to_owned())?;
+    if let Some(old_index) = out.payload.get("old_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
+        && let Some(new_index) = out.payload.get("new_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
+    {
+        app.egui_views.canvas_view.on_layout_panel_reordered(&layout_id, old_index, new_index);
+        app.egui_views.center_stage.secondary_canvas_view.on_layout_panel_reordered(&layout_id, old_index, new_index);
+    }
     Ok(out.payload)
 }
 

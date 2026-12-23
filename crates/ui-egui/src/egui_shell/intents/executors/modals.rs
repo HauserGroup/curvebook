@@ -327,14 +327,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                         app.grid.import_reshape.plate_roles =
                             import_wizard::default_plate_roles(expected == 384, app.grid.import_reshape.subtract_blank_mean);
                     }
-                    app.egui_views.import_wizard.plate.values_draft = app
-                        .grid
-                        .import_reshape
-                        .plate_values
-                        .iter()
-                        .map(|v| v.map_or_else(|| String::from("NA"), |n| format!("{n}")))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    app.egui_views.import_wizard.plate.values_draft = app.grid.import_reshape.format_plate_values_text(&app.locale_preset);
                 }
             } else if app.grid.import.open {
                 app.grid.import.raw_text = clip.clone();
@@ -491,6 +484,11 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         }
         UiIntent::RestoreExportFigureDefaults => {
             app.canvas_dialogs.export_figure = crate::dialogs_canvas::ExportFigureState::default();
+            if let ActiveDialog::ExportFigure { ref sheet_id } = app.canvas_dialogs.active_dialog {
+                let sid = sheet_id.clone();
+                let doc = app.session.document();
+                app.shell.canvas_dialogs.export_figure.seed_from_sheet(doc, &sid);
+            }
             app.set_saved_export_figure_default(None);
             app.egui_views.app_modals.reset_export_figure();
         }
@@ -570,7 +568,7 @@ fn load_external_donor_for_target(app: &mut UiApp, target: crate::egui_shell::Do
 
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
-        let msg = String::from("Enter or browse for a .curvebook or .cbtemplate file path.");
+        let msg = crate::i18n::tr(&app.locale, "donor.err_enter_path").to_owned();
         match target {
             DonorPickerTarget::ApplyPipeline => app.canvas_dialogs.apply_pipeline.set_external_error(String::new(), msg),
             DonorPickerTarget::ApplyStyle => app.canvas_dialogs.apply_style.set_external_error(String::new(), msg),

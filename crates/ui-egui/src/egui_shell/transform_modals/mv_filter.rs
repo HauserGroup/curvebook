@@ -327,7 +327,9 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
                     push_select_transform_draft(&mut draft_spec, &synth, target_arch, derived.clone(), intents);
                 }
             }
-            if !state.mv_filter.filter_rows.is_empty() && filter_formula.trim() != formula_from_rules(&state.mv_filter.filter_rows, ds).trim() {
+            if (!state.mv_filter.filter_rows.is_empty() || !filter_formula.trim().is_empty())
+                && filter_formula.trim() != formula_from_rules(&state.mv_filter.filter_rows, ds).trim()
+            {
                 let note = tr(tokens.locale, "transform.filter.formula_differs");
                 let resp = form.ui.add(egui::Label::new(RichText::new(note).small().color(tokens.text_muted)).wrap());
                 form.record_visible(

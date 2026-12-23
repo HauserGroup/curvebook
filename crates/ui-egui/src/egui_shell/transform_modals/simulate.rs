@@ -24,6 +24,27 @@ pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpe
     }
 }
 
+/// Return model-appropriate default parameter text/placeholder for `equation_id` (`CB-1551`),
+/// formatted with `preset.decimal_separator` so comma-decimal locales parse cleanly.
+pub(super) fn default_params_for_equation(equation_id: &str, preset: &crate::i18n::LocalePreset) -> String {
+    let norm = equation_id.trim().to_ascii_lowercase();
+    let en = match norm.as_str() {
+        "hill_3pl" | "3pl" | "3pl sigmoidal" => "Bottom=0, Top=100, LogEC50=-6",
+        "linear" => "Slope=1, Intercept=0",
+        "quadratic" => "A=1, B=0, C=0",
+        "one_phase_decay" | "1-phase decay" => "Y0=100, Plateau=0, K=0.5",
+        "michaelis_menten" | "michaelis-menten" | "michaelis\u{2013}menten" => "Vmax=100, Km=5",
+        "gaussian" => "Amplitude=100, Mean=0, SD=1",
+        "sine" => "Amplitude=1, Frequency=1, Phase=0, Baseline=0",
+        _ => "Bottom=0, Top=100, LogEC50=-6, HillSlope=1",
+    };
+    if preset.decimal_separator == '.' {
+        en.to_owned()
+    } else {
+        en.replace('.', &preset.decimal_separator.to_string())
+    }
+}
+
 pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let from_edit = cx.from_edit;
@@ -46,6 +67,11 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     form.section_title("Equation Preset & Curve Expression");
     let eq_items = SIMULATE_PRESETS.map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id));
     if let Some(eq_id) = form.radio_grid(eq_items, |eq| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq)) {
+        let prev_default = default_params_for_equation(&state.simulate.equation_id_draft, &app.locale_preset);
+        let cur_params = state.simulate.params_draft.trim();
+        if cur_params.is_empty() || cur_params == prev_default {
+            state.simulate.params_draft = default_params_for_equation(eq_id, &app.locale_preset);
+        }
         state.simulate.equation_id_draft = eq_id.to_owned();
         changed = true;
     }
@@ -88,6 +114,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
         }
     });
 
+    let params_hint = default_params_for_equation(&state.simulate.equation_id_draft, &app.locale_preset);
     form.ui.add_space(4.0);
     form.horizontal_wrapped(|row| {
         row.ui.label("Parameters (name=val, ...):");
@@ -96,7 +123,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
             "edit.transform.simulate.params",
             "Parameters",
             &mut state.simulate.params_draft,
-            Some("Bottom=0, Top=100, LogEC50=-6, HillSlope=1"),
+            Some(params_hint.as_str()),
             280.0,
         )
         .changed();
@@ -259,4 +286,31 @@ fn parse_simulate_parameters(raw: &str, preset: &crate::i18n::LocalePreset) -> R
         out.push((key.to_owned(), val));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{default_params_for_equation, parse_simulate_parameters};
+    use crate::i18n::LocalePreset;
+
+    #[test]
+    fn cb_1551_default_params_match_equation_schema() {
+        let en = LocalePreset::for_locale("en");
+        let hill_3pl = default_params_for_equation("hill_3pl", &en);
+        assert!(hill_3pl.contains("Bottom=") && hill_3pl.contains("Top=") && hill_3pl.contains("LogEC50="));
+        assert!(!hill_3pl.contains("HillSlope"), "3PL default must omit HillSlope: {hill_3pl}");
+
+        let hill_4pl = default_params_for_equation("hill_4pl", &en);
+        assert!(hill_4pl.contains("HillSlope="));
+
+        let presets = ["hill_4pl", "hill_3pl", "one_phase_decay", "one_phase_assoc", "michaelis_menten", "linear", "quadratic", "gaussian"];
+        for locale in ["en", "de"] {
+            let preset = LocalePreset::for_locale(locale);
+            for eq_id in presets {
+                let raw = default_params_for_equation(eq_id, &preset);
+                let parsed = parse_simulate_parameters(&raw, &preset).unwrap_or_else(|e| panic!("{eq_id} ({locale}): {e}"));
+                assert!(!parsed.is_empty(), "expected non-empty default params for {eq_id}");
+            }
+        }
+    }
 }

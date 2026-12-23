@@ -309,32 +309,77 @@ pub(super) fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) type XdgPortalAsyncLaunch = (OsAdapterStatus, std::thread::JoinHandle<Option<OsAdapterStatus>>);
 
+#[cfg(all(unix, not(target_os = "macos")))]
+fn launch_xdg_open_print_preview(
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+) -> Result<OsAdapterStatus, String> {
+    let candidate = OsCommandCandidate { program: String::from("xdg-open"), args: vec![pdf_path.to_string_lossy().into_owned()] };
+    // Use `discard_output()` so detached viewers launched by `xdg-open` do not inherit captured
+    // pipes (preventing idle-timeout kills and post-close SIGPIPE).
+    match run_candidate_with_stdio(&candidate, None, ProcessBounds::default(), false)? {
+        CandidateOutcome::Completed(_output) => {
+            if let Some(guard) = stage_dir.as_mut() {
+                guard.disarm();
+            }
+            Ok(OsAdapterStatus::submitted(candidate.program, format!("opened print preview `{title}.pdf`")))
+        }
+        CandidateOutcome::NotFound => {
+            Ok(OsAdapterStatus::unavailable(candidate.program, format!("OS print preview launcher not found after staging `{title}.pdf`")))
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn launch_xdg_print_portal_async_with_fallback<A, F>(
+    mut adapter: A,
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+    fallback: F,
+) -> Result<Option<XdgPortalAsyncLaunch>, String>
+where
+    A: XdgPrintPortalAdapter + Send + 'static,
+    F: FnOnce(&mut Option<StageDirGuard>, &std::path::Path, &str) -> Option<OsAdapterStatus> + Send + 'static,
+{
+    let Some((actual_handle, predicted_path)) = initiate_xdg_print_portal_request(&mut adapter, pdf_path, title) else {
+        return Ok(None);
+    };
+    let owned_stage_dir = stage_dir.take();
+    let worker_pdf_path = pdf_path.to_path_buf();
+    let worker_title = title.to_owned();
+    let handle = std::thread::Builder::new()
+        .name(String::from("cb-xdg-print-portal"))
+        .spawn(move || {
+            // Keep the staged PDF directory alive until the portal finishes (or fallback disarms it).
+            let mut stage_guard = owned_stage_dir;
+            let portal_status = adapter
+                .await_response(&actual_handle, &predicted_path)
+                .and_then(|response_code| xdg_portal_status_from_response_code(response_code, &worker_title));
+            if let Some(status) = portal_status {
+                return Some(status);
+            }
+            fallback(&mut stage_guard, &worker_pdf_path, &worker_title)
+        })
+        .map_err(|err| format!("failed to spawn XDG print portal worker thread: {err}"))?;
+    let status = OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`"));
+    Ok(Some((status, handle)))
+}
+
 /// Submit the XDG Print Portal request and offload the blocking `Request.Response` wait onto a
 /// background worker thread so the main UI loop never freezes while the system print dialog is
 /// open.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn launch_xdg_print_portal_async_with<A: XdgPrintPortalAdapter + Send + 'static>(
-    mut adapter: A,
+    adapter: A,
     stage_dir: &mut Option<StageDirGuard>,
     pdf_path: &std::path::Path,
     title: &str,
 ) -> Result<Option<XdgPortalAsyncLaunch>, String> {
-    let Some((actual_handle, predicted_path)) = initiate_xdg_print_portal_request(&mut adapter, pdf_path, title) else {
-        return Ok(None);
-    };
-    let owned_stage_dir = stage_dir.take();
-    let worker_title = title.to_owned();
-    let handle = std::thread::Builder::new()
-        .name(String::from("cb-xdg-print-portal"))
-        .spawn(move || {
-            // Keep the staged PDF directory alive until the portal finishes, then clean up on drop.
-            let _stage_guard = owned_stage_dir;
-            let response_code = adapter.await_response(&actual_handle, &predicted_path)?;
-            xdg_portal_status_from_response_code(response_code, &worker_title)
-        })
-        .map_err(|err| format!("failed to spawn XDG print portal worker thread: {err}"))?;
-    let status = OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`"));
-    Ok(Some((status, handle)))
+    launch_xdg_print_portal_async_with_fallback(adapter, stage_dir, pdf_path, title, |guard, path, title| {
+        launch_xdg_open_print_preview(guard, path, title).ok()
+    })
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

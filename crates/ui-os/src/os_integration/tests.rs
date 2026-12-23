@@ -547,6 +547,85 @@ fn xdg_print_portal_async_offloads_blocking_response_wait_and_cleans_stage_dir()
     Ok(())
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn cb_1559_xdg_print_portal_failure_invokes_viewer_fallback_while_pdf_staged() -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailingMockPortal {
+        response: Option<u32>,
+    }
+    impl super::XdgPrintPortalAdapter for FailingMockPortal {
+        fn sender_segment(&self) -> String {
+            String::from("1_999")
+        }
+        fn subscribe_response(&mut self, _predicted_path: &str) -> bool {
+            true
+        }
+        fn call_print(&mut self, _file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+            Some(format!("/org/freedesktop/portal/desktop/request/1_999/{handle_token}"))
+        }
+        fn await_response(&mut self, _actual_handle_path: &str, _predicted_path: &str) -> Option<u32> {
+            self.response
+        }
+    }
+
+    for (tag, response) in [("code2", Some(2)), ("lost_reply", None)] {
+        let root = std::env::temp_dir().join(format!("curvebook-cb1559-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+        let mut stage_dir = Some(super::StageDirGuard::create_in(&root, "print-dialog")?);
+        let stage_path = stage_dir.as_ref().expect("stage dir").path().to_path_buf();
+        let pdf_path = stage_path.join("Fallback.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+
+        let saw_existing_pdf = Arc::new(AtomicBool::new(false));
+        let saw_flag = Arc::clone(&saw_existing_pdf);
+        let launched = super::printing::launch_xdg_print_portal_async_with_fallback(
+            FailingMockPortal { response },
+            &mut stage_dir,
+            &pdf_path,
+            "Fallback",
+            move |guard, path, _title| {
+                saw_flag.store(path.is_file(), Ordering::Release);
+                if let Some(g) = guard.as_mut() {
+                    g.disarm();
+                }
+                Some(super::OsAdapterStatus::submitted("xdg-open", "fallback preview"))
+            },
+        )?;
+        let (_status, handle) = launched.expect("portal launch");
+        let worker_status = handle.join().map_err(|_| String::from("portal worker panicked"))?;
+        assert!(saw_existing_pdf.load(Ordering::Acquire), "staged PDF must exist when fallback runs ({tag})");
+        assert_eq!(worker_status.as_ref().map(|s| s.backend.as_str()), Some("xdg-open"));
+        assert!(pdf_path.is_file(), "disarmed stage dir must keep PDF alive for detached viewer ({tag})");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn cb_1560_linux_clipboard_binary_stops_on_timeout_and_shares_deadline() {
+    use std::time::Duration;
+
+    let candidates = vec![
+        super::OsCommandCandidate::new("wl-paste", &["--type", "image/png"]),
+        super::OsCommandCandidate::new("wl-paste", &["--type", "image/jpeg"]),
+        super::OsCommandCandidate::new("xclip", &["-o"]),
+    ];
+    let mut attempts = 0usize;
+    let res = super::clipboard::read_linux_clipboard_binary_with_runner(&candidates, 1024, Duration::from_secs(2), |_cand, bounds| {
+        attempts += 1;
+        assert!(bounds.wall_timeout <= Duration::from_secs(2));
+        assert!(bounds.idle_timeout <= Duration::from_secs(2));
+        Err(String::from("command timed out after 2000 ms"))
+    });
+    assert!(res.is_none());
+    assert_eq!(attempts, 1, "must abort immediately after a timeout instead of stacking timeouts across candidates");
+}
+
 #[test]
 fn print_preview_with_launch_false_stages_without_spawning_viewer() {
     let bad_spool = PrintSpoolOutput { pdf_bytes: b"bad".to_vec(), page_count: 1, page_sizes_pt: vec![(612.0, 792.0)], scale_percent: 100.0 };

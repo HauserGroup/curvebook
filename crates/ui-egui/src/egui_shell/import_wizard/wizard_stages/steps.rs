@@ -736,28 +736,51 @@ fn reset_wizard_defaults(state: &mut ImportWizardPipelineDraft, wiz: &mut Import
     state.split_filter_col_draft = String::from("0");
     state.row_match_equals_draft.clear();
     state.row_match_drop_column = true;
-    *wiz = ImportState {
+    let prev_file_kind = wiz.file_kind;
+    let prev_raw_text = std::mem::take(&mut wiz.raw_text);
+    let prev_raw_bytes = std::sync::Arc::clone(&wiz.raw_bytes_cache);
+    let prev_active_sheet = wiz.active_preview_sheet_index;
+    let mut next = ImportState {
         open: true,
         stage: state.active_step.sync_backend_stage(),
         revision: wiz.revision.wrapping_add(1),
         origin_kind: wiz.origin_kind,
-        file_kind: wiz.file_kind,
+        file_kind: prev_file_kind,
         file_path: std::mem::take(&mut wiz.file_path),
         file_name: std::mem::take(&mut wiz.file_name),
-        raw_text: std::mem::take(&mut wiz.raw_text),
-        raw_bytes_cache: std::sync::Arc::clone(&wiz.raw_bytes_cache),
+        raw_text: prev_raw_text,
+        raw_bytes_cache: prev_raw_bytes,
         xlsx_loaded_from_path: wiz.xlsx_loaded_from_path,
         path_policy: wiz.path_policy.clone(),
         source_sheet_id: wiz.source_sheet_id.take(),
         source_tab_id: wiz.source_tab_id.take(),
         source_range: wiz.source_range,
         detected_header_rows: wiz.detected_header_rows,
+        header_rows: wiz.detected_header_rows,
         xlsx_sheets: std::mem::take(&mut wiz.xlsx_sheets),
-        active_preview_sheet_index: wiz.active_preview_sheet_index,
+        xlsx_tables: std::mem::take(&mut wiz.xlsx_tables),
+        xlsx_defined_names: std::mem::take(&mut wiz.xlsx_defined_names),
+        active_preview_sheet_index: prev_active_sheet,
         target_sheet_id: wiz.target_sheet_id.take(),
         project_has_content: wiz.project_has_content,
         ..ImportState::default()
     };
+    // `CB-1566`: Re-run the same format detection as initial file load so resetting defaults on
+    // a loaded CSV/TSV/decimal-comma source restores its detected delimiter, decimal separator,
+    // and header row count instead of falling back to tab + dot.
+    if next.file_kind != crate::import_state::SpreadsheetFileKind::Xlsx && !next.raw_text.is_empty() {
+        let detected = if next.file_kind == crate::import_state::SpreadsheetFileKind::Tsv {
+            curvebook_format::CsvOptions::detect_tsv(&next.raw_text)
+        } else {
+            curvebook_format::CsvOptions::detect(&next.raw_text)
+        };
+        next.delimiter = detected.delimiter;
+        next.decimal_separator = detected.decimal_separator;
+        let detected_hdr = crate::import_state::detect_delimited_header_rows(&next.raw_text, &detected);
+        next.header_rows = detected_hdr;
+        next.detected_header_rows = detected_hdr;
+    }
+    *wiz = next;
 }
 
 pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) {
@@ -862,6 +885,38 @@ mod tests {
         assert_eq!(wiz.skip_rows, 0);
         assert!(wiz.provenance_note.is_empty());
         assert_eq!(draft.block_reshape, WizardBlockReshape::None);
+
+        // `CB-1566`: Resetting defaults on a loaded CSV or decimal-comma source must re-detect
+        // delimiter, decimal separator, and header rows instead of collapsing to tab + dot.
+        let mut csv_wiz = ImportState {
+            open: true,
+            origin_kind: ImportOriginKind::ExternalDelimitedFile,
+            file_kind: SpreadsheetFileKind::Csv,
+            file_name: String::from("assay.csv"),
+            raw_text: String::from("A,B\n1,2\n3,4\n"),
+            delimiter: '\t',
+            decimal_separator: ',',
+            ..ImportState::default()
+        };
+        reset_wizard_defaults(&mut draft, &mut csv_wiz);
+        assert_eq!(csv_wiz.delimiter, ',');
+        assert_eq!(csv_wiz.decimal_separator, '.');
+        assert_eq!(csv_wiz.header_rows, 1);
+
+        let mut semi_wiz = ImportState {
+            open: true,
+            origin_kind: ImportOriginKind::ExternalDelimitedFile,
+            file_kind: SpreadsheetFileKind::Csv,
+            file_name: String::from("de.csv"),
+            raw_text: String::from("X;Y\n1,5;2,5\n3,0;4,25\n"),
+            delimiter: '\t',
+            decimal_separator: '.',
+            ..ImportState::default()
+        };
+        reset_wizard_defaults(&mut draft, &mut semi_wiz);
+        assert_eq!(semi_wiz.delimiter, ';');
+        assert_eq!(semi_wiz.decimal_separator, ',');
+        assert_eq!(semi_wiz.header_rows, 1);
     }
 
     #[test]

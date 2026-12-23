@@ -299,6 +299,50 @@ fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> R
     Ok(path.to_string_lossy().into_owned())
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_linux_clipboard_binary_with_runner<F>(
+    candidates: &[OsCommandCandidate],
+    max_bytes: usize,
+    budget: std::time::Duration,
+    mut runner: F,
+) -> Option<Vec<u8>>
+where
+    F: FnMut(&OsCommandCandidate, ProcessBounds) -> Result<CandidateOutcome, String>,
+{
+    let deadline = std::time::Instant::now() + budget;
+    let default_bounds = ProcessBounds::default();
+    for candidate in candidates {
+        let now = std::time::Instant::now();
+        let Some(remaining) = deadline.checked_duration_since(now) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let bounds = ProcessBounds {
+            wall_timeout: default_bounds.wall_timeout.min(remaining),
+            idle_timeout: default_bounds.idle_timeout.min(remaining),
+            max_output_bytes: max_bytes,
+        };
+        match runner(candidate, bounds) {
+            Ok(CandidateOutcome::Completed(output)) if !output.stdout.is_empty() && output.stdout.len() <= max_bytes => {
+                return Some(output.stdout);
+            }
+            Err(err) if err.contains("timed out") => {
+                // Stop immediately on a wedged clipboard owner instead of stacking timeouts across candidates (`CB-1560`).
+                break;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn read_linux_clipboard_binary_with_deadline(candidates: &[OsCommandCandidate], max_bytes: usize, budget: std::time::Duration) -> Option<Vec<u8>> {
+    read_linux_clipboard_binary_with_runner(candidates, max_bytes, budget, |candidate, bounds| run_candidate(candidate, None, bounds))
+}
+
 /// Read binary `%PDF-` bytes from the host OS clipboard when a PDF representation is available.
 ///
 /// # Errors
@@ -357,17 +401,8 @@ function run(argv) {
         if candidates.is_empty() {
             return Err(UiOsError::Clipboard(String::from("OS clipboard does not contain `application/pdf` data or no display session is active")));
         }
-        let pdf_bounds = ProcessBounds { max_output_bytes: MAX_PASTEBOARD_PDF_BYTES, ..ProcessBounds::default() };
         match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_pdf", move || {
-            for candidate in &candidates {
-                if let Ok(CandidateOutcome::Completed(output)) = run_candidate(candidate, None, pdf_bounds)
-                    && !output.stdout.is_empty()
-                    && output.stdout.len() <= MAX_PASTEBOARD_PDF_BYTES
-                {
-                    return Some(output.stdout);
-                }
-            }
-            None
+            read_linux_clipboard_binary_with_deadline(&candidates, MAX_PASTEBOARD_PDF_BYTES, worker::BINARY_OP_TIMEOUT)
         }) {
             Ok(Some(bytes)) => Ok(bytes),
             Ok(None) => {
@@ -434,17 +469,8 @@ function run(argv) {
         if candidates.is_empty() {
             return Ok(None);
         }
-        let image_bounds = ProcessBounds { max_output_bytes: MAX_IMAGE_ASSET_BYTES, ..ProcessBounds::default() };
         match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_image", move || {
-            for candidate in &candidates {
-                if let Ok(CandidateOutcome::Completed(output)) = run_candidate(candidate, None, image_bounds)
-                    && !output.stdout.is_empty()
-                    && output.stdout.len() <= MAX_IMAGE_ASSET_BYTES
-                {
-                    return Some(output.stdout);
-                }
-            }
-            None
+            read_linux_clipboard_binary_with_deadline(&candidates, MAX_IMAGE_ASSET_BYTES, worker::BINARY_OP_TIMEOUT)
         }) {
             Ok(maybe_bytes) => Ok(maybe_bytes),
             Err(_) => Ok(None),

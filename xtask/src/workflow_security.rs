@@ -80,6 +80,7 @@ struct WorkflowState {
     saw_top_permissions: bool,
     top_has_contents_read: bool,
     run_block: Option<(usize, Vec<(usize, String)>)>,
+    workflow_secret_refs: Vec<(usize, String)>,
     jobs: Vec<(String, JobSecurity)>,
 }
 
@@ -125,6 +126,7 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
         if !in_single_quote
             && bytes.get(i..i + 7).is_some_and(|w| w.eq_ignore_ascii_case(b"secrets"))
             && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&prev| !is_ident_byte(prev) && prev != b'.')
+            && bytes.get(i + 7).is_none_or(|&next| !is_ident_byte(next))
         {
             let mut j = i + 7;
             while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
@@ -147,6 +149,9 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
                     i = j;
                     continue;
                 }
+                out.push(String::from("<dynamic>"));
+                i = j;
+                continue;
             } else if bytes.get(j) == Some(&b'[') {
                 j += 1;
                 while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
@@ -196,28 +201,28 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
                 i = j;
                 continue;
             }
+            // Bare `secrets` context reference (e.g. `toJSON(secrets)`): exposes all secrets.
+            out.push(String::from("<dynamic>"));
+            i += 7;
+            continue;
         }
         i += 1;
     }
 }
 
 fn record_expr_secret_refs(line_no: usize, expr: &str, st: &mut WorkflowState) {
-    if st.current_job.is_none() {
-        return;
-    }
     let mut found = Vec::new();
     extract_secret_refs_from_expr(expr, &mut found);
-    if !found.is_empty()
-        && let Some(job) = current_job_mut(st)
-    {
-        job.secret_refs.extend(found.into_iter().map(|name| (line_no, name)));
+    if !found.is_empty() {
+        if let Some(job) = current_job_mut(st) {
+            job.secret_refs.extend(found.into_iter().map(|name| (line_no, name)));
+        } else {
+            st.workflow_secret_refs.extend(found.into_iter().map(|name| (line_no, name)));
+        }
     }
 }
 
 fn collect_job_secret_refs(line_no: usize, line: &str, st: &mut WorkflowState) {
-    if st.current_job.is_none() {
-        return;
-    }
     let mut pos = 0usize;
     if let Some((start_line, mut acc)) = st.open_gha_expr.take() {
         if let Some(close) = line.find("}}") {
@@ -332,8 +337,12 @@ const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 
 fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Vec<TelemetryViolation>) {
     let kind = if rel == RELEASE_WORKFLOW { "release workflow" } else { "workflow" };
+    if st.jobs.is_empty() && let Some(&(line, _)) = st.workflow_secret_refs.first() {
+        push_v(violations, 4, rel, line, format!("{kind} references secrets at workflow level without a protected job environment"));
+    }
     for (job_name, job) in &st.jobs {
-        if !job.has_write_permission && job.secret_refs.is_empty() {
+        let uses_secrets = !job.secret_refs.is_empty() || !st.workflow_secret_refs.is_empty();
+        if !job.has_write_permission && !uses_secrets {
             continue;
         }
         let required = PROTECTED_JOB_ENVIRONMENTS.iter().find(|(w, j, _)| *w == rel && j.is_none_or(|j| j == job_name)).map(|e| e.2);
@@ -348,7 +357,7 @@ fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Ve
                     "{kind} job `{job_name}` uses secrets or write permissions but has no protected environment in `PROTECTED_JOB_ENVIRONMENTS` (xtask/src/workflow_security.rs)"
                 ),
             ),
-            Some(None) if !job.secret_refs.is_empty() => push_v(
+            Some(None) if uses_secrets => push_v(
                 violations,
                 4,
                 rel,
@@ -1115,6 +1124,14 @@ mod tests {
             (
                 "secrets-inherit",
                 "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    uses: ./.github/workflows/sub.yml\n    secrets: inherit\n",
+            ),
+            (
+                "bare-tojson-secrets",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ toJSON(secrets) }}\n        run: echo x\n",
+            ),
+            (
+                "workflow-level-env",
+                "name: W\npermissions:\n  contents: read\nenv:\n  T: ${{ secrets.DEPLOY }}\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo x\n",
             ),
         ] {
             let dir = TestDir::new(&format!("wf-sec-{label}"));

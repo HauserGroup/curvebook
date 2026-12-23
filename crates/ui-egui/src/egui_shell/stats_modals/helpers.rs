@@ -565,10 +565,10 @@ pub(super) fn render_dataset_checklist(
     render_dataset_checklist_with_title(&mut form, doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets, true, intents);
 }
 
-/// Resolve the source [`DataSheet`] for an analysis, falling back to `ResultSheet::analyzable_data`
-/// when an analysis chains onto an upstream `Transform` / `Normalize` / `PruneRows` result sheet.
+/// Resolve the source [`DataSheet`] for an analysis, delegating to [`ProjectDocument::resolve_source_data_sheet`]
+/// so chained transform/normalize/prune results resolve consistently (`CB-1507`).
 pub(in crate::egui_shell) fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<&'a DataSheet> {
-    doc.data_sheet(id).or_else(|| doc.result_sheet(id).and_then(|rs| rs.analyzable_data.as_ref()))
+    doc.resolve_source_data_sheet(id)
 }
 
 pub(super) fn df_method_label(m: MixedModelDfMethod) -> &'static str {

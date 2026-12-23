@@ -1,7 +1,7 @@
 //! Graph-level `FigureStyle` override and reset section (`F2.7`) rendered inside
 //! the Graph Inspector `Canvas` tab.
 
-use curvebook_doc::{FigureStyle, FigureStyleProfile, GraphSheet};
+use curvebook_doc::{FigureStyle, FigureStyleProfile, GraphKind, GraphSheet};
 use curvebook_math::SafeClamp;
 use egui::Id;
 use serde_json::json;
@@ -34,6 +34,7 @@ struct StyleRoleSpinnerSpec<'a> {
     min: f64,
     max: f64,
     step: f64,
+    decimals: usize,
 }
 
 fn render_style_role_spinner(
@@ -51,7 +52,7 @@ fn render_style_role_spinner(
     let cfg = ScrubUnitFieldConfig {
         command_id: Some("graph.setSpec"),
         step_per_pt: spec.step,
-        decimals: 1,
+        decimals: spec.decimals,
         enabled: ctx_in.enabled,
         disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
         allow_unit_switch: false,
@@ -151,6 +152,7 @@ pub(super) fn render_figure_style_section(
             min: 6.0,
             max: 48.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,
@@ -169,6 +171,7 @@ pub(super) fn render_figure_style_section(
             min: 4.0,
             max: 36.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,
@@ -187,6 +190,7 @@ pub(super) fn render_figure_style_section(
             min: 4.0,
             max: 36.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,
@@ -202,24 +206,29 @@ pub(super) fn render_figure_style_section(
         tr(locale, "inspector.graph.figure_style.strokes_markers"),
         tr(locale, "inspector.graph.figure_style.tooltip"),
     );
-    render_style_role_spinner(
-        ui,
-        gs,
-        StyleRoleSpinnerSpec {
-            field: "axis_pt",
-            widget_id: "inspector.graph.figure_style.axis_pt",
-            label_key: "inspector.graph.figure_style.axis_pt",
-            value: resolved.axis_pt,
-            min: 0.25,
-            max: 6.0,
-            step: 0.25,
-        },
-        ctx_in,
-        meta,
-        intents,
-        |fs, v| fs.stroke_roles.axis_pt = Some(v),
-    );
-    ui.add_space(gap);
+    // `CB-1518`: `stroke_roles.axis_pt` drives Parts-of-Whole axis strokes; XY/Column/Grouped axes
+    // use per-axis `AxisSpec.stroke_width_pt`, so hide `axis_pt` where it has no effect on axes.
+    if matches!(gs.spec.kind, GraphKind::PartsOfWhole) {
+        render_style_role_spinner(
+            ui,
+            gs,
+            StyleRoleSpinnerSpec {
+                field: "axis_pt",
+                widget_id: "inspector.graph.figure_style.axis_pt",
+                label_key: "inspector.graph.figure_style.axis_pt",
+                value: resolved.axis_pt,
+                min: 0.25,
+                max: 6.0,
+                step: 0.25,
+                decimals: 2,
+            },
+            ctx_in,
+            meta,
+            intents,
+            |fs, v| fs.stroke_roles.axis_pt = Some(v),
+        );
+        ui.add_space(gap);
+    }
     render_style_role_spinner(
         ui,
         gs,
@@ -231,6 +240,7 @@ pub(super) fn render_figure_style_section(
             min: 0.25,
             max: 6.0,
             step: 0.25,
+            decimals: 2,
         },
         ctx_in,
         meta,
@@ -238,6 +248,7 @@ pub(super) fn render_figure_style_section(
         |fs, v| fs.stroke_roles.data_line_pt = Some(v),
     );
     ui.add_space(gap);
+    let fit_curve_value = if matches!(gs.spec.kind, GraphKind::Xy) { resolved.resolve_xy_fit_curve_pt() } else { resolved.fit_curve_pt };
     render_style_role_spinner(
         ui,
         gs,
@@ -245,10 +256,11 @@ pub(super) fn render_figure_style_section(
             field: "fit_curve_pt",
             widget_id: "inspector.graph.figure_style.fit_curve_pt",
             label_key: "inspector.graph.figure_style.fit_curve_pt",
-            value: resolved.fit_curve_pt,
+            value: fit_curve_value,
             min: 0.25,
             max: 6.0,
             step: 0.25,
+            decimals: 2,
         },
         ctx_in,
         meta,
@@ -267,6 +279,7 @@ pub(super) fn render_figure_style_section(
             min: 0.25,
             max: 6.0,
             step: 0.25,
+            decimals: 2,
         },
         ctx_in,
         meta,
@@ -285,6 +298,7 @@ pub(super) fn render_figure_style_section(
             min: 1.0,
             max: 24.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,
@@ -312,5 +326,101 @@ pub(super) fn render_figure_style_section(
             FigureStyleProfile::LegacyV1 => FigureStyle::legacy_v1(),
         };
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": clean_style } }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_figure_style_section;
+    use crate::UiApp;
+    use crate::egui_shell::trailing_studio::{TrailingStudioContext, TrailingStudioEguiState};
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, DataSheet, GraphKind, GraphSheet, PartsOfWholeTable, ProjectDocument, SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_engine::Session;
+
+    fn render_section_meta(app: &UiApp, gs: &GraphSheet) -> FrameInspectMeta {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = TrailingStudioEguiState::default();
+        state.graph_inspector.figure_style_open = true;
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let ctx_in = TrailingStudioContext {
+            tokens: &tokens,
+            layout: tokens.metrics.solve_shell_layout(curvebook_ui_kit::ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 800.0,
+                empty_workspace: false,
+                navigator_open: true,
+                inspector_open: true,
+                family_open: false,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            }),
+            enabled: true,
+            focused: true,
+            selected_panel_index: None,
+            selected_graph_annotation: None,
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(360.0, 900.0))), ..Default::default() },
+            |ui| {
+                render_figure_style_section(ui, app, gs, &mut state, ctx_in, &mut meta, &mut intents);
+            },
+        );
+        out.textures_delta.clear();
+        meta
+    }
+
+    #[test]
+    fn cb_1518_xy_fit_curve_uses_resolved_xy_value_and_axis_pt_only_on_parts_of_whole() {
+        let mut doc = ProjectDocument::new("FigureStyle").unwrap();
+        let xy_ds = DataSheet::new("ds-xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(1), 1, 3).unwrap())).unwrap();
+        let mut xy_gs = GraphSheet::new_uninitialized_for_data("g-xy", &xy_ds).unwrap();
+        xy_gs.initialized = true;
+        xy_gs.spec.kind = GraphKind::Xy;
+
+        let col_ds = DataSheet::new(
+            "ds-col",
+            "Col",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap()),
+        )
+        .unwrap();
+        let mut col_gs = GraphSheet::new_uninitialized_for_data("g-col", &col_ds).unwrap();
+        col_gs.initialized = true;
+        col_gs.spec.kind = GraphKind::Column;
+
+        let pow_ds = DataSheet::new("ds-pow", "PoW", TableArchetype::PartsOfWhole(PartsOfWholeTable::new(1, 3).unwrap())).unwrap();
+        let mut pow_gs = GraphSheet::new_uninitialized_for_data("g-pow", &pow_ds).unwrap();
+        pow_gs.initialized = true;
+        pow_gs.spec.kind = GraphKind::PartsOfWhole;
+
+        for ds in [xy_ds, col_ds, pow_ds] {
+            doc.add_data_sheet(ds).unwrap();
+        }
+        for gs in [xy_gs.clone(), col_gs.clone(), pow_gs.clone()] {
+            doc.add_graph_sheet(gs).unwrap();
+        }
+        let app = UiApp::from_session(Session::from_document(doc));
+
+        let xy_meta = render_section_meta(&app, &xy_gs);
+        assert!(xy_meta.find_by_widget_id("inspector.graph.figure_style.axis_pt").is_none(), "XY must hide axis_pt");
+        let xy_fit = xy_meta.find_by_widget_id("inspector.graph.figure_style.fit_curve_pt").expect("XY fit_curve_pt");
+        let expected_xy_fit = curvebook_chart::resolve_figure_style(app.document(), &xy_gs.spec).resolve_xy_fit_curve_pt();
+        assert!((expected_xy_fit - 1.75).abs() < 1e-6);
+        let fit_val = xy_fit.value.as_ref().and_then(|v| v.get("value")).and_then(serde_json::Value::as_f64);
+        assert_eq!(fit_val, Some(expected_xy_fit), "XY fit_curve_pt must display resolved XY width ({expected_xy_fit} pt), got {:?}", xy_fit.value);
+
+        let col_meta = render_section_meta(&app, &col_gs);
+        assert!(col_meta.find_by_widget_id("inspector.graph.figure_style.axis_pt").is_none(), "Column must hide axis_pt");
+
+        let pow_meta = render_section_meta(&app, &pow_gs);
+        assert!(pow_meta.find_by_widget_id("inspector.graph.figure_style.axis_pt").is_some(), "PartsOfWhole must show axis_pt");
     }
 }

@@ -49,7 +49,7 @@ pub fn notice_key_for_command(command_id: &str) -> NoticeKey {
         return NoticeKey::FigureExport;
     }
     match command_id {
-        "project.save" | "file.save" | "file.save_as" | "file.saveAs" | "project.saveAs" => NoticeKey::Operation(String::from("project.save")),
+        "project.save" | "file.save" | "file.save_as" | "project.saveAs" => NoticeKey::Operation(String::from("project.save")),
         "project.exportPzfx" | "project.exportPrism" => NoticeKey::Operation(String::from("project.export_interchange")),
         "project.open" | "file.open" => NoticeKey::Operation(String::from("project.open")),
         "project.saveTemplate" | "file.save_template" => NoticeKey::Operation(String::from("project.saveTemplate")),

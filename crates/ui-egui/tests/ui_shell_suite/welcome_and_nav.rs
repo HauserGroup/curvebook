@@ -10,7 +10,6 @@ use curvebook_chart::{PointPt, compile_graph};
 use curvebook_doc::VariableSource;
 use curvebook_tools::CanvasToolMode;
 use curvebook_tools::canvas::resolve_category_slots;
-use curvebook_tools::grid::parse_tsv_clipboard;
 use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
 use curvebook_ui_egui::egui_shell::leading_dock::{LeadingDockEguiState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
 use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeArchetypeChoice, WelcomeHubEguiState, build_sample_creation_intent, render_welcome_hub};
@@ -885,8 +884,9 @@ fn r1_s10_07_locale_set_syncs_all_grid_parsing_and_compositor() -> TestRes {
     ensure(resp_de["ok"] == json!(true), format!("de-DE failed: {resp_de}"))?;
     check_seps(&app, ',')?;
 
-    let parsed = parse_tsv_clipboard("3,75", app.grid.tool.decimal_separator, false).map_err(|e| e.to_string())?;
-    let val = parsed.first().and_then(|r| r.first()).and_then(Cell::active_number).ok_or("expected numeric from '3,75'")?;
+    let dec_sep = app.grid.tool.decimal_separator.to_string();
+    exec(&mut app, "table.paste", json!({ "sheet_id": "ds-1", "text": "3,75", "start_row": 0, "start_col": 0, "delimiter": "\t", "decimal_separator": dec_sep, "propagate_title_header": false }))?;
+    let val = app.document().data_sheet(&SheetId::new("ds-1")).and_then(|ds| ds.cell(CellCoord::new(0, 0, 0))).and_then(Cell::active_number).ok_or("expected numeric from '3,75'")?;
     ensure((val - 3.75).abs() < 1e-9, format!("expected 3.75, got {val}"))?;
     ensure(format_cell_display(&Cell::number(1.25), &app.locale_preset) == "1,25", "de-DE display format mismatch")?;
 

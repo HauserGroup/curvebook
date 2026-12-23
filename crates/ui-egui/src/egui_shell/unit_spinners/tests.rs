@@ -509,3 +509,77 @@ fn invalid_value_message_is_localized_and_stays_with_its_sheet_and_value() {
     assert_eq!(error_shown("graph-1", 8.0, &mut state, enter()), expected);
     assert_eq!(error_shown("graph-1", 9.0, &mut state, Vec::new()), None, "a changed value must clear the message");
 }
+
+#[test]
+fn cb_1525_unedited_focus_and_blur_on_1_25pt_spinner_does_not_commit() {
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let cfg = ScrubUnitFieldConfig { decimals: 1, step_per_pt: 0.25, ..ScrubUnitFieldConfig::new("cb1525.stroke", "Stroke", 0.25, 6.0) };
+    let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
+
+    // Enter editing on 1.25 pt (displays rounded "1.2" at 1 decimal).
+    let mut meta1 = FrameInspectMeta::default();
+    let mut out1 = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))), ..Default::default() },
+        |ui| {
+            let res = render_scrub_unit_field(ui, 1.25, &mut state, cfg, &tokens, &mut meta1);
+            assert!(res.committed_value.is_none());
+        },
+    );
+    out1.textures_delta.clear();
+    let rect = meta1.find_by_widget_id("cb1525.stroke").expect("spinner chip").clipped_rect;
+    let center = rect.center();
+
+    // Click to enter text editing (populates draft_text & opened_draft_text).
+    let mut out2 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))),
+            events: vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            let mut meta = FrameInspectMeta::default();
+            let res = render_scrub_unit_field(ui, 1.25, &mut state, cfg, &tokens, &mut meta);
+            assert!(res.committed_value.is_none());
+        },
+    );
+    out2.textures_delta.clear();
+    assert!(state.editing, "click must enter text-editing mode");
+
+    // Render focused editor frame, then blur by pressing Escape or clicking outside without typing.
+    let mut out3 = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))), ..Default::default() },
+        |ui| {
+            let mut meta = FrameInspectMeta::default();
+            let res = render_scrub_unit_field(ui, 1.25, &mut state, cfg, &tokens, &mut meta);
+            assert!(res.committed_value.is_none());
+        },
+    );
+    out3.textures_delta.clear();
+
+    let outside = egui::pos2(340.0, 100.0);
+    let mut committed = None;
+    let mut out4 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))),
+            events: vec![
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            let mut meta = FrameInspectMeta::default();
+            let res = render_scrub_unit_field(ui, 1.25, &mut state, cfg, &tokens, &mut meta);
+            committed = res.committed_value;
+        },
+    );
+    out4.textures_delta.clear();
+    assert!(!state.editing, "outside click must blur text editor");
+    assert_eq!(committed, None, "CB-1525: blurring an unedited 1.25 pt spinner must not commit rounded value");
+}

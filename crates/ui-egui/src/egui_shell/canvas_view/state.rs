@@ -353,9 +353,12 @@ pub const DEFAULT_SCREEN_PPI: f32 = 96.0;
 
 /// Compute the effective canvas scale (`eff_scale`) for 100% physical "Actual Print Size" so that
 /// 1 typographic point (`1/72 in`) renders at `1/72` physical inch on a display at `screen_ppi`.
+///
+/// Accepts `screen_ppi` down to `16.0` (e.g., 96 PPI display at 300% UI scale -> 32 PPI) and up to
+/// `800.0` (e.g., 600 PPI display at 75% UI scale -> 800 PPI) (`CB-1570`).
 #[must_use]
 pub fn actual_print_size_scale(screen_ppi: f32) -> f64 {
-    let ppi = if screen_ppi.is_finite() && (48.0..=600.0).contains(&screen_ppi) { f64::from(screen_ppi) } else { f64::from(DEFAULT_SCREEN_PPI) };
+    let ppi = if screen_ppi.is_finite() && (16.0..=800.0).contains(&screen_ppi) { f64::from(screen_ppi) } else { f64::from(DEFAULT_SCREEN_PPI) };
     (ppi / 72.0).clamp_or_lo(0.1, 8.0)
 }
 
@@ -364,7 +367,7 @@ pub fn actual_print_size_scale(screen_ppi: f32) -> f64 {
 pub(crate) fn apply_focused_actual_print_size_zoom(app: &mut UiApp) -> (f64, f32) {
     let (_, is_secondary) = focused_pane_sheet_and_slot(app);
     let view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-    let ppi = if view.screen_ppi.is_finite() && (48.0..=600.0).contains(&view.screen_ppi) { view.screen_ppi } else { DEFAULT_SCREEN_PPI };
+    let ppi = if view.screen_ppi.is_finite() && (16.0..=800.0).contains(&view.screen_ppi) { view.screen_ppi } else { DEFAULT_SCREEN_PPI };
     let scale = actual_print_size_scale(ppi);
     let applied = apply_focused_manual_zoom(app, scale);
     (applied, ppi)

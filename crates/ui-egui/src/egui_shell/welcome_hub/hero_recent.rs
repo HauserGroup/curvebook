@@ -563,7 +563,9 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
             ("welcome.btn.create", tr(locale, "welcome.btn.instantiate_template"), Some("project.instantiateTemplate"), enabled, None)
         }
         WelcomeLeftMode::ClonePipeline => {
-            let has_src = state.schema.clone_source_sheet_id.is_some() && (!state.clone_donor.external || state.clone_donor.path.is_some());
+            let external_ready =
+                !state.clone_donor.external || state.clone_donor.path.as_deref().is_some_and(|p| p == state.clone_donor.path_draft.trim());
+            let has_src = state.schema.clone_source_sheet_id.is_some() && external_ready;
             (
                 "welcome.btn.create",
                 tr(locale, "welcome.btn.clone_pipeline"),

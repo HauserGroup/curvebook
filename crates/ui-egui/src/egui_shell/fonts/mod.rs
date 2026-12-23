@@ -217,15 +217,10 @@ pub struct BuiltEguiFonts {
     pub report: FontDiscoveryReport,
 }
 
-/// Build [`egui::FontDefinitions`] using the default runtime configuration and locale-specific CJK
-/// fallback ordering.
-#[must_use]
-pub fn build_egui_font_definitions_for_locale(locale: &str) -> BuiltEguiFonts {
-    build_egui_font_definitions_for_platform_and_precedence(
-        &FontDiscoveryConfig::default(),
-        TargetFontPlatform::current(),
-        CjkFontPrecedence::from_locale(locale),
-    )
+/// Kick off background OS host-font scanning early in desktop startup so font discovery
+/// overlaps with preferences, recovery, and GPU initialization (`CB-1577`).
+pub fn start_host_font_warmup() {
+    crate::font_discovery::start_host_font_warmup();
 }
 
 /// Build [`egui::FontDefinitions`] using the default runtime configuration (`CURVEBOOK_FONTS_DIR`,
@@ -265,6 +260,38 @@ pub fn install_font_definitions_with_ttf_override(
         ctx.data_mut(|d| d.remove::<PrimaryTtfOverride>(ov_key));
     }
     install_font_definitions_with_precedence(ctx, definitions, CjkFontPrecedence::Default);
+}
+
+/// Build/fetch cached desktop [`egui::FontDefinitions`] directly for `locale`'s
+/// [`CjkFontPrecedence`] and install them into `ctx` (with optional CLI primary TTF override),
+/// avoiding an unnecessary `Default`-precedence build before Frame 1 (`CB-1577`).
+pub fn install_font_definitions_for_locale_with_ttf_override(
+    ctx: &egui::Context,
+    locale: &str,
+    primary_ttf_override: Option<(String, Arc<egui::FontData>)>,
+) {
+    let precedence = CjkFontPrecedence::from_locale(locale);
+    let _ = wait_for_host_fonts();
+    let ov_key = egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY);
+    let ov_stored = if let Some((key, font_data)) = primary_ttf_override {
+        let ov = PrimaryTtfOverride { key, font_data };
+        ctx.data_mut(|d| d.insert_temp(ov_key, ov.clone()));
+        Some(ov)
+    } else {
+        ctx.data_mut(|d| d.remove::<PrimaryTtfOverride>(ov_key));
+        None
+    };
+    let has_env_override = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
+    let mut definitions = if has_env_override {
+        build_egui_font_definitions_for_platform_and_precedence(&FontDiscoveryConfig::default(), TargetFontPlatform::current(), precedence)
+            .definitions
+    } else {
+        cached_font_bundle_for_precedence(precedence).0.clone()
+    };
+    if let Some(ov) = &ov_stored {
+        apply_primary_ttf_override(&mut definitions, ov);
+    }
+    install_font_definitions_with_precedence(ctx, definitions, precedence);
 }
 
 fn install_font_definitions_with_precedence(ctx: &egui::Context, definitions: egui::FontDefinitions, precedence: CjkFontPrecedence) {

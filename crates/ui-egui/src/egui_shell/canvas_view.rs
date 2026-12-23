@@ -303,6 +303,56 @@ impl CanvasViewEguiState {
             }
         }
     }
+
+    /// Reconcile selected layout panel, per-sheet saved selection, active drag/resize gesture,
+    /// active nudge target, and context-menu target after moving panel `old_index` to `new_index`
+    /// on `sheet_id` (`CB-1565`).
+    pub fn on_layout_panel_reordered(&mut self, sheet_id: &SheetId, old_index: usize, new_index: usize) {
+        if old_index == new_index {
+            return;
+        }
+        if self.active_viewport_sheet.as_ref() == Some(sheet_id) || self.active_viewport_sheet.is_none() {
+            remap_option_index_after_reorder(&mut self.selected_panel_index, old_index, new_index);
+        }
+        if let Some(vp) = self.sheet_viewports.get_mut(sheet_id) {
+            remap_option_index_after_reorder(&mut vp.selected_panel_index, old_index, new_index);
+        }
+        if let Some(gesture) = self.image_gesture.as_mut()
+            && gesture.is_layout
+            && gesture.sheet_id == *sheet_id
+        {
+            gesture.target_index = remap_index_after_reorder(gesture.target_index, old_index, new_index);
+        }
+        if let Some(nudge) = self.active_nudge.as_mut()
+            && let nudge::CanvasNudgeTarget::LayoutPanel { sheet_id: nudged_sheet, panel_index } = &mut nudge.target
+            && nudged_sheet == sheet_id
+        {
+            *panel_index = remap_index_after_reorder(*panel_index, old_index, new_index);
+        }
+        if let Some((menu_sheet_id, opt_idx, _)) = self.layout_context_menu.as_mut()
+            && menu_sheet_id == sheet_id
+        {
+            remap_option_index_after_reorder(opt_idx, old_index, new_index);
+        }
+    }
+}
+
+fn remap_index_after_reorder(idx: usize, old_idx: usize, new_idx: usize) -> usize {
+    if idx == old_idx {
+        new_idx
+    } else if old_idx < new_idx && idx > old_idx && idx <= new_idx {
+        idx - 1
+    } else if new_idx < old_idx && idx >= new_idx && idx < old_idx {
+        idx + 1
+    } else {
+        idx
+    }
+}
+
+fn remap_option_index_after_reorder(slot: &mut Option<usize>, old_idx: usize, new_idx: usize) {
+    if let Some(idx) = *slot {
+        *slot = Some(remap_index_after_reorder(idx, old_idx, new_idx));
+    }
 }
 
 fn adjust_index_after_removal(slot: &mut Option<usize>, removed_idx: usize) {

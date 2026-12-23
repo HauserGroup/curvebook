@@ -101,8 +101,10 @@ pub(super) fn render_import_warnings_modal(
                 TrailingModalFooterSpec { body_w, leading_labels: &[copy_lbl], trailing_labels: &[close_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
-                    if {
-                        let _btn = AppBtn {
+                    if super::helpers::app_button_with_tooltip(
+                        ui,
+                        meta,
+                        AppBtn {
                             widget_id: "import_warnings.copy_all",
                             label: copy_lbl,
                             command_id: None,
@@ -110,11 +112,10 @@ pub(super) fn render_import_warnings_modal(
                             enabled: count > 0,
                             disabled_reason: (count == 0).then_some("No warnings to copy"),
                             role: AppBtnRole::FooterSecondary,
-                        };
-                        let (_lbl, _en) = (_btn.label, _btn.enabled);
-                        let _resp = app_button(ui, meta, _btn, tokens);
-                        FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, "tooltip.app.import.warnings_copy"))
-                    }
+                        },
+                        tokens,
+                        tr(locale, "tooltip.app.import.warnings_copy"),
+                    )
                     .clicked()
                     {
                         intents.push(UiIntent::CopyImportWarnings);
@@ -228,8 +229,10 @@ pub(super) fn render_import_project_mode_modal(
                 TrailingModalFooterSpec { body_w, leading_labels: &[new_window_lbl, open_new_lbl], trailing_labels: &[cancel_lbl, add_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
-                    if {
-                        let _btn = AppBtn {
+                    if super::helpers::app_button_with_tooltip(
+                        ui,
+                        meta,
+                        AppBtn {
                             widget_id: "import_project_mode.new_window",
                             label: new_window_lbl,
                             command_id: None,
@@ -237,18 +240,19 @@ pub(super) fn render_import_project_mode_modal(
                             enabled: true,
                             disabled_reason: None,
                             role: AppBtnRole::FooterSecondary,
-                        };
-                        let (_lbl, _en) = (_btn.label, _btn.enabled);
-                        let _resp = app_button(ui, meta, _btn, tokens);
-                        FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, "tooltip.app.import.new_window"))
-                    }
+                        },
+                        tokens,
+                        tr(locale, "tooltip.app.import.new_window"),
+                    )
                     .clicked()
                     {
                         intents.push_ui(cmd_owned.clone(), json!({ "path": path_owned, "new_window": true }));
                         intents.push(UiIntent::CloseAllModals);
                     }
-                    if {
-                        let _btn = AppBtn {
+                    if super::helpers::app_button_with_tooltip(
+                        ui,
+                        meta,
+                        AppBtn {
                             widget_id: "import_project_mode.replace",
                             label: open_new_lbl,
                             command_id: None,
@@ -256,11 +260,10 @@ pub(super) fn render_import_project_mode_modal(
                             enabled: true,
                             disabled_reason: None,
                             role: AppBtnRole::FooterSecondary,
-                        };
-                        let (_lbl, _en) = (_btn.label, _btn.enabled);
-                        let _resp = app_button(ui, meta, _btn, tokens);
-                        FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, "tooltip.app.import.replace"))
-                    }
+                        },
+                        tokens,
+                        tr(locale, "tooltip.app.import.replace"),
+                    )
                     .clicked()
                     {
                         intents.push(UiIntent::DialogButtonAction { action: String::from("__import_project_mode_replace") });
@@ -285,8 +288,10 @@ pub(super) fn render_import_project_mode_modal(
                     {
                         intents.push(UiIntent::CloseAllModals);
                     }
-                    if {
-                        let _btn = AppBtn {
+                    if super::helpers::app_button_with_tooltip(
+                        ui,
+                        meta,
+                        AppBtn {
                             widget_id: "import_project_mode.merge",
                             label: add_lbl,
                             command_id: None,
@@ -294,11 +299,10 @@ pub(super) fn render_import_project_mode_modal(
                             enabled: true,
                             disabled_reason: None,
                             role: AppBtnRole::Primary,
-                        };
-                        let (_lbl, _en) = (_btn.label, _btn.enabled);
-                        let _resp = app_button(ui, meta, _btn, tokens);
-                        FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, "tooltip.app.import.merge"))
-                    }
+                        },
+                        tokens,
+                        tr(locale, "tooltip.app.import.merge"),
+                    )
                     .clicked()
                     {
                         intents.push(UiIntent::DialogButtonAction { action: String::from("__import_project_mode_merge") });

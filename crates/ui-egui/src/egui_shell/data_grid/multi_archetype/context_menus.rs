@@ -165,14 +165,21 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
     push_sep(&mut entries, &mut entry_wids);
 
     // Group 1: Graph point styling
+    let style_points_available = linked_graph.is_some_and(|g| !resolve_style_points_for_graph(ds, g, row, cell_ctx).is_empty());
     push_item(
         &mut entries,
         &mut entry_wids,
         "grid.ctx.style_points",
         ActionMenuItem::menu_item("grid.ctx.style_points", "Style Selected Points on Graph")
             .command_id(Some("ui.formatPoints.open"))
-            .enabled(has_graph)
-            .disabled_reason((!has_graph).then_some("No graph linked to this data table yet.")),
+            .enabled(style_points_available)
+            .disabled_reason(if !has_graph {
+                Some("No graph linked to this data table yet.")
+            } else if !style_points_available {
+                Some("This column is not plotted on the linked graph.")
+            } else {
+                None
+            }),
     );
     push_item(
         &mut entries,
@@ -345,12 +352,7 @@ fn resolve_style_points_for_graph(
     if let Some(tgt) = cell_ctx
         && !tgt.is_x
     {
-        let direct = graph.spec.series.iter().position(|s| s.source_sheet_id == ds.id && s.data_set_index == tgt.col);
-        let resolved = direct.or_else(|| {
-            let has_direct_series = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
-            (!has_direct_series).then(|| graph.spec.series.iter().position(|s| s.data_set_index == tgt.col)).flatten()
-        });
-        let Some(series_index) = resolved else {
+        let Some(series_index) = crate::modal_predicates::resolve_graph_series_index_for_column(graph, &ds.id, tgt.col) else {
             return Vec::new();
         };
         let subcol_count = crate::grid_view::data_set_subcolumn_count(&ds.archetype, tgt.col);
@@ -377,7 +379,9 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
         "grid.ctx.style_points" => {
             if let Some(g) = linked_graph {
                 let points = resolve_style_points_for_graph(ds, g, row, cell_ctx);
-                intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": g.id.as_str(), "points": points }));
+                if !points.is_empty() {
+                    intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": g.id.as_str(), "points": points }));
+                }
             }
         }
         "grid.ctx.show_row_titles" => {

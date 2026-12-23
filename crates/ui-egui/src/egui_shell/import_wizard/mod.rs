@@ -511,7 +511,7 @@ fn sync_reshape_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) 
     t.tidy_csv_draft = ir.tidy_csv.clone();
 
     let p = &mut state.plate;
-    p.values_draft = ir.plate_values.iter().map(|v| v.map_or_else(|| String::from("NA"), |n| format!("{n}"))).collect::<Vec<_>>().join(", ");
+    p.values_draft = ir.format_plate_values_text(&app.locale_preset);
     p.subtab = PlateSubTab::Values;
     p.sel_anchor = Some((0, 0));
     p.sel_focus = Some((0, 0));

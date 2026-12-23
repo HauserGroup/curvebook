@@ -280,6 +280,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
     #[derive(Clone, PartialEq, Eq)]
     struct ApplyStylePreviewCacheKey {
         mutation_seq: u64,
+        donor_load_seq: u64,
         donor_path: Option<String>,
         donor_graph_id: Option<SheetId>,
         target_graph_id: Option<SheetId>,
@@ -294,10 +295,11 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
     struct ApplyStylePreviewCache {
         key: ApplyStylePreviewCacheKey,
         preserved_count: usize,
-        preview: Option<GraphSpec>,
+        preview: Option<std::sync::Arc<GraphSpec>>,
     }
     let cache_key = ApplyStylePreviewCacheKey {
         mutation_seq: gctx.app.mutation_seq(),
+        donor_load_seq: asf.donor_load_seq,
         donor_path: asf.donor_path.clone(),
         donor_graph_id: asf.donor_graph_id.clone(),
         target_graph_id: asf.target_graph_id.clone(),
@@ -309,12 +311,20 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
         reset_target_overrides: asf.reset_target_overrides,
     };
     let cache_id = egui::Id::unique("apply_style.preview_cache");
-    let (preserved, preview_opt) = match ui.ctx().data(|d| d.get_temp::<ApplyStylePreviewCache>(cache_id)) {
-        Some(cached) if cached.key == cache_key => (cached.preserved_count, cached.preview),
-        _ => {
+    let cached_hit = ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<Option<ApplyStylePreviewCache>>(cache_id)
+            .as_ref()
+            .filter(|cached| cached.key == cache_key)
+            .map(|cached| (cached.preserved_count, cached.preview.clone()))
+    });
+    let (preserved, preview_opt) = match cached_hit {
+        Some(hit) => hit,
+        None => {
             let preserved_count = asf.preview_preserved_override_count(gctx.app.document());
-            let preview = asf.preview_applied_spec(gctx.app.document());
-            ui.ctx().data_mut(|d| d.insert_temp(cache_id, ApplyStylePreviewCache { key: cache_key, preserved_count, preview: preview.clone() }));
+            let preview = asf.preview_applied_spec(gctx.app.document()).map(std::sync::Arc::new);
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(cache_id, Some(ApplyStylePreviewCache { key: cache_key, preserved_count, preview: preview.clone() }));
+            });
             (preserved_count, preview)
         }
     };

@@ -37,15 +37,14 @@ impl DesktopHostRuntime {
     /// Open the native file dialog for selecting an external `.curvebook` / `.cbtemplate` donor file
     /// and load its read-only donor metadata into the target modal (`R34.3`).
     ///
+    /// Open the native file picker for an external donor project and return the validated path,
+    /// without blocking to parse the donor document synchronously (`CB-1524`).
+    ///
     /// # Errors
     /// Returns [`DesktopHostError`] if the window is unknown, the file picker fails, or the chosen path violates host confinement.
-    pub fn handle_donor_browse_request(
-        &mut self,
-        window_id: DesktopWindowId,
-        target: curvebook_ui_egui::egui_shell::DonorPickerTarget,
-    ) -> Result<(), DesktopHostError> {
+    pub fn pick_donor_file_path(&self, window_id: DesktopWindowId) -> Result<Option<String>, DesktopHostError> {
         let Some(adapter) = self.file_dialog_adapter.as_ref().map(std::sync::Arc::clone) else {
-            return Ok(());
+            return Ok(None);
         };
         let req = super::file_ops::file_dialog_req(
             "ui.donor.browse",
@@ -55,12 +54,27 @@ impl DesktopHostRuntime {
             None,
         );
         let Some(chosen) = adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? else {
-            return Ok(());
+            return Ok(None);
         };
         let validated = self.validate_host_path_for_window(Some(window_id), &chosen)?;
+        Ok(Some(validated.to_string_lossy().into_owned()))
+    }
+
+    /// Open the native file picker for an external donor project and synchronously commit the load.
+    ///
+    /// # Errors
+    /// Returns [`DesktopHostError`] if the window is unknown, the file picker fails, or the chosen path violates host confinement.
+    pub fn handle_donor_browse_request(
+        &mut self,
+        window_id: DesktopWindowId,
+        target: curvebook_ui_egui::egui_shell::DonorPickerTarget,
+    ) -> Result<(), DesktopHostError> {
+        let Some(path) = self.pick_donor_file_path(window_id)? else {
+            return Ok(());
+        };
         let win = self.window_mut(window_id)?;
         let mut batch = curvebook_ui_egui::egui_shell::PendingUiIntents::default();
-        batch.push(curvebook_ui_egui::egui_shell::UiIntent::LoadDonorProjectFile { target, path: validated.to_string_lossy().into_owned() });
+        batch.push(curvebook_ui_egui::egui_shell::UiIntent::LoadDonorProjectFile { target, path });
         let _ = win.commit_ui_intent_batch(&mut batch);
         Ok(())
     }

@@ -41,14 +41,19 @@ pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefini
 }
 
 /// Build and install CurveBook's desktop font definitions (including `BOLD_FONT_FAMILY` and
-/// `ALIGNED_NUMERAL_FONT_FAMILY` metadata) into `ctx`.
-pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&[u8]>) {
-    let fonts = curvebook_ui_egui::egui_shell::fonts::default_egui_font_definitions_cached();
+/// `ALIGNED_NUMERAL_FONT_FAMILY` metadata) into `ctx` for the active startup `locale` (`CB-1577`).
+pub fn install_desktop_font_definitions_for_locale(ctx: &egui::Context, extra_ttf: Option<&[u8]>, locale: &str) {
     let ttf_override = build_cli_ttf_override(extra_ttf);
-    curvebook_ui_egui::egui_shell::fonts::install_font_definitions_with_ttf_override(ctx, fonts, ttf_override);
+    curvebook_ui_egui::egui_shell::fonts::install_font_definitions_for_locale_with_ttf_override(ctx, locale, ttf_override);
     ctx.all_styles_mut(|style| {
         style.visuals.text_options.font_hinting = curvebook_ui_egui::egui_shell::Tokens::platform_font_hinting_for(cfg!(target_os = "macos"));
     });
+}
+
+/// Build and install CurveBook's desktop font definitions (including `BOLD_FONT_FAMILY` and
+/// `ALIGNED_NUMERAL_FONT_FAMILY` metadata) into `ctx`.
+pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&[u8]>) {
+    install_desktop_font_definitions_for_locale(ctx, extra_ttf, "en");
 }
 
 impl Drop for CurveBookNativeApp {
@@ -1058,10 +1063,11 @@ pub fn run_native_desktop_with_control_and_presentation(
                     Arc::clone(&pending_uncaptured_error),
                 );
             }
-            install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
             let Some(runtime) = pending_runtime.take() else {
                 return Err(Box::new(std::io::Error::other("desktop runtime already consumed")));
             };
+            let initial_locale = runtime.window(primary_window_id).ok().map(|w| w.app().locale.clone());
+            install_desktop_font_definitions_for_locale(&cc.egui_ctx, font_bytes.as_deref(), initial_locale.as_deref().unwrap_or("en"));
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs)
                 .with_uncaptured_gpu_error_slot(pending_uncaptured_error)

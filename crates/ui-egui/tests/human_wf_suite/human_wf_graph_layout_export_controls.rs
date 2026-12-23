@@ -361,7 +361,9 @@ fn wf_human_layout_shared_grid_labels_and_export_figure_defaults() -> TestRes {
     run.click("export.restore_defaults")?;
     {
         let ef = &run.app().canvas_dialogs.export_figure;
-        ensure(*ef == ExportFigureState::default(), format!("expected ExportFigureState::default() after restore, got {ef:?}"))?;
+        let mut expected_default = ExportFigureState::default();
+        expected_default.seed_from_sheet(run.document(), &ls_id);
+        ensure(*ef == expected_default, format!("expected sheet-seeded default {expected_default:?} after restore, got {ef:?}"))?;
         let restore_btn = run.frame_meta().find_by_widget_id("export.restore_defaults").ok_or("missing export.restore_defaults after reset")?;
         ensure(!restore_btn.enabled && restore_btn.disabled_reason.is_some(), "Restore Original Defaults must disable with reason once restored")?;
     }

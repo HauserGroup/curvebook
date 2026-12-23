@@ -26,6 +26,7 @@ struct PartitionedPendingIntents {
     host_commands: Vec<(String, serde_json::Value)>,
     spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>,
     donor_browse_requests: Vec<curvebook_ui_egui::egui_shell::DonorPickerTarget>,
+    donor_load_requests: Vec<(curvebook_ui_egui::egui_shell::DonorPickerTarget, String)>,
     after_host_intents: PendingUiIntents,
     host_copy: bool,
     host_cut: bool,
@@ -48,7 +49,12 @@ fn intent_is_blocked_while_background_active(intent: &UiIntent) -> bool {
     }
 }
 
-fn partition_pending_intents(raw_intents: PendingUiIntents, active_is_result: bool, bg_active_on_window: bool) -> PartitionedPendingIntents {
+fn partition_pending_intents(
+    raw_intents: PendingUiIntents,
+    active_is_result: bool,
+    bg_active_on_window: bool,
+    offload_donor_loads: bool,
+) -> PartitionedPendingIntents {
     let mut out = PartitionedPendingIntents::default();
     for intent in raw_intents.intents().iter().cloned() {
         if bg_active_on_window && intent_is_blocked_while_background_active(&intent) {
@@ -61,6 +67,9 @@ fn partition_pending_intents(raw_intents: PendingUiIntents, active_is_result: bo
             }
             UiIntent::BrowseDonorProjectFile { target } => {
                 out.donor_browse_requests.push(*target);
+            }
+            UiIntent::LoadDonorProjectFile { target, path } if offload_donor_loads && !path.trim().is_empty() => {
+                out.donor_load_requests.push((*target, path.clone()));
             }
             UiIntent::Exec(cmd)
                 if is_desktop_host_routed_command(cmd.command_id())
@@ -136,10 +145,48 @@ impl CurveBookNativeApp {
         }
     }
 
-    fn dispatch_donor_browse_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::egui_shell::DonorPickerTarget>) {
+    fn dispatch_donor_browse_requests(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        requests: Vec<curvebook_ui_egui::egui_shell::DonorPickerTarget>,
+    ) {
         for target in requests {
-            if let Err(err) = self.runtime.handle_donor_browse_request(window_id, target) {
-                self.set_window_status_banner(window_id, err);
+            match self.runtime.pick_donor_file_path(window_id) {
+                Ok(Some(path)) => {
+                    if self.background.enabled && self.live.pending_live_action.is_none() {
+                        if !self.spawn_background_donor_load(ctx, window_id, target, path.clone())
+                            && let Ok(win) = self.runtime.window_mut(window_id)
+                        {
+                            let mut batch = PendingUiIntents::default();
+                            batch.push(UiIntent::LoadDonorProjectFile { target, path });
+                            let _ = win.commit_ui_intent_batch(&mut batch);
+                        }
+                    } else if let Ok(win) = self.runtime.window_mut(window_id) {
+                        let mut batch = PendingUiIntents::default();
+                        batch.push(UiIntent::LoadDonorProjectFile { target, path });
+                        let _ = win.commit_ui_intent_batch(&mut batch);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => self.set_window_status_banner(window_id, err),
+            }
+        }
+    }
+
+    fn dispatch_donor_load_requests(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        requests: Vec<(curvebook_ui_egui::egui_shell::DonorPickerTarget, String)>,
+    ) {
+        for (target, path) in requests {
+            if !self.spawn_background_donor_load(ctx, window_id, target, path.clone())
+                && let Ok(win) = self.runtime.window_mut(window_id)
+            {
+                let mut batch = PendingUiIntents::default();
+                batch.push(UiIntent::LoadDonorProjectFile { target, path });
+                let _ = win.commit_ui_intent_batch(&mut batch);
             }
         }
     }
@@ -302,17 +349,19 @@ impl CurveBookNativeApp {
             let doc = w.app().document();
             doc.active_sheet_id.as_ref().is_some_and(|id| doc.result_sheet(id).is_some())
         });
+        let offload_donor_loads = self.background.enabled && self.live.pending_live_action.is_none();
         let PartitionedPendingIntents {
             remaining_intents,
             host_commands,
             spreadsheet_import_requests,
             donor_browse_requests,
+            donor_load_requests,
             mut after_host_intents,
             host_copy,
             host_cut,
             host_paste,
             blocked_by_background,
-        } = partition_pending_intents(raw_intents, active_is_result, bg_active_on_window);
+        } = partition_pending_intents(raw_intents, active_is_result, bg_active_on_window, offload_donor_loads);
         if blocked_by_background {
             self.notify_background_task_busy(window_id);
         }
@@ -354,7 +403,8 @@ impl CurveBookNativeApp {
             self.apply_egui_write_conflict_action(Some(ctx), window_id, action, prompt);
         }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
-        self.dispatch_donor_browse_requests(window_id, donor_browse_requests);
+        self.dispatch_donor_browse_requests(ctx, window_id, donor_browse_requests);
+        self.dispatch_donor_load_requests(ctx, window_id, donor_load_requests);
         self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
         let dialog_before_host = if !after_host_intents.is_empty() {
             self.runtime.window(window_id).ok().map(|w| w.app().canvas_dialogs.active_dialog.clone())
