@@ -769,3 +769,45 @@ _Line numbers in this wave refer to `ba7c061d`. Scope: every non-moved line adde
 #### Local handshakes (`29328652` / #642)
 
 - Coverage: `apps/curvebook/src/single_instance.rs`, `crates/platform/src/control_auth.rs` and every caller of `ControlAuth::from_token` read in full, all four passes. `CB-1477` and `CB-1478` are completely fixed: the proof is bound to both nonces and to a role-specific label, the pending challenge is single-use, one deadline covers both lines, and every path that accepts a supplied token applies the minimum length. No new findings.
+
+#### Area: UI and chart remediation, refactor and corpus fetcher (`15e756929` UI side, `a24226ba8`, `bb6e4b237`)
+
+### CB-1510 — The corpus fetcher accepts truncated downloads and rewrites the checksum list from what is on disk
+- **Severity:** `P2`
+- **Location:** `tools/interop-corpus/scripts/fetch_corpus.py:234` (`download_file`), `:290` (`build_provenance`)
+- **Evidence:** `download_file` never compares the bytes received with the manifest's `bytes`. Python's `HTTPResponse.read(amt)` ends quietly when a connection closes early; reproduced on Python 3.15 with a 5-byte body under `Content-Length: 100`. The short file is renamed into place, hashed and written to `provenance.tsv` as `new`. A normal run also replaces the recorded SHA-256 of any cached file that has the right size, and writes both lists even when `fail > 0`, leaving out every row that failed.
+- **Trigger / Impact:** A dropped connection, or a cached file altered at equal length, is recorded as good with exit code 0. One failed download removes that file's pinned hash.
+- **Suggested Fix:** Require the received size to equal the expected size, check the checksum supplied by the archive's API, refuse to change an existing hash without an explicit flag, and keep the old lists when anything failed.
+
+### CB-1511 — The corpus fetcher can send the archive token to another host
+- **Severity:** `P3`
+- **Location:** `tools/interop-corpus/scripts/fetch_corpus.py:96` (`validate_https_url`), `:234` (`download_file`)
+- **Evidence:** The download URL comes from the manifest, and only its scheme is checked before `Authorization: Bearer <token>` is attached. The standard redirect handler copies all headers except content length and type to the new address, and that address is not checked again, so it may be another host or plain `http`.
+- **Trigger / Impact:** With a token set, a host named in an edited manifest, or a redirect target, receives it.
+- **Suggested Fix:** Attach the token only for the archive's own host, and use a redirect handler that requires HTTPS and drops the header when the host changes.
+
+### CB-1512 — Incomplete fix of CB-1464: keyboard Undo and Redo still ignore a pending nudge
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/inspect_bridge/shell_frame.rs:639`, `:645`, `:695`; `apps/curvebook/src/gui_window.rs:196`, `:216`
+- **Evidence:** The menu bar, ribbon and palette now ask `EguiShellViewState::has_pending_edit`, which includes a canvas nudge. The shortcut handler and the native-menu state still ask `trailing_studio.has_effective_pending_edit`, which does not. With an empty undo stack the shortcut therefore queues nothing. For Redo it queues the command, and the frame-end flush then places the nudge ahead of it as a new edit. Save and close are not affected; they commit the nudge first.
+- **Trigger / Impact:** Open a saved project, nudge a panel, and press Undo before the 350 ms pause ends: nothing is undone, and the nudge is committed afterwards.
+- **Suggested Fix:** Use `has_pending_edit` at all five places, and test the shortcut with an empty undo stack.
+
+### CB-1513 — Incomplete fix of CB-1455: removing the last filter rule can leave a filter active without the notice
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/mv_filter.rs:317-337`
+- **Evidence:** Remove rebuilds the formula only if it equals the one generated from the current rules. If it differs, a notice should say so, but the notice is shown only while `filter_rows` is not empty. Editing a rule's value does not update the formula until Apply Rule is pressed, so an ordinary edit is enough to make the two differ.
+- **Trigger / Impact:** Apply `Dose > 0`, change the value to 5 without applying, then remove the rule. The formula keeps filtering rows with no rule and no notice; only the formula field shows it.
+- **Suggested Fix:** Also show the notice when the rule list is empty after a removal and the formula is not.
+
+### CB-1514 — Roadmap item R35.4 is finished but still reads "in progress"
+- **Severity:** `P3`
+- **Location:** `docs/ROADMAP.md:31`, `:139-140`
+- **Evidence:** `a24226ba8` removed the last baseline entries, yet the item is still listed as claimed and in progress, and its gate-table row remains. This is the pattern of CB-1496.
+- **Trigger / Impact:** Finished work looks claimed.
+- **Suggested Fix:** Remove the item and its table row.
+
+#### Coverage: UI and chart remediation, refactor and corpus fetcher
+
+- `bb6e4b237` and the production code of `a24226ba8` were read in full; the refactor's call sites use named fields and no changed argument or default was found. For `15e756929` the desktop, chart, PDF, text and UI diffs were read. The reformatted UI command table was compared by script for command IDs only.
+- Remediation read as fixed for the UI or chart side: CB-1434–CB-1438, CB-1442, CB-1444, CB-1448–CB-1450, CB-1452, CB-1454, CB-1456–CB-1461, CB-1466–CB-1472, CB-1475, CB-1483–CB-1492, CB-1494–CB-1501. These are the reviewer's verdicts from reading; no tests were run. Incomplete: CB-1455 and CB-1464 (above).
