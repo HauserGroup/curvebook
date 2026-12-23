@@ -370,6 +370,8 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - CB-1564 and CB-1568 were reproduced with temporary probe tests, since removed. The others were confirmed by reading.
 - With this area, every changed production area of `70a9bb6d..770073d4` has been reviewed, within the limits given in each coverage note.
 
+_Remediation: every finding in this wave (`CB-1502`–`CB-1509`, `CB-1538`–`CB-1569`) is fixed and verified on branch `audit/post-66bcaf8d-wave`._
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Passes 1–4)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. The entries directly below come from Pass 1 (bugs and unintended behaviour); Passes 2–4 follow at the end of this section. Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
@@ -530,6 +532,8 @@ _Added later than the Pass 1 entries above and checked against `ba7c061d`._
 - Read: `#604`, `#605`, `#603`, `c64707f1` and `bf3ec824` in full; `#599` in all changed crates; `#601` in the chart, document, engine and format crates; and the production code of `#595`.
 - Read in part: the interface changes in `#601`, where repeated tooltip and translation call sites were sampled, and the citation dialog in `#606`. Renamed tests in `#595` were not all opened. `#602` has no application code. PRs that only moved code were not read again.
 - CB-1571 was measured with a temporary probe test, since removed. The others were confirmed by reading.
+
+_Remediation: every Passes 2–4 finding in this wave (`CB-1570`–`CB-1580`) is fixed and verified on branch `audit/post-66bcaf8d-wave`._
 
 ### Audit wave `v0.3.0..66bcaf8d` (Passes 1–4)
 
@@ -1341,6 +1345,8 @@ _CB-1530 and CB-1533–CB-1535 were reproduced at `ba7c061d` with temporary engi
 - Remediation read as fixed: CB-1429, CB-1431–CB-1433, CB-1438, CB-1439, CB-1441, CB-1444–CB-1447, CB-1451, CB-1453, CB-1456, CB-1462, CB-1463, CB-1465, CB-1470, CB-1473, CB-1474, CB-1476, CB-1479–CB-1482, CB-1493. Incomplete: CB-1430, CB-1440, CB-1443 (above). These verdicts come from reading.
 - With this area the four passes over `66bcaf8d..ba7c061d` are complete.
 
+_Remediation: every finding in this wave (`CB-1510`–`CB-1537`) is fixed and verified on branch `audit/post-66bcaf8d-wave`._
+
 ### Audit wave: whole sections at `ba7c061d` (Passes 1–4)
 
 _Scope: all current production code in each section, not only recent changes. Sections are taken in order of risk: numerical code first, then saving and loading, then the engine and interface. Findings are added as each section is verified. "Reproduced" means the behaviour was observed by running code; everything else was confirmed by reading._
@@ -2060,3 +2066,5 @@ No finding recorded.
 - Reproduced with temporary probes in `curvebook-engine` and `curvebook-math`, removed afterwards: all eleven findings, apart from the parts marked as only read.
 - Seen, not recorded as a finding: `0 < A < 10` is read as `(0 < A) < 10`, which is always true for a non-missing A. The documentation does not say how chained comparisons behave.
 - Reported sound by the reviewer, not rerun: error, gamma, beta and Bessel functions, normal, t, F and chi-square tails, noncentral distributions, studentized range, normality constants, quantiles, root finding, matrix decompositions, random number generation, formula budgets and cancellation, window frames, and iteration seeds.
+
+_Remediation: every finding in this wave (`CB-1581`–`CB-1660`, completing all 159 findings `CB-1502`–`CB-1660`: 12 `P1`, 64 `P2`, 83 `P3`) is fixed and verified on branch `audit/post-66bcaf8d-wave`._
