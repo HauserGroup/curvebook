@@ -540,7 +540,9 @@ pub(in crate::solver) fn solve_single_dataset_unit(
 
 fn classify_recoverable_dataset_error(err: &FitError) -> Option<(FitStatus, String)> {
     match err {
-        FitError::EmptyInput | FitError::InsufficientData { .. } => Some((FitStatus::InsufficientData, err.to_string())),
+        FitError::EmptyInput | FitError::InsufficientData { .. } | FitError::InsufficientNumericColumns { .. } => {
+            Some((FitStatus::InsufficientData, err.to_string()))
+        }
         FitError::ImpossibleWeights { .. } => Some((FitStatus::ImpossibleWeights, err.to_string())),
         FitError::BadInitialValues { .. } => Some((FitStatus::BadInitialValues, err.to_string())),
         FitError::DslEvalError { .. } | FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. } | FitError::Math(_) => {
@@ -549,7 +551,7 @@ fn classify_recoverable_dataset_error(err: &FitError) -> Option<(FitStatus, Stri
         FitError::UnknownEquation { .. }
         | FitError::InvalidParameter { .. }
         | FitError::IncompatibleTable { .. }
-        | FitError::RequiresRawReplicates
+        | FitError::RequiresRawReplicates { .. }
         | FitError::UnsupportedSubcolumnMode { .. }
         | FitError::DslCompileError { .. }
         | FitError::ExplicitVmBudgetExceeded { .. }

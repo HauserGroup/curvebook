@@ -53,7 +53,9 @@ fn linear_fieller_oracles() -> CaseFile {
 fn fa_sec07_08_deming_rejects_pre_summarized_and_survives_degenerate_loo() {
     let pts_sd: Vec<DataPoint> =
         [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)].into_iter().map(|(x, y)| DataPoint { sd: Some(0.2), n: Some(3.0), ..DataPoint::xy(x, y) }).collect();
-    assert_eq!(deming_regression(&pts_sd, &DemingOptions::default()).unwrap_err(), FitError::RequiresRawReplicates);
+    let err_pts = deming_regression(&pts_sd, &DemingOptions::default()).unwrap_err();
+    assert_eq!(err_pts, FitError::RequiresRawReplicates { analysis: "Deming (Model II) linear regression" });
+    assert!(err_pts.to_string().contains("Deming") && !err_pts.to_string().contains("robust/outlier/normality"));
 
     let mut xy_mlh = XyTable::new(SubcolumnMode::MeanLowHigh, 1, 3).unwrap();
     for (r, (x, y)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)].into_iter().enumerate() {
@@ -62,7 +64,21 @@ fn fa_sec07_08_deming_rejects_pre_summarized_and_survives_degenerate_loo() {
     }
     let sheet_mlh = DataSheet::new(SheetId::new("xy-mlh"), "MLH", TableArchetype::Xy(xy_mlh)).unwrap();
     let dem_lin = LinearRegressionSpec { deming_model_ii: true, ..LinearRegressionSpec::default() };
-    assert_eq!(exec_lin_res(&sheet_mlh, dem_lin).unwrap_err(), FitError::RequiresRawReplicates);
+    let err_mlh = exec_lin_res(&sheet_mlh, dem_lin).unwrap_err();
+    assert_eq!(err_mlh, FitError::RequiresRawReplicates { analysis: "Deming (Model II) linear regression" });
+    assert!(err_mlh.to_string().contains("Deming") && !err_mlh.to_string().contains("robust/outlier/normality"));
+
+    let mut mv_one_num = curvebook_doc::MultipleVariablesTable::new(2, 3).unwrap();
+    mv_one_num.variables[0].lock_role(curvebook_doc::VariableRole::Categorical);
+    mv_one_num.variables[1].lock_role(curvebook_doc::VariableRole::Continuous);
+    for r in 0..3 {
+        mv_one_num.variables[0].cells[r] = Cell::text("A");
+        mv_one_num.variables[1].cells[r] = Cell::number((r + 1) as f64);
+    }
+    let sheet_mv = DataSheet::new(SheetId::new("mv-1num-lin"), "MV1", TableArchetype::MultipleVariables(mv_one_num)).unwrap();
+    let err_mv = exec_lin_res(&sheet_mv, LinearRegressionSpec::default()).unwrap_err();
+    assert_eq!(err_mv, FitError::InsufficientNumericColumns { required: 2, actual: 1 });
+    assert!(err_mv.to_string().contains("numeric variables") && !err_mv.to_string().contains("insufficient observations"));
 
     let dem = deming_regression(&xy_pts(&[1.0, 1.0, 3.0], &[2.0, 2.0, 6.0]), &DemingOptions::default()).unwrap();
     assert_approx_eq(dem.slope, 2.0, 1e-12, 1e-12, "n=3 replicate Deming slope");

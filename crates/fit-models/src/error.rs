@@ -198,6 +198,13 @@ pub enum FitError {
         /// Actual number of active observations found in the dataset.
         actual: usize,
     },
+    /// Multiple-variables regression requires at least two numeric variables (one for X and one for Y).
+    InsufficientNumericColumns {
+        /// Minimum number of numeric variables required.
+        required: usize,
+        /// Number of numeric variables available in the table.
+        actual: usize,
+    },
     /// Equation identifier was not found in the built-in catalog.
     UnknownEquation {
         /// Normalized or raw equation identifier supplied by the caller.
@@ -220,8 +227,11 @@ pub enum FitError {
         /// Description of the domain or weight-positivity violation.
         reason: String,
     },
-    /// Robust / ROUT / normality diagnostics require raw replicates rather than pre-summarized moments.
-    RequiresRawReplicates,
+    /// Regression analysis or option requires individual raw replicate observations rather than pre-summarized moments.
+    RequiresRawReplicates {
+        /// Canonical regression procedure or option label that requires raw replicates.
+        analysis: &'static str,
+    },
     /// Regression configuration does not support the input table's pre-summarized [`SubcolumnMode`] (for example missing `N` or missing `SD` for `1/SD^2` weighting).
     UnsupportedSubcolumnMode {
         /// Canonical regression procedure label that refused the summary mode.
@@ -305,7 +315,7 @@ impl From<DocError> for FitError {
 impl From<SummaryModeViolation> for FitError {
     fn from(value: SummaryModeViolation) -> Self {
         match value.reason {
-            SummaryModeRefusalReason::RequiresRawReplicates => Self::RequiresRawReplicates,
+            SummaryModeRefusalReason::RequiresRawReplicates => Self::RequiresRawReplicates { analysis: value.label },
             reason => {
                 Self::UnsupportedSubcolumnMode { analysis: value.label, table_kind: value.table_kind, mode: value.mode, reason: reason.message() }
             }
@@ -320,11 +330,16 @@ impl fmt::Display for FitError {
             Self::InsufficientData { required, actual } => {
                 write!(f, "insufficient observations: need at least {required}, got {actual}")
             }
+            Self::InsufficientNumericColumns { required, actual } => {
+                write!(f, "regression requires at least {required} numeric variables (one for X and one for Y), got {actual}")
+            }
             Self::UnknownEquation { id } => write!(f, "unknown built-in equation `{id}`"),
             Self::InvalidParameter { name, reason } => write!(f, "invalid parameter `{name}`: {reason}"),
             Self::IncompatibleTable { kind } => write!(f, "table kind {kind:?} is not compatible with regression"),
             Self::ImpossibleWeights { reason } => write!(f, "impossible weights: {reason}"),
-            Self::RequiresRawReplicates => f.write_str("selected robust/outlier/normality option requires raw replicate observations"),
+            Self::RequiresRawReplicates { analysis } => {
+                write!(f, "{analysis} requires raw replicate observations rather than pre-summarized entries")
+            }
             Self::UnsupportedSubcolumnMode { analysis, table_kind, mode, reason } => {
                 write!(f, "{analysis} does not support {mode:?} subcolumns on {table_kind:?} tables: {reason}")
             }

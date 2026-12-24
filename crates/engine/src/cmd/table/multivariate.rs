@@ -440,6 +440,12 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
             let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
             let old_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
 
+            let observed_levels: Vec<String> = var.ordered_levels_with(&LevelOrderSpec::default()).into_iter().map(|s| s.level).collect();
+            let observed_set: std::collections::HashSet<&str> = observed_levels.iter().map(String::as_str).collect();
+            let format_available = || {
+                if observed_levels.is_empty() { String::from("(none)") } else { observed_levels.join(", ") }
+            };
+
             let base_spec = match explicit_spec {
                 Some(spec) => spec,
                 None => {
@@ -450,6 +456,25 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
                     spec
                 }
             };
+            if let LevelOrderKind::Explicit(ref list) = base_spec.order {
+                let unknown: Vec<&str> = list.iter().map(String::as_str).filter(|lvl| !observed_set.contains(lvl)).collect();
+                if !unknown.is_empty() {
+                    return Err(bad_input(format!(
+                        "unknown categorical level(s) in explicit order: {}; observed levels are: {}",
+                        unknown.join(", "),
+                        format_available()
+                    ))
+                    .with_remediation(
+                        "Pass level names matching observed values in the column (quote names containing commas or pass a JSON array).",
+                    ));
+                }
+            }
+            if let Some(ref ref_lvl) = ref_level
+                && !observed_set.contains(ref_lvl.as_str())
+            {
+                return Err(bad_input(format!("unknown `reference_level` `{ref_lvl}`; observed levels are: {}", format_available()))
+                    .with_remediation("Choose a `reference_level` present in the column's observed categorical levels."));
+            }
             var.level_order = if let Some(ref_lvl) = ref_level {
                 let mut levels: Vec<String> = match base_spec.order {
                     LevelOrderKind::Explicit(mut list) => {

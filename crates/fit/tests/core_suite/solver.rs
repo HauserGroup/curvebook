@@ -172,7 +172,7 @@ fn fa_sec07_07_mv_column_disjointness_and_numeric_role_guards() {
         mv_1num.variables[1].cells[r] = Cell::number((2 * r + 1) as f64);
     }
     let sheet_1num = DataSheet::new(SheetId::new("mv-1n"), "OneNum", TableArchetype::MultipleVariables(mv_1num)).unwrap();
-    assert!(matches!(extract_datasets_from_sheet(&sheet_1num, &[]), Err(FitError::InsufficientData { required: 2, actual: 1 })));
+    assert_eq!(extract_datasets_from_sheet(&sheet_1num, &[]).unwrap_err(), FitError::InsufficientNumericColumns { required: 2, actual: 1 });
 }
 
 #[test]
@@ -993,7 +993,7 @@ fn audit_10_grouped_error_limits_and_median_iqr_extract_only_central_values() {
         assert_approx_eq(res.scalars.iter().find(|s| s.key == "Slope").unwrap().value, 2.0, 1e-10, 1e-10, "slope");
 
         let err = exec_nl_res(&sheet, NonlinearFitSpec { method: FitMethod::RobustCauchy, ..NonlinearFitSpec::new("straight_line") }).unwrap_err();
-        assert!(matches!(err, FitError::RequiresRawReplicates), "{mode:?}: {err:?}");
+        assert!(matches!(err, FitError::RequiresRawReplicates { .. }), "{mode:?}: {err:?}");
     }
 }
 

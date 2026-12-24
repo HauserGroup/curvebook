@@ -655,7 +655,7 @@ fn build_deming_result_sheet(
         let opts = DemingOptions { variance_ratio_lambda: lambda, confidence_level: options.confidence_level };
         for (ds, &n_excluded) in datasets.iter().zip(excluded) {
             if ds.is_pre_summarized {
-                return Err(FitError::RequiresRawReplicates);
+                return Err(FitError::RequiresRawReplicates { analysis: "Deming (Model II) linear regression" });
             }
             let dem = deming_regression(&ds.points, &opts)?;
             let extend_x = if lin_spec.extend_line_to_x_intercept { dem.x_intercept } else { None };

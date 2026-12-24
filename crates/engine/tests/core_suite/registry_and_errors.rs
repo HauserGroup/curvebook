@@ -377,11 +377,12 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
     for err in [
         FitError::EmptyInput,
         FitError::InsufficientData { required: 4, actual: 2 },
+        FitError::InsufficientNumericColumns { required: 2, actual: 1 },
         FitError::UnknownEquation { id: String::from("bad_eq") },
         FitError::InvalidParameter { name: "top", reason: String::from("nan") },
         FitError::IncompatibleTable { kind: TableKind::Column },
         FitError::ImpossibleWeights { reason: String::from("y=0") },
-        FitError::RequiresRawReplicates,
+        FitError::RequiresRawReplicates { analysis: "Deming regression" },
         FitError::UnsupportedSubcolumnMode {
             analysis: "Nonlinear regression",
             table_kind: TableKind::Xy,
@@ -400,12 +401,12 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FitError::Doc(DocError::SheetFrozen { sheet_id: SheetId::new("d1") }),
     ] {
         let code = match &err {
-            FitError::EmptyInput | FitError::InsufficientData { .. } => ErrorCode::InsufficientData,
+            FitError::EmptyInput | FitError::InsufficientData { .. } | FitError::InsufficientNumericColumns { .. } => ErrorCode::InsufficientData,
             FitError::UnknownEquation { .. } | FitError::HookResolutionError { .. } => ErrorCode::NotFound,
             FitError::InvalidParameter { .. }
             | FitError::IncompatibleTable { .. }
             | FitError::ImpossibleWeights { .. }
-            | FitError::RequiresRawReplicates
+            | FitError::RequiresRawReplicates { .. }
             | FitError::UnsupportedSubcolumnMode { .. }
             | FitError::BadInitialValues { .. }
             | FitError::DslCompileError { .. } => ErrorCode::BadInput,

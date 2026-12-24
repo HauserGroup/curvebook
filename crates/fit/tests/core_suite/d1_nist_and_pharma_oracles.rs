@@ -995,7 +995,7 @@ fn rout_outlier_elimination_q1_percent_and_guards_oracle() {
         pt.sd = Some(0.5);
         pt.n = Some(3.0);
     }
-    assert!(matches!(fit_nonlinear(ag_m.as_ref(), &[pre_ds], &HookContext::default(), &rout_cfg), Err(FitError::RequiresRawReplicates)));
+    assert!(matches!(fit_nonlinear(ag_m.as_ref(), &[pre_ds], &HookContext::default(), &rout_cfg), Err(FitError::RequiresRawReplicates { .. })));
 }
 
 #[test]
