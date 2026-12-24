@@ -2,6 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, CellValue, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, MultivariateSpec, ProjectDocument, SheetId,
+    TwoGroupMethod,
 };
 use curvebook_tools::ToolCommandIntent;
 use serde_json::json;
@@ -27,46 +28,7 @@ fn push_linked_graph_if_missing(intents: &mut Vec<ToolCommandIntent>, doc: Optio
     }
 }
 
-fn push_ranked_column_graph(
-    intents: &mut Vec<ToolCommandIntent>,
-    doc: &ProjectDocument,
-    source_ds: &DataSheet,
-    col_table: &ColumnTable,
-    spec: &AnalysisSpec,
-    graph_base_id: &str,
-    rank_title: String,
-) {
-    let Some(rank_graph_id) = unique_sheet_id(doc, graph_base_id) else {
-        return;
-    };
-    let rank_data_base = format!("{}_ranks_data", source_ds.id.as_str());
-    let Some(rank_data_id) = unique_sheet_id(doc, &rank_data_base) else {
-        return;
-    };
-    let analyzed_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
-        (0..col_table.data_sets.len()).collect()
-    } else {
-        spec.selected_data_sets.iter().copied().filter(|&c| c < col_table.data_sets.len()).collect()
-    };
-    let mut entries: Vec<(usize, usize, f64)> = Vec::new();
-    let mut max_rows = 0usize;
-    let mut col_titles = Vec::with_capacity(analyzed_cols.len());
-    for (out_col, &src_col) in analyzed_cols.iter().enumerate() {
-        let Some(col) = col_table.data_sets.get(src_col) else {
-            continue;
-        };
-        col_titles.push(col.title.clone());
-        max_rows = max_rows.max(col.cells.len());
-        for (row_idx, sub) in col.cells.iter().enumerate() {
-            if let Some(cell) = sub.first()
-                && !cell.excluded
-                && let CellValue::Number(v) = cell.value
-                && v.is_finite()
-            {
-                entries.push((out_col, row_idx, v));
-            }
-        }
-    }
+fn assign_midranks(entries: &mut [(usize, usize, f64)]) -> Vec<serde_json::Value> {
     entries.sort_by(|a, b| a.2.total_cmp(&b.2));
     let mut edits = Vec::with_capacity(entries.len());
     let mut i = 0usize;
@@ -83,6 +45,131 @@ fn push_ranked_column_graph(
         }
         i = j;
     }
+    edits
+}
+
+fn active_col_value(col_table: &ColumnTable, col_idx: usize, row_idx: usize) -> Option<f64> {
+    let cell = col_table.data_sets.get(col_idx)?.cells.get(row_idx)?.first()?;
+    if cell.excluded {
+        return None;
+    }
+    match cell.value {
+        CellValue::Number(v) if v.is_finite() => Some(v),
+        _ => None,
+    }
+}
+
+fn push_ranked_column_graph(
+    intents: &mut Vec<ToolCommandIntent>,
+    doc: &ProjectDocument,
+    source_ds: &DataSheet,
+    col_table: &ColumnTable,
+    spec: &AnalysisSpec,
+    graph_base_id: &str,
+    rank_title: String,
+) {
+    let two_method = match &spec.kind {
+        AnalysisKind::TwoGroupComparison(two) => two.method,
+        _ => TwoGroupMethod::MannWhitneyU,
+    };
+    let Some(rank_graph_id) = unique_sheet_id(doc, graph_base_id) else {
+        return;
+    };
+    let rank_data_base = format!("{}_ranks_data", source_ds.id.as_str());
+    let Some(rank_data_id) = unique_sheet_id(doc, &rank_data_base) else {
+        return;
+    };
+    let analyzed_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
+        (0..col_table.data_sets.len()).collect()
+    } else {
+        spec.selected_data_sets.iter().copied().filter(|&c| c < col_table.data_sets.len()).collect()
+    };
+
+    let (col_titles, max_rows, edits): (Vec<String>, usize, Vec<serde_json::Value>) = match two_method {
+        TwoGroupMethod::WilcoxonSignedRank => {
+            // Rank non-zero absolute paired differences |B - A|, separating positive (W+) vs negative (W-) ranks (CB-1938).
+            let mut entries: Vec<(usize, usize, f64)> = Vec::new();
+            let mut pos_row = 0usize;
+            let mut neg_row = 0usize;
+            if let (Some(&col_a), Some(&col_b)) = (analyzed_cols.first(), analyzed_cols.get(1)) {
+                let rows =
+                    col_table.data_sets.get(col_a).map_or(0, |c| c.cells.len()).max(col_table.data_sets.get(col_b).map_or(0, |c| c.cells.len()));
+                for r in 0..rows {
+                    if let (Some(a), Some(b)) = (active_col_value(col_table, col_a, r), active_col_value(col_table, col_b, r)) {
+                        let diff = b - a;
+                        if diff > 0.0 {
+                            entries.push((0, pos_row, diff.abs()));
+                            pos_row += 1;
+                        } else if diff < 0.0 {
+                            entries.push((1, neg_row, diff.abs()));
+                            neg_row += 1;
+                        }
+                    }
+                }
+            }
+            let edits = assign_midranks(&mut entries);
+            (vec![String::from("Positive |Diff| Ranks (W+)"), String::from("Negative |Diff| Ranks (W-)")], pos_row.max(neg_row), edits)
+        }
+        TwoGroupMethod::OneSampleWilcoxon { hypothetical } => {
+            // Rank non-zero |x - hypothetical| within each analyzed column, signed by direction relative to hypothetical (CB-1938).
+            let mut col_titles = Vec::with_capacity(analyzed_cols.len());
+            let mut edits = Vec::new();
+            let mut max_rows = 0usize;
+            for (out_col, &src_col) in analyzed_cols.iter().enumerate() {
+                let Some(col) = col_table.data_sets.get(src_col) else {
+                    continue;
+                };
+                col_titles.push(format!("{} (Signed |Diff| Ranks)", col.title));
+                let mut col_entries: Vec<(usize, usize, f64, f64)> = Vec::new();
+                let mut out_row = 0usize;
+                for row_idx in 0..col.cells.len() {
+                    if let Some(v) = active_col_value(col_table, src_col, row_idx) {
+                        let diff = v - hypothetical;
+                        if diff != 0.0 {
+                            col_entries.push((out_col, out_row, diff.abs(), diff.signum()));
+                            out_row += 1;
+                        }
+                    }
+                }
+                max_rows = max_rows.max(out_row);
+                col_entries.sort_by(|a, b| a.2.total_cmp(&b.2));
+                let mut i = 0usize;
+                while let Some(&(_, _, val_i, _)) = col_entries.get(i) {
+                    let mut j = i + 1;
+                    while col_entries.get(j).is_some_and(|e| e.2 == val_i) {
+                        j += 1;
+                    }
+                    let midrank = ((i + 1) + j) as f64 / 2.0;
+                    if let Some(group) = col_entries.get(i..j) {
+                        for &(c, r, _, sign) in group {
+                            edits.push(json!({ "row": r, "col": c, "subcol": 0, "value": sign * midrank }));
+                        }
+                    }
+                    i = j;
+                }
+            }
+            (col_titles, max_rows, edits)
+        }
+        _ => {
+            let mut entries: Vec<(usize, usize, f64)> = Vec::new();
+            let mut max_rows = 0usize;
+            let mut col_titles = Vec::with_capacity(analyzed_cols.len());
+            for (out_col, &src_col) in analyzed_cols.iter().enumerate() {
+                let Some(col) = col_table.data_sets.get(src_col) else {
+                    continue;
+                };
+                col_titles.push(col.title.clone());
+                max_rows = max_rows.max(col.cells.len());
+                for row_idx in 0..col.cells.len() {
+                    if let Some(v) = active_col_value(col_table, src_col, row_idx) {
+                        entries.push((out_col, row_idx, v));
+                    }
+                }
+            }
+            let edits = assign_midranks(&mut entries);
+            (col_titles, max_rows, edits)
+        }
+    };
 
     intents.push(ToolCommandIntent::new(
         "sheet.createData",
@@ -179,6 +266,11 @@ impl EditAnalysisParametersState {
             }
             AnalysisKind::GeneralizedLinearModel(glm) if self.synced_diag_influence.is_some_and(|s| s != self.diag_influence_leverage) => {
                 glm.compute_vif = self.diag_influence_leverage;
+            }
+            AnalysisKind::TwoGroupComparison(two) => {
+                if let Some(eq) = &mut two.equivalence {
+                    eq.reason = eq.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+                }
             }
             _ => {}
         }
@@ -289,11 +381,51 @@ impl EditAnalysisParametersState {
                         || ((g.spec.primary_source_sheet_id == *src_id || g.spec.primary_source_sheet_id.as_str() == rank_data_id)
                             && (g.title == rank_title || g.spec.title == rank_title))
                 });
-                if !exists {
+                if !exists && !matches!(two.method, TwoGroupMethod::PairedSignTest) {
                     push_ranked_column_graph(&mut intents, d, source_ds, col_table, spec, &base_id, rank_title);
                 }
             }
         }
         intents
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{ColumnDesignHint, ResultSheet, TableArchetype, TwoGroupSpec};
+
+    #[test]
+    fn cb_1938_wilcoxon_graph_ranks_ranks_paired_absolute_differences_not_pooled_values() {
+        let mut doc = ProjectDocument::new("Wilcoxon Ranks").expect("doc");
+        let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 4).expect("col");
+        // Differences (B - A): +10, -2, +5, 0 (zero diff excluded -> 3 non-zero |diffs|: 2, 5, 10 -> ranks 1, 2, 3)
+        for (r, (a, b)) in [(100.0, 110.0), (50.0, 48.0), (10.0, 15.0), (20.0, 20.0)].into_iter().enumerate() {
+            col.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(a);
+            col.data_sets[1].cells[r][0] = curvebook_doc::Cell::number(b);
+        }
+        doc.add_data_sheet(DataSheet::new("d-pair", "Paired", TableArchetype::Column(col)).expect("ds")).expect("add ds");
+
+        let spec = AnalysisSpec::new(
+            "res-w",
+            "d-pair",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WilcoxonSignedRank, ..TwoGroupSpec::default() }),
+        )
+        .expect("spec");
+        let rs = ResultSheet::new(spec).expect("rs");
+
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&rs);
+        ep.graph_ranks = true;
+        let intents = ep.commit_intents(Some(&doc));
+        let titles_intent = intents.iter().find(|i| i.command_id == "table.setTitles").expect("titles intent");
+        assert_eq!(titles_intent.params["titles"], json!(["Positive |Diff| Ranks (W+)", "Negative |Diff| Ranks (W-)"]));
+        let cells_intent = intents.iter().find(|i| i.command_id == "table.setCells").expect("cells intent");
+        let edits = cells_intent.params["edits"].as_array().expect("edits array");
+        // Zero difference excluded -> exactly 3 ranked edits: |diff|=2 (col 1, rank 1), |diff|=5 (col 0, rank 2), |diff|=10 (col 0, rank 3).
+        assert_eq!(edits.len(), 3);
+        assert!(edits.iter().any(|e| e["col"] == 1 && e["value"] == 1.0));
+        assert!(edits.iter().any(|e| e["col"] == 0 && e["value"] == 2.0));
+        assert!(edits.iter().any(|e| e["col"] == 0 && e["value"] == 3.0));
     }
 }

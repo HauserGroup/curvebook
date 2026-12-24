@@ -418,3 +418,20 @@ fn cb823_post_hoc_classifier_recognizes_dunnett_t3_distinct_from_dunnett() {
         Some(MultiplicityMethod::Dunnett { control_column: 0 })
     );
 }
+
+#[test]
+fn cb_1937_paired_or_matched_ignores_unselected_mismatched_columns() {
+    let mut doc = ProjectDocument::new("CB-1937").unwrap();
+    let mut col = curvebook_doc::ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        col.data_sets[1].cells[r][0] = Cell::number((r + 2) as f64);
+    }
+    // Third column has only 2 values (unselected), making full-table counts unequal.
+    col.data_sets[2].cells[0][0] = Cell::number(10.0);
+    col.data_sets[2].cells[1][0] = Cell::number(11.0);
+    doc.add_data_sheet(curvebook_doc::DataSheet::new("col-3", "Three Cols", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    assert!(!r1_paired_or_matched_allowed(&doc, Some(&SheetId::new("col-3"))).enabled);
+    assert!(r1_paired_or_matched_allowed_for_selection(&doc, Some(&SheetId::new("col-3")), &[0, 1]).enabled);
+}

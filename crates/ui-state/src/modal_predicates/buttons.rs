@@ -5,7 +5,7 @@ use curvebook_doc::{
 };
 
 use super::{
-    ControlEnablement, is_reml_mixed_effects_active, r_km_trend_test, r_power_retrodesign_family, r1_paired_or_matched_allowed,
+    ControlEnablement, is_reml_mixed_effects_active, r_km_trend_test, r_power_retrodesign_family, r1_paired_or_matched_allowed_for_selection,
     r1_repeated_measures_tab, r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed,
     r2_one_way_lognormal_allowed, r2_one_way_lognormal_allowed_for_method, r2_post_hoc_option_enabled, r2_trimmed_or_robust_raw_allowed,
     r2_two_group_lognormal_allowed, r3_control_column_picker, r4_row_t_lognormal_mode, r4_two_group_bayes_factor, r4_two_group_diagnostics,
@@ -406,7 +406,8 @@ pub(super) fn evaluate_edit_params_widget(
 ) -> ControlEnablement {
     let norm = normalize_key(widget_id);
     if norm == "editpairedormatched" || norm == "pairedormatched" || norm == "matched" {
-        return r1_paired_or_matched_allowed(doc, edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+        let selected = edit.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+        return r1_paired_or_matched_allowed_for_selection(doc, edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()), selected);
     }
     if norm == "editassumegaussian" || norm == "assumegaussian" {
         return r2_assume_gaussian_allowed(doc, edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
@@ -659,7 +660,7 @@ pub(super) fn evaluate_analyze_widget(
     let norm = normalize_key(widget_id);
     let (_rows, _cols, max_sub) = source_table_shape(doc, source_sheet_id);
     if norm == "analyzepairedormatched" || norm == "pairedormatched" || norm == "matched" {
-        return r1_paired_or_matched_allowed(doc, source_sheet_id);
+        return r1_paired_or_matched_allowed_for_selection(doc, source_sheet_id, &analyze.selected_data_sets);
     }
     if norm == "analyzeassumegaussian" || norm == "assumegaussian" {
         return r2_assume_gaussian_allowed(doc, source_sheet_id);

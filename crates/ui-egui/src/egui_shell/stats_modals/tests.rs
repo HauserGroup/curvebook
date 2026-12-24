@@ -880,3 +880,59 @@ fn emptied_pca_seed_keeps_parallel_analysis_and_unsupported_family_is_flagged() 
         assert_eq!(state.numeric_field_errors.contains_key("edit.fac.comparison_family_mode"), conflict, "{method:?}");
     }
 }
+
+#[test]
+fn cb_1895_cb_1896_dunnett_lists_mv_group_levels_and_formula_preview_reflects_custom_terms() {
+    use super::model_formula::build_live_symbolic_formula;
+    use super::stat_params::dunnett_control_options;
+    use curvebook_doc::{AncovaSpec, Cell, FormulaTerm, GlmFamily, GlmSpec, ModelFormulaSpec, MultipleVariablesTable, VariableRole};
+
+    let mut doc = ProjectDocument::new("CB-1895-1896").unwrap();
+    let mut mv = MultipleVariablesTable::new(3, 6).unwrap();
+    mv.variables[0].title = String::from("Score");
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[1].title = String::from("Group");
+    mv.variables[1].role = VariableRole::Categorical;
+    mv.variables[2].title = String::from("Age");
+    mv.variables[2].role = VariableRole::Continuous;
+    for (r, (y, g, x)) in
+        [(10.0, "Vehicle", 20.0), (11.0, "Vehicle", 22.0), (15.0, "Low", 25.0), (16.0, "Low", 26.0), (22.0, "High", 30.0), (24.0, "High", 31.0)]
+            .into_iter()
+            .enumerate()
+    {
+        mv.variables[0].cells[r] = Cell::number(y);
+        mv.variables[1].cells[r] = Cell::text(g);
+        mv.variables[2].cells[r] = Cell::number(x);
+    }
+    doc.add_data_sheet(DataSheet::new("mv-anc", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    // CB-1895: ANCOVA Dunnett picker lists group levels ("Vehicle", "Low", "High"), NOT table columns ("Score", "Group", "Age").
+    let anc_spec = AnalysisSpec::new(
+        "res-anc",
+        "mv-anc",
+        AnalysisKind::Ancova(AncovaSpec { response_column: 0, group_column: 1, covariate_columns: vec![2], ..Default::default() }),
+    )
+    .unwrap();
+    let (title, opts) = dunnett_control_options(&doc, &anc_spec);
+    assert!(title.contains("Group"), "expected group title, got {title}");
+    assert_eq!(opts, vec![(0, String::from("Vehicle")), (1, String::from("Low")), (2, String::from("High"))]);
+
+    // CB-1896: Live symbolic formula reflects saved ModelFormulaSpec interaction and power terms.
+    let glm_spec = AnalysisSpec::new(
+        "res-glm",
+        "mv-anc",
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1, 2],
+            formula: Some(ModelFormulaSpec {
+                include_intercept: true,
+                terms: vec![FormulaTerm::Main(1), FormulaTerm::Main(2), FormulaTerm::Interaction2(1, 2)],
+            }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let preview = build_live_symbolic_formula(&glm_spec, &doc).expect("glm preview");
+    assert!(preview.contains("Group:Age"), "formula preview must show saved interaction term, got {preview}");
+}

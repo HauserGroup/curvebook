@@ -1,6 +1,7 @@
 //! Multiple Comparisons tab and virtualized selected-pairs picker for the One-Way ANOVA modal.
 
 use curvebook_doc::MultiplicityMethod;
+use curvebook_math::SafeClamp;
 
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, is_reml_mixed_effects_active, r1b_post_hoc_option_enabled, r3_control_column_picker};
@@ -139,12 +140,27 @@ pub(super) fn render_tab_multiple_comparisons(
     super::super::ui_kit::settings_card(form.ui, tokens, Some("Comparison Scope & Threshold"), |ui| {
         let mut card = FormCtx::modal(ui, tokens, meta);
         let threshold_txt = crate::grid_view::localize_decimal_str(format!("{:.3}", mult.threshold), rc.locale_preset);
-        let step = card.stepper_row(StepperRowSpec::new("edit.mult_threshold", "Familywise Alpha / FDR Q", &threshold_txt));
+        let threshold_lbl = if mult.method.is_fdr() { "FDR Q" } else { "Familywise Alpha" };
+        let step = card.stepper_row(StepperRowSpec::new("edit.mult_threshold", threshold_lbl, &threshold_txt));
         if step != 0 {
-            intents.push(UiIntent::StatParams(StatParamsIntent::StepMultiplicityThreshold { delta: 0.01 * f64::from(step) }));
+            let delta = 0.01 * f64::from(step);
+            if mult.method.is_fdr() {
+                intents.push(UiIntent::StatParams(StatParamsIntent::StepMultiplicityThreshold { delta }));
+            } else {
+                // Keep familywise alpha and AnalysisSpec::confidence_level synchronized (CB-1897).
+                let next_alpha = (mult.threshold + delta).clamp_or_lo(0.001, 0.50);
+                if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent((1.0 - next_alpha) * 100.0) {
+                    intents.push(UiIntent::SetEditParamsConfidence { level });
+                } else {
+                    intents.push(UiIntent::StatParams(StatParamsIntent::StepMultiplicityThreshold { delta }));
+                }
+            }
         }
 
-        let cmp_ctrl_en = gate(dunnett_method);
+        // Under Mixed-Effects REML, keep the checkbox enabled if compare-against-control was already active
+        // (preserved as Bonferroni + control_column on REML switch, `CB-1936`); otherwise gate via Dunnett
+        // so all-pairs REML preserves the existing R1b disabled contract (`graph_and_app_modals.rs:573`).
+        let cmp_ctrl_en = if reml_active && rc.ep.compare_against_control { gate(MultiplicityMethod::Bonferroni) } else { gate(dunnett_method) };
         if card.modal_checkbox(
             "edit.compare_against_control",
             "Compare all groups against a designated control column",

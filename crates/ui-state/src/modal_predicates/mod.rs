@@ -733,6 +733,17 @@ pub fn r_fit_contrast_control_picker(contrasts_enabled: bool, is_vs_control: boo
 /// while `UnpairedReplicates` still requires equal replicate counts (`>= 2` complete blocks).
 #[must_use]
 pub fn r1_paired_or_matched_allowed(doc: &ProjectDocument, source_sheet_id: Option<&SheetId>) -> ControlEnablement {
+    r1_paired_or_matched_allowed_for_selection(doc, source_sheet_id, &[])
+}
+
+/// R1 predicate for `edit.paired_or_matched` scoped to `selected_data_sets` when non-empty (`CB-1937`),
+/// so unselected columns with different counts or missing cells do not block paired/RM analyses.
+#[must_use]
+pub fn r1_paired_or_matched_allowed_for_selection(
+    doc: &ProjectDocument,
+    source_sheet_id: Option<&SheetId>,
+    selected_data_sets: &[usize],
+) -> ControlEnablement {
     let Some(ds) = resolve_data_sheet(doc, source_sheet_id) else {
         return ControlEnablement::enabled();
     };
@@ -752,14 +763,25 @@ pub fn r1_paired_or_matched_allowed(doc: &ProjectDocument, source_sheet_id: Opti
             "Paired and repeated-measures designs are disabled for pre-summarized (Mean +/- SD/SEM/%CV + n) Column tables.",
         );
     }
-    if col.data_sets.len() < 2 {
+    let checked_cols: Vec<_> = if selected_data_sets.is_empty() {
+        col.data_sets.iter().collect()
+    } else {
+        let mut seen = Vec::new();
+        for &idx in selected_data_sets {
+            if !seen.contains(&idx) && idx < col.data_sets.len() {
+                seen.push(idx);
+            }
+        }
+        seen.into_iter().filter_map(|idx| col.data_sets.get(idx)).collect()
+    };
+    if checked_cols.len() < 2 {
         return ControlEnablement::disabled("Paired or repeated-measures analysis requires at least 2 data columns.");
     }
     let mut active_cols = 0usize;
     let mut total_obs = 0usize;
     let mut first_n: Option<usize> = None;
     let mut all_equal_counts = true;
-    for ds_col in &col.data_sets {
+    for ds_col in &checked_cols {
         let count = ds_col.cells.iter().filter(|subs| subs.first().and_then(Cell::active_number).is_some()).count();
         if count >= 1 {
             active_cols += 1;
@@ -779,7 +801,7 @@ pub fn r1_paired_or_matched_allowed(doc: &ProjectDocument, source_sheet_id: Opti
         }
         let mut rows_with_any = 0usize;
         for r in 0..col.row_count() {
-            if col.data_sets.iter().any(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
+            if checked_cols.iter().any(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
                 rows_with_any += 1;
                 if rows_with_any >= 2 {
                     break;
@@ -796,12 +818,12 @@ pub fn r1_paired_or_matched_allowed(doc: &ProjectDocument, source_sheet_id: Opti
     let first_n = first_n.unwrap_or(0);
     if first_n < 2 || !all_equal_counts {
         return ControlEnablement::disabled(
-            "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all Column data sets.",
+            "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all selected Column data sets.",
         );
     }
     let mut complete_rows = 0usize;
     for r in 0..col.row_count() {
-        if col.data_sets.iter().all(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
+        if checked_cols.iter().all(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
             complete_rows += 1;
             if complete_rows >= 2 {
                 break;
@@ -810,7 +832,7 @@ pub fn r1_paired_or_matched_allowed(doc: &ProjectDocument, source_sheet_id: Opti
     }
     if complete_rows < 2 {
         return ControlEnablement::disabled(
-            "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all Column data sets.",
+            "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all selected Column data sets.",
         );
     }
     ControlEnablement::enabled()

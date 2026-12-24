@@ -163,7 +163,9 @@ impl ResultSheetViewState {
             if self.active_tab_index >= result.tabs.len() {
                 self.active_tab_index = result.tabs.len() - 1;
             }
-            if self.bound_sheet_id.as_deref() == Some(result.id.as_str()) && self.bound_tab_idx.is_some_and(|idx| idx >= result.tabs.len()) {
+            if self.bound_sheet_id.as_deref() == Some(result.id.as_str())
+                && self.bound_tab_idx.is_some_and(|idx| idx >= result.tabs.len() || idx != self.active_tab_index)
+            {
                 self.clear_cell_selection();
             }
         }
@@ -319,6 +321,70 @@ impl ResultSheetViewState {
             ResultCell::Boolean(b) => String::from(if *b { "Yes" } else { "No" }),
         }
     }
+
+    /// Format a typed [`ResultCell`] at full IEEE-754 `f64` precision for clipboard copy / TSV
+    /// export (`CB-1868`), preserving exact numeric values without display-rounding truncation.
+    #[must_use]
+    pub fn format_result_cell_full_precision(cell: &ResultCell, _p_format: PValueFormat, is_survival_summary: bool) -> String {
+        match cell {
+            ResultCell::Empty => String::new(),
+            ResultCell::Number { value, prefix, units } => {
+                let num = if value.is_finite() { format_full_precision_f64(*value) } else { String::from("—") };
+                let pfx = prefix.as_deref().unwrap_or("");
+                match units.as_deref() {
+                    Some(u) if !u.is_empty() => format!("{pfx}{num} {u}"),
+                    _ => format!("{pfx}{num}"),
+                }
+            }
+            ResultCell::Integer(n) => n.to_string(),
+            ResultCell::ConfidenceInterval { lower, upper } => {
+                if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
+                    String::from("Unavailable")
+                } else if matches!(lower, CiBound::Open) && matches!(upper, CiBound::Open) {
+                    String::from(if is_survival_summary { "Not reached" } else { "Not bounded" })
+                } else {
+                    let lo = format_ci_bound_full_precision(*lower, is_survival_summary);
+                    let hi = format_ci_bound_full_precision(*upper, is_survival_summary);
+                    format!("[{lo}, {hi}]")
+                }
+            }
+            ResultCell::PValue { raw, formatted, .. } => {
+                if raw.is_finite() {
+                    format_full_precision_f64(*raw)
+                } else {
+                    formatted.clone()
+                }
+            }
+            ResultCell::Text(s) => {
+                if s.contains("???") {
+                    String::from("Unstable")
+                } else {
+                    s.clone()
+                }
+            }
+            ResultCell::Boolean(b) => String::from(if *b { "Yes" } else { "No" }),
+        }
+    }
+}
+
+fn format_ci_bound_full_precision(bound: CiBound, is_survival_summary: bool) -> String {
+    match bound {
+        CiBound::Finite(v) if v.is_finite() => format_full_precision_f64(v),
+        CiBound::Finite(_) | CiBound::Open => String::from(if is_survival_summary { "Not reached" } else { "unbounded" }),
+        CiBound::Unavailable => String::from("Unavailable"),
+    }
+}
+
+/// Lossless decimal representation of a finite `f64` for clipboard copy and downstream reuse (`CB-1868`).
+#[must_use]
+pub fn format_full_precision_f64(v: f64) -> String {
+    if !v.is_finite() {
+        return String::from("NaN");
+    }
+    if v == 0.0 {
+        return String::from("0");
+    }
+    v.to_string()
 }
 
 fn format_finite_f64(v: f64, sig_figs: Option<u8>) -> String {
@@ -570,11 +636,18 @@ fn collect_result_hooks(doc: &ProjectDocument, exclude_sheet_id: Option<&SheetId
         if exclude_sheet_id.is_some_and(|ex| ex == &res.id) {
             continue;
         }
+        let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|src| doc.resolve_source_data_sheet(src));
         for scalar in &res.scalars {
             if !scalar.value.is_finite() {
                 continue;
             }
-            let ds_suffix = scalar.data_set_index.map_or(String::new(), |ds| format!(" [ds {ds}]"));
+            let ds_suffix = scalar.data_set_index.map_or(String::new(), |ds| {
+                let title = source_ds.and_then(|sheet| data_column_title(sheet, ds)).map(str::trim).filter(|t| !t.is_empty());
+                match title {
+                    Some(name) => format!(" [{name}]"),
+                    None => format!(" [Data set {}]", ds + 1),
+                }
+            });
             let token = match scalar.data_set_index {
                 Some(ds) => format!("{{{{result:{}:{ds}:{}}}}}", res.id.as_str(), scalar.key),
                 None => format!("{{{{result:{}:{}}}}}", res.id.as_str(), scalar.key),
@@ -619,4 +692,86 @@ pub fn data_column_title(sheet: &DataSheet, col_idx: usize) -> Option<&str> {
 
 pub fn data_row_title(arch: &TableArchetype, row_idx: usize) -> Option<&str> {
     arch.row_title(row_idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AnalysisSpec, ColumnDesignHint, ColumnTable, ResultScalarEntry, ResultTabKind, TwoGroupSpec};
+
+    #[test]
+    fn cb_1868_full_precision_result_cell_copy_preserves_exact_f64() {
+        let cell = ResultCell::Number { value: 1.234_567_890_123_45, prefix: None, units: None };
+        assert_eq!(ResultSheetViewState::format_result_cell(&cell, PValueFormat::Apa), "1.2346");
+        let full = ResultSheetViewState::format_result_cell_full_precision(&cell, PValueFormat::Apa, false);
+        let parsed: f64 = full.parse().expect("parse full precision");
+        assert!((parsed - 1.234_567_890_123_45).abs() < 1e-14);
+
+        let p_cell = ResultCell::PValue { raw: 1.234_567e-9, formatted: String::from("<0.0001"), stars: String::from("****") };
+        let full_p = ResultSheetViewState::format_result_cell_full_precision(&p_cell, PValueFormat::Apa, false);
+        assert_eq!(full_p.parse::<f64>().expect("parse p"), 1.234_567e-9);
+    }
+
+    #[test]
+    fn cb_1870_sync_with_result_clears_selection_when_bound_tab_differs_from_active() {
+        let spec = AnalysisSpec::new("res-1", "d-1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.tabs.push(ResultTab {
+            id: String::from("tab-a"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::default(),
+            column_headers: vec![String::from("A")],
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        });
+        rs.tabs.push(ResultTab {
+            id: String::from("tab-b"),
+            title: String::from("Details"),
+            kind: ResultTabKind::Diagnostics,
+            column_headers: vec![String::from("B")],
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        });
+
+        let mut view = ResultSheetViewState::default();
+        view.sync_with_result(&rs);
+        view.bound_sheet_id = Some(String::from("res-1"));
+        view.bound_tab_idx = Some(0);
+        view.selected_anchor = Some((0, 0));
+        view.selected_focus = Some((1, 0));
+
+        // Direct tab index mutation without calling select_tab is still cleaned up on sync.
+        view.active_tab_index = 1;
+        view.sync_with_result(&rs);
+        assert_eq!(view.bound_tab_idx, None);
+        assert_eq!(view.selected_anchor, None);
+        assert_eq!(view.selected_focus, None);
+    }
+
+    #[test]
+    fn cb_1943_result_hook_label_uses_human_column_title_not_zero_based_ds_index() {
+        let mut doc = ProjectDocument::new("Hooks").expect("doc");
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col");
+        col.data_sets[0].title = String::from("Vehicle");
+        col.data_sets[1].title = String::from("Drug A");
+        doc.add_data_sheet(DataSheet::new("d-1", "Assay", TableArchetype::Column(col)).expect("ds")).expect("add ds");
+
+        let spec = AnalysisSpec::new("res-1", "d-1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.scalars.push(ResultScalarEntry { key: String::from("Mean"), data_set_index: Some(0), value: 4.2, units: None });
+        rs.scalars.push(ResultScalarEntry { key: String::from("Mean"), data_set_index: Some(1), value: 9.8, units: None });
+        doc.add_result_sheet(rs).expect("add rs");
+
+        let mut picker = ConstantHookPickerState::default();
+        picker.open_for_document(SheetId::new("g-target"), None, &doc);
+        let labels: Vec<&str> = picker.options.iter().map(|o| o.label.as_str()).collect();
+        assert!(labels.iter().any(|l| l.contains("[Vehicle]")), "expected human title Vehicle, got {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("[Drug A]")), "expected human title Drug A, got {labels:?}");
+        assert!(!labels.iter().any(|l| l.contains("[ds 0]") || l.contains("[ds 1]")), "must not expose 0-based [ds N]: {labels:?}");
+        // Template tokens remain 0-based for stable hook resolution.
+        assert!(picker.options.iter().any(|o| o.template_token == "{{result:res-1:0:Mean}}"));
+        assert!(picker.options.iter().any(|o| o.template_token == "{{result:res-1:1:Mean}}"));
+    }
 }

@@ -383,7 +383,7 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
             equation_id,
             parameters,
             noise,
-            ..
+            simulation_mode,
         })) => {
             state.simulate.seed_draft = seed.to_string();
             state.simulate.row_count_draft = row_count.to_string();
@@ -405,6 +405,7 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
             };
             state.simulate.noise_kind = nkind;
             state.simulate.noise_param_draft = nparam;
+            state.simulate.simulation_mode = simulation_mode.clone();
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed, sample_size, stratify_column, proportional_allocation })) => {
             state.random_sample.seed_draft = seed.to_string();
@@ -499,6 +500,15 @@ fn commit_edit_transform_draft_if_needed(
 ) -> bool {
     match kind {
         TransformModalKind::TransformValues => {
+            // Do not re-apply a stale Constant-K Y transform when a pharmacology kinetics preset is active (`CB-1915`).
+            let has_pharm = matches!(
+                app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind),
+                Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { pharmacology_preset: Some(_), .. }))
+            );
+            if has_pharm {
+                state.values.selected_k_op = None;
+                return true;
+            }
             let Some(k_op) = state.values.selected_k_op else {
                 return true;
             };

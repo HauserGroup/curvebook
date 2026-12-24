@@ -53,6 +53,8 @@ pub struct EditAnalysisParametersState {
     #[serde(default = "default_one_way_param_posthoc")]
     pub saved_one_way_param_posthoc: MultiplicityMethod,
     #[serde(default)]
+    pub saved_one_way_param_control_column: Option<usize>,
+    #[serde(default)]
     pub saved_non_selected_pairs_posthoc: Option<MultiplicityMethod>,
     #[serde(default = "default_true_flag")]
     pub saved_rm_geisser_greenhouse: bool,
@@ -116,6 +118,7 @@ impl Default for EditAnalysisParametersState {
             two_group_memory: TwoGroupSubmethodMemory::default(),
             saved_one_way_param_unpaired: default_one_way_param_unpaired(),
             saved_one_way_param_posthoc: default_one_way_param_posthoc(),
+            saved_one_way_param_control_column: None,
             saved_non_selected_pairs_posthoc: None,
             saved_rm_geisser_greenhouse: true,
             saved_one_way_rm_lognormal: false,

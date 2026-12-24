@@ -181,13 +181,15 @@ pub(super) fn render_fit_model_tab(
     if let Some(use_dsl) = form.segmented_row([
         SegmentItem::new("fit.eq.mode.builtin", builtin_tab_lbl.as_str(), false, !state.custom_dsl_enabled),
         SegmentItem::new("fit.eq.custom_toggle", custom_tab_lbl.as_str(), true, state.custom_dsl_enabled),
-    ]) {
+    ]) && use_dsl != state.custom_dsl_enabled
+    {
         state.custom_dsl_enabled = use_dsl;
         if use_dsl {
             edit_fit_draft(spec, intents, |fit| {
                 fit.custom_dsl = Some(state.custom_equation_draft.clone());
                 fit.parameter_rules.clear();
                 fit.relational_constraints.clear();
+                super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
@@ -204,6 +206,7 @@ pub(super) fn render_fit_model_tab(
                 fit.custom_dsl = None;
                 fit.parameter_rules.clear();
                 fit.relational_constraints.clear();
+                super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
@@ -226,6 +229,7 @@ pub(super) fn render_fit_model_tab(
                 fit.custom_dsl = Some(state.custom_equation_draft.clone());
                 fit.parameter_rules.clear();
                 fit.relational_constraints.clear();
+                super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
@@ -242,7 +246,20 @@ pub(super) fn render_fit_model_tab(
                 .value(Some(serde_json::json!(state.custom_equation_draft))),
         );
         if edit_resp.changed() {
-            edit_fit_draft(spec, intents, |fit| fit.custom_dsl = Some(state.custom_equation_draft.clone()));
+            let compiled_params = super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft).ok().map(|c| c.param_names);
+            edit_fit_draft(spec, intents, |fit| {
+                fit.custom_dsl = Some(state.custom_equation_draft.clone());
+                if compiled_params.is_some() {
+                    super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
+                    sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
+                }
+            });
+            if let Some(valid) = compiled_params {
+                state.initial_override_drafts.retain(|k, _| valid.contains(k));
+                state.constant_drafts.retain(|k, _| valid.contains(k));
+                state.lower_bound_drafts.retain(|k, _| valid.contains(k));
+                state.upper_bound_drafts.retain(|k, _| valid.contains(k));
+            }
         }
         let dsl_valid = match super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft) {
             Ok(compiled) => {
@@ -438,13 +455,14 @@ pub(super) fn render_fit_model_tab(
                             list_form.ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
                             state.last_scrolled_equation_id = Some(nl.equation_id.clone());
                         }
-                        if clicked {
+                        if clicked && !selected {
                             state.last_builtin_equation_id = Some(entry.id.clone());
                             edit_fit_draft(spec, intents, |fit| {
                                 fit.equation_id = entry.id.clone();
                                 fit.custom_dsl = None;
                                 fit.parameter_rules.clear();
                                 fit.relational_constraints.clear();
+                                super::helpers::prune_fit_stale_parameter_refs(fit, &state.dsl_compile_cache);
                                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
                             });
                             clear_fit_parameter_drafts(state);

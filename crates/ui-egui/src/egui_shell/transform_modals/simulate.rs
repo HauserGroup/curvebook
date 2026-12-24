@@ -1,6 +1,6 @@
 //! Simulate XY / curve data modal body, draft sync, and parameter parser.
 
-use curvebook_doc::{AnalysisKind, MAX_ROWS, MAX_SUBCOLUMNS, SimulationNoise, TransformAnalysisSpec};
+use curvebook_doc::{AnalysisKind, MAX_ROWS, MAX_SUBCOLUMNS, SimulationMode, SimulationNoise, TransformAnalysisSpec};
 
 use crate::UiApp;
 use crate::grid_view::parse_localized_number_input;
@@ -162,8 +162,9 @@ pub(super) fn validate_and_build_simulate_spec(
     state: &TransformModalsEguiState,
     preset: &crate::i18n::LocalePreset,
 ) -> Result<TransformAnalysisSpec, String> {
+    let is_non_xy_mode = matches!(state.simulate.simulation_mode, Some(SimulationMode::Column { .. } | SimulationMode::Contingency2x2 { .. }));
     let eq = state.simulate.equation_id_draft.trim();
-    if eq.is_empty() {
+    if !is_non_xy_mode && eq.is_empty() {
         return Err(String::from("Choose a model preset or enter a custom equation."));
     }
     let seed = state.simulate.seed_draft.trim().parse::<u64>().map_err(|_| String::from("Simulation seed must be a non-negative integer."))?;
@@ -189,11 +190,13 @@ pub(super) fn validate_and_build_simulate_spec(
     let x_max = parse_localized_number_input(state.simulate.x_max_draft.trim(), preset)
         .filter(|v| v.is_finite())
         .ok_or_else(|| String::from("X max must be a finite number."))?;
-    if row_count > 1 && x_min >= x_max {
-        return Err(String::from("X min must be strictly less than X max when rows > 1."));
-    }
-    if x_min > x_max {
-        return Err(String::from("X min must not exceed X max."));
+    if !is_non_xy_mode {
+        if row_count > 1 && x_min >= x_max {
+            return Err(String::from("X min must be strictly less than X max when rows > 1."));
+        }
+        if x_min > x_max {
+            return Err(String::from("X min must not exceed X max."));
+        }
     }
     let parameters = parse_simulate_parameters(&state.simulate.params_draft, preset)?;
     let noise = match state.simulate.noise_kind {
@@ -221,7 +224,7 @@ pub(super) fn validate_and_build_simulate_spec(
         equation_id: eq.to_owned(),
         parameters,
         noise,
-        simulation_mode: None,
+        simulation_mode: state.simulate.simulation_mode.clone(),
     })
 }
 

@@ -57,7 +57,9 @@ impl PrintJobSpec {
 
         let target_ids = resolve_print_sheet_ids(&self.sheet_ids, session.document())?;
         let scale_factor = self.scale_percent / 100.0;
-        let outer_margin = if self.crop_marks { CROP_MARGIN_PT.max(self.bleed_pt + 4.0) } else { self.bleed_pt };
+        // Bleed only applies when crop marks are enabled (CB-1941); unchecked crop marks ignore stale bleed_pt.
+        let effective_bleed_pt = if self.crop_marks { self.bleed_pt } else { 0.0 };
+        let outer_margin = if self.crop_marks { CROP_MARGIN_PT.max(effective_bleed_pt + 4.0) } else { 0.0 };
 
         let mut pages = Vec::with_capacity(target_ids.len());
         let mut trim_sizes = Vec::with_capacity(target_ids.len());
@@ -65,13 +67,12 @@ impl PrintJobSpec {
             let compiled = session.render_sheet_scene(sheet_id).map_err(|err| err.to_string())?;
             let scaled = scale_scene_for_print(&compiled, scale_factor);
             trim_sizes.push((scaled.width_pt, scaled.height_pt));
-            let decorated =
-                if self.crop_marks || self.bleed_pt > 0.0 { decorate_scene_for_print(&scaled, outer_margin, self.crop_marks) } else { scaled };
+            let decorated = if self.crop_marks { decorate_scene_for_print(&scaled, outer_margin, true) } else { scaled };
             pages.push(decorated);
         }
 
         let page_sizes_pt: Vec<(f64, f64)> = pages.iter().map(|p| (p.width_pt, p.height_pt)).collect();
-        let (trim_pt, bleed_pt) = compute_uniform_pdf_boxes(&trim_sizes, outer_margin, self.bleed_pt, self.crop_marks);
+        let (trim_pt, bleed_pt) = compute_uniform_pdf_boxes(&trim_sizes, outer_margin, effective_bleed_pt, self.crop_marks);
         let title = self.title.clone().or_else(|| Some(session.document().title.clone()));
         let pdf_opts = PdfExportOptions {
             color_space: self.color_space,
@@ -293,4 +294,25 @@ fn compute_uniform_pdf_boxes(trim_sizes: &[(f64, f64)], outer_margin: f64, bleed
         trim_box
     };
     (Some(trim_box), Some(bleed_box))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cb_1941_spool_pdf_ignores_stale_bleed_when_crop_marks_disabled() {
+        let mut sess = Session::new();
+        sess.execute("sheet.createData", json!({ "sheet_id": "d-1", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true })).expect("data");
+        let gid = sess.document().graph_sheets[0].id.clone();
+
+        let no_bleed = PrintJobSpec { sheet_ids: vec![gid.clone()], crop_marks: false, bleed_pt: 0.0, ..PrintJobSpec::default() };
+        let stale_bleed = PrintJobSpec { sheet_ids: vec![gid], crop_marks: false, bleed_pt: 12.0, ..PrintJobSpec::default() };
+
+        let out_clean = no_bleed.spool_pdf(&sess).expect("spool clean");
+        let out_stale = stale_bleed.spool_pdf(&sess).expect("spool stale");
+        assert_eq!(out_stale.page_sizes_pt, out_clean.page_sizes_pt, "bleed_pt must not expand page when crop_marks=false");
+        assert!(!String::from_utf8_lossy(&out_stale.pdf_bytes).contains("/BleedBox"));
+    }
 }

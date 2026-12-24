@@ -1,8 +1,8 @@
 //! GLM, Cox, Survival, Multiple-Imputation, and MV model-and-formula controls.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CoxTieMethod, GlmFamily, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec, SurvivalOtherValuePolicy,
-    TableArchetype,
+    AnalysisKind, AnalysisSpec, CoxTieMethod, FormulaTerm, GlmFamily, ModelFormulaSpec, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec,
+    SurvivalOtherValuePolicy, TableArchetype,
 };
 use curvebook_math::SafeClamp;
 use egui::Ui;
@@ -46,6 +46,22 @@ fn collect_term_combinations(
         collect_term_combinations(n, k, i + 1, cur, out, max_terms, truncated);
         cur.pop();
     }
+}
+
+fn format_formula_term(term: FormulaTerm, name: &impl Fn(usize) -> String) -> String {
+    match term {
+        FormulaTerm::Main(c) => name(c),
+        FormulaTerm::Interaction2(a, b) => format!("{}:{}", name(a), name(b)),
+        FormulaTerm::Interaction3(a, b, c) => format!("{}:{}:{}", name(a), name(b), name(c)),
+        FormulaTerm::Power { column, degree } => format!("{}^{degree}", name(column)),
+        FormulaTerm::Sqrt(c) => format!("sqrt({})", name(c)),
+        FormulaTerm::Ln(c) => format!("ln({})", name(c)),
+        FormulaTerm::Log10(c) => format!("log10({})", name(c)),
+    }
+}
+
+fn format_model_formula_terms(formula: &ModelFormulaSpec, name: &impl Fn(usize) -> String) -> String {
+    formula.terms.iter().enumerate().map(|(i, &t)| format!("β{}·{}", i + 1, format_formula_term(t, name))).collect::<Vec<_>>().join(" + ")
 }
 
 pub(super) fn build_live_symbolic_formula(spec: &AnalysisSpec, doc: &ProjectDocument) -> Option<String> {
@@ -97,15 +113,22 @@ pub(super) fn build_live_symbolic_formula(spec: &AnalysisSpec, doc: &ProjectDocu
                 GlmFamily::Logistic => format!("logit(P({y}=1))"),
                 GlmFamily::Poisson | GlmFamily::NegativeBinomial => format!("log(E[{y}])"),
             };
-            let preds = if glm.predictor_columns.is_empty() {
-                String::from("1")
+            if let Some(formula) = glm.formula.as_ref().filter(|f| !f.terms.is_empty()) {
+                let rhs = format_model_formula_terms(formula, &name);
+                if formula.include_intercept { Some(format!("{lhs} ~ β₀ + {rhs}")) } else { Some(format!("{lhs} ~ {rhs}  [no intercept]")) }
             } else {
-                glm.predictor_columns.iter().enumerate().map(|(i, &c)| format!("β{}·{}", i + 1, name(c))).collect::<Vec<_>>().join(" + ")
-            };
-            Some(format!("{lhs} ~ β₀ + {preds}"))
+                let preds = if glm.predictor_columns.is_empty() {
+                    String::from("1")
+                } else {
+                    glm.predictor_columns.iter().enumerate().map(|(i, &c)| format!("β{}·{}", i + 1, name(c))).collect::<Vec<_>>().join(" + ")
+                };
+                Some(format!("{lhs} ~ β₀ + {preds}"))
+            }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { predictor_columns, .. }) => {
-            let preds = if predictor_columns.is_empty() {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { predictor_columns, formula, .. }) => {
+            let preds = if let Some(f) = formula.as_ref().filter(|f| !f.terms.is_empty()) {
+                format_model_formula_terms(f, &name)
+            } else if predictor_columns.is_empty() {
                 String::from("0")
             } else {
                 predictor_columns.iter().enumerate().map(|(i, &c)| format!("β{}·{}", i + 1, name(c))).collect::<Vec<_>>().join(" + ")
@@ -205,6 +228,7 @@ pub(super) fn render_stat_mv_data_tab(
                             if let AnalysisKind::GeneralizedLinearModel(g) = kind {
                                 g.response_column = idx;
                                 g.predictor_columns.retain(|&c| c != idx);
+                                g.formula = None;
                             }
                         });
                     }
@@ -215,6 +239,13 @@ pub(super) fn render_stat_mv_data_tab(
                 "Predictor Covariates (X)",
                 "Select one or more independent explanatory columns included on the right-hand side of the model.",
             );
+            if glm.formula.as_ref().is_some_and(|f| !f.terms.is_empty()) {
+                form.ui.label(
+                    egui::RichText::new("Custom formula active; changing predictors below resets the formula to additive main effects.")
+                        .small()
+                        .color(form.tokens.text_muted),
+                );
+            }
             for (idx, var) in mv.variables.iter().enumerate() {
                 let en = if glm.response_column == idx {
                     ControlEnablement::disabled("Outcome variable cannot also be a predictor.")
@@ -225,16 +256,24 @@ pub(super) fn render_stat_mv_data_tab(
                     edit_analysis_draft(spec, intents, |kind| {
                         if let AnalysisKind::GeneralizedLinearModel(g) = kind {
                             toggle_sorted_col(&mut g.predictor_columns, idx);
+                            g.formula = None;
                         }
                     });
                 }
             }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, .. }) => {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, formula, .. }) => {
             form.section_title_with_tooltip(
                 "Time-to-Event & Status Indicator",
                 "Assign the elapsed time column and binary event indicator (1 = event, 0 = censored) for survival modeling.",
             );
+            if formula.as_ref().is_some_and(|f| !f.terms.is_empty()) {
+                form.ui.label(
+                    egui::RichText::new("Custom formula active; changing covariates below resets the formula to additive main effects.")
+                        .small()
+                        .color(form.tokens.text_muted),
+                );
+            }
             enum CoxRole {
                 Time,
                 Status,
@@ -260,9 +299,11 @@ pub(super) fn render_stat_mv_data_tab(
                                 time_column: tc,
                                 status_column: sc,
                                 predictor_columns: pc,
+                                formula: fm,
                                 ..
                             }) = kind
                             {
+                                *fm = None;
                                 match role {
                                     CoxRole::Time => {
                                         let prev_tc = *tc;

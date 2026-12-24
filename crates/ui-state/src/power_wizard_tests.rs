@@ -202,3 +202,53 @@ fn retrodesign_round_trips_through_request_doc_spec_and_result() {
     assert!(!range_summary.range_points.is_empty());
     assert!(!range_summary.curve_sweep.is_empty());
 }
+
+#[test]
+fn cb_1899_1900_1901_1902_power_wizard_family_effect_survival_and_one_sided_less() {
+    // CB-1899 & CB-1900: Switching from t-test (MeansAndSd, d = 0.80) to Correlation resets
+    // effect_mode to Standardized and standardized_effect to Correlation default r = 0.30.
+    let mut pw = PowerWizardState { effect_mode: PowerEffectInputMode::MeansAndSd, standardized_effect: 0.80, ..PowerWizardState::default() };
+    assert!(!PowerWizardState::supports_pilot_input_mode(PowerTestFamily::Correlation));
+    assert!(!PowerWizardState::supports_pilot_input_mode(PowerTestFamily::ChiSquare));
+    pw.set_family(PowerTestFamily::Correlation);
+    assert_eq!(pw.effect_mode, PowerEffectInputMode::Standardized);
+    assert!((pw.standardized_effect - 0.30).abs() < 1e-12);
+    assert!(pw.recalculate().is_ok());
+
+    // CB-1901: Events-only LogRankSurvival spec with event_prob_group1 = None preserves None on round-trip.
+    let events_only_spec = curvebook_doc::PowerAnalysisSpec {
+        family: PowerTestFamily::LogRankSurvival,
+        solve_target: PowerSolveTarget::SampleSize,
+        tail_mode: TailMode::TwoSided,
+        alpha: 0.05,
+        target_power: Some(0.80),
+        sample_size: None,
+        sample_size_group2: None,
+        allocation_ratio: 1.0,
+        effect: PowerEffectSpec::HazardRatio { hazard_ratio: 0.65, event_prob_group1: None, event_prob_group2: None },
+        num_groups: None,
+        chi_square_df: 1.0,
+        two_proportions_mode: TwoProportionsMethod::PooledNullUnpooledAlt,
+        continuity_correction: false,
+        correlation_method: CorrelationPowerMethod::FisherZ,
+        info_sheet_id: None,
+        survival_method: SurvivalPowerMethod::Schoenfeld,
+        target_events: None,
+        event_prob_group1: None,
+        event_prob_group2: None,
+        assumed_true_effect: None,
+        assumed_true_effect_range: None,
+        assumed_effect_source: None,
+    };
+    pw.sync_from_doc_spec(&events_only_spec);
+    assert!(!pw.survival_event_prob_set);
+    let rt = pw.to_doc_spec(None);
+    assert_eq!(rt.event_prob_group1, None);
+    assert!(matches!(rt.effect, PowerEffectSpec::HazardRatio { event_prob_group1: None, .. }));
+
+    // CB-1902: One-sided H1 < 0 (Less) aligns sign so solve succeeds instead of failing with InvalidParameter.
+    let mut pw_less = PowerWizardState { two_tailed: false, one_sided_greater: false, ..PowerWizardState::default() };
+    pw_less.align_effect_direction_for_tail();
+    assert!(pw_less.standardized_effect < 0.0);
+    assert!(pw_less.recalculate().is_ok(), "one-sided Less should solve cleanly: {:?}", pw_less.validation_error);
+}

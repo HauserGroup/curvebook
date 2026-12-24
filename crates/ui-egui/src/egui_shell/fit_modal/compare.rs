@@ -20,10 +20,14 @@ fn is_nested_alternative(nl: &NonlinearFitSpec, alt_id: &str) -> bool {
     nl.custom_dsl.is_none() && builtin_nesting_relation(&nl.equation_id, alt_id).is_some()
 }
 
+fn is_same_primary_builtin(nl: &NonlinearFitSpec, candidate_id: &str) -> bool {
+    nl.custom_dsl.is_none() && candidate_id == nl.equation_id
+}
+
 fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod, current_alt: &str) -> String {
     let requires_nesting = matches!(method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
     if requires_nesting {
-        if current_alt != nl.equation_id && is_nested_alternative(nl, current_alt) {
+        if !is_same_primary_builtin(nl, current_alt) && is_nested_alternative(nl, current_alt) {
             return current_alt.to_owned();
         }
         if nl.custom_dsl.is_none()
@@ -32,12 +36,12 @@ fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod,
             return partner.to_owned();
         }
     }
-    if current_alt != nl.equation_id {
+    if !is_same_primary_builtin(nl, current_alt) {
         return current_alt.to_owned();
     }
-    // `CB-616`: Avoid self-comparison (e.g. `straight_line` vs. `straight_line`) by picking the
-    // first distinct builtin catalog equation.
-    builtin_catalog().iter().find(|entry| entry.id != nl.equation_id).map_or_else(|| current_alt.to_owned(), |entry| entry.id.clone())
+    // `CB-616` / `CB-1922`: Avoid self-comparison on built-in models, while allowing custom DSL
+    // equations to compare against any built-in model including the one they were cloned from.
+    builtin_catalog().iter().find(|entry| !is_same_primary_builtin(nl, &entry.id)).map_or_else(|| current_alt.to_owned(), |entry| entry.id.clone())
 }
 
 pub(super) struct FitCompareTabCtx<'a> {
@@ -575,7 +579,7 @@ fn render_alternative_equation_picker(
     let mut candidates: Vec<&curvebook_fit::EquationCatalogEntry> = builtin_catalog()
         .iter()
         .filter(|entry| {
-            entry.id != nl.equation_id
+            !is_same_primary_builtin(nl, &entry.id)
                 && (needle.is_empty() || entry.name.to_ascii_lowercase().contains(&needle) || entry.id.to_ascii_lowercase().contains(&needle))
         })
         .collect();

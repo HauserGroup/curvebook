@@ -109,10 +109,18 @@ impl AnalyzeDialogState {
             for cand in &mut self.variable_candidates {
                 cand.selected = false;
             }
-        } else if leaving_pcr && self.selected_data_sets.is_empty() {
+        } else if leaving_pcr {
+            self.mv_corr.pcr_outcome_column = None;
             for cand in &mut self.variable_candidates {
-                cand.selected = true;
+                cand.is_response = false;
             }
+            if self.selected_data_sets.is_empty() {
+                for cand in &mut self.variable_candidates {
+                    cand.selected = true;
+                }
+            }
+        } else if entry_id == "stats.pca" {
+            self.mv_corr.pcr_outcome_column = None;
         }
     }
 
