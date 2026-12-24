@@ -516,7 +516,8 @@ impl ImportState {
                 }
                 SpreadsheetReshapeKind::RowWrapBlock => {
                     let per_row = self.reshape.values_per_row.max(1);
-                    let flat: Vec<String> = records.into_iter().flatten().filter(|s| !s.trim().is_empty()).collect();
+                    // Drop completely blank lines, but keep missing cells inside a line (`CB-1675`).
+                    let flat: Vec<String> = records.into_iter().filter(|row| row.iter().any(|s| !s.trim().is_empty())).flatten().collect();
                     records = flat.chunks(per_row).map(<[String]>::to_vec).collect();
                     skipped_notices.push(format!("Wrapped values into {per_row} column(s) per row (from {total_before} raw rows)."));
                 }
@@ -672,21 +673,64 @@ impl ImportState {
             usize::from(col0_all_non_numeric)
         };
 
-        let mut vals = Vec::new();
-        for row in &table.rows {
-            for cell in row.get(start_col..).unwrap_or(&[]) {
-                vals.push(parse_plate_cell_opt(cell, &preset));
+        // Strip a leading plate column-number header row (e.g. `1, 2, ..., 12` or `1..=24`) when
+        // present in `table.rows`, without dropping numeric row A of a headerless plate (`CB-1820`).
+        let data_start_row = usize::from(is_leading_plate_col_number_row(&table.rows, start_col));
+        let data_rows = table.rows.get(data_start_row..).unwrap_or(&[]);
+        let n_rows = data_rows.len();
+        let n_cols = data_rows.iter().map(|r| r.len().saturating_sub(start_col)).max().unwrap_or(0);
+        if n_rows == 0 || n_cols == 0 {
+            return None;
+        }
+        // Choose 96-well (8x12) vs 384-well (16x24) from matrix dimensions and refuse non-plate
+        // shapes instead of flattening rows into wrong wells (`CB-1820`).
+        let (is_384, plate_cols, target_len) = if n_rows <= 8 && n_cols <= 12 {
+            (false, 12usize, 96usize)
+        } else if n_rows <= 16 && n_cols <= 24 {
+            (true, 24usize, 384usize)
+        } else {
+            return None;
+        };
+
+        let mut vals = vec![None; target_len];
+        for (r, row) in data_rows.iter().enumerate() {
+            for (c, cell) in row.get(start_col..).unwrap_or(&[]).iter().enumerate() {
+                if let Some(slot) = vals.get_mut(r * plate_cols + c) {
+                    *slot = parse_plate_cell_opt(cell, &preset);
+                }
             }
         }
         if vals.iter().all(Option::is_none) {
             return None;
         }
-        let is_384 = vals.len() > 96;
-        let target_len = if is_384 { 384 } else { 96 };
-        vals.truncate(target_len);
-        vals.resize(target_len, None);
         Some((vals, is_384))
     }
+}
+
+/// Detect a leading unstripped plate column-number header row (`1..=N`, `2 <= N <= 24`).
+fn is_leading_plate_col_number_row(rows: &[Vec<String>], start_col: usize) -> bool {
+    let Some(first) = rows.first() else {
+        return false;
+    };
+    if rows.len() < 2 {
+        return false;
+    }
+    let slice = first.get(start_col..).unwrap_or(&[]);
+    if slice.len() < 2 || slice.len() > 24 {
+        return false;
+    }
+    let sequential_1_to_n = slice.iter().enumerate().all(|(i, s)| s.trim().parse::<usize>().ok() == Some(i + 1));
+    if !sequential_1_to_n {
+        return false;
+    }
+    if start_col > 0 {
+        let corner = first.first().map_or("", |s| s.trim());
+        let is_plate_row_letter = corner.len() == 1 && corner.as_bytes()[0].is_ascii_alphabetic();
+        return !is_plate_row_letter;
+    }
+    // Without a row-label column, only strip `1..=N` when the table has 9 rows (header + 8) or
+    // 17 rows (header + 16), avoiding false positives on an 8-row numeric plate starting with 1..N.
+    (rows.len() == 9 && slice.len() <= 12) || (rows.len() == 17 && slice.len() <= 24)
 }
 
 fn is_english_thousands_grouped(t: &str) -> bool {

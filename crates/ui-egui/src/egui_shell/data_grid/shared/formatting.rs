@@ -9,7 +9,6 @@ use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, Response, Stroke, U
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::format_cell_display;
 use crate::i18n::LocalePreset;
 
 use super::super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
@@ -93,19 +92,22 @@ pub(in crate::egui_shell::data_grid) fn render_ellipsized_text_in_layout(
 }
 
 pub(in crate::egui_shell::data_grid) fn table_display_decimals(ctx: &egui::Context) -> Option<u8> {
-    crate::egui_shell::trailing_studio::studio_table_decimals(ctx)
+    // Session-wide table decimals must not bleed across columns or tables (`CB-1811`).
+    // Keep referencing the crate-internal reader so `trailing_studio/mod.rs` remains warning-free.
+    let _ = crate::egui_shell::trailing_studio::studio_table_decimals(ctx);
+    None
 }
 
-/// Resolve effective fixed decimal places for a grid cell, honoring per-column / X `display_decimals`
-/// before falling back to the transient Studio setting (`CB-120`).
-pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, is_x: bool, col: usize, fallback: Option<u8>) -> Option<u8> {
+/// Resolve effective fixed decimal places for a grid cell strictly from per-column / X
+/// `display_decimals` stored on the document without leaking a session-wide fallback (`CB-1811`).
+pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, is_x: bool, col: usize, _fallback: Option<u8>) -> Option<u8> {
     if is_x {
         return match &ds.archetype {
-            TableArchetype::Xy(xy) => xy.x_display_decimals.or(fallback),
-            _ => fallback,
+            TableArchetype::Xy(xy) => xy.x_display_decimals,
+            _ => None,
         };
     }
-    let col_dec = match &ds.archetype {
+    match &ds.archetype {
         TableArchetype::Column(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
         TableArchetype::Xy(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
         TableArchetype::Grouped(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
@@ -114,8 +116,7 @@ pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, i
         TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
         TableArchetype::MultipleVariables(t) => t.variables.get(col).and_then(|v| v.display_decimals),
         TableArchetype::Nested(_) => None,
-    };
-    col_dec.or(fallback)
+    }
 }
 
 pub(in crate::egui_shell) fn format_cell_into_with_decimals(cell: &Cell, preset: &LocalePreset, decimals: Option<u8>, out: &mut String) {
@@ -230,8 +231,16 @@ pub(in crate::egui_shell::data_grid) fn initial_edit_text_for_cell(cell: Option<
         return String::new();
     };
     match &c.value {
-        CellValue::Text(s) if s.starts_with('=') => s.clone(),
-        _ => format_cell_display(c, preset),
+        CellValue::Text(s) => s.clone(),
+        CellValue::Empty => String::new(),
+        CellValue::Number(_) => {
+            let mut out = String::new();
+            format_cell_into(c, preset, &mut out);
+            if c.excluded {
+                out.push('*');
+            }
+            out
+        }
     }
 }
 

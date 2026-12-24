@@ -943,9 +943,14 @@ pub fn is_grid_cell_widget_selected_without_inline_edit(app: &UiApp, wid: &str) 
         && app.egui_views.column_grid.inline_edit.is_none()
 }
 
-/// Commit any active grid inline editor cleanly before switching sheets or tabs.
+/// Commit any active grid inline editor cleanly before switching sheets, tabs, saving, or quitting (`CB-1831`).
 pub fn commit_active_grid_inline_edit(app: &mut UiApp) {
     let _ = crate::interaction::commit_inline_edit_if_active(app);
+    let egui_ctx = app.headless_egui.inner.lock().ok().and_then(|g| g.as_ref().map(|(c, _)| c.clone()));
+    let mut intents = super::super::data_grid::take_active_grid_inline_edit_intents(app, egui_ctx.as_ref());
+    if !intents.is_empty() {
+        let _ = intents.commit_if_settled(app, false);
+    }
 }
 
 fn collect_outcome_command_ids(outcomes: &[UiIntentOutcome]) -> Vec<String> {

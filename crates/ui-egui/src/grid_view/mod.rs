@@ -39,8 +39,8 @@ pub use navigation::{
     linked_region_for_cell_subcol, total_flat_data_subcolumns,
 };
 pub(crate) use navigation::{
-    data_set_subcolumn_count, flat_index_for_coord, paste_text_into_active_x_cell, range_overlaps_linked_region, resolve_flat_coord,
-    selection_cell_count,
+    data_set_subcolumn_count, flat_index_for_coord, jump_boundary_step, paste_text_into_active_x_cell, range_overlaps_linked_region,
+    resolve_flat_coord, selection_cell_count,
 };
 pub use variables_dialog::{VariableRoleHeader, VariablesDialogState};
 
@@ -74,6 +74,10 @@ pub struct GridViewState {
     pub(super) selected_rows: Vec<usize>,
     #[serde(default)]
     pub(super) selected_coords: Vec<GridCellCoord>,
+    /// Uncapped disjoint column-aligned selection blocks retained when `Cmd/Ctrl+Click` modifies
+    /// a selection larger than `MAX_MATERIALIZED_SELECTION_COORDS` (`CB-1829`).
+    #[serde(default)]
+    pub(super) selected_ranges: Vec<curvebook_doc::SheetCellRange>,
     /// Sorted, deduplicated `(col, subcol)` pairs present in `selected_coords` (`CB-1182`).
     #[serde(default)]
     pub(super) selected_col_subcols: Vec<(usize, usize)>,

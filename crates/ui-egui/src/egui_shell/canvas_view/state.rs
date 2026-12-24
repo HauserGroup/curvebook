@@ -321,9 +321,13 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     }
 
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
+    let (cur, cur_pan) = {
+        let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+        let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
+        (cur, [f64::from(cur_view.pan_pt[0]), f64::from(cur_view.pan_pt[1])])
+    };
     app.canvas_dialogs.pan_zoom.zoom = cur;
+    app.canvas_dialogs.pan_zoom.pan_pt = cur_pan;
     app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
     let next = app.canvas_dialogs.pan_zoom.zoom.clamp_or_lo(0.1, 8.0);
     app.canvas_dialogs.canvas.zoom = next;
@@ -331,7 +335,12 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     if let Some(ref sid) = target_sid {
         app.canvas_dialogs.mark_sheet_zoomed_in_session(sid);
     }
+    let next_pan = app.canvas_dialogs.pan_zoom.pan_pt;
     let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    #[allow(clippy::cast_possible_truncation)]
+    if next_pan.iter().all(|v| v.is_finite()) {
+        view.pan_pt = [next_pan[0] as f32, next_pan[1] as f32];
+    }
     view.apply_manual_zoom(target_sid.as_ref(), next);
 }
 

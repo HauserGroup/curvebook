@@ -385,8 +385,8 @@ impl DesktopHostRuntime {
         let anchor = win
             .app
             .grid
-            .tool
-            .active
+            .paste_anchor_for_sheet(&sheet_id)
+            .or(win.app.grid.tool.active)
             .map_or_else(|| json!({ "row": 0, "col": 0, "subcol": 0 }), |c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol }));
         let dec_char = win.app.locale_preset.decimal_separator;
         let clean_paste = paste_text.strip_prefix('\u{FEFF}').unwrap_or(&paste_text).replace('\0', "");

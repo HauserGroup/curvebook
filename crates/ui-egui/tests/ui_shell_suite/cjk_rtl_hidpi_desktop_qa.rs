@@ -120,8 +120,11 @@ fn layout_live_plot_origin_drag_snap_and_resize_handle_commit() {
     app.canvas_dialogs.canvas.snap_to_grid = false;
     let sub0 = app.session().render_sheet_scene(&g1).expect("compile g1");
     let sub1 = app.session().render_sheet_scene(&g2).expect("compile g2");
-    let p0_origin = PointPt::new(24.0 + sub0.plot_rect_pt.x, 24.0 + sub0.plot_rect_pt.y);
-    let p1_offset = PointPt::new(sub1.plot_rect_pt.x, sub1.plot_rect_pt.y);
+    // Match `layout_sheet.rs` panel fit scaling (`CB-1843`: panels are 200x150 and 170x130).
+    let scale0 = (200.0 / sub0.width_pt.max(1.0)).min(150.0 / sub0.height_pt.max(1.0)).max(0.05);
+    let scale1 = (170.0 / sub1.width_pt.max(1.0)).min(130.0 / sub1.height_pt.max(1.0)).max(0.05);
+    let p0_origin = PointPt::new(24.0 + sub0.plot_rect_pt.x * scale0, 24.0 + sub0.plot_rect_pt.y * scale0);
+    let p1_offset = PointPt::new(sub1.plot_rect_pt.x * scale1, sub1.plot_rect_pt.y * scale1);
 
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.5));
     let p0_rect = h.driver.frame_meta().find_by_widget_id("canvas.layout_panel.0").expect("panel 0").clipped_rect;

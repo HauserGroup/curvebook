@@ -41,8 +41,12 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             crate::egui_shell::canvas_view::apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
         }
         UiIntent::CanvasPanDelta { secondary, delta_x, delta_y } => {
-            if app.split.enabled {
-                let view = if secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+            // Always store pan per sheet on `view.pan_pt` (persisted per sheet in `sheet_viewports`)
+            // so panning one figure never shifts other sheets (`CB-1844`).
+            let split_enabled = app.split.enabled;
+            let use_secondary = split_enabled && secondary;
+            let active_pan = {
+                let view = if use_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
                 if let Some([mx, my]) = view.last_max_pan_pt {
                     view.pan_pt[0] = view.pan_pt[0].clamp_or_lo(-mx, mx);
                     view.pan_pt[1] = view.pan_pt[1].clamp_or_lo(-my, my);
@@ -55,25 +59,12 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
                     }
                     view.pan_pt = pan;
                 }
-            } else {
-                let clamp_single_pane_pan = |pan: &mut [f64; 2], base: [f32; 2], max_pan: Option<[f32; 2]>| {
-                    if let Some([mx, my]) = max_pan {
-                        let base_x = f64::from(base[0]);
-                        let base_y = f64::from(base[1]);
-                        let mx64 = f64::from(mx);
-                        let my64 = f64::from(my);
-                        pan[0] = (base_x + pan[0]).clamp_or_lo(-mx64, mx64) - base_x;
-                        pan[1] = (base_y + pan[1]).clamp_or_lo(-my64, my64) - base_y;
-                    }
-                };
-                let base = app.egui_views.canvas_view.pan_pt;
-                let max_pan = app.egui_views.canvas_view.last_max_pan_pt;
-                clamp_single_pane_pan(&mut app.canvas_dialogs.pan_zoom.pan_pt, base, max_pan);
-                app.canvas_dialogs.pan_zoom.apply_pan_delta([f64::from(delta_x), f64::from(delta_y)], 0.016);
-                clamp_single_pane_pan(&mut app.canvas_dialogs.pan_zoom.pan_pt, base, max_pan);
+                [f64::from(view.pan_pt[0]), f64::from(view.pan_pt[1])]
+            };
+            if !split_enabled {
+                app.canvas_dialogs.pan_zoom.pan_pt = active_pan;
                 app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
-                app.canvas_dialogs.canvas.pan_pt =
-                    curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
+                app.canvas_dialogs.canvas.pan_pt = curvebook_chart::PointPt::new(active_pan[0], active_pan[1]);
             }
         }
         UiIntent::SetFormulaBarInput { text } => {

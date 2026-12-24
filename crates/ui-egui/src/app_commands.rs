@@ -404,6 +404,14 @@ impl UiApp {
             cv.direct_label_drag = None;
             cv.dragging_user_guide = None;
             cv.annotation_drag_preview = None;
+            // Clear index-based canvas selection on undo/redo/restore so reordering objects never
+            // leaves a different object selected (`CB-1846`).
+            cv.selected_panel_index = None;
+            cv.selected_graph_annotation = None;
+            for vp in cv.sheet_viewports.values_mut() {
+                vp.selected_panel_index = None;
+                vp.selected_graph_annotation = None;
+            }
         };
         clear_canvas(&mut self.egui_views.canvas_view);
         clear_canvas(&mut self.egui_views.center_stage.secondary_canvas_view);

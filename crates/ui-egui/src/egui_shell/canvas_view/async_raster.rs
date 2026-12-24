@@ -629,8 +629,10 @@ fn compute_sheet_content_rev_recursive(
     w.write_u64(hash_single_sheet_payload(doc, sheet_id));
 
     let mut deps = doc.upstream_dependencies(sheet_id);
-    // Include peer graphs in any shared axis link group so linked-axis rescales invalidate this graph.
-    if doc.graph_sheet(sheet_id).is_some() {
+    // Include peer graphs in any shared axis link group so linked-axis rescales invalidate this graph,
+    // and include ResultSheets sourced from this graph's data table(s) so editing or deleting a
+    // survival/volcano/diagnostic analysis invalidates the cached figure (`CB-1840`).
+    if let Some(gs) = doc.graph_sheet(sheet_id) {
         for group in &doc.axis_link_groups {
             if group.members.iter().any(|gid| gid == sheet_id) {
                 for peer in &group.members {
@@ -640,10 +642,28 @@ fn compute_sheet_content_rev_recursive(
                 }
             }
         }
+        let mut source_data_ids: HashSet<&SheetId> = HashSet::new();
+        if doc.data_sheet(&gs.spec.primary_source_sheet_id).is_some() {
+            source_data_ids.insert(&gs.spec.primary_source_sheet_id);
+        }
+        for dep in &deps {
+            if doc.data_sheet(dep).is_some() {
+                source_data_ids.insert(dep);
+            }
+        }
+        let matching_results: Vec<SheetId> = doc
+            .result_sheets
+            .iter()
+            .filter(|rs| rs.analysis.source_sheet_id.as_ref().is_some_and(|sid| source_data_ids.contains(sid)))
+            .map(|rs| rs.id.clone())
+            .collect();
+        deps.extend(matching_results);
     }
     deps.sort();
     deps.dedup();
+    w.write_u64(deps.len() as u64);
     for dep in deps {
+        let _ = w.write_all(dep.as_str().as_bytes());
         let dep_rev = compute_sheet_content_rev_recursive(doc, &dep, cache, visiting);
         w.write_u64(dep_rev);
     }

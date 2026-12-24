@@ -22,7 +22,7 @@ pub(super) fn single_step(row: usize, flat_col: usize, total_rows: usize, total_
     }
 }
 
-pub(super) fn jump_boundary_step(
+pub(crate) fn jump_boundary_step(
     sheet: &DataSheet,
     row: usize,
     flat_col: usize,
@@ -386,6 +386,11 @@ fn prepare_clear_selected_cells(ds: &DataSheet, grid: &GridViewState) -> ClearSe
     match &target {
         GridClipboardTarget::Range(range) => {
             if first_overlapping_linked_cell(ds, *range) {
+                return ClearSelectionPlan::LinkBlocked;
+            }
+        }
+        GridClipboardTarget::Ranges(ranges) => {
+            if ranges.iter().any(|range| first_overlapping_linked_cell(ds, *range)) {
                 return ClearSelectionPlan::LinkBlocked;
             }
         }

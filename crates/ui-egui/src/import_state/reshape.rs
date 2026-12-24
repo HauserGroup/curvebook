@@ -129,23 +129,55 @@ fn parse_plate_cell_token(tok: &str, preset: &LocalePreset) -> Result<Option<f64
 /// # Errors
 /// Returns a descriptive error string when a non-empty, non-sentinel token is not a finite number.
 pub(crate) fn parse_plate_values_text_with_locale(raw: &str, preset: &LocalePreset) -> Result<Vec<Option<f64>>, String> {
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.contains('\t') || trimmed.contains(';') || (preset.decimal_separator != ',' && trimmed.contains(',')) {
-            let split_iter: Box<dyn Iterator<Item = &str>> =
-                if preset.decimal_separator == ',' { Box::new(trimmed.split(['\t', ';'])) } else { Box::new(trimmed.split([',', '\t', ';'])) };
-            for cell in split_iter {
-                out.push(parse_plate_cell_token(cell, preset)?);
+    let normalized = if raw.contains('\r') { raw.replace("\r\n", "\n").replace('\r', "\n") } else { raw.to_owned() };
+    let mut lines: Vec<&str> = normalized.split('\n').collect();
+    // Strip only leading/trailing completely empty lines (without delimiters) caused by outer
+    // newlines; preserve leading/trailing tabs (empty corner wells) and interior empty rows (`CB-1835`).
+    while lines.first().is_some_and(|l| l.is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let has_delim = lines.iter().any(|l| l.contains('\t') || l.contains(';') || (preset.decimal_separator != ',' && l.contains(',')));
+    if !has_delim {
+        let mut out = Vec::new();
+        for line in lines {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
             }
-        } else {
             for cell in trimmed.split_whitespace() {
                 out.push(parse_plate_cell_token(cell, preset)?);
             }
         }
+        return Ok(out);
+    }
+    let mut parsed_rows: Vec<Vec<Option<f64>>> = Vec::with_capacity(lines.len());
+    let mut max_cols = 0usize;
+    for line in lines {
+        if line.is_empty() {
+            parsed_rows.push(Vec::new());
+            continue;
+        }
+        let split_iter: Box<dyn Iterator<Item = &str>> =
+            if preset.decimal_separator == ',' { Box::new(line.split(['\t', ';'])) } else { Box::new(line.split([',', '\t', ';'])) };
+        let mut row = Vec::new();
+        for cell in split_iter {
+            row.push(parse_plate_cell_token(cell, preset)?);
+        }
+        max_cols = max_cols.max(row.len());
+        parsed_rows.push(row);
+    }
+    let mut out = Vec::with_capacity(parsed_rows.len().saturating_mul(max_cols.max(1)));
+    for mut row in parsed_rows {
+        if row.is_empty() && max_cols > 0 {
+            row.resize(max_cols, None);
+        }
+        out.extend(row);
     }
     Ok(out)
 }
@@ -158,7 +190,7 @@ impl Default for ImportReshapeState {
             title: String::from("Reshaped Import"),
             target_kind: TableKind::Grouped,
             x_title: String::from("Concentration"),
-            subtract_blank_mean: true,
+            subtract_blank_mean: false,
             plate_values: Vec::new(),
             plate_roles: Vec::new(),
             tidy_csv: String::new(),
@@ -390,13 +422,18 @@ pub fn open_plate_map_editor_from_import_preview(app: &mut UiApp) {
         app.grid.import_reshape.plate_values = vals;
         let expected = if is_384 { 384 } else { 96 };
         if app.grid.import_reshape.plate_roles.len() != expected {
-            app.grid.import_reshape.plate_roles =
-                crate::egui_shell::import_wizard::default_plate_roles(is_384, app.grid.import_reshape.subtract_blank_mean);
+            // Never silently assign Row A as Blank (`CB-1834`).
+            app.grid.import_reshape.plate_roles = crate::egui_shell::import_wizard::default_plate_roles(is_384, false);
         }
         let stem = app.grid.import.default_title_stem();
         if !stem.is_empty() {
             app.grid.import_reshape.title = stem;
         }
+        app.grid.import_reshape.plate_status_message = None;
+    } else if app.grid.import.has_loaded_source() {
+        app.grid.import_reshape.plate_values.clear();
+        app.grid.import_reshape.plate_status_message =
+            Some((PlateStatusKind::Error, String::from("Loaded table does not fit a 96-well (<=8x12) or 384-well (<=16x24) plate shape.")));
     }
     app.canvas_dialogs.open_import_reshape();
     app.sync_views();

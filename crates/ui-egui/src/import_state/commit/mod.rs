@@ -213,6 +213,25 @@ fn validate_wizard_internal_source(app: &UiApp, target_id: &SheetId) -> Result<(
 }
 
 fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
+    // Keep the user's pre-commit wizard settings intact if commit fails (`CB-1822`).
+    let saved_import = app
+        .egui_views
+        .import_wizard
+        .wizard
+        .pending_commit
+        .as_mut()
+        .and_then(|p| p.commit_state.take())
+        .map(|commit_wiz| std::mem::replace(&mut app.grid.import, *commit_wiz));
+    let res = commit_wizard_inner(app);
+    if res.is_err()
+        && let Some(prev) = saved_import
+    {
+        app.grid.import = prev;
+    }
+    res
+}
+
+fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
     if app.grid.import.origin_kind == ImportOriginKind::XlsxWorkbook {
         if !app.grid.import.xlsx_sheets.is_empty() && app.grid.import.selected_xlsx_sheet_names().is_empty() {
             return Err(EngineError::with_code(ErrorCode::BadInput, "select at least one worksheet before importing the .xlsx workbook"));

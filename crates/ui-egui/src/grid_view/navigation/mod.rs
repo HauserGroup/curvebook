@@ -24,7 +24,7 @@ pub(super) use coords::{find_linked_region_at, selection_flat_bounds};
 
 pub(super) use input::grid_disabled_err;
 pub use input::{handle_grid_key_down, handle_grid_text_input, linked_region_for_cell, linked_region_for_cell_subcol};
-pub(crate) use input::{paste_text_into_active_x_cell, range_overlaps_linked_region};
+pub(crate) use input::{jump_boundary_step, paste_text_into_active_x_cell, range_overlaps_linked_region};
 
 #[cfg(any(test, feature = "test-support"))]
 use coords::append_row_coords_bounded;
@@ -32,7 +32,7 @@ use coords::{
     bounded_row_range_vec, build_exclusion_ranges, first_populated_row_in_range, graph_target_for_coord, last_populated_row_in_range,
     populated_row_bound_for_sheet,
 };
-use input::{jump_boundary_step, single_step};
+use input::single_step;
 
 const MAX_MATERIALIZED_SELECTION_COORDS: usize = 4_096;
 
@@ -50,6 +50,8 @@ pub enum MoveDirection {
 pub enum GridClipboardTarget {
     /// Uncapped contiguous rectangular range clamped to valid sheet bounds.
     Range(SheetCellRange),
+    /// Uncapped disjoint rectangular blocks (`CB-1829`).
+    Ranges(Vec<SheetCellRange>),
     /// Exact deduplicated discontiguous cells sorted in reading order.
     Cells(Vec<CellCoord>),
     /// Active single X/Time column cell on an `Xy` or `Survival` table (`CB-827`).
@@ -79,6 +81,7 @@ impl GridClipboardTarget {
                 vec![json!({ "sheet_id": sheet.id.as_str(), "cells": cells_json })]
             }
             Self::Range(range) => range_clear_cells_requests(sheet, *range),
+            Self::Ranges(ranges) => ranges.iter().flat_map(|range| range_clear_cells_requests(sheet, *range)).collect(),
         }
     }
 
@@ -218,6 +221,32 @@ impl GridViewState {
         if self.selection_belongs_to(sheet_id) { &self.selected_coords } else { &[] }
     }
 
+    /// Return uncapped disjoint block ranges only when the selection belongs to `sheet_id` (`CB-1829`).
+    #[must_use]
+    pub fn selected_ranges_for_sheet(&self, sheet_id: &SheetId) -> &[SheetCellRange] {
+        if self.selection_belongs_to(sheet_id) { &self.selected_ranges } else { &[] }
+    }
+
+    /// Return the top-left paste anchor cell for `sheet_id` (`CB-1819`):
+    /// uses the first/minimum selected cell rather than the far active endpoint of an extended selection.
+    #[must_use]
+    pub fn paste_anchor_for_sheet(&self, sheet_id: &SheetId) -> Option<GridCellCoord> {
+        if !self.selection_belongs_to(sheet_id) {
+            return None;
+        }
+        if !self.selected_ranges.is_empty() {
+            return self
+                .selected_ranges
+                .iter()
+                .map(|r| GridCellCoord::new(r.start.row, r.start.col, r.start.subcol))
+                .min_by_key(|c| (c.row, c.col, c.subcol));
+        }
+        if self.has_discontiguous_selection_for_sheet(sheet_id) {
+            return self.selected_coords.iter().copied().min();
+        }
+        self.tool.selection_bounds().map(|(min_c, _)| min_c).or(self.tool.active)
+    }
+
     /// Return selected row indices only when the selection belongs to `sheet_id` (`W3`).
     #[must_use]
     pub fn selected_rows_for_sheet(&self, sheet_id: &SheetId) -> &[usize] {
@@ -244,6 +273,7 @@ impl GridViewState {
         self.tool.anchor = None;
         self.selected_rows.clear();
         self.selected_coords.clear();
+        self.selected_ranges.clear();
         self.selected_col_subcols.clear();
         self.selection_sheet_id = None;
     }
@@ -255,6 +285,7 @@ impl GridViewState {
         self.tool.select_single(coord);
         self.selected_rows = vec![coord.row];
         self.selected_coords = vec![coord];
+        self.selected_ranges.clear();
         self.selected_col_subcols = vec![(coord.col, coord.subcol)];
     }
 
@@ -266,6 +297,7 @@ impl GridViewState {
         self.tool.anchor = None;
         self.selected_rows = vec![row];
         self.selected_coords.clear();
+        self.selected_ranges.clear();
         self.selected_col_subcols.clear();
     }
 
@@ -273,6 +305,7 @@ impl GridViewState {
     pub fn set_selected_coords_for_sheet(&mut self, sheet_id: &SheetId, mut coords: Vec<GridCellCoord>) {
         self.selection_sheet_id = Some(sheet_id.clone());
         self.active_x_cell = None;
+        self.selected_ranges.clear();
         match coords.as_slice() {
             [] => {
                 self.tool.anchor = None;
@@ -319,11 +352,58 @@ impl GridViewState {
         self.active_x_cell = None;
         self.tool.extend_selection(coord);
         self.selected_coords.clear();
+        self.selected_ranges.clear();
         self.selected_col_subcols.clear();
         self.selected_rows = self.bounded_selected_rows(sheet);
     }
 
+    fn toggle_cmd_in_block_ranges(&mut self, sheet: &DataSheet, coord: GridCellCoord) {
+        let cell = CellCoord::from(coord);
+        if let Some(hit_idx) = self.selected_ranges.iter().position(|r| range_contains_exact(r, cell)) {
+            let total_cells: usize = self.selected_ranges.iter().map(range_cell_volume).fold(0usize, usize::saturating_add);
+            if total_cells <= 1 {
+                return;
+            }
+            let hit = self.selected_ranges.remove(hit_idx);
+            let split = subtract_cell_from_range(&sheet.archetype, hit, cell);
+            self.selected_ranges.extend(split);
+            self.selected_ranges.sort_by_key(|r| (r.start.row, r.start.col, r.start.subcol));
+            if self.selected_ranges.len() == 1
+                && let Some(only) = self.selected_ranges.first()
+                && only.start == only.end
+            {
+                let c = GridCellCoord::from(only.start);
+                self.select_single_for_sheet(&sheet.id, c);
+                return;
+            }
+            if self.tool.anchor == Some(coord)
+                || !self.tool.anchor.is_some_and(|a| self.selected_ranges.iter().any(|r| range_contains_exact(r, CellCoord::from(a))))
+            {
+                self.tool.anchor = self.selected_ranges.first().map(|r| GridCellCoord::from(r.start));
+            }
+            if self.tool.active == Some(coord)
+                || !self.tool.active.is_some_and(|a| self.selected_ranges.iter().any(|r| range_contains_exact(r, CellCoord::from(a))))
+            {
+                self.tool.active = self.selected_ranges.last().map(|r| GridCellCoord::from(r.end));
+            }
+        } else if self.selected_ranges.len() < MAX_MATERIALIZED_SELECTION_COORDS {
+            self.selected_ranges.push(SheetCellRange::new(cell, cell));
+            self.selected_ranges.sort_by_key(|r| (r.start.row, r.start.col, r.start.subcol));
+            self.tool.active = Some(coord);
+            if self.tool.anchor.is_none() {
+                self.tool.anchor = self.selected_ranges.first().map(|r| GridCellCoord::from(r.start));
+            }
+        }
+        self.selected_coords.clear();
+        self.selected_col_subcols.clear();
+        self.selected_rows.clear();
+    }
+
     /// Toggle a cell coordinate in a discontiguous multi-selection (`Cmd/Ctrl+Click`).
+    ///
+    /// Large rectangular selections (`> MAX_MATERIALIZED_SELECTION_COORDS`) remain represented as
+    /// compact disjoint blocks in `selected_ranges` so toggling a cell never silently truncates the
+    /// selection (`CB-1829`).
     pub fn toggle_cmd_selection(&mut self, sheet: &DataSheet, coord: GridCellCoord) {
         if !self.selection_belongs_to(&sheet.id) {
             self.select_single_for_sheet(&sheet.id, coord);
@@ -331,6 +411,30 @@ impl GridViewState {
         }
         self.selection_sheet_id = Some(sheet.id.clone());
         self.active_x_cell = None;
+        if !self.selected_ranges.is_empty() {
+            self.toggle_cmd_in_block_ranges(sheet, coord);
+            return;
+        }
+        if self.selected_coords.is_empty()
+            && let Some((a, b)) = self.tool.selection_bounds()
+            && selection_cell_count(sheet, a, b) > MAX_MATERIALIZED_SELECTION_COORDS
+        {
+            let total_rows = sheet.archetype.row_count();
+            let total_flat = total_flat_data_subcolumns(&sheet.archetype);
+            if total_rows > 0 && total_flat > 0 && a.row.min(b.row) < total_rows {
+                let r0 = a.row.min(b.row);
+                let r1 = a.row.max(b.row).min(total_rows - 1);
+                let fa = flat_index_for_coord(&sheet.archetype, a.col, a.subcol);
+                let fb = flat_index_for_coord(&sheet.archetype, b.col, b.subcol);
+                let c0 = fa.min(fb).min(total_flat - 1);
+                let c1 = fa.max(fb).min(total_flat - 1);
+                self.selected_ranges = build_exclusion_ranges(&sheet.archetype, r0, r1, c0, c1);
+                if !self.selected_ranges.is_empty() {
+                    self.toggle_cmd_in_block_ranges(sheet, coord);
+                    return;
+                }
+            }
+        }
         let mut set: BTreeSet<GridCellCoord> = if !self.selected_coords.is_empty() {
             self.selected_coords.iter().copied().collect()
         } else {
@@ -344,6 +448,15 @@ impl GridViewState {
             }
         } else if set.len() < MAX_MATERIALIZED_SELECTION_COORDS {
             set.insert(coord);
+        } else {
+            // Convert materialized coordinates into compact vertical ranges so toggling never drops cells
+            // or moves `tool.active` to an unselected cell (`CB-1829`).
+            let compact = compact_coords_to_ranges(set);
+            if compact.len() < MAX_MATERIALIZED_SELECTION_COORDS {
+                self.selected_ranges = compact;
+                self.toggle_cmd_in_block_ranges(sheet, coord);
+            }
+            return;
         }
         if set.len() == 1
             && let Some(&only) = set.iter().next()
@@ -490,6 +603,10 @@ impl GridViewState {
         if coord.row >= total_rows || total_flat == 0 {
             return false;
         }
+        if !self.selected_ranges.is_empty() {
+            let cell = CellCoord::from(coord);
+            return self.selected_ranges.iter().any(|r| range_contains_exact(r, cell));
+        }
         if self.has_discontiguous_selection() {
             return self.selected_coords.binary_search(&coord).is_ok() || self.selected_coords.contains(&coord);
         }
@@ -517,6 +634,14 @@ impl GridViewState {
         let total_cols = sheet.archetype.column_count();
         if total_rows == 0 || total_cols == 0 {
             return GridClipboardTarget::WholeSheetFallback;
+        }
+        if !self.selected_ranges.is_empty() {
+            let clamped = clamp_ranges_to_sheet(sheet, &self.selected_ranges);
+            return match clamped.as_slice() {
+                [] => GridClipboardTarget::WholeSheetFallback,
+                [single] => GridClipboardTarget::Range(*single),
+                _ => GridClipboardTarget::Ranges(clamped),
+            };
         }
         if self.has_discontiguous_selection() {
             let mut unique: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
@@ -563,6 +688,9 @@ impl GridViewState {
         let target = self.clipboard_target(sheet);
         let tsv = match &target {
             GridClipboardTarget::Range(range) => ClipboardBundle::tsv_from_datasheet_range(sheet, *range, decimal_separator),
+            GridClipboardTarget::Ranges(ranges) => {
+                ranges.iter().map(|range| ClipboardBundle::tsv_from_datasheet_range(sheet, *range, decimal_separator)).collect::<Vec<_>>().join("\n")
+            }
             GridClipboardTarget::Cells(coords) => format_discontiguous_cells_tsv(sheet, coords, decimal_separator),
             GridClipboardTarget::XCell { row, subcol } => {
                 let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
@@ -580,6 +708,23 @@ impl GridViewState {
     pub fn all_selected_coords(&self, sheet: &DataSheet) -> Vec<GridCellCoord> {
         if !self.selection_belongs_to(&sheet.id) {
             return Vec::new();
+        }
+        if !self.selected_ranges.is_empty() {
+            let clamped = clamp_ranges_to_sheet(sheet, &self.selected_ranges);
+            let mut out = Vec::new();
+            for r in clamped {
+                for row in r.start.row..=r.end.row {
+                    for col in r.start.col..=r.end.col {
+                        for subcol in r.start.subcol..=r.end.subcol {
+                            if out.len() >= MAX_MATERIALIZED_SELECTION_COORDS {
+                                return out;
+                            }
+                            out.push(GridCellCoord::new(row, col, subcol));
+                        }
+                    }
+                }
+            }
+            return out;
         }
         if !self.selected_coords.is_empty() {
             let total_rows = sheet.archetype.row_count();
@@ -792,6 +937,7 @@ impl GridViewState {
         self.selection_sheet_id = Some(sheet.id.clone());
         self.active_x_cell = None;
         self.selected_coords.clear();
+        self.selected_ranges.clear();
         self.selected_col_subcols.clear();
         if extend_selection && same_sheet {
             if self.tool.anchor.is_none() {
@@ -818,7 +964,9 @@ impl GridViewState {
         if total_rows == 0 || total_flat == 0 {
             return 0;
         }
-        let ranges = if !self.selected_coords.is_empty() {
+        let ranges = if !self.selected_ranges.is_empty() {
+            clamp_ranges_to_sheet(sheet, &self.selected_ranges)
+        } else if !self.selected_coords.is_empty() {
             let mut coords: Vec<(usize, usize, usize)> =
                 self.all_selected_coords(sheet).into_iter().filter(|c| c.row < total_rows).map(|c| (c.col, c.subcol, c.row)).collect();
             coords.sort_unstable();
@@ -840,11 +988,19 @@ impl GridViewState {
             let (Some(a), Some(b)) = (self.tool.anchor, self.tool.active) else {
                 return 0;
             };
-            let r0 = a.row.min(b.row).min(total_rows - 1);
+            let raw_r0 = a.row.min(b.row);
+            if raw_r0 >= total_rows {
+                return 0;
+            }
+            let r0 = raw_r0;
             let r1 = a.row.max(b.row).min(total_rows - 1);
             let f0 = flat_index_for_coord(&sheet.archetype, a.col, a.subcol);
             let f1 = flat_index_for_coord(&sheet.archetype, b.col, b.subcol);
-            let c0 = f0.min(f1).min(total_flat - 1);
+            let raw_c0 = f0.min(f1);
+            if raw_c0 >= total_flat {
+                return 0;
+            }
+            let c0 = raw_c0;
             let c1 = f0.max(f1).min(total_flat - 1);
             build_exclusion_ranges(&sheet.archetype, r0, r1, c0, c1)
         };
@@ -861,4 +1017,89 @@ impl GridViewState {
         }
         emitted
     }
+}
+
+fn range_contains_exact(r: &SheetCellRange, c: CellCoord) -> bool {
+    c.row >= r.start.row && c.row <= r.end.row && c.col >= r.start.col && c.col <= r.end.col && c.subcol >= r.start.subcol && c.subcol <= r.end.subcol
+}
+
+fn range_cell_volume(r: &SheetCellRange) -> usize {
+    r.end
+        .row
+        .saturating_sub(r.start.row)
+        .saturating_add(1)
+        .saturating_mul(r.end.col.saturating_sub(r.start.col).saturating_add(1))
+        .saturating_mul(r.end.subcol.saturating_sub(r.start.subcol).saturating_add(1))
+}
+
+fn subtract_cell_from_range(arch: &curvebook_doc::TableArchetype, r: SheetCellRange, cell: CellCoord) -> Vec<SheetCellRange> {
+    let mut out = Vec::new();
+    if cell.row > r.start.row {
+        out.push(SheetCellRange::new(r.start, CellCoord::new(cell.row - 1, r.end.col, r.end.subcol)));
+    }
+    if cell.row < r.end.row {
+        out.push(SheetCellRange::new(CellCoord::new(cell.row + 1, r.start.col, r.start.subcol), r.end));
+    }
+    let f0 = flat_index_for_coord(arch, r.start.col, r.start.subcol);
+    let f1 = flat_index_for_coord(arch, r.end.col, r.end.subcol);
+    let fc = flat_index_for_coord(arch, cell.col, cell.subcol);
+    if fc > f0 {
+        out.extend(build_exclusion_ranges(arch, cell.row, cell.row, f0, fc - 1));
+    }
+    if fc < f1 {
+        out.extend(build_exclusion_ranges(arch, cell.row, cell.row, fc + 1, f1));
+    }
+    out
+}
+
+fn clamp_ranges_to_sheet(sheet: &DataSheet, ranges: &[SheetCellRange]) -> Vec<SheetCellRange> {
+    let row_count = sheet.archetype.row_count();
+    let col_count = sheet.archetype.column_count();
+    if row_count == 0 || col_count == 0 {
+        return Vec::new();
+    }
+    let max_row = row_count - 1;
+    let max_col = col_count - 1;
+    let mut out = Vec::with_capacity(ranges.len());
+    for &r in ranges {
+        if r.start.row > max_row || r.start.col > max_col {
+            continue;
+        }
+        let r0 = r.start.row;
+        let r1 = r.end.row.min(max_row);
+        let c0 = r.start.col;
+        let c1 = r.end.col.min(max_col);
+        let max_sub0 = data_set_subcolumn_count(&sheet.archetype, c0).saturating_sub(1);
+        let max_sub1 = data_set_subcolumn_count(&sheet.archetype, c1).saturating_sub(1);
+        if r.start.subcol > max_sub0 {
+            continue;
+        }
+        let s0 = r.start.subcol;
+        let s1 = r.end.subcol.min(max_sub1);
+        if c0 == c1 && s0 > s1 {
+            continue;
+        }
+        out.push(SheetCellRange::new(CellCoord::new(r0, c0, s0), CellCoord::new(r1, c1, s1)));
+    }
+    out
+}
+
+fn compact_coords_to_ranges(coords: impl IntoIterator<Item = GridCellCoord>) -> Vec<SheetCellRange> {
+    let mut sorted: Vec<(usize, usize, usize)> = coords.into_iter().map(|c| (c.col, c.subcol, c.row)).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let (col, subcol, start_row) = sorted[i];
+        let mut end_row = start_row;
+        while i + 1 < sorted.len() && sorted[i + 1].0 == col && sorted[i + 1].1 == subcol && sorted[i + 1].2 == end_row + 1 {
+            i += 1;
+            end_row = sorted[i].2;
+        }
+        out.push(SheetCellRange::new(CellCoord::new(start_row, col, subcol), CellCoord::new(end_row, col, subcol)));
+        i += 1;
+    }
+    out.sort_by_key(|r| (r.start.row, r.start.col, r.start.subcol));
+    out
 }

@@ -87,6 +87,7 @@ pub struct ManageVarsModalEguiState {
     pub session_undo_depth: Option<usize>,
     pub session_mutation_seq: Option<u64>,
     pub staged_title_unit_drafts: std::collections::BTreeMap<(SheetId, usize), (String, String)>,
+    pub staged_level_renames: std::collections::BTreeMap<(SheetId, usize), Vec<(String, String)>>,
     ordered_levels_cache: Option<(SheetId, u64, usize, std::sync::Arc<Vec<CategoricalLevelSummary>>)>,
     missing_counts_cache: Option<(SheetId, u64, std::sync::Arc<Vec<usize>>)>,
     recode_preview_cache: Option<RecodePreviewCacheEntry>,
@@ -188,21 +189,38 @@ fn compute_manage_vars_revert_steps(app: &UiApp, state: &mut ManageVarsModalEgui
     undo_delta.max(mut_delta).min(app.session().undo_depth())
 }
 
+fn upsert_level_rename(entries: &mut Vec<(String, String)>, from: &str, to: &str) {
+    if let Some(existing) = entries.iter_mut().find(|(src, _)| src == from) {
+        existing.1 = to.to_owned();
+    } else {
+        entries.push((from.to_owned(), to.to_owned()));
+    }
+}
+
 fn stage_active_manage_var_title_draft(app: &UiApp, mv_ctx: Option<(&DataSheet, &MultipleVariablesTable)>, state: &mut ManageVarsModalEguiState) {
     let Some((ds, mv)) = mv_ctx else {
         return;
     };
-    if ds.frozen || state.title_draft.trim().is_empty() {
+    if ds.frozen {
         return;
     }
     let col = app.grid.variables_dialog.selected_column.unwrap_or(0).min(mv.variables.len().saturating_sub(1));
-    let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
-    if !next_title.is_empty() && mv.variables.get(col).is_some_and(|v| v.title != next_title) {
-        state.staged_title_unit_drafts.insert((ds.id.clone(), col), (state.title_draft.clone(), state.unit_draft.clone()));
+    if !state.title_draft.trim().is_empty() {
+        let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
+        if !next_title.is_empty() && mv.variables.get(col).is_some_and(|v| v.title != next_title) {
+            state.staged_title_unit_drafts.insert((ds.id.clone(), col), (state.title_draft.clone(), state.unit_draft.clone()));
+        }
+    }
+    if let Some(sel_lvl) = state.selected_level.as_deref() {
+        let trimmed = state.rename_draft.trim();
+        if !trimmed.is_empty() && trimmed != sel_lvl {
+            let entry = state.staged_level_renames.entry((ds.id.clone(), col)).or_default();
+            upsert_level_rename(entry, sel_lvl, trimmed);
+        }
     }
 }
 
-/// Build atomic commit commands for `Manage Variables` (`OK` / `Enter`) (`AUD-10-22`, `AUD-10-43`).
+/// Build atomic commit commands for `Manage Variables` (`OK` / `Enter`) (`AUD-10-22`, `AUD-10-43`, `CB-1838`).
 pub(super) fn build_manage_vars_ok_commands(app: &UiApp) -> Vec<(String, serde_json::Value)> {
     let mut cmds = Vec::new();
     let state = &app.egui_views.manage_vars_modal;
@@ -222,19 +240,35 @@ pub(super) fn build_manage_vars_ok_commands(app: &UiApp) -> Vec<(String, serde_j
             cmds.push((String::from("table.setTitles"), json!({ "sheet_id": ds.id.as_str(), "col": staged_col, "title": next_title })));
         }
     }
+    let mut recodes_by_col: std::collections::BTreeMap<usize, Vec<(String, String)>> = std::collections::BTreeMap::new();
+    for ((sid, staged_col), pairs) in &state.staged_level_renames {
+        if sid != &ds.id {
+            continue;
+        }
+        let target = recodes_by_col.entry(*staged_col).or_default();
+        for (from, to) in pairs {
+            upsert_level_rename(target, from, to);
+        }
+    }
     if let Some(sel_lvl) = state.selected_level.as_deref() {
         let trimmed = state.rename_draft.trim();
         if !trimmed.is_empty() && trimmed != sel_lvl {
-            cmds.push((
-                String::from("table.recodeLevels"),
-                json!({ "sheet_id": ds.id.as_str(), "col": col, "mappings": [{ "from": sel_lvl, "to": trimmed }] }),
-            ));
+            let target = recodes_by_col.entry(col).or_default();
+            upsert_level_rename(target, sel_lvl, trimmed);
         }
     }
-    if !app.grid.variables_dialog.recode_mappings.is_empty() {
-        let mappings: Vec<serde_json::Value> =
-            app.grid.variables_dialog.recode_mappings.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
-        cmds.push((String::from("table.recodeLevels"), json!({ "sheet_id": ds.id.as_str(), "col": col, "mappings": mappings })));
+    for (staged_col, pairs) in app.grid.variables_dialog.all_staged_recodes_by_col() {
+        let target = recodes_by_col.entry(staged_col).or_default();
+        for (from, to) in pairs {
+            upsert_level_rename(target, &from, &to);
+        }
+    }
+    for (target_col, pairs) in recodes_by_col {
+        if target_col >= mv.variables.len() || pairs.is_empty() {
+            continue;
+        }
+        let mappings: Vec<serde_json::Value> = pairs.into_iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
+        cmds.push((String::from("table.recodeLevels"), json!({ "sheet_id": ds.id.as_str(), "col": target_col, "mappings": mappings })));
     }
     cmds
 }
@@ -294,6 +328,7 @@ pub fn render_manage_vars_modal(
         state.session_undo_depth = None;
         state.session_mutation_seq = None;
         state.staged_title_unit_drafts.clear();
+        state.staged_level_renames.clear();
         return ModalCaptureReport::default();
     }
     if state.session_undo_depth.is_none() {
@@ -305,6 +340,7 @@ pub fn render_manage_vars_modal(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
         let steps = compute_manage_vars_revert_steps(app, state);
         state.staged_title_unit_drafts.clear();
+        state.staged_level_renames.clear();
         intents.push(UiIntent::CancelManageVariables { revert_steps: steps });
     }
 
@@ -348,6 +384,7 @@ pub fn render_manage_vars_modal(
                         state.session_undo_depth = None;
                         state.session_mutation_seq = None;
                         state.staged_title_unit_drafts.clear();
+                        state.staged_level_renames.clear();
                         intents.push(UiIntent::CloseManageVariables);
                     }
                 });
@@ -363,11 +400,21 @@ pub fn render_manage_vars_modal(
                 if col_changed {
                     if let Some((prev_sid, prev_col)) = state.synced_sheet_col.clone()
                         && !ds.frozen
-                        && !state.title_draft.trim().is_empty()
                     {
-                        let combined = combine_title_and_unit(&state.title_draft, &state.unit_draft);
-                        if !combined.is_empty() && state.synced_var_title.as_deref() != Some(combined.as_str()) {
-                            state.staged_title_unit_drafts.insert((prev_sid, prev_col), (state.title_draft.clone(), state.unit_draft.clone()));
+                        if !state.title_draft.trim().is_empty() {
+                            let combined = combine_title_and_unit(&state.title_draft, &state.unit_draft);
+                            if !combined.is_empty() && state.synced_var_title.as_deref() != Some(combined.as_str()) {
+                                state
+                                    .staged_title_unit_drafts
+                                    .insert((prev_sid.clone(), prev_col), (state.title_draft.clone(), state.unit_draft.clone()));
+                            }
+                        }
+                        if let Some(sel_lvl) = state.selected_level.as_deref() {
+                            let trimmed = state.rename_draft.trim();
+                            if !trimmed.is_empty() && trimmed != sel_lvl {
+                                let entry = state.staged_level_renames.entry((prev_sid, prev_col)).or_default();
+                                upsert_level_rename(entry, sel_lvl, trimmed);
+                            }
                         }
                     }
                     state.synced_sheet_col = Some((ds.id.clone(), sel_col));
@@ -466,6 +513,7 @@ pub fn render_manage_vars_modal(
                 if cancel_clicked {
                     let steps = compute_manage_vars_revert_steps(app, state);
                     state.staged_title_unit_drafts.clear();
+                    state.staged_level_renames.clear();
                     intents.push(UiIntent::CancelManageVariables { revert_steps: steps });
                 }
             });
@@ -959,4 +1007,59 @@ fn render_detail_bulk_recode_section(
         let pr = row.label(RichText::new(&preview_txt).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         FormCtx::modal(row, tokens, meta).record_modal(&pr, "mv_formula.vars.recode_preview", "label", &preview_txt, Some(preview_txt.clone()), true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, VariableRole};
+
+    use super::*;
+
+    #[test]
+    fn switching_variables_retains_single_level_rename_and_ok_emits_recodes_for_both_cb1838() {
+        let mut mv = MultipleVariablesTable::new(2, 2).expect("mv");
+        mv.variables[0].title = String::from("Sex");
+        mv.variables[0].lock_role(VariableRole::Categorical);
+        mv.variables[0].cells = vec![Cell::text("M"), Cell::text("F")].into();
+        mv.variables[1].title = String::from("Arm");
+        mv.variables[1].lock_role(VariableRole::Categorical);
+        mv.variables[1].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")].into();
+        let mut doc = ProjectDocument::new("ManageVars").expect("doc");
+        let sid = SheetId::new("mv-1");
+        doc.add_data_sheet(DataSheet::new(sid.clone(), "MV", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add");
+        doc.active_sheet_id = Some(sid.clone());
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let ds_snapshot = app.document().data_sheet(&sid).expect("ds").clone();
+        app.grid.variables_dialog.open_for_column(&ds_snapshot, 0);
+
+        // Rename "M" -> "Male" on variable 0, stage on switch to variable 1, then rename "Ctrl" -> "Control" on variable 1.
+        let mut state = ManageVarsModalEguiState {
+            target_sheet_id: Some(sid.clone()),
+            selected_level: Some(String::from("M")),
+            rename_draft: String::from("Male"),
+            ..Default::default()
+        };
+        let mv_ref = active_mv_sheet(&app, &state);
+        stage_active_manage_var_title_draft(&app, mv_ref, &mut state);
+        app.grid.variables_dialog.open_for_column(&ds_snapshot, 1);
+        state.selected_level = Some(String::from("Ctrl"));
+        state.rename_draft = String::from("Control");
+        app.egui_views.manage_vars_modal = state;
+
+        let cmds = build_manage_vars_ok_commands(&app);
+        assert!(
+            cmds.iter().any(|(id, p)| id == "table.recodeLevels" && p["col"] == 0 && p["mappings"] == json!([{ "from": "M", "to": "Male" }])),
+            "expected recodeLevels for previously edited variable 0; got {cmds:?}"
+        );
+        assert!(
+            cmds.iter().any(|(id, p)| id == "table.recodeLevels" && p["col"] == 1 && p["mappings"] == json!([{ "from": "Ctrl", "to": "Control" }])),
+            "expected recodeLevels for active variable 1; got {cmds:?}"
+        );
+        for (cmd_id, params) in cmds {
+            app.execute_command(&cmd_id, params).expect("apply recode");
+        }
+        let ds_after = app.document().data_sheet(&sid).expect("ds after");
+        assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(0, 0, 0)), Some(&Cell::text("Male")));
+        assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(0, 1, 0)), Some(&Cell::text("Control")));
+    }
 }

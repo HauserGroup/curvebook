@@ -13,7 +13,10 @@ use super::preview::{prepare_wizard_import_data, serialize_grid_for_import};
 use super::steps::sync_wizard_filter_from_drafts;
 
 pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut ImportModalCtx<'_, '_>) {
-    sync_wizard_filter_from_drafts(cx.wiz.to_mut(), &cx.state.wizard);
+    if let Err(err) = sync_wizard_filter_from_drafts(cx.wiz.to_mut(), &cx.state.wizard) {
+        cx.state.wizard.parse_error = Some(err);
+        return;
+    }
     if cx.wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
         let commit_wiz = cx.wiz.as_ref().clone();
         cx.state.wizard.pending_commit = None;
@@ -121,20 +124,44 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
     }
     let info_note_text = (!note_parts.is_empty()).then(|| note_parts.join("\n"));
 
-    cx.state.wizard.pending_commit = Some(PendingImportWizardCommit { extracted_kv_json, info_note_text });
-    cx.intents.push(UiIntent::UpdateImportWizard(Box::new(commit_wiz)));
+    // Keep user-configured `cx.wiz` on `app.grid.import` and pass the pre-serialized `commit_wiz`
+    // transiently via `PendingImportWizardCommit` so a failed commit never alters wizard settings (`CB-1822`).
+    let user_wiz = cx.wiz.as_ref().clone();
+    cx.state.wizard.pending_commit = Some(PendingImportWizardCommit { extracted_kv_json, info_note_text, commit_state: Some(Box::new(commit_wiz)) });
+    cx.intents.push(UiIntent::UpdateImportWizard(Box::new(user_wiz)));
     cx.intents.push(UiIntent::DialogButtonAction { action: String::from("__import_wizard_commit") });
     cx.wiz_dirty = false;
 }
 
-pub(super) fn parse_opt_window(start_s: &str, end_s: &str) -> Option<(usize, usize)> {
-    let a = start_s.trim().parse::<usize>().ok();
-    let b = end_s.trim().parse::<usize>().ok();
+/// Validate an optional start/end range pair, returning an error for non-integer input or
+/// inverted bounds (`start > end`) instead of silently importing everything (`CB-1836`).
+pub(super) fn validate_opt_window(label: &str, start_s: &str, end_s: &str) -> Result<Option<(usize, usize)>, String> {
+    let parse_opt = |raw: &str, side: &str| -> Result<Option<usize>, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        trimmed.parse::<usize>().map(Some).map_err(|_| format!("{label} {side} `{trimmed}` must be a non-negative integer."))
+    };
+    let a = parse_opt(start_s, "start")?;
+    let b = parse_opt(end_s, "end")?;
     match (a, b) {
-        (Some(s), Some(e)) => (s <= e).then_some((s, e)),
-        (Some(s), None) => Some((s, usize::MAX / 2)),
-        (None, Some(e)) => Some((0, e)),
-        (None, None) => None,
+        (Some(s), Some(e)) if s > e => Err(format!("{label} start ({s}) must be less than or equal to end ({e}).")),
+        (Some(s), Some(e)) => Ok(Some((s, e))),
+        (Some(s), None) => Ok(Some((s, usize::MAX / 2))),
+        (None, Some(e)) => Ok(Some((0, e))),
+        (None, None) => Ok(None),
+    }
+}
+
+pub(super) fn validate_decimate_draft(raw: &str) -> Result<Option<usize>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.parse::<usize>() {
+        Ok(k) if k >= 1 => Ok(Some(k)),
+        _ => Err(format!("Decimate step `{trimmed}` must be a positive integer (>= 1).")),
     }
 }
 
