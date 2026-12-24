@@ -597,6 +597,7 @@ fn build_plate_column_sheet(
 ) -> Result<PlateMapOutput, TransformError> {
     let mut col_names: Vec<String> = Vec::new();
     let mut col_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut treatment_key_map: BTreeMap<(String, Option<u64>), usize> = BTreeMap::new();
     let mut col_cells: Vec<Vec<Cell>> = Vec::new();
     let mut origins: Vec<PlateCellOrigin> = Vec::new();
 
@@ -615,19 +616,27 @@ fn build_plate_column_sheet(
     for pt in sorted_pts {
         let Some(val) = pt.value else { continue };
         validate_title(&pt.group_name)?;
-        let bucket_title = if multi_dilution_groups.iter().any(|g| g == &pt.group_name) {
-            let dil_str = format_compact_f64(normalize_zero(pt.dilution_x));
-            let candidate = format!("{} ({dil_str})", pt.group_name);
-            if candidate.len() > MAX_TITLE_BYTES {
-                let max_prefix = MAX_TITLE_BYTES.saturating_sub(dil_str.len().saturating_add(3));
-                format!("{} ({dil_str})", truncate_utf8_to_bytes(&pt.group_name, max_prefix))
-            } else {
-                candidate
-            }
+        let is_multi = multi_dilution_groups.iter().any(|g| g == &pt.group_name);
+        let key = (pt.group_name.clone(), is_multi.then(|| normalize_zero(pt.dilution_x).to_bits()));
+        let c = if let Some(&existing) = treatment_key_map.get(&key) {
+            existing
         } else {
-            pt.group_name.clone()
+            let preferred_title = if is_multi {
+                let dil_str = format_compact_f64(normalize_zero(pt.dilution_x));
+                let candidate = format!("{} ({dil_str})", pt.group_name);
+                if candidate.len() > MAX_TITLE_BYTES {
+                    let max_prefix = MAX_TITLE_BYTES.saturating_sub(dil_str.len().saturating_add(3));
+                    format!("{} ({dil_str})", truncate_utf8_to_bytes(&pt.group_name, max_prefix))
+                } else {
+                    candidate
+                }
+            } else {
+                pt.group_name.clone()
+            };
+            let idx = allocate_distinct_bucket(&preferred_title, false, &mut col_names, &mut col_map, &mut col_cells)?;
+            treatment_key_map.insert(key, idx);
+            idx
         };
-        let c = ensure_column_bucket(&bucket_title, &mut col_names, &mut col_map, &mut col_cells);
         if let Some(bucket) = col_cells.get_mut(c) {
             let r = bucket.len();
             bucket.push(Cell::number(val));
@@ -643,7 +652,7 @@ fn build_plate_column_sheet(
     let mut notes = Vec::new();
     let excluded_with_values: Vec<&ExcludedWellEntry> = collected.excluded.iter().filter(|e| e.raw_value.is_some()).collect();
     if !excluded_with_values.is_empty() {
-        let c = allocate_distinct_bucket("Excluded", &mut col_names, &mut col_map, &mut col_cells)?;
+        let c = allocate_distinct_bucket("Excluded", true, &mut col_names, &mut col_map, &mut col_cells)?;
         if let Some(bucket) = col_cells.get_mut(c) {
             for entry in excluded_with_values {
                 if let Some(val) = entry.raw_value {
@@ -694,20 +703,9 @@ fn build_plate_column_sheet(
     finalize_plate_map_output(sheet, origins, warnings)
 }
 
-fn ensure_column_bucket(name: &str, col_names: &mut Vec<String>, col_map: &mut BTreeMap<String, usize>, col_cells: &mut Vec<Vec<Cell>>) -> usize {
-    if let Some(&idx) = col_map.get(name) {
-        idx
-    } else {
-        let idx = col_names.len();
-        col_names.push(name.to_owned());
-        col_map.insert(name.to_owned(), idx);
-        col_cells.push(Vec::new());
-        idx
-    }
-}
-
 fn allocate_distinct_bucket(
     preferred: &str,
+    plate_prefix_on_collision: bool,
     col_names: &mut Vec<String>,
     col_map: &mut BTreeMap<String, usize>,
     col_cells: &mut Vec<Vec<Cell>>,
@@ -715,18 +713,18 @@ fn allocate_distinct_bucket(
     let title = if !col_map.contains_key(preferred) {
         preferred.to_owned()
     } else {
-        let plate_prefixed = format!("Plate {preferred}");
-        if !col_map.contains_key(&plate_prefixed) {
-            plate_prefixed
+        let base = if plate_prefix_on_collision { format!("Plate {preferred}") } else { preferred.to_owned() };
+        if plate_prefix_on_collision && !col_map.contains_key(&base) {
+            base
         } else {
-            let mut n = 2_usize;
-            loop {
-                let candidate = format!("{plate_prefixed} ({n})");
-                if !col_map.contains_key(&candidate) {
-                    break candidate;
-                }
-                n += 1;
-            }
+            (2_usize..)
+                .map(|n| {
+                    let suffix = if plate_prefix_on_collision { format!(" ({n})") } else { format!(" #{n}") };
+                    let max_prefix = MAX_TITLE_BYTES.saturating_sub(suffix.len());
+                    format!("{}{suffix}", truncate_utf8_to_bytes(&base, max_prefix))
+                })
+                .find(|c| !col_map.contains_key(c))
+                .unwrap_or(base)
         }
     };
     validate_title(&title)?;
@@ -749,7 +747,7 @@ fn append_control_column(
     if populated.is_empty() {
         return Ok(());
     }
-    let c = allocate_distinct_bucket(name, col_names, col_map, col_cells)?;
+    let c = allocate_distinct_bucket(name, true, col_names, col_map, col_cells)?;
     if let Some(bucket) = col_cells.get_mut(c) {
         for (well, v) in populated {
             let r = bucket.len();

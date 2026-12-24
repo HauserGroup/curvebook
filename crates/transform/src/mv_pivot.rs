@@ -512,7 +512,7 @@ fn normalize_level_token(tok: String) -> String {
 }
 
 /// Order `active_levels` using `VariableColumn::ordered_levels()` (honoring `table.setCategoricalOrder`).
-fn ordered_active_levels(var: &VariableColumn, active_levels: &BTreeSet<String>) -> Vec<String> {
+pub(crate) fn ordered_active_levels(var: &VariableColumn, active_levels: &BTreeSet<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(active_levels.len());
     let mut seen = BTreeSet::new();
     for summary in var.ordered_levels() {
@@ -1417,9 +1417,15 @@ fn execute_column_pivot(
 
     let col_tbl = match prep.body {
         PreparedColumnBody::Unstacked { buckets, max_rows } => {
+            #[derive(Clone, PartialEq, Eq)]
+            enum RowTitleAgreement {
+                Unset,
+                Agreed(Option<String>),
+                Conflict,
+            }
             let mut tbl =
                 ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, prep.group_titles.len(), max_rows)?;
-            let mut row_titles = vec![String::new(); max_rows];
+            let mut row_title_state = vec![RowTitleAgreement::Unset; max_rows];
             for (ci, g_name) in prep.group_titles.into_iter().enumerate() {
                 if let Some(ds) = tbl.data_sets.get_mut(ci) {
                     ds.title = g_name;
@@ -1429,11 +1435,13 @@ fn execute_column_pivot(
                         if is_occupied(cell) {
                             preserved += 1;
                         }
-                        if let Some(lbl) = rt
-                            && let Some(rt_slot) = row_titles.get_mut(dst_r)
-                            && rt_slot.is_empty()
-                        {
-                            *rt_slot = truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned();
+                        if let Some(state) = row_title_state.get_mut(dst_r) {
+                            let bounded = rt.as_deref().map(|lbl| truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned());
+                            match state {
+                                RowTitleAgreement::Unset => *state = RowTitleAgreement::Agreed(bounded),
+                                RowTitleAgreement::Agreed(existing) if *existing != bounded => *state = RowTitleAgreement::Conflict,
+                                RowTitleAgreement::Agreed(_) | RowTitleAgreement::Conflict => {}
+                            }
                         }
                         set_dataset_cell(&mut tbl.data_sets, ci, dst_r, 0, cell.clone());
                         let src = CellCoord::new(*old_r, response_col, 0);
@@ -1442,6 +1450,19 @@ fn execute_column_pivot(
                         }
                     }
                 }
+            }
+            let had_conflict = row_title_state.iter().any(|s| matches!(s, RowTitleAgreement::Conflict));
+            let row_titles: Vec<String> = row_title_state
+                .into_iter()
+                .map(|s| match s {
+                    RowTitleAgreement::Agreed(Some(lbl)) => lbl,
+                    RowTitleAgreement::Unset | RowTitleAgreement::Agreed(None) | RowTitleAgreement::Conflict => String::new(),
+                })
+                .collect();
+            if had_conflict {
+                prep.warnings.push(String::from(
+                    "Unstacked rows had differing row titles across groups; conflicting row titles were omitted (specify a Subject column to align paired observations)",
+                ));
             }
             if row_titles.iter().any(|s| !s.is_empty()) {
                 tbl.row_titles = row_titles;
