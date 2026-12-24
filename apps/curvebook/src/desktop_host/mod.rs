@@ -5,6 +5,7 @@
 //! clipboard pasteboard integration, isolated crash-recovery journals, and JSONL playback.
 
 mod error;
+mod file_names;
 mod file_ops;
 mod recovery;
 mod runtime;

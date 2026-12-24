@@ -345,8 +345,10 @@ where
         if clean_after_save {
             win.dirty_commands.clear();
             win.recovered_unsaved_checkpoint = false;
-            if !win.is_journal_checkpoint_current() {
-                win.checkpoint_recovery_journal_from_saved_file(&final_path)?;
+            if !win.is_journal_checkpoint_current()
+                && let Err(err) = win.checkpoint_recovery_journal_from_saved_file(&final_path)
+            {
+                let _ = win.record_post_save_recovery_warning(&final_path, &err);
             }
         }
     }
@@ -667,7 +669,7 @@ impl DesktopWindowSession {
         command_id: &str,
         exec: impl FnOnce(&mut UiApp, Option<&mut CrashRecoveryJournal<BoxedJournalBackend>>) -> Result<CommandOutcome, curvebook_engine::EngineError>,
     ) -> Result<CommandOutcome, curvebook_engine::EngineError> {
-        if command_may_journal(command_id) {
+        if command_may_journal(command_id) && command_id != "project.save" {
             self.ensure_journal_seeded()
                 .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()))?;
             if let Some(journal) = &mut self.recovery_journal {
@@ -722,7 +724,7 @@ impl DesktopWindowSession {
         }
     }
 
-    fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, DesktopHostError> {
+    fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, mut outcome: CommandOutcome) -> Result<CommandOutcome, DesktopHostError> {
         if outcome.mutated {
             if self.app.session().is_dirty() {
                 self.push_dirty_command(command_id.to_owned());
@@ -738,18 +740,39 @@ impl DesktopWindowSession {
             }
             self.refresh_cached_file_identity();
             if !self.app.session().is_dirty() {
-                if !self.is_journal_checkpoint_current() {
-                    let effective_path = self.app.session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
-                    self.checkpoint_recovery_journal_from_saved_file(&effective_path)?;
-                }
                 self.dirty_commands.clear();
                 self.recovered_unsaved_checkpoint = false;
+                if !self.is_journal_checkpoint_current() {
+                    let effective_path = self.app.session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
+                    if let Err(err) = self.checkpoint_recovery_journal_from_saved_file(&effective_path) {
+                        outcome.warnings.push(self.record_post_save_recovery_warning(&effective_path, &err));
+                    }
+                }
             }
         }
         self.record_pending_cleanup_warning_if_needed();
         self.sync_journal_document_path();
         self.app.sync_views();
         Ok(outcome)
+    }
+
+    /// Record a non-fatal warning when post-save recovery checkpointing fails after the project
+    /// file itself has already been saved to disk (`CB-1970`, pitfall #26).
+    pub(super) fn record_post_save_recovery_warning(&mut self, saved_path: &Path, err: &DesktopHostError) -> String {
+        let message = format!("Saved `{}` successfully, but updating crash-recovery state failed: {err}", saved_path.display());
+        eprintln!("curvebook post-save recovery warning: {message}");
+        self.recovery_warnings.push(JournalRecoveryWarning {
+            line: 0,
+            kind: String::from("post_save_recovery_checkpoint_failed"),
+            message: message.clone(),
+        });
+        self.app.canvas_dialogs.publish_notice(
+            curvebook_ui_egui::NoticeSeverity::Warning,
+            message.clone(),
+            Some(String::from("Your project file was saved. Check disk space or permissions for the recovery folder.")),
+            Some(curvebook_ui_egui::NoticeKey::RecoveryJournal),
+        );
+        message
     }
 
     /// Run a transport-supplied control server closure against this window's [`UiApp`] while
@@ -1019,53 +1042,73 @@ impl DesktopWindowSession {
         Ok(output)
     }
 
+    /// Flush the recovery journal cleanly while preserving the recovery snapshot (used for
+    /// process-level shutdown paths such as `finish_exit` and `--headless-once` WAL healing).
     pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
-        let is_clean = !self.has_unsaved_changes();
-        let skip_snapshot =
-            is_clean && self.app.session().file_path().is_some() && (self.is_journal_checkpoint_current() || self.deferred_journal_seed);
         if let Some(journal) = self.recovery_journal.take() {
-            if skip_snapshot {
-                let owner_id = journal.lease().owner_id.clone();
-                let mut backend = journal.abandon();
-                match backend
-                    .read_lease()
-                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to verify recovery lease before close: {err}")))?
-                {
-                    Some(current) if current.owner_id == owner_id => {}
-                    Some(other) => {
-                        return Err(DesktopHostError::RecoveryJournal(format!(
-                            "cannot close journal cleanly: recovery lock is now owned by `{}` (expected `{owner_id}`)",
-                            other.owner_id
-                        )));
-                    }
-                    None => {
-                        return Err(DesktopHostError::RecoveryJournal(format!(
-                            "cannot close journal cleanly: recovery lock for `{owner_id}` was already removed"
-                        )));
-                    }
-                }
-                backend
-                    .clear_journal()
-                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery journal cleanly: {err}")))?;
-                backend
-                    .clear_snapshot_covered_seq()
-                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery snapshot metadata cleanly: {err}")))?;
-                backend
-                    .release_lease(&owner_id)
-                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to release recovery lease cleanly: {err}")))?;
-            } else {
-                let _backend = self
-                    .app
-                    .session_mut()
-                    .close_journal_cleanly(journal)
-                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
-            }
-            if is_clean && let Some(dir) = self.recovery_dir.as_deref() {
+            let _backend = self
+                .app
+                .session_mut()
+                .close_journal_cleanly(journal)
+                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
+            if let Some(dir) = self.recovery_dir.as_deref() {
                 cleanup_isolated_instance_dir_best_effort(dir);
             }
         }
         self.last_checkpoint_mutation_seq = None;
         self.deferred_journal_seed = false;
+        self.recovered_unsaved_checkpoint = false;
+        Ok(())
+    }
+
+    /// Discard recovery WAL and snapshot on an intentional user window close (both clean window
+    /// closes and forced "Don't Save" discards) so discarded edits or closed windows never
+    /// resurrect into a later empty window (`CB-1964`). Unclean exits (crashes) bypass this method
+    /// and keep the snapshot + WAL intact for recovery.
+    pub(super) fn discard_journal_on_window_close(&mut self) -> Result<(), DesktopHostError> {
+        if let Some(journal) = self.recovery_journal.take() {
+            let owner_id = journal.lease().owner_id.clone();
+            let mut backend = journal.abandon();
+            match backend
+                .read_lease()
+                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to verify recovery lease before close: {err}")))?
+            {
+                Some(current) if current.owner_id == owner_id => {}
+                Some(other) => {
+                    return Err(DesktopHostError::RecoveryJournal(format!(
+                        "cannot close journal cleanly: recovery lock is now owned by `{}` (expected `{owner_id}`)",
+                        other.owner_id
+                    )));
+                }
+                None => {
+                    return Err(DesktopHostError::RecoveryJournal(format!(
+                        "cannot close journal cleanly: recovery lock for `{owner_id}` was already removed"
+                    )));
+                }
+            }
+            backend.clear_journal().map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery journal cleanly: {err}")))?;
+            backend
+                .clear_snapshot_covered_seq()
+                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery snapshot metadata cleanly: {err}")))?;
+            if let Some(dir) = self.recovery_dir.as_deref() {
+                let snap_path = dir.join(curvebook_format::SNAPSHOT_FILE_NAME);
+                if let Ok(meta) = std::fs::symlink_metadata(&snap_path)
+                    && !meta.file_type().is_symlink()
+                    && meta.is_file()
+                {
+                    let _ = std::fs::remove_file(&snap_path);
+                }
+            }
+            backend
+                .release_lease(&owner_id)
+                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to release recovery lease cleanly: {err}")))?;
+            if let Some(dir) = self.recovery_dir.as_deref() {
+                cleanup_isolated_instance_dir_best_effort(dir);
+            }
+        }
+        self.last_checkpoint_mutation_seq = None;
+        self.deferred_journal_seed = false;
+        self.recovered_unsaved_checkpoint = false;
         Ok(())
     }
 }

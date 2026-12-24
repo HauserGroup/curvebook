@@ -206,8 +206,7 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
 #[cfg(unix)]
 #[test]
 fn r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio() -> Result<(), String> {
-    let candidates =
-        [OsCommandCandidate { program: String::from("sh"), args: vec![String::from("-c"), String::from("cat >/dev/null; (sleep 5) &")] }];
+    let candidates = [OsCommandCandidate::new("sh", &["-c", "cat >/dev/null; (sleep 5) &"])];
     let start = std::time::Instant::now();
     let status = super::write_os_pasteboard_with(&candidates, "hello clipboard")?;
     let elapsed = start.elapsed();
@@ -730,4 +729,50 @@ fn windows_and_linux_clipboard_helpers_reject_oversized_and_unsafe_inputs() {
         .filter_map(|c| c.args.windows(2).find_map(|w| if w[0] == "--type" || w[0] == "-t" { Some(w[1].as_str()) } else { None }))
         .collect();
     assert_eq!(mimes, vec!["image/png", "image/png", "image/jpeg", "image/jpeg", "image/tiff", "image/tiff"]);
+}
+
+#[test]
+fn macos_pasteboard_candidates_enforce_utf8_locale_for_finder_launches() {
+    for candidates in [super::clipboard::macos_pasteboard_write_candidates(), super::clipboard::macos_pasteboard_read_candidates()] {
+        assert_eq!(candidates.len(), 2);
+        for candidate in &candidates {
+            assert!(
+                candidate.env.iter().any(|(k, v)| k == "LANG" && v == "en_US.UTF-8"),
+                "macOS pasteboard candidate `{}` must set LANG=en_US.UTF-8: {:?}",
+                candidate.program,
+                candidate.env
+            );
+            assert!(
+                candidate.env.iter().any(|(k, v)| k == "LC_CTYPE" && v == "UTF-8"),
+                "macOS pasteboard candidate `{}` must set LC_CTYPE=UTF-8: {:?}",
+                candidate.program,
+                candidate.env
+            );
+            assert!(
+                candidate.env_remove.iter().any(|k| k == "LC_ALL"),
+                "macOS pasteboard candidate `{}` must clear LC_ALL: {:?}",
+                candidate.program,
+                candidate.env_remove
+            );
+            assert!(
+                candidate.env_remove.iter().any(|k| k == "__CF_USER_TEXT_ENCODING"),
+                "macOS pasteboard candidate `{}` must clear __CF_USER_TEXT_ENCODING: {:?}",
+                candidate.program,
+                candidate.env_remove
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let probe = OsCommandCandidate::new("sh", &["-c", "printf '%s|%s|%s' \"$LANG\" \"$LC_CTYPE\" \"$__CF_USER_TEXT_ENCODING\""])
+            .without_env("__CF_USER_TEXT_ENCODING")
+            .with_env("LANG", "en_US.UTF-8")
+            .with_env("LC_CTYPE", "UTF-8");
+        let super::CandidateOutcome::Completed(out) = super::run_candidate(&probe, None, super::ProcessBounds::default()).expect("run env probe")
+        else {
+            panic!("expected sh probe to complete");
+        };
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "en_US.UTF-8|UTF-8|");
+    }
 }

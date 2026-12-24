@@ -120,9 +120,9 @@ pub(super) fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_p
     let ps1_path = stage_dir.join("open_preview.ps1");
     curvebook_platform::write_atomic(&ps1_path, PS_OPEN_PREVIEW.as_bytes())
         .map_err(|err| format!("failed to stage PowerShell preview launcher: {err}"))?;
-    Ok(OsCommandCandidate {
-        program: String::from("powershell"),
-        args: vec![
+    Ok(OsCommandCandidate::from_args(
+        "powershell",
+        vec![
             String::from("-NoProfile"),
             String::from("-NonInteractive"),
             String::from("-ExecutionPolicy"),
@@ -132,7 +132,7 @@ pub(super) fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_p
             String::from("-PdfPath"),
             pdf_path.to_string_lossy().into_owned(),
         ],
-    })
+    ))
 }
 
 /// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open host print preview when enabled.
@@ -311,7 +311,7 @@ pub(super) type XdgPortalAsyncLaunch = (OsAdapterStatus, std::thread::JoinHandle
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn launch_xdg_open_print_preview(stage_dir: &mut Option<StageDirGuard>, pdf_path: &std::path::Path, title: &str) -> Result<OsAdapterStatus, String> {
-    let candidate = OsCommandCandidate { program: String::from("xdg-open"), args: vec![pdf_path.to_string_lossy().into_owned()] };
+    let candidate = OsCommandCandidate::from_args("xdg-open", vec![pdf_path.to_string_lossy().into_owned()]);
     // Use `discard_output()` so detached viewers launched by `xdg-open` do not inherit captured
     // pipes (preventing idle-timeout kills and post-close SIGPIPE).
     match run_candidate_with_stdio(&candidate, None, ProcessBounds::default(), false)? {
@@ -427,12 +427,12 @@ fn open_os_print_dialog_impl(
     #[cfg(target_os = "macos")]
     let candidate = {
         let path_str = pdf_path.to_string_lossy().into_owned();
-        OsCommandCandidate { program: String::from("/usr/bin/open"), args: vec![String::from("-a"), String::from("Preview"), path_str] }
+        OsCommandCandidate::from_args("/usr/bin/open", vec![String::from("-a"), String::from("Preview"), path_str])
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let candidate = {
         let path_str = pdf_path.to_string_lossy().into_owned();
-        OsCommandCandidate { program: String::from("xdg-open"), args: vec![path_str] }
+        OsCommandCandidate::from_args("xdg-open", vec![path_str])
     };
     #[cfg(target_os = "windows")]
     let candidate = build_windows_preview_candidate(&stage_root, &pdf_path)?;
@@ -529,7 +529,7 @@ pub(super) fn os_print_candidates(printer: Option<&str>, copies: u16) -> Vec<OsC
         lp_args.push(String::from("-n"));
         lp_args.push(copies_str.clone());
     }
-    let lp = OsCommandCandidate { program: String::from("lp"), args: lp_args };
+    let lp = OsCommandCandidate::from_args("lp", lp_args);
 
     let mut lpr_args: Vec<String> = Vec::new();
     if let Some(p) = printer {
@@ -540,7 +540,7 @@ pub(super) fn os_print_candidates(printer: Option<&str>, copies: u16) -> Vec<OsC
         lpr_args.push(String::from("-#"));
         lpr_args.push(copies_str);
     }
-    let lpr = OsCommandCandidate { program: String::from("lpr"), args: lpr_args };
+    let lpr = OsCommandCandidate::from_args("lpr", lpr_args);
 
     #[cfg(target_os = "windows")]
     {

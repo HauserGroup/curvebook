@@ -2,16 +2,32 @@
 
 //! Desktop host clipboard cut/copy/paste and figure pasteboard integration.
 
-use curvebook_doc::{SheetId, SheetSection};
+use curvebook_doc::{SheetId, SheetSection, TableArchetype, XColumnMode};
 use curvebook_ui_egui::control_io::host_routing::resolve_renderable_sheet_id;
 use curvebook_ui_egui::egui_shell::PendingUiIntents;
 use curvebook_ui_egui::interaction::InlineEditorTarget;
-use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiOsError};
+use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, GridCellCoord, OsAdapterStatus, UiOsError};
 use serde_json::{Value, json};
 
 use super::DesktopHostError;
 use super::runtime::DesktopHostRuntime;
+use super::session::DesktopWindowSession;
 use super::types::{DesktopEventOutcome, DesktopWindowId};
+
+fn parse_clipboard_scalar_value(raw: &str, decimal_separator: char) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Value::Null;
+    }
+    let normalized =
+        if decimal_separator == ',' && trimmed.contains(',') && !trimmed.contains('.') { trimmed.replace(',', ".") } else { trimmed.to_owned() };
+    if let Ok(num) = normalized.parse::<f64>()
+        && num.is_finite()
+    {
+        return json!(num);
+    }
+    Value::String(trimmed.to_owned())
+}
 
 fn isolated_clipboard_status() -> Result<OsAdapterStatus, UiOsError> {
     Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
@@ -86,8 +102,17 @@ impl DesktopHostRuntime {
     /// Returns [`DesktopHostError`] if `window_id` is unknown or clipboard serialization fails.
     pub fn cut_selection(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         let copy_out = self.handle_clipboard_copy(window_id)?;
-        if !copy_out.handled {
-            return Ok(copy_out);
+        let isolated = self.is_os_clipboard_isolated(window_id);
+        let os_clipboard_ok = isolated
+            || copy_out.command_result.as_ref().and_then(|v| v.get("os_clipboard")).and_then(|s| s.get("available")).and_then(Value::as_bool)
+                == Some(true);
+        if !copy_out.handled || !os_clipboard_ok {
+            return Ok(DesktopEventOutcome {
+                handled: false,
+                action: copy_out.action.replacen("copied", "cut", 1),
+                command_id: Some(String::from("edit.cut")),
+                ..copy_out
+            });
         }
         let win = self.window_mut(window_id)?;
         if win.app.inline_editor.active {
@@ -100,24 +125,54 @@ impl DesktopHostRuntime {
             && let Some(ds) = win.app.document().data_sheet(&sheet_id).cloned()
             && !ds.frozen
         {
-            for params in win.app.grid.clipboard_target(&ds).clear_cells_requests(&ds) {
-                let _ = win.execute_and_journal("table.clearCells", params)?;
+            let target = win.app.grid.clipboard_target(&ds);
+            let x_readonly = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }));
+            if !x_readonly && let Some(x_params) = target.clear_x_cell_request(&ds) {
+                let _ = win.execute_and_journal("table.setXCells", x_params)?;
+            } else {
+                let clear_reqs = target.clear_cells_requests(&ds);
+                if clear_reqs.len() == 1 {
+                    if let Some(params) = clear_reqs.into_iter().next() {
+                        let _ = win.execute_and_journal("table.clearCells", params)?;
+                    }
+                } else if !clear_reqs.is_empty() {
+                    win.with_rollback_checkpoint(
+                        |app| {
+                            app.session_mut()
+                                .execute_atomic_group(|sess| {
+                                    for params in clear_reqs {
+                                        let _ = sess.execute("table.clearCells", params)?;
+                                    }
+                                    Ok::<_, curvebook_engine::EngineError>(())
+                                })
+                                .map_err(DesktopHostError::from)?;
+                            app.sync_views();
+                            Ok(((), Some(String::from("table.clearCells"))))
+                        },
+                        |err| err,
+                    )?;
+                }
             }
         }
-        Ok(DesktopEventOutcome { action: copy_out.action.replacen("copied", "cut", 1), ..copy_out })
+        Ok(DesktopEventOutcome { action: copy_out.action.replacen("copied", "cut", 1), command_id: Some(String::from("edit.cut")), ..copy_out })
     }
 
-    fn format_os_clipboard_write(base_action: &str, write_res: Result<OsAdapterStatus, UiOsError>) -> Result<(String, Value), DesktopHostError> {
+    fn format_os_clipboard_write(
+        base_action: &str,
+        write_res: Result<OsAdapterStatus, UiOsError>,
+    ) -> Result<(bool, String, Value), DesktopHostError> {
         match write_res {
             Ok(status) => {
                 let action = if status.available { base_action.to_owned() } else { format!("{base_action}_os_unavailable") };
                 let payload = serde_json::to_value(&status)
                     .map_err(|err| DesktopHostError::InvalidInput(format!("failed to serialize clipboard status: {err}")))?;
-                Ok((action, json!({ "os_clipboard": payload })))
+                Ok((true, action, json!({ "os_clipboard": payload })))
             }
-            Err(err) => {
-                Ok((format!("{base_action}_os_failed"), json!({ "os_clipboard": { "available": false, "synced": false, "error": err.to_string() } })))
-            }
+            Err(err) => Ok((
+                false,
+                format!("{base_action}_os_failed"),
+                json!({ "os_clipboard": { "available": false, "synced": false, "error": err.to_string() } }),
+            )),
         }
     }
 
@@ -126,17 +181,8 @@ impl DesktopHostRuntime {
         window_id: DesktopWindowId,
         inline_active: bool,
     ) -> Result<Result<(String, Option<Value>), DesktopEventOutcome>, DesktopHostError> {
-        let os_read = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.read_text() };
-        let fallback_or_err = |this: &Self, fallback_action: &str, note: Option<Value>, err_payload: Value| {
-            if let Some(cached) = this.clipboard_text.clone() {
-                return Ok(Ok((cached, note)));
-            }
-            let action = if this.clipboard_bundle.is_some() { "clipboard.paste_bundle_not_tabular" } else { fallback_action };
-            Ok(Err(DesktopEventOutcome {
-                command_result: Some(json!({ "os_clipboard": err_payload })),
-                ..DesktopEventOutcome::window_action(false, window_id, action)
-            }))
-        };
+        let isolated = self.is_os_clipboard_isolated(window_id);
+        let os_read = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.read_text() };
         match os_read {
             Ok(status) if status.available => {
                 let Some(os_text) = status.text.clone().filter(|t| !t.is_empty()) else {
@@ -163,11 +209,27 @@ impl DesktopHostRuntime {
             Ok(status) => {
                 let status_val = serde_json::to_value(&status).ok();
                 let payload = status_val.clone().unwrap_or_else(|| json!(status));
-                fallback_or_err(self, "clipboard.paste_os_unavailable", status_val, payload)
+                // Only fall back to the internal mirror when no system clipboard backend is
+                // available (headless or isolated mode), attaching the unavailability note for
+                // live sessions (`CB-1967`).
+                if let Some(cached) = self.clipboard_text.clone() {
+                    let note = if isolated { None } else { status_val };
+                    return Ok(Ok((cached, note)));
+                }
+                let action = if self.clipboard_bundle.is_some() { "clipboard.paste_bundle_not_tabular" } else { "clipboard.paste_os_unavailable" };
+                Ok(Err(DesktopEventOutcome {
+                    command_result: Some(json!({ "os_clipboard": payload })),
+                    ..DesktopEventOutcome::window_action(false, window_id, action)
+                }))
             }
             Err(err) => {
+                // When an active system clipboard failed to return text (e.g. non-text contents or
+                // tool error), never silently substitute an older CurveBook copy (`CB-1967`).
                 let err_val = json!({ "available": false, "synced": false, "error": err.to_string() });
-                fallback_or_err(self, "clipboard.paste_os_failed", Some(err_val.clone()), err_val)
+                Ok(Err(DesktopEventOutcome {
+                    command_result: Some(json!({ "os_clipboard": err_val })),
+                    ..DesktopEventOutcome::window_action(false, window_id, "clipboard.paste_os_failed")
+                }))
             }
         }
     }
@@ -232,13 +294,13 @@ impl DesktopHostRuntime {
 
         self.clipboard_text = copied_text;
         self.clipboard_bundle = copied_bundle;
-        let (action, mut result_json) = Self::format_os_clipboard_write(base_action, write_res)?;
+        let (write_ok, action, mut result_json) = Self::format_os_clipboard_write(base_action, write_res)?;
         if let (Some(obj), Some(meta)) = (result_json.as_object_mut(), bundle_meta) {
             for (k, v) in meta {
                 obj.insert(k, v);
             }
         }
-        Ok(DesktopEventOutcome::command(window_id, action, "edit.copy", Some(result_json)))
+        Ok(DesktopEventOutcome { handled: write_ok, ..DesktopEventOutcome::command(window_id, action, "edit.copy", Some(result_json)) })
     }
 
     /// Deprecated compatibility alias for ordinary figure Copy (`ui.clipboard.copyForSlides`, `PR121-01`).
@@ -266,13 +328,16 @@ impl DesktopHostRuntime {
         meta.insert(String::from("deprecated_alias_for"), json!("edit.copy"));
         self.clipboard_text = None;
         self.clipboard_bundle = Some(bundle);
-        let (action, mut result_json) = Self::format_os_clipboard_write("clipboard.copied_bundle", write_res)?;
+        let (write_ok, action, mut result_json) = Self::format_os_clipboard_write("clipboard.copied_bundle", write_res)?;
         if let Some(obj) = result_json.as_object_mut() {
             for (k, v) in meta {
                 obj.insert(k, v);
             }
         }
-        Ok(DesktopEventOutcome::command(window_id, action, "ui.clipboard.copyForSlides", Some(result_json)))
+        Ok(DesktopEventOutcome {
+            handled: write_ok,
+            ..DesktopEventOutcome::command(window_id, action, "ui.clipboard.copyForSlides", Some(result_json))
+        })
     }
 
     /// Copy plain text (for example an error or warning banner message) into both the internal
@@ -285,8 +350,8 @@ impl DesktopHostRuntime {
         let write_res = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(text) };
         self.clipboard_text = Some(text.to_owned());
         self.clipboard_bundle = None;
-        let (action, result_json) = Self::format_os_clipboard_write("clipboard.copied_notice_text", write_res)?;
-        Ok(DesktopEventOutcome { command_result: Some(result_json), ..DesktopEventOutcome::window_action(true, window_id, action) })
+        let (write_ok, action, result_json) = Self::format_os_clipboard_write("clipboard.copied_notice_text", write_res)?;
+        Ok(DesktopEventOutcome { command_result: Some(result_json), ..DesktopEventOutcome::window_action(write_ok, window_id, action) })
     }
 
     fn attach_os_clipboard_note(command_result: &mut Option<Value>, note: Value) {
@@ -326,7 +391,7 @@ impl DesktopHostRuntime {
         window_id: DesktopWindowId,
         text_override: Option<String>,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
-        self.handle_clipboard_paste_with_transpose(window_id, text_override, false)
+        self.handle_clipboard_paste_at(window_id, None, text_override, false)
     }
 
     pub(super) fn handle_clipboard_paste_with_transpose(
@@ -335,7 +400,22 @@ impl DesktopHostRuntime {
         text_override: Option<String>,
         transpose: bool,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let inline_active = !transpose && self.window(window_id)?.app.inline_editor.active;
+        self.handle_clipboard_paste_at(window_id, None, text_override, transpose)
+    }
+
+    /// Paste tabular or inline text into `window_id`, honoring an explicit `start_coord` target
+    /// (for example from a grid context menu) or the active sheet's selection (`CB-1877`, `CB-1963`).
+    ///
+    /// # Errors
+    /// Returns [`DesktopHostError`] if `window_id` is unknown or executing the paste command fails.
+    pub fn handle_clipboard_paste_at(
+        &mut self,
+        window_id: DesktopWindowId,
+        start_coord: Option<GridCellCoord>,
+        text_override: Option<String>,
+        transpose: bool,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let inline_active = !transpose && start_coord.is_none() && self.window(window_id)?.app.inline_editor.active;
         let (paste_text, os_note) = match text_override {
             Some(explicit) => (explicit, None),
             None => match self.read_paste_text_from_os_or_cache(window_id, inline_active)? {
@@ -364,14 +444,9 @@ impl DesktopHostRuntime {
         }
 
         let win = self.window_mut(window_id)?;
-        let target_sheet_id = win
-            .app
-            .document()
-            .active_sheet_id
-            .as_ref()
-            .filter(|id| win.app.document().data_sheet(id).is_some())
-            .cloned()
-            .or_else(|| win.app.document().data_sheets.first().map(|ds| ds.id.clone()));
+        // Refuse tabular paste unless the currently active sheet is a DataSheet; never silently
+        // target a hidden first data sheet when viewing a Results, Info, Graph, or Layout sheet (`CB-1963`).
+        let target_sheet_id = win.app.document().active_sheet_id.as_ref().filter(|id| win.app.document().data_sheet(id).is_some()).cloned();
 
         let Some(sheet_id) = target_sheet_id else {
             return Ok(DesktopEventOutcome {
@@ -382,14 +457,21 @@ impl DesktopHostRuntime {
             });
         };
 
-        let anchor = win
-            .app
-            .grid
-            .paste_anchor_for_sheet(&sheet_id)
-            .or(win.app.grid.tool.active)
+        let clean_paste = paste_text.strip_prefix('\u{FEFF}').unwrap_or(&paste_text).replace('\0', "");
+        if start_coord.is_none()
+            && win.app.grid.active_cell_for_sheet(&sheet_id).is_none()
+            && let Some((xr, xs)) = win.app.grid.active_x_cell_for_sheet(&sheet_id)
+        {
+            if transpose {
+                return Err(DesktopHostError::InvalidInput(String::from("Paste Transpose is not supported on X/Time columns.")));
+            }
+            return Self::paste_text_into_active_x_cell(win, window_id, &sheet_id, xr, xs, &clean_paste, os_note);
+        }
+
+        let anchor = start_coord
+            .or_else(|| win.app.grid.paste_anchor_for_sheet(&sheet_id))
             .map_or_else(|| json!({ "row": 0, "col": 0, "subcol": 0 }), |c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol }));
         let dec_char = win.app.locale_preset.decimal_separator;
-        let clean_paste = paste_text.strip_prefix('\u{FEFF}').unwrap_or(&paste_text).replace('\0', "");
         let mut params = json!({
             "sheet_id": sheet_id.as_str(),
             "text": clean_paste,
@@ -414,6 +496,131 @@ impl DesktopHostRuntime {
             action: String::from(if transpose { "clipboard.pasted_table_transpose" } else { "clipboard.pasted_table" }),
             window_id: Some(window_id),
             command_id: Some(String::from(cmd_id)),
+            command_result,
+            ..Default::default()
+        })
+    }
+
+    fn paste_text_into_active_x_cell(
+        win: &mut DesktopWindowSession,
+        window_id: DesktopWindowId,
+        sheet_id: &SheetId,
+        x_row: usize,
+        x_subcol: usize,
+        text: &str,
+        os_note: Option<Value>,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let x_subcol_count = {
+            let Some(ds) = win.app.document().data_sheet(sheet_id) else {
+                return Err(DesktopHostError::InvalidInput(format!("data sheet `{}` not found", sheet_id.as_str())));
+            };
+            if ds.frozen {
+                return Err(DesktopHostError::InvalidInput(String::from("Data sheet is frozen (read-only).")));
+            }
+            match &ds.archetype {
+                TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) => {
+                    return Err(DesktopHostError::InvalidInput(String::from("X column is a generated sequence (read-only).")));
+                }
+                TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
+                TableArchetype::Survival(_) => 1,
+                _ => return Err(DesktopHostError::InvalidInput(String::from("active sheet does not have an X/Time column"))),
+            }
+        };
+
+        let dec_char = win.app.locale_preset.decimal_separator;
+        let dec = if dec_char == ',' { "," } else { "." };
+        let payload = if text.contains('\n') || text.contains('\t') {
+            const MAX_X_PASTE_BYTES: usize = 16 * 1024 * 1024;
+            if text.len() > MAX_X_PASTE_BYTES {
+                return Err(DesktopHostError::InvalidInput(format!(
+                    "X-column paste payload ({} bytes) exceeds maximum allowed size ({MAX_X_PASTE_BYTES} bytes)",
+                    text.len()
+                )));
+            }
+            let avail_x_cols = x_subcol_count.saturating_sub(x_subcol);
+            let mut x_edits = Vec::new();
+            let mut y_lines = Vec::new();
+            let mut has_y_cols = false;
+            for (dr, line) in text.lines().enumerate() {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let cols: Vec<&str> = line.split('\t').collect();
+                for (dc, token) in cols.iter().take(avail_x_cols).enumerate() {
+                    x_edits.push(json!({
+                        "row": x_row + dr,
+                        "subcol": x_subcol + dc,
+                        "value": parse_clipboard_scalar_value(token, dec_char),
+                        "decimal_separator": dec,
+                    }));
+                }
+                if cols.len() > avail_x_cols {
+                    has_y_cols = true;
+                    y_lines.push(cols.get(avail_x_cols..).unwrap_or_default().join("\t"));
+                } else {
+                    y_lines.push(String::new());
+                }
+            }
+            let sheet_str = sheet_id.as_str().to_owned();
+            win.with_rollback_checkpoint(
+                |app| {
+                    let out = app
+                        .session_mut()
+                        .execute_atomic_group(|sess| {
+                            if has_y_cols {
+                                let _ = sess.execute(
+                                    "table.paste",
+                                    json!({
+                                        "sheet_id": sheet_str,
+                                        "text": y_lines.join("\n"),
+                                        "start_row": x_row,
+                                        "start_col": 0,
+                                        "start_subcol": 0,
+                                        "delimiter": "\t",
+                                        "decimal_separator": dec,
+                                    }),
+                                )?;
+                            }
+                            if x_edits.is_empty() {
+                                sess.execute(
+                                    "table.setXCells",
+                                    json!({ "sheet_id": sheet_str, "start_row": x_row, "subcol": x_subcol, "values": [] }),
+                                )
+                            } else {
+                                sess.execute("table.setXCells", json!({ "sheet_id": sheet_str, "edits": x_edits }))
+                            }
+                        })
+                        .map_err(DesktopHostError::from)?;
+                    app.grid.select_x_cell_for_sheet(sheet_id, x_row, x_subcol);
+                    app.sync_views();
+                    Ok((out.payload, Some(String::from("table.setXCells"))))
+                },
+                |err| err,
+            )?
+        } else {
+            let scalar = parse_clipboard_scalar_value(text, dec_char);
+            let outcome = win.execute_and_journal(
+                "table.setXCells",
+                json!({
+                    "sheet_id": sheet_id.as_str(),
+                    "row": x_row,
+                    "subcol": x_subcol,
+                    "value": scalar,
+                    "decimal_separator": dec,
+                }),
+            )?;
+            win.app.grid.select_x_cell_for_sheet(sheet_id, x_row, x_subcol);
+            win.app.sync_views();
+            outcome.payload
+        };
+
+        let mut command_result = Some(payload);
+        if let Some(note) = os_note {
+            Self::attach_os_clipboard_note(&mut command_result, note);
+        }
+        Ok(DesktopEventOutcome {
+            handled: true,
+            action: String::from("clipboard.pasted_x_column"),
+            window_id: Some(window_id),
+            command_id: Some(String::from("table.setXCells")),
             command_result,
             ..Default::default()
         })
@@ -450,6 +657,208 @@ mod tests {
         let win = rt.window(win_id)?;
         assert!(win.app.inline_editor.buffer.is_empty());
         assert_eq!(win.app.grid.tool.editing_buffer.as_deref(), Some(""), "cut_selection must clear grid.tool.editing_buffer");
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct FailingClipboardAdapter;
+
+    impl curvebook_ui_egui::PlatformClipboardAdapter for FailingClipboardAdapter {
+        fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, UiOsError> {
+            Err(UiOsError::Clipboard(String::from("simulated clipboard write failure")))
+        }
+
+        fn write_bundle(&self, _bundle: &ClipboardBundle) -> Result<OsAdapterStatus, UiOsError> {
+            Err(UiOsError::Clipboard(String::from("simulated bundle failure")))
+        }
+
+        fn read_text(&self) -> Result<OsAdapterStatus, UiOsError> {
+            Err(UiOsError::Clipboard(String::from("clipboard contains non-text image")))
+        }
+    }
+
+    #[test]
+    fn paste_refuses_non_datasheet_active_sheet_and_ignores_stale_other_sheet_selection() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+        use curvebook_engine::Session;
+
+        let mut col_a = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 10)?;
+        col_a.data_sets[0].cells[0][0] = Cell::number(0.5);
+        let col_b = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 10)?;
+        let mut doc = ProjectDocument::new("Paste Isolation")?;
+        doc.add_data_sheet(DataSheet::new("ds-a", "Sheet A", TableArchetype::Column(col_a))?)?;
+        doc.add_data_sheet(DataSheet::new("ds-b", "Sheet B", TableArchetype::Column(col_b))?)?;
+        doc.active_sheet_id = Some(SheetId::from("ds-a"));
+
+        let mut session = Session::from_document(doc);
+        session.execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "ds-a",
+                "sheet_id": "res-1",
+                "kind": {
+                    "DescriptiveStats": {
+                        "aggregation": "PerSubcolumn",
+                        "custom_upper_percentile": null,
+                        "run_normality_battery": false,
+                        "hypothetical_value": null
+                    }
+                }
+            }),
+        )?;
+
+        let stub = Arc::new(StubPlatformClipboardAdapter::new());
+        stub.seed_text("999");
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt =
+            DesktopHostRuntime::new(DesktopHostConfig { clipboard_adapter: Some(stub), initial_viewport: vp, ..DesktopHostConfig::default() });
+        let wid = rt.open_window_with_session(session, vp, false)?;
+
+        // CB-1963: with Results sheet active, pasting must be refused and must not overwrite ds-a (0,0,0).
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "res-1" }))?;
+        let res_paste = rt.handle_clipboard_paste(wid, None)?;
+        assert!(!res_paste.handled, "paste on Results sheet must be refused");
+        assert_eq!(res_paste.action, "clipboard.paste_no_datasheet");
+        let ds_a = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-a")).ok_or("missing ds-a")?;
+        assert_eq!(ds_a.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(0.5));
+
+        // CB-1877: select (8, 3, 0) on ds-a, switch to ds-b without selecting on ds-b; paste must go to (0, 0, 0) on ds-b, NOT (8, 3, 0).
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-a" }))?;
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::from("ds-a"), GridCellCoord::new(8, 3, 0));
+        rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-b" }))?;
+        let b_paste = rt.handle_clipboard_paste(wid, None)?;
+        assert!(b_paste.handled);
+        let ds_b = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-b")).ok_or("missing ds-b")?;
+        assert_eq!(ds_b.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(999.0));
+        assert!(ds_b.cell(CellCoord::new(8, 3, 0)).is_some_and(Cell::is_empty));
+        Ok(())
+    }
+
+    #[test]
+    fn paste_targets_active_x_cell_on_xy_sheet() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, CellCoord, DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+        use curvebook_engine::Session;
+
+        let xy = XyTable::new(SubcolumnMode::Single, 1, 4)?;
+        let mut doc = ProjectDocument::new("XY Paste")?;
+        doc.add_data_sheet(DataSheet::new("xy-1", "Curve", TableArchetype::Xy(xy))?)?;
+        doc.active_sheet_id = Some(SheetId::from("xy-1"));
+
+        let stub = Arc::new(StubPlatformClipboardAdapter::new());
+        stub.seed_text("12.5\t44.0\n25.0\t88.0");
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt =
+            DesktopHostRuntime::new(DesktopHostConfig { clipboard_adapter: Some(stub), initial_viewport: vp, ..DesktopHostConfig::default() });
+        let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
+        rt.window_mut(wid)?.app.grid.select_x_cell_for_sheet(&SheetId::from("xy-1"), 1, 0);
+
+        let out = rt.handle_clipboard_paste(wid, None)?;
+        assert!(out.handled);
+        assert_eq!(out.action, "clipboard.pasted_x_column");
+        let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::from("xy-1")).ok_or("missing xy-1")?;
+        assert_eq!(ds.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(12.5));
+        assert_eq!(ds.x_or_time_cell(2, 0).and_then(|c| c.active_number()), Some(25.0));
+        assert_eq!(ds.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), Some(44.0));
+        assert_eq!(ds.cell(CellCoord::new(2, 0, 0)).and_then(|c| c.active_number()), Some(88.0));
+        assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty));
+        Ok(())
+    }
+
+    #[test]
+    fn cut_preserves_cells_on_clipboard_failure_or_unavailability_and_undoes_multiblock_atomically() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+        use curvebook_engine::Session;
+
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6)?;
+        for r in 0..6 {
+            for c in 0..3 {
+                col.data_sets[c].cells[r][0] = Cell::number(((r + 1) * 10 + (c + 1)) as f64);
+            }
+        }
+        let mut doc = ProjectDocument::new("Cut Atomicity")?;
+        doc.add_data_sheet(DataSheet::new("ds-1", "Table", TableArchetype::Column(col))?)?;
+        doc.active_sheet_id = Some(SheetId::from("ds-1"));
+
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(Arc::new(FailingClipboardAdapter)),
+            initial_viewport: vp,
+            ..DesktopHostConfig::default()
+        });
+        let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
+        {
+            let win = rt.window_mut(wid)?;
+            let ds = win.app.document().data_sheet(&SheetId::from("ds-1")).ok_or("missing")?.clone();
+            win.app.grid.select_single_for_sheet(&ds.id, GridCellCoord::new(0, 0, 0));
+            win.app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(2, 1, 0));
+            win.app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(4, 2, 0));
+        }
+
+        // CB-1882: failing OS clipboard must NOT clear any cells.
+        let fail_cut = rt.cut_selection(wid)?;
+        assert!(!fail_cut.handled);
+        assert_eq!(fail_cut.action, "clipboard.cut_tsv_os_failed");
+        let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-1")).ok_or("missing")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(11.0));
+        assert_eq!(ds.cell(CellCoord::new(2, 1, 0)).and_then(|c| c.active_number()), Some(32.0));
+        assert_eq!(ds.cell(CellCoord::new(4, 2, 0)).and_then(|c| c.active_number()), Some(53.0));
+
+        // CB-1882: unavailable OS clipboard must also leave cells intact.
+        rt.set_clipboard_adapter(Box::new(StubPlatformClipboardAdapter::unavailable()));
+        let unavail_cut = rt.cut_selection(wid)?;
+        assert!(!unavail_cut.handled);
+        assert_eq!(unavail_cut.action, "clipboard.cut_tsv_os_unavailable");
+        let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-1")).ok_or("missing")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(11.0));
+
+        // CB-1882: with working clipboard, cutting 3 disjoint blocks clears all 3 in ONE undo step.
+        rt.set_clipboard_adapter(Box::new(StubPlatformClipboardAdapter::new()));
+        let ok_cut = rt.cut_selection(wid)?;
+        assert!(ok_cut.handled);
+        let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-1")).ok_or("missing")?;
+        assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty));
+        assert!(ds.cell(CellCoord::new(2, 1, 0)).is_some_and(Cell::is_empty));
+        assert!(ds.cell(CellCoord::new(4, 2, 0)).is_some_and(Cell::is_empty));
+
+        rt.window_mut(wid)?.execute_and_journal("edit.undo", json!({}))?;
+        let ds_restored = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-1")).ok_or("missing")?;
+        assert_eq!(ds_restored.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(11.0));
+        assert_eq!(ds_restored.cell(CellCoord::new(2, 1, 0)).and_then(|c| c.active_number()), Some(32.0));
+        assert_eq!(ds_restored.cell(CellCoord::new(4, 2, 0)).and_then(|c| c.active_number()), Some(53.0));
+        Ok(())
+    }
+
+    #[test]
+    fn paste_does_not_substitute_stale_cache_when_os_clipboard_read_errors() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+        use curvebook_engine::Session;
+
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2)?;
+        col.data_sets[0].cells[0][0] = Cell::number(5.0);
+        let mut doc = ProjectDocument::new("Paste Read Error")?;
+        doc.add_data_sheet(DataSheet::new("ds-1", "Table", TableArchetype::Column(col))?)?;
+        doc.active_sheet_id = Some(SheetId::from("ds-1"));
+
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(Arc::new(StubPlatformClipboardAdapter::new())),
+            initial_viewport: vp,
+            ..DesktopHostConfig::default()
+        });
+        let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::from("ds-1"), GridCellCoord::new(0, 0, 0));
+        let copy_out = rt.handle_clipboard_copy(wid)?;
+        assert!(copy_out.handled);
+        assert_eq!(rt.clipboard_text.as_deref(), Some("5"));
+
+        // Switch to adapter whose read_text() errors (e.g. non-text image on OS clipboard): CB-1967 must NOT paste "5" into (0, 1, 0).
+        rt.set_clipboard_adapter(Box::new(FailingClipboardAdapter));
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::from("ds-1"), GridCellCoord::new(0, 1, 0));
+        let paste_out = rt.handle_clipboard_paste(wid, None)?;
+        assert!(!paste_out.handled);
+        assert_eq!(paste_out.action, "clipboard.paste_os_failed");
+        let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-1")).ok_or("missing")?;
+        assert!(ds.cell(CellCoord::new(0, 1, 0)).is_some_and(Cell::is_empty), "stale copy must not overwrite target cell on OS read error");
         Ok(())
     }
 }

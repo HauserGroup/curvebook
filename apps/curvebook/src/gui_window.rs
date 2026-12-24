@@ -93,6 +93,7 @@ pub(crate) struct NativeFrameState {
     pub(super) logic_ran_for_pass: bool,
     pub(super) last_non_toast_focus_id: Option<egui::Id>,
     pub(super) interactive_accesskit_gating: bool,
+    pub(super) bg_inline_edit_snapshot: Option<background_task::BackgroundInlineEditSnapshot>,
 }
 
 /// Window close/quit confirmation, exit cleanup, and OS open-file queue state.
@@ -409,11 +410,20 @@ impl CurveBookNativeApp {
         let mut target_window_id = self.active_window_id();
         let mut opened_project_in_batch = false;
         let mut open_errors: Vec<String> = Vec::new();
-        for path in paths {
-            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
-                open_errors.push(err);
+        let mut processed_any = false;
+        let mut iter = paths.into_iter();
+        while let Some(path) = iter.next() {
+            if self.flush_pending_studio_edit(target_window_id).is_err() {
+                // Keep the unconsumed paths in order so they open once the invalid side-panel edit
+                // is corrected or discarded (`CB-1971`). `flush_pending_studio_edit` already surfaced
+                // the studio edit error notice.
+                let mut remaining = Vec::with_capacity(iter.len().saturating_add(1));
+                remaining.push(path);
+                remaining.extend(iter);
+                self.lifecycle.pending_os_open_files.prepend_paths(remaining);
                 break;
             }
+            processed_any = true;
             let force_new_window = self.lifecycle.close_dialog_open || opened_project_in_batch;
             match self.runtime.handle_os_open_file(target_window_id, path, force_new_window) {
                 Ok(outcome) => {
@@ -439,10 +449,10 @@ impl CurveBookNativeApp {
         if !open_errors.is_empty() {
             self.set_window_status_banner(target_window_id, open_errors.join("; "));
         }
-        if let Some(ctx_ref) = ctx {
+        if processed_any && let Some(ctx_ref) = ctx {
             ctx_ref.request_repaint();
         }
-        true
+        processed_any
     }
 
     /// Borrow the underlying [`DesktopHostRuntime`].
@@ -648,6 +658,11 @@ impl CurveBookNativeApp {
         self.frame.inspect_meta.set_recording(needs_inspect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), !needs_inspect));
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region"), true));
+        self.frame.bg_inline_edit_snapshot = if self.has_active_background_task_on(input_window_id) {
+            self.runtime.window(input_window_id).ok().and_then(|win| background_task::capture_inline_edit_snapshot(win.app()))
+        } else {
+            None
+        };
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);
             let rep = inspect_bridge::render_egui_shell_frame_with_host(

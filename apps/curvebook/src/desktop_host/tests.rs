@@ -36,7 +36,10 @@ mod desktop_host_tests {
         doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
         doc.active_sheet_id = Some(SheetId::new("ds-large"));
 
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(std::sync::Arc::new(curvebook_ui_egui::StubPlatformClipboardAdapter::new())),
+            ..DesktopHostConfig::default()
+        });
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
         {
             let win = rt.window_mut(wid)?;
@@ -71,7 +74,10 @@ mod desktop_host_tests {
         doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
         doc.active_sheet_id = Some(SheetId::new("ds-1"));
 
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(std::sync::Arc::new(curvebook_ui_egui::StubPlatformClipboardAdapter::new())),
+            ..DesktopHostConfig::default()
+        });
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
         {
             let win = rt.window_mut(wid)?;
@@ -130,7 +136,10 @@ mod desktop_host_tests {
         doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
         doc.active_sheet_id = Some(SheetId::new("ds-1"));
 
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(std::sync::Arc::new(curvebook_ui_egui::StubPlatformClipboardAdapter::new())),
+            ..DesktopHostConfig::default()
+        });
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
         rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::new("ds-1"), CellCoord::new(0, 0, 0).into());
 
@@ -879,5 +888,264 @@ mod sheet_delete_confirm_tests {
                 "non-figure export `{non_fig}` must not set reveal_in_folder"
             );
         }
+    }
+
+    #[test]
+    fn export_and_save_as_dialogs_suggest_sheet_title_and_current_project_name() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::desktop_host::{NativeFileDialogAdapter, StubNativeFileDialogAdapter};
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype};
+        use curvebook_engine::Session;
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!("cb-wave3-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let mut doc = ProjectDocument::new("Kinase Assay")?;
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2)?;
+        let ds = DataSheet::new("ds-1", "Raw Readings", TableArchetype::Column(col))?;
+        let mut g1 = GraphSheet::new_uninitialized_for_data("g-1", &ds)?;
+        g1.title = String::from("Dose Response A");
+        let mut g2 = GraphSheet::new_uninitialized_for_data("g-2", &ds)?;
+        g2.title = String::from("IC50 Summary / B");
+        doc.add_data_sheet(ds)?;
+        doc.add_graph_sheet(g1)?;
+        doc.add_graph_sheet(g2)?;
+        doc.active_sheet_id = Some(SheetId::from("g-1"));
+
+        let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let adapter = Arc::new(StubNativeFileDialogAdapter::new());
+        rt.set_file_dialog_adapter(Arc::clone(&adapter) as Arc<dyn NativeFileDialogAdapter>);
+        let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
+
+        // CB-1875: Exporting two different graphs suggests distinct sheet-derived filenames.
+        let _ = rt.dispatch_native_file_command_with_params(wid, "export.svg", &json!({ "sheet_id": "g-1" }))?;
+        let _ = rt.dispatch_native_file_command_with_params(wid, "export.svg", &json!({ "sheet_id": "g-2" }))?;
+        let reqs = adapter.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].default_file_name.as_deref(), Some("Dose_Response_A.svg"));
+        assert_eq!(reqs[1].default_file_name.as_deref(), Some("IC50_Summary_B.svg"));
+
+        // CB-1973: Unsaved named project suggests `<Title>.curvebook`, and once saved suggests the saved filename.
+        adapter.clear();
+        let saved_path = dir.join("cohort_2026.curvebook");
+        adapter.push_response("project.saveAs", Some(saved_path.clone()));
+        let _ = rt.dispatch_native_file_command(wid, "project.saveAs")?;
+        let _ = rt.dispatch_native_file_command(wid, "project.saveAs")?;
+        let save_reqs = adapter.requests();
+        assert_eq!(save_reqs.len(), 2);
+        assert_eq!(save_reqs[0].default_file_name.as_deref(), Some("Kinase_Assay.curvebook"));
+        assert_eq!(save_reqs[1].default_file_name.as_deref(), Some("cohort_2026.curvebook"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_or_new_window_opening_an_already_open_file_focuses_existing_window() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+        use curvebook_engine::Session;
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("cb-wave3-dedup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let proj_path = dir.join("shared.curvebook");
+        let mut doc = ProjectDocument::new("Shared Study")?;
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?;
+        doc.add_data_sheet(DataSheet::new("ds-1", "Data", TableArchetype::Column(col))?)?;
+        curvebook_format::save_project_file(&proj_path, &doc)?;
+
+        let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let w1 = rt.open_window(Some(proj_path.clone()), vp)?;
+        // Second window already has sheets so dropping a file would previously open ImportProjectMode.
+        let mut doc2 = ProjectDocument::new("Other")?;
+        doc2.add_data_sheet(DataSheet::new(
+            "ds-2",
+            "Other Data",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+        )?)?;
+        let w2 = rt.open_window_with_session(Session::from_document(doc2), vp, false)?;
+        assert_eq!(rt.focused_window_id(), Some(w2));
+
+        // CB-1969: Dropping already-open `shared.curvebook` onto w2 focuses w1 without opening a prompt or duplicate window.
+        let drop_out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w2, path: proj_path.clone() })?;
+        assert_eq!(drop_out.action, "file.focused_existing_window");
+        assert_eq!(rt.focused_window_id(), Some(w1));
+        assert_eq!(rt.window_count(), 2);
+
+        // CB-1969: Opening `shared.curvebook` with `new_window: true` from w2 also focuses w1 instead of duplicating.
+        let _ = rt.focus_window(w2)?;
+        let new_win_out = rt
+            .dispatch_native_file_command_with_params(w2, "project.open", &json!({ "path": proj_path.to_string_lossy(), "new_window": true }))?
+            .ok_or("expected outcome")?;
+        assert_eq!(new_win_out.action, "file.focused_existing_window");
+        assert_eq!(rt.focused_window_id(), Some(w1));
+        assert_eq!(rt.window_count(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn completed_save_succeeds_with_warning_when_recovery_checkpoint_fails() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_format::{
+            CrashRecoveryJournal, FormatError, JournalBackend, JournalLockLease, JournalRecoveryWarning, MemoryJournalBackend, SnapshotPublishOutcome,
+        };
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+
+        struct SnapshotFailingBackend(MemoryJournalBackend);
+        impl JournalBackend for SnapshotFailingBackend {
+            fn acquire_lease(&mut self, lease: &JournalLockLease, now: u64) -> Result<Option<JournalLockLease>, FormatError> {
+                self.0.acquire_lease(lease, now)
+            }
+            fn renew_lease(&mut self, lease: &JournalLockLease, now: u64) -> Result<(), FormatError> {
+                self.0.renew_lease(lease, now)
+            }
+            fn release_lease(&mut self, owner: &str) -> Result<(), FormatError> {
+                self.0.release_lease(owner)
+            }
+            fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+                self.0.read_lease()
+            }
+            fn write_snapshot_atomic(&mut self, _bytes: &[u8]) -> Result<(), FormatError> {
+                Err(FormatError::Io(String::from("simulated read-only recovery folder")))
+            }
+            fn write_snapshot_with_seq(&mut self, _bytes: &[u8], _seq: u64) -> Result<(), FormatError> {
+                Err(FormatError::Io(String::from("simulated read-only recovery folder")))
+            }
+            fn write_snapshot_with_seq_outcome(&mut self, _bytes: &[u8], _seq: u64) -> Result<SnapshotPublishOutcome, FormatError> {
+                Err(FormatError::Io(String::from("simulated read-only recovery folder")))
+            }
+            fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+                self.0.read_snapshot()
+            }
+            fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+                self.0.read_snapshot_covered_seq()
+            }
+            fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
+                self.0.read_snapshot_covered_seq_for(snapshot_bytes)
+            }
+            fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+                self.0.clear_snapshot_covered_seq()
+            }
+            fn append_journal_line(&mut self, line: &str) -> Result<(), FormatError> {
+                self.0.append_journal_line(line)
+            }
+            fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+                self.0.read_journal_bytes()
+            }
+            fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
+                self.0.open_journal_stream(max_bytes)
+            }
+            fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
+                self.0.take_recovery_warnings()
+            }
+            fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+                self.0.replace_journal_bytes_atomic(bytes)
+            }
+            fn clear_journal(&mut self) -> Result<(), FormatError> {
+                self.0.clear_journal()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("cb-wave3-save-rec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let out_path = dir.join("saved_ok.curvebook");
+
+        let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window(None, vp)?;
+        let (journal, _) = CrashRecoveryJournal::open_or_recover(SnapshotFailingBackend(MemoryJournalBackend::new()), "test-owner", 60_000, 1_000)?;
+        {
+            let win = rt.window_mut(wid)?;
+            win.attach_recovery_journal(journal);
+            win.execute_and_journal(
+                "sheet.createData",
+                json!({ "sheet_id": "ds-1", "title": "Saved Data", "kind": "column", "cols": 1, "rows": 2 }),
+            )?;
+        }
+
+        // CB-1970: Save must succeed even when post-save recovery checkpoint fails, surfacing a warning instead.
+        let save_out = rt.window_mut(wid)?.execute_and_journal("project.save", json!({ "path": out_path.to_string_lossy() }))?;
+        assert!(out_path.exists(), "project file must exist on disk after save");
+        assert!(!rt.window(wid)?.has_unsaved_changes(), "completed save must clear dirty state");
+        assert!(
+            save_out.warnings.iter().any(|w| w.contains("updating crash-recovery state failed")),
+            "expected post-save recovery warning, got: {:?}",
+            save_out.warnings
+        );
+        assert!(
+            rt.window(wid)?.recovery_warnings().iter().any(|w| w.kind == "post_save_recovery_checkpoint_failed"),
+            "window must record recovery warning"
+        );
+        let notice = rt.window(wid)?.app().canvas_dialogs.active_notice().ok_or("expected warning notice")?;
+        assert_eq!(notice.severity, curvebook_ui_egui::NoticeSeverity::Warning);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn discarded_unsaved_window_and_cleanly_closed_secondary_window_do_not_resurrect_in_next_empty_window() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::desktop_host::CloseDisposition;
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("cb-wave3-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec_root = dir.join("recovery");
+        std::fs::create_dir_all(&rec_root)?;
+        let saved_file = dir.join("saved.curvebook");
+
+        let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(rec_root.clone()), ..DesktopHostConfig::default() });
+
+        // 1. CB-1964: Create unsaved edits in window 1, discard them with force close ("Don't Save").
+        let w1 = rt.open_window(None, vp)?;
+        rt.window_mut(w1)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "discarded-1", "title": "Discarded" }))?;
+        assert!(rt.window(w1)?.has_unsaved_changes());
+        let close1 = rt.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: w1, force: true })?;
+        assert_eq!(close1.close_disposition, Some(CloseDisposition::Closed));
+        assert!(!rec_root.join(curvebook_format::SNAPSHOT_FILE_NAME).exists(), "discard close must remove recovery snapshot");
+
+        // Reopening an empty window on the same recovery root must NOT resurrect discarded data.
+        let mut rt2 = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(rec_root.clone()), ..DesktopHostConfig::default() });
+        let w_fresh = rt2.open_window(None, vp)?;
+        assert_eq!(rt2.window(w_fresh)?.app().document().total_sheet_count(), 0, "discarded edits must not reappear in next empty window");
+
+        // 2. CB-1964: A saved project opened in window 2 and closed cleanly must not reappear in a later empty window 2.
+        let mut saved_doc = ProjectDocument::new("Saved Secondary")?;
+        saved_doc.add_data_sheet(DataSheet::new(
+            "sec-1",
+            "Secondary",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+        )?)?;
+        curvebook_format::save_project_file(&saved_file, &saved_doc)?;
+        let w2 = rt2.open_window(Some(saved_file), vp)?;
+        let close2 = rt2.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: w2, force: false })?;
+        assert_eq!(close2.close_disposition, Some(CloseDisposition::Closed));
+        rt2.close_all_force()?;
+
+        let mut rt3 = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(rec_root), ..DesktopHostConfig::default() });
+        let _w3_1 = rt3.open_window(None, vp)?;
+        let w3_2 = rt3.open_window(None, vp)?;
+        assert_eq!(
+            rt3.window(w3_2)?.app().document().total_sheet_count(),
+            0,
+            "second empty window must not inherit cleanly-closed prior window's project"
+        );
+        rt3.close_all_force()?;
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

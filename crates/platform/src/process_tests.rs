@@ -89,3 +89,25 @@ fn allowlisted_parent_env_entry_preserves_safe_unix_paths_and_rejects_unsafe_val
         assert!(env.iter().any(|(k, v)| k == key && v == expected), "expected {key}={expected} in sanitized env, got {env:?}");
     }
 }
+
+#[test]
+fn macos_utf8_locale_default_populates_finder_launch_env_and_preserves_existing_locale() {
+    use super::apply_macos_utf8_locale_default;
+
+    // Finder launches have no LANG/LC_CTYPE/LC_ALL; fallback must supply UTF-8 locale.
+    let mut finder_env: Vec<(String, String)> = vec![(String::from("PATH"), String::from("/usr/bin:/bin"))];
+    apply_macos_utf8_locale_default(&mut finder_env, &[]);
+    assert!(finder_env.iter().any(|(k, v)| k == "LC_CTYPE" && v == "UTF-8"), "missing LC_CTYPE=UTF-8: {finder_env:?}");
+    assert!(finder_env.iter().any(|(k, v)| k == "LANG" && v == "en_US.UTF-8"), "missing LANG=en_US.UTF-8: {finder_env:?}");
+
+    // Existing explicit locale from terminal must not be overwritten.
+    let mut terminal_env: Vec<(String, String)> = vec![(String::from("LANG"), String::from("de_DE.UTF-8"))];
+    apply_macos_utf8_locale_default(&mut terminal_env, &[]);
+    assert_eq!(terminal_env, vec![(String::from("LANG"), String::from("de_DE.UTF-8"))]);
+
+    // Explicit env_remove must be honored.
+    let mut removed_env: Vec<(String, String)> = Vec::new();
+    apply_macos_utf8_locale_default(&mut removed_env, &[String::from("LANG")]);
+    assert!(!removed_env.iter().any(|(k, _)| k == "LANG"));
+    assert!(removed_env.iter().any(|(k, v)| k == "LC_CTYPE" && v == "UTF-8"));
+}

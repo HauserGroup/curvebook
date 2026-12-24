@@ -294,6 +294,25 @@ fn stress_profile_all_five_scenarios() -> Result<(), Box<dyn std::error::Error>>
         let (mut sim, mut samples) = (1.0_f64, Vec::new());
         for pass in 0..10 {
             sim += 1.0 / 60.0;
+            let mut events = Vec::new();
+            if pass == 2 {
+                // Hold primary pointer down across the synthetic drag so `finalize_clipped_layout_drag_if_released`
+                // (`CB-1842`) keeps the drag active instead of committing and re-rasterizing every frame (`CB-1984`).
+                events.push(egui::Event::PointerMoved(egui::pos2(300.0, 200.0)));
+                events.push(egui::Event::PointerButton {
+                    pos: egui::pos2(300.0, 200.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else if pass == 9 {
+                events.push(egui::Event::PointerButton {
+                    pos: egui::pos2(324.0, 216.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
             if (2..=8).contains(&pass) {
                 views.canvas_view.layout_drag = Some(curvebook_ui_egui::egui_shell::canvas_view::LayoutPanelDragState {
                     sheet_id: SheetId::from("lay-multi"),
@@ -311,6 +330,7 @@ fn stress_profile_all_five_scenarios() -> Result<(), Box<dyn std::error::Error>>
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0))),
                 time: Some(sim),
                 focused: true,
+                events,
                 ..Default::default()
             };
             let (mut meta, mut intents) = (FrameInspectMeta::new(), PendingUiIntents::new());

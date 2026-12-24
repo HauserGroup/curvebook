@@ -175,9 +175,9 @@ pub(super) fn build_windows_url_opener_candidate(stage_dir: &std::path::Path) ->
         "$url = [Console]::In.ReadToEnd().Trim()\nif (-not [string]::IsNullOrWhiteSpace($url)) { Start-Process -FilePath $url }\n";
     let ps1_path = stage_dir.join("open_url.ps1");
     curvebook_platform::write_atomic(&ps1_path, PS_OPEN_URL.as_bytes()).map_err(|err| format!("failed to stage PowerShell URL launcher: {err}"))?;
-    Ok(OsCommandCandidate {
-        program: String::from("powershell"),
-        args: vec![
+    Ok(OsCommandCandidate::from_args(
+        "powershell",
+        vec![
             String::from("-NoProfile"),
             String::from("-NonInteractive"),
             String::from("-ExecutionPolicy"),
@@ -185,7 +185,7 @@ pub(super) fn build_windows_url_opener_candidate(stage_dir: &std::path::Path) ->
             String::from("-File"),
             ps1_path.to_string_lossy().into_owned(),
         ],
-    })
+    ))
 }
 
 /// Validate `url` against [`validate_github_issue_url`] and open it in the
@@ -211,10 +211,10 @@ pub fn open_allowlisted_external_url(url: &str, allow_live_launch: bool) -> Resu
 
     #[cfg(target_os = "macos")]
     let (candidate, stdin_payload, _stage_guard): (OsCommandCandidate, Option<&[u8]>, Option<StageDirGuard>) =
-        (OsCommandCandidate { program: String::from("/usr/bin/open"), args: vec![url.to_owned()] }, None, None);
+        (OsCommandCandidate::from_args("/usr/bin/open", vec![url.to_owned()]), None, None);
     #[cfg(all(unix, not(target_os = "macos")))]
     let (candidate, stdin_payload, _stage_guard): (OsCommandCandidate, Option<&[u8]>, Option<StageDirGuard>) =
-        (OsCommandCandidate { program: String::from("xdg-open"), args: vec![url.to_owned()] }, None, None);
+        (OsCommandCandidate::from_args("xdg-open", vec![url.to_owned()]), None, None);
     #[cfg(target_os = "windows")]
     let (candidate, stdin_payload, _stage_guard): (OsCommandCandidate, Option<&[u8]>, Option<StageDirGuard>) = {
         let stage_dir = StageDirGuard::create("open-url")?;

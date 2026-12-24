@@ -571,6 +571,20 @@ fn resolve_windows_system_root_from_pairs(pairs: &[(String, String)]) -> String 
     String::from(r"C:\Windows")
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn apply_macos_utf8_locale_default(entries: &mut Vec<(String, String)>, explicit_remove: &[String]) {
+    let has_locale = entries.iter().any(|(k, _)| matches!(k.as_str(), "LC_ALL" | "LC_CTYPE" | "LANG"));
+    if has_locale {
+        return;
+    }
+    if !explicit_remove.iter().any(|k| env_keys_match(k, "LC_CTYPE")) {
+        set_env_entry(entries, String::from("LC_CTYPE"), String::from("UTF-8"));
+    }
+    if !explicit_remove.iter().any(|k| env_keys_match(k, "LANG")) {
+        set_env_entry(entries, String::from("LANG"), String::from("en_US.UTF-8"));
+    }
+}
+
 fn build_sanitized_env_from<I>(parent_env: I, explicit_vars: &[(String, String)], explicit_remove: &[String]) -> Vec<(String, String)>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
@@ -602,6 +616,8 @@ where
             set_env_entry(&mut out, key, val);
         }
     }
+    #[cfg(target_os = "macos")]
+    apply_macos_utf8_locale_default(&mut out, explicit_remove);
     for key in explicit_remove {
         remove_env_entry(&mut out, key);
     }
