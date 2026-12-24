@@ -2068,3 +2068,1435 @@ No finding recorded.
 - Reported sound by the reviewer, not rerun: error, gamma, beta and Bessel functions, normal, t, F and chi-square tails, noncentral distributions, studentized range, normality constants, quantiles, root finding, matrix decompositions, random number generation, formula budgets and cancellation, window frames, and iteration seeds.
 
 _Remediation: every finding in this wave (`CB-1581`–`CB-1660`, completing all 159 findings `CB-1502`–`CB-1660`: 12 `P1`, 64 `P2`, 83 `P3`) is fixed and verified on branch `audit/post-66bcaf8d-wave`._
+
+#### Section: file access, export and automation
+
+##### Pass 1: bugs
+
+### CB-1661 — A save that reached the disk can be reported as a retryable failure
+- **Severity:** `P2`
+- **Location:** `crates/platform/src/fs/atomic.rs` and `crates/platform/src/confined_fs.rs` (`write_atomic_guarded_with_hook`), `crates/engine/src/path_policy/mod.rs` (`map_write_platform_err`), `crates/engine/src/cmd/project/io.rs` (`exec_project_save`)
+- **Evidence:** By reading. After the rename, syncing the folder and reading the file's metadata can still fail. That error is mapped to `io_error` with `retryable: true`, and the session keeps the old file fingerprint.
+- **Trigger / Impact:** A disk error or full disk right after the rename. The new file is in place, but the save is reported as failed, and a retry is refused because the file was "modified externally".
+- **Suggested Fix:** Treat failures after the rename as a successful save with a durability warning, and store the new fingerprint.
+
+### CB-1662 — Saving to a relative path removes the portable path of every linked file
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/project/io.rs` (`exec_project_save`), `crates/engine/src/cmd/table/import/provenance.rs` (`refresh_external_link_relative_paths`, `compute_project_relative_link_path`)
+- **Evidence:** Without a path restriction the save path is used as typed, and a folder that is not absolute gives no relative link path. Reproduced: a project saved with an absolute path keeps `book.xlsx`; saved again through a relative path, the link's relative path is gone in memory and in the file. By reading: the links are changed before the write, so a failed save changes them too.
+- **Trigger / Impact:** Command-line and scripted saves with a relative path. If the project folder is later moved, the links no longer find files that moved with it.
+- **Suggested Fix:** Make the save path absolute first, and change the links only after the write succeeds.
+
+### CB-1663 — A live atomic batch is reported as rolled back when the connection was lost
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/tools/live_control.rs` (`execute_live_command_batch`)
+- **Evidence:** Reproduced with a test desktop that reads the batch and closes the connection: the reply has `rolled_back: true`, `session_rolled_back: true` and `failed_index: 0`, while its own advice says the desktop may have applied the request.
+- **Trigger / Impact:** Connection loss or timeout after the batch was sent. A client that trusts the flags repeats a batch that may already have been applied.
+- **Suggested Fix:** Report the outcome as unknown when no reply was received.
+
+### CB-1664 — A batch that ran is reported only as too large when its reply does not fit
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/tools/live_control.rs` (`execute_live_command_batch`), `crates/mcp/src/tools/batch.rs` (`execute_batch_items`), `crates/ui-egui/src/control_io/dispatch.rs` (`handle_command_batch`)
+- **Evidence:** Reproduced on the live route, atomic and not: the test desktop returns a successful but oversized reply, and the result is `resource_limit` with advice to split the batch. Nothing says the commands ran. The headless and desktop routes were only read.
+- **Trigger / Impact:** Batches with large results. Following the advice applies the commands twice.
+- **Suggested Fix:** State that the batch was committed, and return the list of completed commands without their payloads.
+
+### CB-1665 — A live CSV import that succeeded can be returned as a retryable error
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/open.rs` (`apply_csv_import_live`)
+- **Evidence:** After the import, the document is inspected, and a failure of that step is returned as the result of the tool. Reproduced for append and replace: the test desktop accepts the import and then disappears; the tool returns `io_error` with `retryable: true`. The equivalent function for other formats ignores the failure.
+- **Trigger / Impact:** Connection loss between the two steps. Retrying an append adds the data twice.
+- **Suggested Fix:** Return success without the inspection details.
+
+### CB-1666 — `inspect_project` shows an empty project when the desktop cannot be inspected
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/tools/inspect.rs` (`handle_doc_inspect`)
+- **Evidence:** An error from the live inspection is replaced by an empty object. Reproduced: the tool succeeds with an empty title, `dirty: false` and `total_sheet_count: 0`.
+- **Trigger / Impact:** Connection loss or a failed inspection. A client can conclude that there is no unsaved work and replace the project.
+- **Suggested Fix:** Return the error.
+
+### CB-1667 — Saving discards finished background results that have not been collected
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/tools/mod.rs` (`mutate_active_session`), `crates/mcp/src/formats/save.rs`, `crates/mcp/src/formats/open.rs`
+- **Evidence:** The change counter is raised before the operation runs. Reproduced: a finished analysis task is readable, but after a save it becomes a `conflict` saying the project was modified while the task was running. By reading: a failed save or failed append import has the same effect.
+- **Trigger / Impact:** A client that saves before collecting a result loses it and is told to run the task again.
+- **Suggested Fix:** Use `try_mutate_active_session`, and do not discard tasks that already finished.
+
+### CB-1668 — Saves inside a permitted folder drop macOS file metadata
+- **Severity:** `P3`
+- **Location:** `crates/platform/src/confined_fs.rs` (`write_atomic_guarded_with_hook`)
+- **Evidence:** The function ignores `preserve_os_metadata`, which `crates/engine/src/path_policy/mod.rs` requests. Reproduced by overwriting a file that has an extended attribute: the unrestricted write keeps it, the confined write loses it.
+- **Trigger / Impact:** Finder tags, comments and access rules disappear when automation overwrites a file.
+- **Suggested Fix:** Copy the metadata before the rename, as `fs/atomic.rs` does.
+
+### CB-1669 — A large screenshot saved to a file is returned as an error that advises saving to a file
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/gui_tools.rs` (`format_screenshot_result`)
+- **Evidence:** The inline size limit is applied even when `path` was given. Reproduced at this function with an image just above 6 MiB: `resource_limit`, "Pass `path` to write the PNG screenshot to disk". That the desktop has already written the file was only read.
+- **Trigger / Impact:** Large screenshots. The file exists but the call fails.
+- **Suggested Fix:** Skip the inline limit and return the path when one was given.
+
+### CB-1670 — Clients are not told when some commands add or rename sheets
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/protocol/mod.rs` (`command_id_may_change_sheet_inventory`)
+- **Evidence:** The commands are listed by hand. Reproduced: `table.simulateXy`, `graph.setSpec`, `graph.initialize` and `layout.setSpec` change the resource list without a `resources/list_changed` notification; `sheet.createData` sends one.
+- **Trigger / Impact:** Clients that cache the list show missing sheets or old titles.
+- **Suggested Fix:** Compare the sheet list before and after each command.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: file access, export and automation
+
+- One reviewer read the engine's path policy, crash guard, export, project, image, access and effect code and the parts of `Session` that use them; all production code in `crates/platform`; and `crates/mcp` except the generated `ui_catalog.rs`. `tools/catalog.rs`, `prompts.rs` and the end of `tools/inspect.rs` were skimmed. Tests were not audited.
+- Reproduced with temporary probes, removed afterwards: CB-1662 to CB-1670, apart from the parts marked as only read. CB-1661 was only read.
+- Not settled: finished task results are limited by number, not size; opening a folder on Windows when the path contains spaces needs a check on Windows.
+- Reported sound by the reviewer, not rerun: private files, the subprocess runner, control authentication, locks, task states, cancellation, single-command replies, separate read and write roots, and resources.
+
+#### Section: data transforms, conversions and imports
+
+##### Pass 1: bugs
+
+### CB-1671 — Transformed confidence intervals can exclude the estimate
+- **Severity:** `P1`
+- **Location:** `crates/transform/src/ops/math.rs` (`convert_parametric_row_to_asymmetric_ci`, `transform_explicit_limits`, `transform_mean_low_high`, `transform_parametric_summary`)
+- **Evidence:** Only the two ends of the interval are transformed, then sorted. That is wrong when the interval contains a turning point or a point where the function is undefined. Reproduced with asymmetric endpoints and no warning: mean 1, SD 0.5, n 3 under the reciprocal gives 1 with limits −4.13 to 0.446; mean 0, SD 1, n 5 under the square gives 0 with both limits 1.54. With the default setting, the square of mean 0, SD 1 is stored with SD 0. Tables with explicit limits were only read.
+- **Trigger / Impact:** Reciprocal, square and similar transforms of summary data whose interval crosses 0. The stored interval is wrong, and so are plots and analyses that use it.
+- **Suggested Fix:** Check whether the interval contains a turning point or an undefined point. Include the turning point's value, or leave the limits empty with a warning.
+
+### CB-1672 — The asymmetric interval option is ignored when only some columns are selected
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/ops/math.rs` (`transform_datasets_with_ci`)
+- **Evidence:** The option applies only when every data set is selected. Reproduced with three columns of mean 10, SD 2, n 4 and log10: with all selected the result has limits 0.8336 to 1.1200; with two selected it is mean and SD 0.0880. No warning.
+- **Trigger / Impact:** Transforming a subset of columns gives a different kind of error than requested.
+- **Suggested Fix:** Convert the selected columns, or refuse the combination.
+
+### CB-1673 — Derived columns change value when the filter mentions them
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/ops/select.rs` (`prepare_select_input`)
+- **Evidence:** Derived columns are calculated after filtering, unless the filter refers to one, in which case all are calculated before it. Reproduced with A = 1, 2, 10, B = 1, 1, 0 and D = `A / max(A) OVER ()`: the filter `B > 0` gives D = 0.5, 1; `B > 0 and D >= 0` keeps the same rows but gives D = 0.1, 0.2.
+- **Trigger / Impact:** Derived columns that summarise several rows, such as normalising to a maximum or mean.
+- **Suggested Fix:** Use one documented order, or require the user to choose.
+
+### CB-1674 — Converting a grouped table pools groups that share a title without warning
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/archetype_convert/to_mv.rs` (`convert_grouped_reps_to_mv`, `convert_grouped_summary_to_mv`)
+- **Evidence:** Reproduced with two columns titled `Drug` holding 1 and 9: both rows get the factor level `Drug`, and the result says `lossy: false` with no warnings. The conversion from XY tables warns. The summary version was only read.
+- **Trigger / Impact:** Repeated titles. Two groups become one in later analyses.
+- **Suggested Fix:** Give the same warning as the XY conversion.
+
+### CB-1675 — Wrapping imported values into rows shifts them after blank or missing cells
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/import.rs` (`apply_stage3_reshape`), `crates/ui-egui/src/import_state/preview_eval.rs` (`RowWrapBlock`)
+- **Evidence:** Reproduced for a linked file `1,2,3`, blank line, `4,5,6` wrapped at 3 per row: the table holds 1, 2, 3 / empty, 4, 5 / 6, with or without skipping blanks. By reading: the preview and unlinked import drop every empty value, which gives 1, 2, 3 / 4, 5, 6 here, but turns `1,,3,4` at 2 per row into 1, 3 / 4.
+- **Trigger / Impact:** Plate or block data with blank lines or missing wells. Values land in the wrong column, and the preview differs from the linked result.
+- **Suggested Fix:** Use one function for both: drop blank lines, and keep missing cells inside a line.
+
+### CB-1676 — Stacking imported columns closes gaps in short rows
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`apply_stage3_reshape`, `ByColumns`)
+- **Evidence:** Reproduced with lines `1,2`, `3`, `5,6` stacked at 3 per column: the second column is 2, 6 instead of 2, empty, 6.
+- **Trigger / Impact:** Files with uneven line lengths. Later values move up a row.
+- **Suggested Fix:** Fill short lines with empty cells before stacking.
+
+### CB-1677 — Column titles of linked imports are read as data
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`apply_stage2_filter`, `header_cell_title`)
+- **Evidence:** Reproduced: the titles `0.10` and `007` become `0.1` and `7`, and `NA` and `Drug*` are dropped, so the target keeps its old titles.
+- **Trigger / Impact:** Concentrations, codes or marked names used as titles.
+- **Suggested Fix:** Take titles from the original text.
+
+### CB-1678 — Importing long-format data to a column table ignores the X column
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/tidy.rs` (`pivot_tidy_to_column`)
+- **Evidence:** Reproduced with group A at dose 1 (value 10) and dose 100 (value 90), and no replicate column: both become replicates of A, without a warning.
+- **Trigger / Impact:** Different doses or times are pooled into one group.
+- **Suggested Fix:** Warn, or split the groups by X.
+
+### CB-1679 — Unstacked rows are labelled with one group's identifiers
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/mv_pivot.rs` (`execute_column_pivot`)
+- **Evidence:** The first group with a value in a row sets its title. Reproduced with Alice and Bob in A, Carl and Dan in B: the rows are titled Alice and Bob, and also hold Carl's and Dan's values.
+- **Trigger / Impact:** Unpaired data with a row title column. Values appear to belong to the wrong subject.
+- **Suggested Fix:** Use a title only when all groups agree on it.
+
+### CB-1680 — Converting to a grouped table ignores the chosen category order
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/mv_pivot.rs` (`pivot_mv_one_factor_to_grouped`, `pivot_mv_summary_to_grouped`)
+- **Evidence:** Reproduced with the order Vehicle, Low, High: the rows come out as High, Low, Vehicle, their order in the data. The summary version was only read.
+- **Trigger / Impact:** Wrong order in tables and graphs, and possibly the wrong first or control group.
+- **Suggested Fix:** Use `ordered_active_levels`, as the other conversions do.
+
+### CB-1681 — "Append rows" leaves a gap when the table has empty rows at the end
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`place_grid`)
+- **Evidence:** `PlacementMode::AppendRows` in `crates/doc/src/link_types.rs` is documented as starting after the last non-empty row. Reproduced with 5 filled rows of 12: the new values start at row 13.
+- **Trigger / Impact:** Any table with spare rows.
+- **Suggested Fix:** Start after the last non-empty row.
+
+### CB-1682 — A plate group can merge with another group named like its dilution
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/plate.rs` (`build_plate_column_sheet`, `ensure_column_bucket`)
+- **Evidence:** Groups with several dilutions get titles such as `Drug (1)`. Reproduced with `Drug` at dilutions 1 and 2 and a separate group named `Drug (1)`: 10 and 99 end up in the same column, with no warning about the merge.
+- **Trigger / Impact:** Rare, because it needs a matching name.
+- **Suggested Fix:** Identify columns by group and dilution, and make the titles unique afterwards.
+
+##### Pass 2: hardening
+
+### CB-1683 — One blank line makes some linked imports fail
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`unstack_grid_by_group`, `apply_grid_baseline`)
+- **Evidence:** Reproduced: unstacking `1,A`, blank line, `2,B` fails with "unstack_group_column 1 out of bounds", and a baseline fails with "missing active numeric value". Without the blank line the unstacking works.
+- **Trigger / Impact:** Files with blank lines. The error does not point to the cause.
+- **Suggested Fix:** Drop blank lines before these steps.
+
+### CB-1684 — One unusable series stops the derivative of every series
+- **Severity:** `P3`
+- **Location:** `crates/transform-curve/src/curve/calculus.rs` (`apply_curve_calculus_selected`)
+- **Evidence:** Reproduced with a good series and one holding a single point: the first derivative fails with "differentiation requires at least 2 points". The good series alone works, and the integral handles both.
+- **Trigger / Impact:** Tables with an empty or nearly empty column. The message does not name the series.
+- **Suggested Fix:** Leave the unusable series empty with a warning, as the area analysis does.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: data transforms, conversions and imports
+
+- One reviewer read all production code in `crates/transform`, and in `crates/transform-curve` the calculus, smoothing and LOWESS code and `auc.rs` to about line 900. The rest of `auc.rs`, the other spline files and the tests were not read.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all fourteen findings, apart from the parts marked as only read.
+- Reported sound by the reviewer, not rerun: area under the curve, derivatives, smoothing, curve extraction, randomization, simulation, link cycles and limits, and the other conversions.
+
+#### Section: analysis and graph commands
+
+##### Pass 1: bugs
+
+### CB-1685 — Changing the selected columns of an analysis can leave the old variable in use
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/analysis/spec_build.rs` (`persist_default_mv_columns`), `compare_groups.rs`, `survival_multivariate.rs` and `regression_fit/mod.rs` in the same folder
+- **Evidence:** For Multiple Variables tables, the columns chosen by default are stored in separate fields that override the selection. Reproduced with Group, Weight and Height: a Welch t test uses Height (P = 1.0). `analysis.updateParams` with columns 0 and 1 succeeds and stores that selection, but still tests Height. A new analysis of the same columns tests Weight (P = 0.0012). Survival, regression and `analysis.retargetData` were only read.
+- **Trigger / Impact:** The update is reported as successful, but the result is for a variable the user did not choose.
+- **Suggested Fix:** Clear the default columns when the selection or source changes, or record which ones the user set.
+
+### CB-1686 — A custom equation is reported under the name of the built-in model it replaced
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/analysis/regression_fit/mod.rs` (`reconcile_updated_nonlinear_equation_id`), `crates/methods-report/src/describe_regression.rs` (`resolve_equation_description`)
+- **Evidence:** Reproduced: a 4PL fit updated with `custom_dsl: "Y = A*X + B"` fits the line, but the title still says 4PL, and the methods report names the four-parameter model followed by "Equation: Y = A*X + B".
+- **Trigger / Impact:** Contradictory methods text that can be copied into a paper.
+- **Suggested Fix:** Replace the equation ID when only the equation text changes, and name it as custom in the report.
+
+### CB-1687 — The histogram's Y title can describe a different quantity than the bars
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/graph/runners/mod.rs` (`configure_histogram_from_frequency_spec`), `crates/engine/src/cmd/graph_presets.rs` (`apply_graph_preset_inner`), `crates/chart-core/src/histogram.rs` (`extract_from_frequency_result`)
+- **Evidence:** The title comes from the analysis, while the bars follow the graph's cumulative setting. Reproduced in the stored graph: counts with the cumulative preset are titled "Number of values", and cumulative counts with the plain preset are titled "Cumulative count". That the drawing follows the graph setting was read.
+- **Trigger / Impact:** Choosing a preset that differs from the analysis gives a mislabelled figure.
+- **Suggested Fix:** Set the title from the quantity that is drawn, unless the user wrote their own.
+
+### CB-1688 — Word export leaves out the notes under result tables
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/ooxml.rs` (`result_sheet_to_docx_tabs`, `append_report_blocks_to_docx`), `crates/format-xlsx/src/ooxml/docx.rs`
+- **Evidence:** Reproduced with a Welch ANOVA: the notes naming the test and the Games–Howell correction are missing from the document, also with the full report included. No warning is given.
+- **Trigger / Impact:** Every exported result with notes. Information about corrections and assumptions is lost.
+- **Suggested Fix:** Write the notes below each table.
+
+### CB-1689 — `graph.setSpec` ignores linked axes
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/graph/runners/mod.rs` (`exec_graph_set_spec`)
+- **Evidence:** Reproduced with two graphs whose Y axes are linked. A logarithmic scale is refused by `graph.setAxes`, but `graph.setSpec` applies it to one graph only. New limits of 1 to 50 update both graphs through `setAxes`. Through `setSpec` they apply to one graph (1–50 against 0–70), or, when the link has fixed limits, are stored but not drawn.
+- **Trigger / Impact:** Scripted edits. Panels presented as sharing an axis no longer do.
+- **Suggested Fix:** Apply the checks and synchronisation of `setAxes`.
+
+### CB-1690 — Linking axes does not align graphs that have their own limits
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/runners/axes_advisories.rs` (`exec_graph_link_axes`)
+- **Evidence:** Reproduced with limits 0–10 and 0–100: linking succeeds, and the graphs are still drawn with those different ranges.
+- **Trigger / Impact:** Linked panels with different scales, without a warning.
+- **Suggested Fix:** Use a shared range, or warn.
+
+### CB-1691 — Choosing a multiple-comparison method by name changes the control group
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/analysis/compare_groups.rs` (`apply_multiplicity_override`)
+- **Evidence:** Reproduced with the third group as control: changing Holm to Dunnett makes the first group the control. Changing Dunnett, with the third group as control, to Holm removes the control, so 3 comparisons are reported instead of 2.
+- **Trigger / Impact:** The method change silently changes which comparisons are made.
+- **Suggested Fix:** Carry the control over when both methods support one.
+
+### CB-1692 — Clearing a one-sided alternative leaves a one-sided test in the other direction
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/analysis/compare_groups.rs` (`apply_compare_groups_overrides`), `crates/doc/src/analysis/biostats.rs` (`effective_alternative`)
+- **Evidence:** Reproduced with an unpaired t test: P is 0.0025 two-sided and 0.0013 with `alternative: "less"`. Setting `alternative: null` then gives 0.9987, the "greater" test. By reading: `two_tailed: true` together with `"less"` is accepted.
+- **Trigger / Impact:** Scripts that reset the option by sending null.
+- **Suggested Fix:** Return to a two-sided test on null, and refuse contradictory options.
+
+### CB-1693 — `analyze.run` does not mention failed analyses
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/analysis/mod.rs` (`exec_analyze_run`)
+- **Evidence:** Only the number of recalculated sheets is returned. Reproduced with a t test that failed because its data were removed: the command succeeds with `recalculated_sheets: 0` and nothing else.
+- **Trigger / Impact:** Scripts take the project to be up to date.
+- **Suggested Fix:** Return the failed sheets and warnings, as other commands do.
+
+### CB-1694 — CSV export does not warn that a result is out of date
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/export/tabular.rs` (`export_csv_artifact`)
+- **Evidence:** Reproduced with a result waiting for recalculation: Word export returns `pending_result_sheet`, `table.exportCsv` returns no warning.
+- **Trigger / Impact:** Outdated numbers can be exported unnoticed.
+- **Suggested Fix:** Add the same warning to CSV, TSV and JSON export.
+
+### CB-1695 — Marker changes on raincloud plots are accepted but not applied
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/axis_series_patch.rs` (`apply_marker_to_gdo`)
+- **Evidence:** Plot types without a listed case are checked against a temporary marker that is then discarded. Reproduced: setting the size to 13 pt succeeds, and the series is unchanged.
+- **Trigger / Impact:** Raincloud plots, which do have markers.
+- **Suggested Fix:** Handle raincloud, and return an error for types without markers.
+
+### CB-1696 — An error bar choice is dropped on stacked graphs
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph_presets.rs` (`validate_graph_preset_options`, `apply_graph_preset_inner`)
+- **Evidence:** The option is checked against the default arrangement but applied to the current one. Reproduced: `graph.setKind` with `kind: "grouped"` and `error_bar_metric: "Sem"` on a stacked graph succeeds and returns `error_bar_metric: null`.
+- **Trigger / Impact:** The request is ignored without a reason.
+- **Suggested Fix:** Check against the arrangement that will be used.
+
+### CB-1697 — An invalid graph type is ignored when a preset is given
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/runners/mod.rs` (`exec_graph_set_kind`, `exec_graph_create`)
+- **Evidence:** Reproduced with `graph.setKind` and the preset `col.violin`: both `kind: "no_such_kind"` and `kind: "survival"` succeed and give a column graph. `graph.create` was only read.
+- **Trigger / Impact:** Mistakes in scripts stay hidden.
+- **Suggested Fix:** Refuse unknown types and types the preset does not support.
+
+### CB-1698 — Resetting the style keeps the old palette position
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph_presets.rs` (`apply_graph_preset_inner`)
+- **Evidence:** Reproduced: a series bound to palette position 3 gets the colour of position 0 after a reset, but stays bound to 3. By reading: the style override flags are kept too, and a later palette change can use the old position.
+- **Trigger / Impact:** Colours can jump on the next palette change.
+- **Suggested Fix:** Reset the position and the flags with the colour.
+
+### CB-1699 — Comparison brackets can be added for groups that do not exist
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/overlays.rs` (`exec_graph_add_comparison_brackets`)
+- **Evidence:** Reproduced with a three-group ANOVA: a bracket between groups 7 and 9 is accepted and counted as added.
+- **Trigger / Impact:** The command reports success for a comparison the result does not contain.
+- **Suggested Fix:** Require the pair to be in the result.
+
+### CB-1700 — Proportional resizing leaves the width of lines and arrows unchanged
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/helpers.rs` (`resize_graph_annotation`, `resize_graph_spec`)
+- **Evidence:** Reproduced: axis and bar outlines are scaled by 0.99, while a 2 pt arrow stays at 2 pt. By reading: the font of embedded tables and the sizes in the figure style are not scaled either.
+- **Trigger / Impact:** Proportions change, most visibly with large size changes.
+- **Suggested Fix:** Scale every stored size in this mode.
+
+##### Pass 2: hardening
+
+### CB-1701 — Two programs can overwrite each other's saved equations
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/equation_library.rs` (`save`, `delete`, `persist_store`)
+- **Evidence:** By reading. The library is loaded, changed and written back without a lock or a check that the file is unchanged.
+- **Trigger / Impact:** The desktop app and an automation server saving equations at the same moment. One equation is lost.
+- **Suggested Fix:** Write only if the file still matches what was loaded, and otherwise load it again and retry.
+
+##### Pass 3: performance
+
+### CB-1702 — Exporting linked graphs takes quadratic time
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/lib.rs` (`resolve_linked_graph_for_compile`)
+- **Evidence:** Every graph recalculates the range of all graphs in its link group. Reproduced with 3 × 400 values per graph, development build, one run:
+
+  | Graphs | Preparing all, unlinked | Preparing all, linked | PDF, unlinked | PDF, linked |
+  |---|---|---|---|---|
+  | 5 | 8.5 ms | 16.9 ms | 89 ms | 82 ms |
+  | 10 | 11.2 ms | 57.8 ms | 165 ms | 188 ms |
+  | 20 | 22.4 ms | 202.9 ms | 313 ms | 500 ms |
+- **Trigger / Impact:** Noticeable only with many linked graphs or large tables.
+- **Suggested Fix:** Calculate each group's range once per export.
+
+##### Pass 4: simplification
+
+### CB-1703 — Export code is duplicated, and one PDF route is used only by tests
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/export/pdf.rs`, `raster.rs` and `ooxml.rs`
+- **Evidence:** By reading. The `all_graphs` and `sheet_ids` routes repeat the same work, and only the first falls back to the project title. No production code sets `all_graphs`. The check for transparent fills is written twice.
+- **Trigger / Impact:** The copies already differ.
+- **Suggested Fix:** Turn `all_graphs` into a list of sheets and use one route. Share the transparency check.
+
+#### Coverage: analysis and graph commands
+
+- One reviewer read the apply pipeline, the end of graph remapping, the analysis, graph and info commands, and the engine services except `batch.rs`. Tests were not audited.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1685 to CB-1700 and CB-1702, apart from the parts marked as only read. CB-1701 and CB-1703 were only read.
+- The reviewer rated CB-1685 as P2. It is recorded as P1 because an explicit choice of variable is ignored without an error.
+- Rejected: a project with an unknown file extension reporting an unrelated error. Tried with a newer file version and with damaged content; both gave the right message.
+- Not settled: the histogram setup when one graph is created per data set, and `graph.setSeries` entries that name no series.
+- Reported sound by the reviewer, not rerun: protection of frozen results, overlay source checks, point style remapping, image insertion, constants, fit diagnostics, strict export, and export size limits.
+
+#### Section: document model
+
+##### Pass 1: bugs
+
+### CB-1704 — Pasted numbers with thousands commas can be read 1,000 times too small
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/cell.rs` (`infer_number_separators`)
+- **Evidence:** If every sampled comma number also fits thousands grouping (`1,234`) and none has a decimal point, the comma is taken as the decimal separator for all delimiters except the comma. Reproduced: `table.paste` of the tab-separated rows `1,234  12,345` and `2,500  10,100` stores 1.234, 12.345, 2.5 and 10.1. Adding a third row with 999 and 800 changes nothing. The reply does not mention the choice.
+- **Trigger / Impact:** Cell counts pasted by automation with thousands commas. `1,234` is ambiguous, so either reading can be wrong; the defect is that the guess is silent. The reviewer reports that the desktop paste uses the locale instead, and that `table.importCsv` shares the guess. Neither was run.
+- **Suggested Fix:** Detect that both readings fit. Keep the point as the decimal separator, or return a warning that names the assumption.
+
+### CB-1705 — Copying a graph's style replaces a custom bubble or summary colour
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/graph/style.rs` (`GraphSpec::apply_style_from_with_reset`)
+- **Evidence:** The colour of a multiple-variables graph is set to the first palette colour without checking whether it was custom. Ordinary series and `recolor_palette_bound_series` do check. Reproduced: colour `#0C2238`, then `graph.applyStyleFrom` without a reset, gives `#0072B2`.
+- **Trigger / Impact:** The function promises to keep custom settings unless a reset is requested. The colour is lost even when both graphs use the same palette.
+- **Suggested Fix:** Use the checks from `recolor_palette_bound_series`, and count a custom colour as a kept setting.
+
+### CB-1706 — Resetting custom styles reports a line width as reset but keeps it
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/graph/style.rs` (`GraphSpec::reset_element_overrides`); `crates/chart-core/src/figure_style.rs` (`resolve_data_line_pt`)
+- **Evidence:** The reset clears the flag that marks the width as custom, but not the width. The renderer treats any width other than 1.5 pt as custom. Reproduced: after `graph.applyStyleFrom` with `reset_target_overrides: true`, the reply counts one reset and the stored width is still 3 pt. That it is drawn at 3 pt was only read.
+- **Trigger / Impact:** The line keeps its width after a reset. Later style copies no longer see it as custom, because the flag is gone.
+- **Suggested Fix:** Reset the width with the flag, or let the renderer use only the flag.
+
+### CB-1707 — A data column titled "Se" changes the rounding of other columns
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/result/rounding.rs` (`is_se_header`, `is_se_paired_column_header`, `ResultTabSeContext::from_tab`)
+- **Evidence:** Columns are recognised as standard errors by their title, also in tables whose columns carry the user's own titles. Columns whose title contains `ci`, `mean`, `diff` and similar are then rounded to match. "Calcium" contains `ci`. Reproduced on the descriptive statistics of columns "Se" (mean 118.36) and "Calcium" (mean 2.354): the calcium mean, median, minimum and maximum get 0 decimals. With the first column renamed "Sx", the mean gets 3 decimals and the others keep the default.
+- **Trigger / Impact:** Selenium next to calcium in a trace element table. A calcium mean of 2.354 is shown as 2. Stored values are correct, and so are the single values listed in the generated report.
+- **Suggested Fix:** Match columns by title only in tables whose headers CurveBook writes itself.
+
+### CB-1708 — Changing the palette makes see-through points and lines opaque
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/graph/series.rs` (`recolor_gdo`)
+- **Evidence:** Bars, boxes and violins keep their transparency. Points, connecting lines, dot plots, before-after lines and survival steps do not. Reproduced on an XY graph: `graph.setSeries` with `alpha: 0.4`, then a new palette, changes the alpha of marker and line from 102 to 255. By reading, a filled area under a line also keeps the old palette's colour.
+- **Trigger / Impact:** Overlapping points merge again after a palette change.
+- **Suggested Fix:** Keep the alpha in every branch, and recolour the filled area.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+### CB-1709 — Graph styles are copied by two separate code paths that already differ
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/graph/style.rs`; `crates/doc/src/graph_style_patch.rs`; `crates/doc/src/delimited.rs` (`format_linked_paste_tsv_cell`); `crates/doc/src/cell.rs` (`infer_number_separators`)
+- **Evidence:** By reading. `graph.applyStyle` copies the aspect mode and `graph.applyStyleFrom` does not. Several helpers are duplicated word for word. `format_linked_paste_tsv_cell` is used only by its own test, and the last branch of `infer_number_separators` cannot be reached.
+- **Trigger / Impact:** The same donor graph gives different results by route, and style fixes such as CB-1705 must be made twice. See also CB-1465.
+- **Suggested Fix:** Share one copier, and delete the unused function and branch.
+
+#### Coverage: document model
+
+- One reviewer read `crates/doc/src` without the analysis specifications, plus the file migrations in `format-core`. `schema.rs` was read up to line 480, and `error.rs`, `error_code.rs` and `lib.rs` in part. Test files were not audited.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1704 to CB-1708, apart from the parts marked as only read. CB-1709 was only read.
+- Reported sound by the reviewer, not rerun: migrations, axis links, row and column remapping, number scanning, survival and contingency checks, analysed column lists, physical units, image header checks, column profiles, copy-on-write buffers and citations.
+
+#### Section: chart scales and scene
+
+##### Pass 1: bugs
+
+### CB-1710 — Different axis ticks can get the same label
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/scales/ticks.rs` (`format_tick_series_rich`)
+- **Evidence:** Power-of-ten and SI-prefix labels are rounded one at a time, without checking that neighbours stay distinct. Reproduced: with powers of ten, an axis from 100,000 to 100,040 labels all five ticks 10⁵. With SI prefixes, 10,000 to 10,002 gives "10 k", "10.001 k", "10.001 k", "10.002 k", "10.002 k".
+- **Trigger / Impact:** A narrow range far from zero in either format. The axis cannot be read, and there is no warning.
+- **Suggested Fix:** Add decimals until all labels in the series differ, or fall back to plain numbers.
+
+### CB-1711 — Tables placed in a figure leave out rows without saying so
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/cartesian.rs` (`extract_data_sheet_grid`, `MAX_EMBEDDED_ROWS`); `crates/chart-core/src/xy/legend_format.rs`
+- **Evidence:** The row limit is applied before the selected rows are picked. Reproduced without any warning: selecting row 25 of a 30-row table draws only the headers, the whole table shows 7 rows, and a comparisons table with 10 rows shows 6. By reading, column tables show only the first replicate.
+- **Trigger / Impact:** Any data or results table beyond the limit. A reader of the figure cannot tell that comparisons are missing.
+- **Suggested Fix:** Select rows first, then limit. Add a "+4 more rows" line and a chart warning.
+
+### CB-1712 — Histogram curves above the axis maximum are drawn flat along the edge
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/histogram.rs` (`render_histogram_xy_curve`, step outline and Gaussian overlay)
+- **Evidence:** Values outside the axis are moved to the nearest edge and drawn as ordinary points. Reproduced: a bin with 50 counts and Y max 10 is drawn as a marker at 10, without a warning. The step outline, the Gaussian curve and lines across an axis break were only read.
+- **Trigger / Impact:** A Y maximum below the tallest bin. The plot shows a count that is not in the data.
+- **Suggested Fix:** Clip the curve at the plot edge, start a new line at breaks, and warn about hidden values.
+
+### CB-1713 — A histogram marks excluded values from columns it does not plot
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/histogram.rs` (`collect_histogram_excluded_values`)
+- **Evidence:** Excluded values are collected from all columns, not from the plotted series. Reproduced: a histogram of column A gains an excluded-value mark when a value in column B is excluded.
+- **Trigger / Impact:** One histogram per column from a shared table, with an exclusion in another column.
+- **Suggested Fix:** Collect only from the plotted columns.
+
+### CB-1714 — Extra ticks ignore the axis multiplier
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/ticks.rs` (`compute_additional_ticks_for_segments`)
+- **Evidence:** Reproduced: an axis that reads 0 to 5 with "×10⁶" labels an extra tick at 2,500,000 as "2.5e6" instead of "2.5".
+- **Trigger / Impact:** Extra ticks without their own label on an axis with a shared multiplier.
+- **Suggested Fix:** Divide by the same multiplier as the regular ticks.
+
+### CB-1715 — A symmetric-log axis can draw a zero below its own end
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/symlog_ticks.rs`
+- **Evidence:** Reproduced: with a linear threshold of 1e-4 and limits 2e-4 to 1e6, a "0" label is drawn about 7 pt outside the axis.
+- **Trigger / Impact:** A symmetric-log axis with a small lower limit that excludes zero.
+- **Suggested Fix:** Drop ticks outside the limits.
+
+### CB-1716 — Cumulative histogram curves are shifted half a bin to the left
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/histogram.rs` (cumulative curve)
+- **Evidence:** Cumulative counts are plotted at bin centres, although each count holds only at the bin's upper edge. Reproduced: bins 0–1 and 1–2 give points at 0.5 and 1.5 instead of 1 and 2.
+- **Trigger / Impact:** Reading a median or percentile from the curve gives a value half a bin too low.
+- **Suggested Fix:** Plot cumulative counts at the upper edges, starting from zero at the first lower edge.
+
+### CB-1717 — The legend merges series with different marker shapes
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/legend_merge.rs`
+- **Evidence:** Reproduced: two series named "Control", one with circles and one with squares, become a single circle entry.
+- **Trigger / Impact:** Graphs that repeat a series name and tell the series apart by shape. The squares are not explained.
+- **Suggested Fix:** Merge only entries whose shape, fill and line also match.
+
+### CB-1718 — Photos can appear rotated
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/image_decode.rs` (`decode_asset_rgba8`)
+- **Evidence:** By reading. The orientation tag that cameras and phones store in JPEG files is not used.
+- **Trigger / Impact:** A phone photo of a gel or plate placed in a layout.
+- **Suggested Fix:** Apply the orientation when decoding.
+
+##### Pass 2: hardening
+
+### CB-1719 — Formatting selected points ignores some options without an error
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/runners/point_format.rs` (`parse_override_entries`)
+- **Evidence:** Reproduced with `graph.formatSelectedPoints`: shared style fields such as `hidden: true` are ignored when `overrides` is also given, and `clear: true` is ignored with `mode: "merge"`. Both calls report success.
+- **Trigger / Impact:** Scripts and AI assistants believe the points were changed.
+- **Suggested Fix:** Combine the options, or reject combinations that are not supported.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: chart scales and scene
+
+- One reviewer read the shared half of `crates/chart-core/src` in full apart from about ten lines of `dispersion.rs`. Test files were not audited. CB-1719 is a leftover from the graph command section.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1718 and the parts marked as only read.
+- Not settled: custom model parameters named like fit statistics (AUC, BIC) may be shown as symbols in equation boxes.
+- Reported sound by the reviewer, not rerun: tick placement, clipping, error-bar limits, colour and bubble mapping, hatching, image budgets, equation parsing and linked axes.
+
+#### Section: layouts and analysis specifications
+
+##### Pass 1: bugs
+
+### CB-1720 — Units in column titles are ignored when they set a fit constant
+- **Severity:** `P1`
+- **Location:** `crates/doc/src/analysis/hook_parser.rs` (`parse_strict_number_with_unit`); `crates/fit/src/solver/layout.rs`
+- **Evidence:** The unit after the number is accepted and then dropped. Reproduced with competitive inhibition and columns "0 nM", "100 nM" and "1 uM": the fit converges with Ki 0.054, where the data were made with 50. With the last title written "1000 nM", Ki is 50. No warning is given. The user guide lists `nM` and `uM` among the accepted suffixes.
+- **Trigger / Impact:** Mixed units across inhibitor columns, a common way to label a dilution series. The reported constant is about 1,000 times too small. The only trace is that the constant is listed as 1 for "1 uM".
+- **Suggested Fix:** Convert to a common unit, or stop the fit when the titles use different units.
+
+### CB-1721 — Equalize Scaling reports equal plot sizes that are not drawn
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/layout/panels.rs` (`exec_layout_equalize_scaling`); `crates/chart/src/multivariate_layout/layout_sheet.rs`
+- **Evidence:** Reproduced on two graphs with different left margins: both panels are reported at 157.1 pt plot width, but one is drawn at 111.7 pt. With the alignment grid switched on, 157.1 pt is reported and 110 pt drawn.
+- **Trigger / Impact:** Panels meant for comparison keep different scales while the command reports success.
+- **Suggested Fix:** Use one shared calculation for sizing and drawing, and report the drawn width.
+
+### CB-1722 — Pictures with a locked aspect ratio are distorted by page changes
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`resize_layout_spec`); `crates/engine/src/cmd/graph/helpers.rs`
+- **Evidence:** Width and height are scaled separately without checking the lock. Reproduced: a locked square picture becomes 103.4 × 200 pt after a layout page change. On a graph, 60 × 60 pt becomes 121.5 × 226.8 pt with a full-page preset.
+- **Trigger / Impact:** Blots, micrographs and structures are stretched when the page size changes.
+- **Suggested Fix:** Scale locked pictures by one factor and centre them.
+
+### CB-1723 — Suggested reviewer text describes methods that were not used
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/analysis/assumptions.rs` (`default_rationales_for_kind`); `crates/ui-egui/src/egui_shell/results_interpret.rs`
+- **Evidence:** The texts are chosen from the type of analysis, not from what ran. Reproduced at function level: a classical repeated-measures ANOVA with unadjusted Fisher LSD tests returns the texts for REML with Kenward-Roger and for family-wise error control. That the results drawer shows and copies them was only read.
+- **Trigger / Impact:** The copied sentence states, for example, that comparisons controlled the family-wise error rate when they did not.
+- **Suggested Fix:** Choose the texts from the executed method stored with the result.
+
+### CB-1724 — Mixed-model results still list the assumptions of the classical test
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/analysis/assumptions.rs` (`one_way_assumptions`); `crates/stats-core/src/common.rs`
+- **Evidence:** Reproduced: with one blank cell, the repeated-measures analysis switches to mixed-effects REML and says so in its title, but the assumptions still say that the classical F test assumes sphericity. The factorial version was only read.
+- **Trigger / Impact:** Repeated measures with missing values. The assumptions describe a test that did not run.
+- **Suggested Fix:** Build the assumptions from the executed method, together with CB-1723.
+
+### CB-1725 — Setting a page size on a landscape layout can swap width and height
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`layout.setSpec`)
+- **Evidence:** Reproduced on a landscape layout: `spec` with width 100 and height 200 gives a page of 200 × 100 mm. The same numbers as top-level parameters give 100 × 200 mm.
+- **Trigger / Impact:** Scripts that send a partial `spec`. The reply reports success.
+- **Suggested Fix:** Treat both forms alike, and set the orientation from the size.
+
+### CB-1726 — Changing the unit of a layout changes its physical size
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`layout.setSpec`)
+- **Evidence:** Reproduced: a layout 174 mm wide becomes 174 inches wide (12,528 pt) when only the unit is changed.
+- **Trigger / Impact:** Automation that switches units without repeating the size.
+- **Suggested Fix:** Convert the stored size when only the unit changes.
+
+### CB-1727 — Resizing a cropped picture changes the crop or fails
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/image.rs`
+- **Evidence:** Crop margins are kept in points. Reproduced: a crop of 50 out of 200 pt stays 50 pt when the width is halved, so half the picture is hidden instead of a quarter. A width of 40 pt gives an error about the crop margins.
+- **Trigger / Impact:** Shrinking a cropped picture to fit a panel.
+- **Suggested Fix:** Scale the crop margins with the picture.
+
+### CB-1728 — Deming regression is titled "Simple linear regression"
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/analysis` (`derive_auto_title`)
+- **Evidence:** Reproduced: a Deming analysis without a given title gets this name.
+- **Trigger / Impact:** The two methods cannot be told apart in the sheet list.
+- **Suggested Fix:** Add a title for Deming regression.
+
+### CB-1729 — Adding a layout panel drops some options
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/layout/panels.rs` (`layout.addPanel`)
+- **Evidence:** Reproduced: `badge_override` and `scale_percent` are ignored for tables, and `markdown` is ignored for graphs. The reply gives no `panel_id`.
+- **Trigger / Impact:** Scripts believe the panel was labelled or scaled, and must search for its identifier.
+- **Suggested Fix:** Apply or reject each option, and return the identifier.
+
+### CB-1730 — Panel settings survive when a layout's panels are replaced
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`layout.setSpec`); `crates/format-core/src/archive/mod.rs`
+- **Evidence:** Reproduced: after `spec: {"items": []}`, the list of panels that keep their own axis label still holds "panel-2". The next panels are named panel-1 and panel-2, so the new second panel inherits the setting. By reading, opening a file has the same gap.
+- **Trigger / Impact:** A rebuilt layout behaves as if old settings were chosen for the new panels.
+- **Suggested Fix:** Remove settings for panels that no longer exist, as `layout.removePanel` does.
+
+### CB-1731 — Repeated-measures ANOVA gives two answers about grouped tables
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/analysis/descriptor` (`is_compatible_with`)
+- **Evidence:** Reproduced at function level: the compatibility check accepts grouped tables, while the listed table types are only column and multiple-variables tables. By reading, the Analyze dialog follows the list.
+- **Trigger / Impact:** Automation accepts a combination that the dialog hides.
+- **Suggested Fix:** Derive both answers from one table.
+
+##### Pass 2: hardening
+
+### CB-1732 — Outlier removal is ignored for Poisson and robust fits without notice
+- **Severity:** `P3`
+- **Location:** `crates/fit/src/solver/results.rs` (`effective_outlier_handling`)
+- **Evidence:** Reproduced: with outlier removal requested, the results of Poisson and robust fits do not mention outliers at all. The least-squares results do.
+- **Trigger / Impact:** The user believes outliers were checked and removed.
+- **Suggested Fix:** Reject the combination, or state in the results that the option was not used.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: layouts and analysis specifications
+
+- One reviewer read the layout commands, `batch.rs` and nearly all analysis specification files. Not viewed: about 150 lines of `table_core.rs`, about 200 lines of `descriptor/types.rs`, and test files.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all entries, apart from the parts marked as only read. CB-1723 and CB-1731 were reproduced at function level, not in the app.
+- Reported sound by the reviewer, not rerun: panel order and lettering, removing panels, atomic batches with undo, file defaults and the Deming calculation.
+
+#### Section: chart families
+
+##### Pass 1: bugs
+
+### CB-1733 — Survival curves stop early when the time axis is shortened or broken
+- **Severity:** `P1`
+- **Location:** `crates/chart-core/src/survival_cat/survival.rs` (`build_km_step_path`)
+- **Evidence:** The line is drawn from step to step, and the flat part after the last visible step is added only when no later step exists. Reproduced with steps at 10 and 20: with the axis ending at 15, the curve stops at 10. With breaks, the flat part from 10 to 12 is missing, and so is the whole segment from 14 to 18. No warning is given. By reading, the same happens when the next step falls below the Y minimum.
+- **Trigger / Impact:** Setting a maximum follow-up time, which is routine in survival figures. The curve suggests that follow-up ended earlier than it did.
+- **Suggested Fix:** Extend the line at its current level to the end of each axis segment, and draw it in segments without steps.
+
+### CB-1734 — Bars start at the wrong end when zero is not in the first axis segment
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/column_grouped/items.rs` (`render_bar_item_oriented`); `crates/chart-core/src/xy/series.rs` (`render_xy_bars`); `crates/chart/src/multivariate_layout/categorical_summary.rs`
+- **Evidence:** The baseline is zero only if the first segment contains it, and otherwise the bottom of that segment. Reproduced: on a broken axis (-100 to -50 and -10 to 100), a bar of 30 is drawn from -100 up to 30. On an axis from -100 to -50, the bar for -60 is taller than the bar for -90. The copies for XY bars and multiple-variables bars were only read.
+- **Trigger / Impact:** Negative values with a broken axis or limits below zero. The larger effect looks smaller. The broken axis gives only the general advice about bars, and the second case gives none.
+- **Suggested Fix:** Use zero if any segment contains it, otherwise the end nearest zero. Share one function between the three copies.
+
+### CB-1735 — Comparison brackets land on the wrong group when two columns share a title
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/column_grouped/brackets_cld.rs` (`find_ungrouped_slot_for_record`, `find_matched_index`)
+- **Evidence:** Groups are found by title, and the first match wins. Reproduced with columns Ctrl, Drug, Drug: "P = 0.9882" and "P < 0.0001" are both drawn between Ctrl and the first Drug column. The third comparison is missing, and there is no warning.
+- **Trigger / Impact:** A P value is shown for the wrong comparison.
+- **Suggested Fix:** Match by column position first, and use the title only as a check.
+
+### CB-1736 — Horizontal estimation plots show a mean difference labelled Hodges–Lehmann
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/estimation_plot/multi_group.rs` (`build_cumming_contrasts`)
+- **Evidence:** For Brunner-Munzel and Kolmogorov-Smirnov results, the code falls back to a bootstrapped mean difference but keeps the label. Reproduced with 1, 2, 3, 4, 5 against 2, 3, 4, 5, 60: the estimate is drawn at 11.8, the mean difference. The vertical plot states a Hodges–Lehmann difference of 1. The Mann-Whitney plot is correct.
+- **Trigger / Impact:** Turning the plot on its side changes the effect size, most with skewed data.
+- **Suggested Fix:** Calculate the Hodges–Lehmann difference for these methods too, as the vertical plot does.
+
+### CB-1737 — Residual plots are wrong for very small X values
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/mod.rs` (`ols_residuals`)
+- **Evidence:** The slope is set to zero when the spread of X is below a fixed limit of 1e-12. Reproduced: a perfect line with X from 1e-7 to 5e-7 gives residuals from -2 to 2. The same data multiplied by 10⁷ give zero.
+- **Trigger / Impact:** Concentrations in mol/L. A good fit looks badly wrong. This is pitfall 22.
+- **Suggested Fix:** Compare the spread with the size of X, or treat only zero as degenerate.
+
+### CB-1738 — Survival graphs ignore the event codes of the analysis
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/survival_cat/survival.rs` (`build_km_from_survival_table`)
+- **Evidence:** The curve comes from the analysis, but censoring marks and the observations come from the table's own codes. Reproduced: with the codes swapped in the analysis, censoring marks sit on the drops of the curve. With codes 1 and 2, the analysis succeeds, but the graph is empty with a warning about invalid cells.
+- **Trigger / Impact:** Follow-up curves with swapped codes, and data coded 1 and 2.
+- **Suggested Fix:** Read the observations with the codes stored in the linked analysis.
+
+### CB-1739 — P values stay on the graph after the data have changed
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/column_grouped/brackets_cld.rs` (`resolve_brackets`, `resolve_cld_overlay`); `crates/chart-core/src/xy/fit_overlay.rs`
+- **Evidence:** Only failed results are checked, not outdated ones. Reproduced: after freezing the result and changing a column to match the control, the result is marked as frozen and outdated. The graph still shows "P < 0.0001" and gives no warning. Letters and fitted curves were only read.
+- **Trigger / Impact:** An exported figure can combine new data with old statistics.
+- **Suggested Fix:** Add a chart warning for every outdated result that a graph uses.
+
+### CB-1740 — Words in titles and labels change how a forest plot is calculated
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/roc_forest.rs` (`push_validated_forest_entry`, automatic ratio detection)
+- **Evidence:** An axis title that contains "OR", "HR" or "Ratio" anywhere is taken to mean ratios. Reproduced: the title "SCORE change" switches to a log axis, and the pooled estimate changes from 2.00 [1.71, 2.29] to 2.13 [1.84, 2.46]. A row named "Pooled plasma" is drawn as a summary diamond, and the real pooled row disappears.
+- **Trigger / Impact:** Renaming an axis changes a reported number, without a warning.
+- **Suggested Fix:** Match whole words at most, and show the chosen scale as a setting. Mark summary rows explicitly instead of by name.
+
+### CB-1741 — Grouped bars at numeric positions overlap when spacing is uneven
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/column_grouped/mod.rs` (`extract_grouped_items`)
+- **Evidence:** Each cluster is as wide as the gap to the next row, and the last one gets a width of 1. Reproduced with rows at 1, 10 and 100: the first bar of dose 10 is drawn to the left of dose 1, and the bars of dose 100 lie on top of each other.
+- **Trigger / Impact:** XY data converted to a grouped table, with the axis format changed from row titles to numbers.
+- **Suggested Fix:** Use the smallest gap between neighbouring rows for all clusters.
+
+### CB-1742 — Thin slices shift the rest of a stacked fraction bar
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/survival_cat/parts_of_whole.rs`
+- **Evidence:** Slices of 0.5 pt or less are skipped without moving the position forward. Reproduced: after 50 slices of 0.1 %, the 95 % slice starts at 0 instead of 5 %, and the bar ends short of its axis.
+- **Trigger / Impact:** Compositions with many rare parts.
+- **Suggested Fix:** Move the position forward for every slice.
+
+### CB-1743 — Error bars stop at an axis break
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/xy/summary_stats.rs` (`emit_directional_error_bar`)
+- **Evidence:** An error bar is drawn only within the segment that holds the mean. Reproduced: with a mean of 8 and an upper end near 55 on an axis from 0 to 10 and 50 to 100, the bar ends at 10 without a cap.
+- **Trigger / Impact:** Broken axes with large errors. The spread looks smaller than it is, and only the general advice about broken bars is given.
+- **Suggested Fix:** Continue the bar in the later segments.
+
+### CB-1744 — Box plot whiskers can be drawn inside the box
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/column_grouped/items.rs` (`compute_box_whiskers`)
+- **Evidence:** The Tukey whisker ends at the last value within the limit, even if that value lies below the top of the box. Reproduced with 0, 0, 0, 0, 0, 100: the box reaches 25, and the upper whisker runs back down to 0.
+- **Trigger / Impact:** Small samples with one extreme value.
+- **Suggested Fix:** Never let a whisker end inside the box.
+
+### CB-1745 — The caption of nested box plots reports error bars that are not drawn
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/column_grouped/nested.rs` (`nested_graph_unit_summary`)
+- **Evidence:** Reproduced: a nested box plot with error bars set to SD gets the caption "error bars show SD of unit means", but no error bars are drawn. The renderer uses the same function for violin plots.
+- **Trigger / Impact:** Switching a nested bar graph with explicit error bars to boxes.
+- **Suggested Fix:** Skip the error bar text for box, violin and raincloud plots.
+
+### CB-1746 — Shaded ranges disappear when their first limit is off the axis
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/xy/chrome.rs` (`emit_thresholds`)
+- **Evidence:** Reproduced: a range shaded from 0 to 50 is missing when the axis runs from 10 to 60, and no warning mentions it. By reading, the shading also ends at an axis break.
+- **Trigger / Impact:** A normal range or detection limit vanishes after zooming.
+- **Suggested Fix:** Shade the part of the range that is visible in each segment.
+
+### CB-1747 — Excluded points outside the automatic range are not shown
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/xy/series.rs` (`collect_xy_domain_values`); `crates/chart-core/src/column_grouped/mod.rs`; `crates/chart/src/multivariate_layout/categorical_summary.rs`
+- **Evidence:** The axis range ignores excluded points, and marks outside the range are not drawn. Reproduced on an XY graph: excluding the last point ends the axis before it, so no mark is drawn, whatever its Y value. No warning is given. The other graph types were only read.
+- **Trigger / Impact:** Excluded points are drawn so that readers can see them. Extreme values, the most likely to be excluded, are the ones lost.
+- **Suggested Fix:** Include shown excluded points in the range, or warn that some lie outside it.
+
+##### Pass 2: hardening
+
+### CB-1748 — Invalid contingency counts are drawn as zero
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/survival_cat/contingency.rs`
+- **Evidence:** Errors from reading a count are replaced by zero. Reproduced: a cell with 12.5 is drawn as an empty bar, identical to a count of 0, without a warning.
+- **Trigger / Impact:** Percentages or typing errors in a table of counts.
+- **Suggested Fix:** Leave the bar out and warn, naming the cell.
+
+### CB-1749 — Forest plots drop rows with an open confidence limit
+- **Severity:** `P3`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/roc_forest.rs` (`extract_forest_entries`)
+- **Evidence:** By reading. Only intervals with two finite limits are used. Rows with an unbounded limit are skipped without a warning.
+- **Trigger / Impact:** Regression results with a poorly determined coefficient. The least certain row is the one missing.
+- **Suggested Fix:** Draw an arrow at the open end, or warn with the row's name.
+
+##### Pass 3: performance
+
+No finding recorded beyond CB-1542.
+
+##### Pass 4: simplification
+
+No separate finding. The three copies of the bar baseline are part of CB-1734.
+
+#### Coverage: chart families
+
+- One reviewer read the chart families in `crates/chart-core/src` and `crates/chart/src`. Read only in part: `multivariate.rs`, `xy/legend_format.rs`, `heatmap_grid.rs`, `param_corr_heatmap.rs`, `pca_biplot.rs`, `protrusions.rs`, `layout_sheet.rs` and `multivariate_layout/mod.rs`. Test files were not audited.
+- Reproduced from compiled scenes with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1749 and the parts marked as only read. No exported images were inspected.
+- Rejected by the reviewer: XY bars ignoring a chosen median, because no XY preset offers it.
+
+#### Section: splines and shared transform helpers (left over from earlier sections)
+
+##### Pass 1: bugs
+
+### CB-1750 — Values far outside the data are reported as "Interpolated" when the plotted range is wider than the data
+- **Severity:** `P2`
+- **Location:** `crates/transform-curve/src/spline/execute.rs` (`execute_spline_lowess_cancellable`, `append_interpolated_unknown_rows`)
+- **Evidence:** The check for "in domain" uses the plotted range (`plot_x_min`, `plot_x_max`), not the range of the data. Outside the data a spline continues as a straight line, and LOWESS uses its nearest window. Neither is interpolation. The same range is used to solve X from Y.
+- **Trigger / Impact:** X = 1, 2, 3 with Y = 1, 3, 2, a natural cubic spline, `plot_x_max = 100`, and an unknown at X = 50. The table gives Y = −80.25 with the status "Interpolated" and no checklist note. Without `plot_x_max` the same row correctly says "Out of domain". Widening a plot therefore changes which unknowns get a value.
+- **Suggested Fix:** Compare with the model's data domain, and label values between that and the plotted range "Extrapolated".
+
+### CB-1751 — One column with too few points stops the spline or LOWESS fit of every other column
+- **Severity:** `P3`
+- **Location:** `crates/transform-curve/src/spline/execute.rs` (`execute_spline_lowess_cancellable`, `obs.len() < 2` and `distinct_x < 2`)
+- **Evidence:** A series with fewer than two usable points returns an error for the whole analysis. Area under the curve, in the same crate, marks such a series "Unavailable" and continues. Linear regression also stops with an error (`insufficient_data`), without naming the column.
+- **Trigger / Impact:** An XY table with two complete columns and a third with a single value: the spline analysis fails, area under the curve succeeds. The user has to find and deselect the column by hand.
+- **Suggested Fix:** Keep the series with an "Unavailable" reason, as `auc.rs` does, and fail only when no series can be fitted.
+
+### CB-1752 — Several X solutions for small concentrations are all listed as "0.000000"
+- **Severity:** `P3`
+- **Location:** `crates/transform-curve/src/spline/execute.rs` (`append_interpolated_unknown_rows`, `format!("{v:.6}")` and `{x_lo:.4}`)
+- **Evidence:** The status text uses six fixed decimals for the solutions and four for the domain limits, whatever the size of X.
+- **Trigger / Impact:** X = 1e-9, 2e-9, 3e-9 with Y = 1, 3, 1 and an unknown Y = 2: the status is "Multiple crossings (2): 0.000000, 0.000000". The second solution, 2.5e-9, cannot be read anywhere in the result.
+- **Suggested Fix:** Use the significant-digit formatter that `auc.rs` already has (`format_compact_f64`).
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: splines and shared transform helpers
+
+- Read in full: the rest of `crates/transform-curve` (`auc.rs` from line 880, natural, Akima, point-to-point and smoothing splines, inverse solving), `crates/transform-core/src/sheet_helpers.rs`, and the end of `crates/stats-anova/src/results.rs`, which only holds type definitions.
+- Reproduced with a temporary probe in `curvebook-engine`, removed afterwards: all three findings, apart from the LOWESS part of CB-1750.
+- Read as sound: the natural-spline equations, Akima end conditions, the smoothing penalty, effective df and its search, scaling of lambda back to X units, cubic root finding, area tables and checklist, hook lookup and coordinate remapping.
+
+#### Section: `.pzfx` files and shared XML import
+
+##### Pass 1: bugs
+
+### CB-1753 — A number with a superscript or subscript is imported as a different number
+- **Severity:** `P1`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`parse_pzfx_cell_with_context`); `crates/format-pzfx/src/import/mod.rs` (`parse_info_element`); `crates/format-pzfx/src/export.rs` (`is_pzfx_numeric_looking_text`)
+- **Evidence:** The tags are dropped, the text is joined, and the joined text is read as a number. Nothing is counted or reported.
+- **Trigger / Impact:** `<d>10<SUP>3</SUP></d>` becomes 103, `<d>5.2<SUP>2</SUP></d>` (a value with a footnote mark) becomes 5.22, and `<d>7<Sub>4</Sub></d>` becomes 74, all without a warning. An info constant `10<SUP>3</SUP>` also becomes 103. CurveBook's own export does the same to its text: a text cell `10<sup>3</sup>` returns as the number 103, and the export notice is empty.
+- **Suggested Fix:** Keep a cell as text, with a warning, when a superscript or subscript holds any text. Run the export check on the text as the importer will read it.
+
+### CB-1754 — "1,234" becomes 1234 without a warning when the column shows one or two decimals
+- **Severity:** `P2`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`resolve_ambiguous_three_digit_comma`)
+- **Evidence:** If nothing else in the file shows which separator is used, a missing `Decimals` value gives 1234 with a warning, and `Decimals="3"` gives 1.234 with a warning. Every other value takes the thousands branch with the warning switched off.
+- **Trigger / Impact:** A column with `Decimals="2"` and the values `1,234` and `5` imports as 1234 and 5, with no warning. If the file uses decimal commas the value is 1000 times too large. The number of decimals shown says little about how the data were stored.
+- **Suggested Fix:** Count this branch for the existing warning when `Decimals` is 1 or more.
+
+### CB-1755 — "1,234" in an info constant or a generated X sequence is read as 1234 without a warning
+- **Severity:** `P2`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`parse_pzfx_scalar_f64`)
+- **Evidence:** The function gets the "ambiguous" flag that data cells report and discards it. It returns only the number, so callers cannot warn.
+- **Trigger / Impact:** A constant `Dose` with value `1,234` becomes 1234 with no warning. The start and step of a generated X column use the same function, so a wrong step would rescale the whole axis (by reading).
+- **Suggested Fix:** Return the flag with the value and give the data-cell warning.
+
+### CB-1756 — Upper and lower errors are swapped when their titles stand in the table instead of the column
+- **Severity:** `P2`
+- **Location:** `crates/format-pzfx/src/import/summary_format.rs` (`normalize_error_subcolumns`); `crates/format-pzfx/src/import/mod.rs` (`apply_dataset_subcolumn_titles`)
+- **Evidence:** The order "+Error, −Error" is recognised only from titles inside the column. Titles in the table's `<SubColumnTitles>` are applied afterwards, when the values are already in place.
+- **Trigger / Impact:** `YFormat="low-high"`, titles "Mean, +Error, −Error" and values 10, 4, 1. With titles in the column the import swaps them and warns: lower 1, upper 4. With the same titles in the table there is no swap and no warning: the lower error is 4 and is titled "+Error". The bar runs from 6 to 11 instead of 9 to 14.
+- **Suggested Fix:** Resolve both kinds of titles first, then decide the order and move values and titles together.
+
+### CB-1757 — CurveBook cannot reopen a large `.pzfx` file that it exported
+- **Severity:** `P2`
+- **Location:** `crates/format-core/src/xml.rs` (`charge_vec_growth_parts`, `MAX_XML_DOM_BYTES`); `crates/format-pzfx/src/import/mod.rs` (`pzfx_xml_parse_options`)
+- **Evidence:** The importer builds the whole XML tree under a 64 MiB limit and charges several hundred bytes for each value. `docs/file-formats.md` states a limit of 10,000,000 cells.
+- **Trigger / Impact:** A table of 200 columns by 1000 rows exports to a 3 MB file without a warning. Importing it fails: "parsed XML DOM heap memory 67108883 bytes exceeds budget 67108864 bytes". 150 columns by 1000 rows still works.
+- **Suggested Fix:** Stream cells into columns, or store elements with only text without a child list. Until then, warn on export and document the real limit.
+
+### CB-1758 — The export notice says nothing about several things that `.pzfx` export loses
+- **Severity:** `P3`
+- **Location:** `crates/format-pzfx/src/export.rs` (`collect_sheet_metadata_preflight_notes`, `collect_info_sheet_preflight_notes`); `crates/format-pzfx/src/richtext.rs` (`classify_curvebook_inline_tag`)
+- **Evidence:** The notice covers only part of what is dropped. The desktop shows its confirmation only when something is listed, and `convert --strict` relies on the same list.
+- **Trigger / Impact:** After export and import, an underlined, coloured title is plain text, the text constant `00451` is the number 451, and the text `2026-01-15` is a date. The notice is empty each time; the `.prism` export does warn about the constants. By reading, scientific-notation flags, alignment, section titles and the alert text of an info sheet are also dropped without a note.
+- **Suggested Fix:** Add the missing checks and list every field of the table format metadata, so that a new field cannot be forgotten.
+
+### CB-1759 — An excluded text cell such as "5*" returns as the number 5
+- **Severity:** `P3`
+- **Location:** `crates/format-pzfx/src/export.rs` (`slice_has_active_asterisk_text`, `write_d_cell`)
+- **Evidence:** The check that protects text ending in an asterisk skips excluded cells, and the importer then strips the asterisk.
+- **Trigger / Impact:** An excluded text cell `5*` comes back as an excluded number 5, with an empty notice. Results change only if the cell is included again later.
+- **Suggested Fix:** Include excluded cells in the check.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+### CB-1760 — Each value in a `.pzfx` file is converted to text and classified four times
+- **Severity:** `P3`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`collect_document_decimal_evidence`, `collect_table_decimal_evidence`, `build_column_parse_context`)
+- **Evidence:** Evidence for the decimal separator is collected for the file, again for each table and again for each column, and the cell is then parsed. By reading.
+- **Trigger / Impact:** Three unnecessary passes over all cells on each import. The time was not measured.
+- **Suggested Fix:** Collect once per column and add up for the table and the file.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: `.pzfx` files and shared XML import
+
+- One reviewer read all production code in `crates/format-pzfx` and the XML, rich text, preamble, preflight and shared import code in `crates/format-core`; `error.rs` was skimmed. Test files were not audited.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1760 and the parts marked as only read.
+- Reported sound by the reviewer, not rerun: explicit separator settings, exclusions, SD, SEM and CV layouts, XML limits, encodings, entities and escaping.
+- Not recorded: X errors without a stated type are read as SD without a warning. A test expects this.
+
+#### Section: `.prism` files
+
+##### Pass 1: bugs
+
+### CB-1761 — Exporting X replicates or summarised X values to `.prism` writes a wrong X or a wrong X error
+- **Severity:** `P1`
+- **Location:** `crates/format-archive/src/export/data.rs` (`write_xy_x_csv_row`, `write_xy_x_dataset`); `crates/format-archive/src/export/preflight.rs` (`collect_archive_archetype_preflight_notes`)
+- **Evidence:** When X has two or more subcolumns, the first two are written as "mean, SD" whatever they contain. Y columns are converted by type; X columns are not. The check only reports layouts with more than two subcolumns.
+- **Trigger / Impact:** Results after export and import:
+  - X replicates 4 and 6: CurveBook analyses X = 5; the file holds X = 4, SD = 6. No warning.
+  - X = 10, SEM = 1: becomes SD = 1. No warning.
+  - X = 10 with limits 8 and 13: becomes SD = 8, the lower limit itself. The warning says "truncated to 2 subcolumns".
+  - X = 200, CV 5%, n = 4: becomes SD = 5 instead of 10. Same warning.
+- **Suggested Fix:** Convert by type (replicates to mean and SD, CV and SEM to SD) and report every type except single values and mean with SD.
+
+### CB-1762 — Elapsed times in days, months or an unknown unit are exported as hours
+- **Severity:** `P2`
+- **Location:** `crates/format-archive/src/schema.rs` (`elapsed_unit_seconds_factor`); `crates/format-archive/src/export/data.rs` (`normalize_datetime_unit`)
+- **Evidence:** Both functions treat any unit they do not know as hours. Such units are common: the `.pzfx` importer uses the X title as the unit, and `x_mode: "time"` sets the unit "Time".
+- **Trigger / Impact:** A `.pzfx` table with elapsed X and the title "Time (days)", values 7 and 14, exported to `.prism` and opened again: the unit is now "Hours", and the values are still 7 and 14. No warning. Seven days have become seven hours, so rate constants are 24 times too high.
+- **Suggested Fix:** Return nothing for an unknown unit, use the existing plain-number fallback, and add a note.
+
+### CB-1763 — A frozen analysis in a `.prism` file is recalculated on import
+- **Severity:** `P2`
+- **Location:** `crates/format-archive/src/analyses/import.rs` (`import_external_analyses`)
+- **Evidence:** `isFrozen` is read for every sheet but used only for data tables (`external.rs:260`). `ResultSheet::frozen` is never set. By reading.
+- **Trigger / Impact:** The author froze a *t* test and then edited the data. CurveBook replaces the stored result with one from the current data. It may warn that values differ, but does not say that the result was frozen.
+- **Suggested Fix:** Import such an analysis as a read-only snapshot, with the reason "frozen in the source file".
+
+### CB-1764 — Stored pairwise comparisons can vanish without a warning
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/analyses/translate.rs` (`parse_multiplicity`); `crates/format-archive/src/analyses/crosswalk.rs` (`compare_pairwise_ref`)
+- **Evidence:** For an all-pairs design whose test is `NO_TEST`, the import makes a live ANOVA without comparisons. If the file does hold comparisons, the check against the stored results finds no matching pair and returns silently. The same setting blocks the import for "control against all", because real files held comparisons there. By reading; no example file with stored all-pairs comparisons was available.
+- **Trigger / Impact:** The project would open with the overall ANOVA only and no message about the missing comparisons.
+- **Suggested Fix:** Keep the analysis read-only when stored comparisons have no counterpart, or report them.
+
+### CB-1765 — Large stored result tables are cut off without a warning
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/analyses/import.rs` (`import_result_tabs_3hop`, `load_single_result_tab`); `crates/format-archive/src/analyses/mod.rs`
+- **Evidence:** The import keeps at most 32 tabs, 10,000 rows and a fixed number of columns, without a warning or a note on the tab. By reading.
+- **Trigger / Impact:** A read-only result with more than 10,000 rows looks complete, and the snapshot is the project's only copy.
+- **Suggested Fix:** Warn, and write "first N of M rows" in the footnote.
+
+### CB-1766 — Stored result tables lose a generated X column
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/analyses/import.rs` (`resolve_view_x_width`)
+- **Evidence:** X given as start and step takes no column in the stored data. Data tables rebuild it; result tables skip it without a warning. By reading.
+- **Trigger / Impact:** The table shows Y values without their X values.
+- **Suggested Fix:** Build the column from the start and step.
+
+### CB-1767 — Limits without a central value are lost on export, and a limit on the wrong side is changed
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/export/data.rs` (`write_dataset_cols_csv_row`, `ConvertLimitsToOffsets`)
+- **Evidence:** Limits are written as distances from the centre. Without a centre both are left empty; a negative distance is set to 0.
+- **Trigger / Impact:** A row with no centre and the limits 8 and 13 comes back empty. A row 10 with limits 11 and 13 comes back with a lower distance of 0, so its lower limit is now 10. The warning says only "converted to high/low offsets".
+- **Suggested Fix:** Count and report the affected rows.
+
+### CB-1768 — Text constants such as "00451" open as the number 451
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/import/external.rs` (`parse_info_string_value`)
+- **Evidence:** Any text that reads as a number becomes one, without a warning. The export warns that this may happen; the import does not. `.pzfx` import does the same (CB-1758).
+- **Trigger / Impact:** The lot number `00451` becomes 451. By reading, identifiers of more than about 15 digits lose digits.
+- **Suggested Fix:** Keep the text when the number would not print back the same way.
+
+### CB-1769 — One text cell turns a continuous variable into a categorical one after export
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/export/data.rs` (`write_multivariable_columns_json`)
+- **Evidence:** A continuous variable with any text cell is written as categorical and marked as chosen by hand. The export notice does not mention it.
+- **Trigger / Impact:** A continuous column 1.2, 3.4, "n.d.", 5.6 comes back as categorical with the choice locked, so models treat it as a factor.
+- **Suggested Fix:** Name the variable in the export notice.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded. Two texts are out of date: `analyses/registry.rs:105` and `crosswalk.rs:149` say Type-7 quantiles, but the default is type 6.
+
+#### Coverage: `.prism` files
+
+- One reviewer read all production code in `crates/format-archive` except the end of `lib.rs`, and the engine code that opens these files. Test files were searched only.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1761, CB-1762 and CB-1767 to CB-1769. CB-1763 to CB-1766 were only read; no archive with these features was built.
+- Reported sound by the reviewer, not rerun: mapping of post-tests, control columns and selected pairs, one-tailed designs, FDR levels, read-only marking, disagreement warnings, error order, and archive limits.
+- Not settled: whether blank lines in the stored data can shift row exclusions, and how files with CV values are read.
+
+#### Section: delimited text, spreadsheets and Word tables
+
+##### Pass 1: bugs
+
+### CB-1770 — Excluded text cells become active again after a CSV round trip
+- **Severity:** `P2`
+- **Location:** `crates/format-core/src/csv/mod.rs` (`write_cell`, `can_export_excluded_text_unquoted`); `crates/format-core/src/import_common.rs` (`assemble_tabular_datasheet`); `crates/doc/src/delimited.rs` (`parse_delimited_field_cell_with_mode`)
+- **Evidence:** The export marks an excluded text cell with an asterisk. The import of a text column in a "multiple variables" table keeps the asterisk as part of the text and does not exclude the cell. There is no warning.
+- **Trigger / Impact:** A group column "ctrl", "drug" and an excluded "ctrl" comes back as "ctrl", "drug" and an active "ctrl\*". An analysis by group now has an extra group and an extra observation. Similarly, `5.1`, `5.3*`, `n/d*` import as three active texts.
+- **Suggested Fix:** Treat a trailing asterisk as an exclusion in text columns too, and escape a real one on export; at least warn.
+
+### CB-1771 — Result tables in Word show rounded values
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/ooxml.rs` (`format_docx_number`)
+- **Evidence:** Every number that is not whole is rounded to four significant figures. Whole numbers keep all digits.
+- **Trigger / Impact:** For the values 12345.6, 12340.1, 12399.2 and 12377 the exported table gives the mean as 12370 (correct: 12365.475), the minimum as 12340 (12340.1) and the maximum as 12400 (12399.2). In the next column the minimum is 12344, exact, but its 25% percentile is 12340. The rounding looks like real digits, and nothing in the document mentions it.
+- **Suggested Fix:** Use the number format of the results view. If digits must be limited, never round before the decimal point.
+
+### CB-1772 — Column titles lose everything after their last colon when replicates are chosen
+- **Severity:** `P2`
+- **Location:** `crates/format-core/src/csv/import.rs` (title assembly, `strip_subcol_suffix`); `crates/format-xlsx/src/xlsx/builder.rs` (`format_header_title`)
+- **Evidence:** With more than one subcolumn, a title is cut at its last colon, meant for "Control:Y1", without checking that a known subcolumn name follows.
+- **Trigger / Impact:** A grouped table with two replicates and the headings "Dilution 1:10" and "Dilution 1:100" gets two data sets with the same name, "Dilution 1". No warning. The groups can no longer be told apart. Excel import uses the same rule (by reading).
+- **Suggested Fix:** Cut only when a known subcolumn name follows the colon.
+
+### CB-1773 — Date headings in Excel files are imported as serial numbers
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/xlsx/builder.rs` (`bounded_header_text`, `emit_date_time_column_warning`)
+- **Evidence:** Headings use the raw number. The check for date formats starts below the header.
+- **Trigger / Impact:** Headings 1 March and 2 March 2024 give data sets named "45352" and "45353", without a warning.
+- **Suggested Fix:** Format date headings as dates.
+
+### CB-1774 — Rows hidden in Excel are imported without a notice
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/xlsx/worksheet.rs` (`parse_row_attr`)
+- **Evidence:** Only the row number is read; `hidden` is ignored.
+- **Trigger / Impact:** A row with the value 999 that is hidden, for example by a filter, becomes a normal data row, with no warning.
+- **Suggested Fix:** Keep the rows, and warn with their number.
+
+### CB-1775 — One error cell changes the kind of table that Excel import creates
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/xlsx/builder.rs` (`infer_xlsx_table_kind`)
+- **Evidence:** Error cells count as text when the kind is chosen.
+- **Trigger / Impact:** Columns X and Y with one `#DIV/0!` in Y become a "multiple variables" table with a categorical Y. With that cell empty the same sheet becomes an XY table. A warning names the error cell but not this consequence.
+- **Suggested Fix:** Treat error cells as empty when choosing the kind.
+
+### CB-1776 — Codes in a file's opening lines are changed into numbers
+- **Severity:** `P3`
+- **Location:** `crates/format-core/src/preamble.rs` (`parse_preamble_constant_value`)
+- **Evidence:** Any value that reads as a number is stored as one.
+- **Trigger / Impact:** With "read details from the opening lines" on, `Batch: 007` is stored as 7 and `Plate: 12E4` as 120000. The original text is not kept, and there is no warning.
+- **Suggested Fix:** Keep the text when it starts with a zero or contains an exponent.
+
+### CB-1777 — A "sep=;" line is read as the heading row
+- **Severity:** `P3`
+- **Location:** `crates/format-core/src/csv/import.rs`
+- **Evidence:** This first line, which spreadsheet programs use to state the separator, is not recognised.
+- **Trigger / Impact:** `sep=;` followed by "Dose;Resp" gives an X column titled "sep=" and a first data row holding the texts "Dose" and "Resp".
+- **Suggested Fix:** Recognise the line, use the separator and skip the line.
+
+##### Pass 2: hardening
+
+### CB-1778 — Word export allows more columns than Word can open
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/ooxml/docx.rs` (`write_native_table`)
+- **Evidence:** The limit is 9,360 columns. Word documents a limit of 63. By reading; no file was opened in Word.
+- **Trigger / Impact:** A wide correlation matrix may give a document that Word refuses or repairs.
+- **Suggested Fix:** Split tables above 63 columns, or refuse with a clear message.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: delimited text, spreadsheets and Word tables
+
+- One reviewer read the production code for CSV, Excel import, Word and PowerPoint export, plate files, the format registry, versioned files, workspaces, thumbnails and images. The last 75 lines of `schemas.rs` were not read.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1770 to CB-1777.
+- Rejected after checking: "result CSV holds only the first tab". The desktop and command-line exports include all tabs unless one is chosen.
+- Reported sound by the reviewer, not rerun: number parsing, text decoding, 1904 dates, shared strings, long-format CSV, JSON and plate files.
+
+#### Section: figure export (SVG, PDF, images, EMF)
+
+##### Pass 1: bugs
+
+### CB-1779 — An image exported with a pixel width opens at the wrong physical size
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/resolve.rs` (`resolve_strict_raster_target`)
+- **Evidence:** When only the pixel size is given, the file is still marked as 300 dpi. The other sizing function calculates the real value.
+- **Trigger / Impact:** `export.png` of a 3.5-inch figure with `width_px: 2400` is marked 300 dpi and so opens 8 inches wide; the real resolution is 686 dpi. Placed at "actual size", all text and lines are 2.3 times too large.
+- **Suggested Fix:** Calculate the dpi from pixels and figure size when none is given, and share one function.
+
+### CB-1780 — A font chosen inside a text is ignored in PDF and image exports, without a warning
+- **Severity:** `P2`
+- **Location:** `crates/text/src/shaping/ot_shape.rs` (`resolve_export_face_tier`); `crates/pdf/src/writer/fonts.rs` (`split_span_into_pdf_segments`)
+- **Evidence:** The main export font is always tried first, without looking at the font asked for. SVG and EMF write the requested name. By reading.
+- **Trigger / Impact:** `<font="Georgia">Dose</font>` is Georgia in SVG but the standard font in PDF and PNG. The same figure differs by format, and no message says so.
+- **Suggested Fix:** Look for the named font first; if it is missing, warn.
+
+### CB-1781 — EMF export draws see-through lines and text as solid without a warning
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/export/raster.rs` (`export_emf_artifact`); `crates/engine/src/services/export/ooxml.rs` (`render_ooxml_figure`)
+- **Evidence:** The warning about lost transparency looks only at fills, not at lines or text. By reading. Related to CB-1703.
+- **Trigger / Impact:** Overlapping half-transparent curves are replaced by solid mixed colours, also in Word and PowerPoint exports, without a message.
+- **Suggested Fix:** Include lines and text in the check.
+
+### CB-1782 — Right-to-left text may be reversed in EMF files
+- **Severity:** `P3`
+- **Location:** `crates/render/src/emf/text.rs` (`emit_text`)
+- **Evidence:** Letters are written in display order without telling the reader so. Windows normally orders right-to-left text itself, which would reverse it a second time. By reading; no file was opened on Windows. A test in `raster_and_emf_fidelity.rs` expects the present order.
+- **Trigger / Impact:** Hebrew or Arabic labels could be mirrored in Office.
+- **Suggested Fix:** Check one file on Windows; then write logical order, or draw such text as outlines.
+
+### CB-1783 — Sharp corners differ between export formats
+- **Severity:** `P3`
+- **Location:** `crates/pdf/src/writer/stream.rs` (`emit_stroke_style`); `crates/render/src/emf/handles.rs` (`acquire_pen`); `crates/render/src/rasterizer/vello_backend.rs` (`MITER_LIMIT`)
+- **Evidence:** Images and SVG cut off sharp corners at a limit of 4. PDF and EMF never set the limit, so their default of 10 applies. By reading.
+- **Trigger / Impact:** A sharp peak in a thick line is flat in PNG and SVG and has a long spike in PDF, up to five line widths.
+- **Suggested Fix:** Write the limit of 4 in PDF and EMF.
+
+### CB-1784 — Large pictures look jagged in image exports but smooth on screen
+- **Severity:** `P3`
+- **Location:** `crates/render/src/rasterizer/vello_backend.rs` (`draw_raster_image`)
+- **Evidence:** Gradual shrinking is switched on only for the screen. Exports sample the full picture directly, and copy all its pixels for each draw. By reading.
+- **Trigger / Impact:** A 4000-pixel micrograph in a small panel can show jagged edges and moiré in the published PNG or TIFF.
+- **Suggested Fix:** Use the screen method for exports too.
+
+### CB-1785 — EMF files do not choose how pictures are scaled
+- **Severity:** `P3`
+- **Location:** `crates/render/src/emf/mod.rs` (`emit_setup_records`)
+- **Evidence:** No stretch mode is written. The Windows default keeps the darker pixels when it shrinks a colour picture. By reading; not opened on Windows.
+- **Trigger / Impact:** Placed images may look dark or coarse in Office.
+- **Suggested Fix:** Write the half-tone mode at the start of the file.
+
+### CB-1786 — See-through colours in EMF are mixed with the wrong background after 512 filled shapes
+- **Severity:** `P3`
+- **Location:** `crates/render/src/emf/path.rs`; `crates/render/src/emf/mod.rs` (`effective_under_color`)
+- **Evidence:** Only the first 512 filled shapes are remembered. Later ones are ignored when a colour is mixed. By reading.
+- **Trigger / Impact:** In a dense figure, a pale band over a dark bar drawn as shape 600 is mixed with white. The general flattening warning does appear.
+- **Suggested Fix:** Keep the latest shapes instead of the first.
+
+##### Pass 2: hardening
+
+### CB-1787 — Two export limits are reported or described wrongly
+- **Severity:** `P3`
+- **Location:** `crates/svg/src/writer/path.rs` (`write_path_d_into`); `crates/render/src/emf/mod.rs` (`MAX_EMF_CLIP_DEPTH`)
+- **Evidence:** An SVG path that is too long gives "invalid scene" instead of "resource limit". The EMF limit for nested clips is 64, although its comment says that it equals the image limit, which is 256.
+- **Trigger / Impact:** Callers cannot tell a size limit from a damaged figure, and a deeply nested figure exports as PNG but not as EMF.
+- **Suggested Fix:** Return the limit error, and share one constant.
+
+##### Pass 3: performance
+
+No separate finding. See the picture copy in CB-1784.
+
+##### Pass 4: simplification
+
+### CB-1788 — Unused and repeated code in figure export
+- **Severity:** `P3`
+- **Location:** `crates/pdf/src/writer/stream.rs` (`has_close`); `crates/engine/src/services/export/resolve.rs` and `crates/render/src/rasterizer/mod.rs` (`from_scene_capped`)
+- **Evidence:** Glyph outlines are always closed, so the branch that strokes them never runs. The image size is calculated in two places, which led to CB-1779.
+- **Trigger / Impact:** Maintenance cost, and rules that differ.
+- **Suggested Fix:** Remove the branch and keep one sizing function.
+
+#### Coverage: figure export (SVG, PDF, images, EMF)
+
+- One reviewer read the production code of `crates/svg`, `crates/pdf` and `crates/render` except the end of `mipmap.rs`, the scene types, and the engine's export services. No exported file was opened in another program.
+- Reproduced with a temporary probe: CB-1779. The code behind the others was read again before recording.
+- Reported sound by the reviewer, not rerun: PDF cross-references, widths and text maps, EMF record sizes, TIFF tags, fill rules, clipping, line caps, rotation, superscripts and transparency in PDF and SVG.
+
+#### Section: text, labels and fonts
+
+##### Pass 1: bugs
+
+### CB-1789 — Footnote and significance stars disappear from labels
+- **Severity:** `P2`
+- **Location:** `crates/text/src/markup/parser.rs` (`handle_asterisk_run`, `find_closing_star_run`)
+- **Evidence:** A star directly after a word and before punctuation may start italic text. The function promises to keep unpaired significance stars, but two marked words form a pair.
+- **Trigger / Impact:** "Drug A\*, Drug B\*" is shown as "Drug A, Drug B", with ", Drug B" in italics. "IC50\*, EC50\*" loses both stars. This applies to legends, tick labels, titles and annotations.
+- **Suggested Fix:** Let a star before punctuation open italics only at the start or after a space or punctuation.
+
+### CB-1790 — "10^-6.5" is drawn as 10⁻⁶ followed by ".5"
+- **Severity:** `P2`
+- **Location:** `crates/text/src/markup/parser.rs` (`scan_script_token`)
+- **Evidence:** A superscript without braces ends at the decimal point. `10^{-6.5}` is correct.
+- **Trigger / Impact:** The label "10^-6.5 M", a common half-log dose, shows 10⁻⁶.5 M. The figure states another number.
+- **Suggested Fix:** Continue over a point that is followed by a digit.
+
+### CB-1791 — Fractions next to other text change their value
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/parser.rs` (`emit_parsed_fraction`, `needs_fraction_parens`)
+- **Evidence:** Fractions are written on one line as "a/b" without looking at the text around them.
+- **Trigger / Impact:** `3\frac{1}{2}` is shown as "31/2". `\frac{1}{2}x` and `\frac{1}{2x}` both become "1/2x".
+- **Suggested Fix:** Add parentheses when a letter or digit touches the fraction, and around a denominator with several factors.
+
+### CB-1792 — Moving by word gets stuck on letters with an accent mark, such as x̄
+- **Severity:** `P3`
+- **Location:** `crates/text/src/edit/cursor.rs` (`move_word_right`); `crates/text/src/edit/mod.rs` (`is_word_char`, `next_word`, `word_at`)
+- **Evidence:** The word ends between the letter and its mark, and the cursor is then moved back to the start of the letter.
+- **Trigger / Impact:** In "x̄ value" with the cursor at the start, Option+Right does not move it. By reading, deleting a word there removes only the "x" and leaves the bar.
+- **Suggested Fix:** Count marks as part of the word before them.
+
+### CB-1793 — Right-to-left labels are measured with other letter shapes than are drawn
+- **Severity:** `P3`
+- **Location:** `crates/text/src/shaping/ot_shape.rs` (`measure_span_line_em_with_ctx`)
+- **Evidence:** Drawing reorders the text first; measuring does not, so the shaper chooses starting and ending forms the wrong way round. By reading.
+- **Trigger / Impact:** Centring and legend boxes for Arabic labels use a wrong width. The size of the error depends on the font.
+- **Suggested Fix:** Reorder before measuring too.
+
+### CB-1794 — Persian words are joined wrongly in exported figures
+- **Severity:** `P3`
+- **Location:** `crates/text/src/glyph_paths/mod.rs`; `crates/text/src/metrics/mod.rs` (`is_invisible_ignorable_char`)
+- **Evidence:** The invisible characters that prevent or force joining are removed before the letters are shaped. The screen path keeps their effect. By reading.
+- **Trigger / Impact:** The export joins letters that the screen shows apart, which is a spelling error in Persian.
+- **Suggested Fix:** Pass these two characters to the shaper with zero width.
+
+### CB-1795 — `\varepsilon` and `\varphi` show the wrong form of the letter
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/entities.rs` (`lookup_greek_escape`)
+- **Evidence:** They give ϵ and ϕ; in TeX they mean ε and φ. The methods report writes ε as `\varepsilon`.
+- **Trigger / Impact:** Text copied from a methods report into a label changes its symbol.
+- **Suggested Fix:** Swap the backslash forms and leave the HTML names.
+
+### CB-1796 — Dollar signs disappear when a label holds two prices per unit
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/parser.rs` (`is_math_mode_content`)
+- **Evidence:** The text between two dollar signs counts as mathematics if it contains "/" or "-".
+- **Trigger / Impact:** "Cost ($/kg) and Price ($/L)" becomes "Cost (/kg) and Price (/L)".
+- **Suggested Fix:** Reject a match with unbalanced parentheses.
+
+### CB-1797 — Some font names print the formatting code in the figure
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/textbox.rs` (`sanitize_font_family_attr`); `crates/text/src/markup/parser.rs`
+- **Evidence:** The writer accepts names that the reader refuses: commas, letters outside ASCII, and more than 48 characters.
+- **Trigger / Impact:** Setting the font "Foo, Bar" through `ui.text.setFont` shows `<font="Foo, Bar">Label` in the figure.
+- **Suggested Fix:** Use one rule for both, and return an error for a refused name.
+
+### CB-1798 — Antilog tick labels show nine digits
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/ticks.rs` (`format_tick_series_rich`)
+- **Evidence:** The limit of four digits applies to natural-log and reciprocal axes only. By reading.
+- **Trigger / Impact:** A tick at −6.5 reads 3.16227766×10⁻⁷. Such labels collide and suggest precision that is not there.
+- **Suggested Fix:** Use four digits here too.
+
+### CB-1799 — ¼, ½ and ¾ look the same when no font has them
+- **Severity:** `P3`
+- **Location:** `crates/text/src/glyph_paths/stroke_tables.rs` (line 348)
+- **Evidence:** One drawing, a slash with two dots, serves all three, and they are reported as available.
+- **Trigger / Impact:** "¼ dose" and "¾ dose" cannot be told apart in the built-in fallback.
+- **Suggested Fix:** Draw the digits, or report the characters as missing.
+
+### CB-1800 — Backspace splits flags and emoji with a skin tone
+- **Severity:** `P3`
+- **Location:** `crates/text/src/edit/cursor.rs` (`is_cluster_extender`)
+- **Evidence:** Skin tones and flag pairs are not treated as one character. For a flag, moving left stops in its middle.
+- **Trigger / Impact:** Half a character is left behind.
+- **Suggested Fix:** Add both rules.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+### CB-1801 — A second reader for font substitution tables is used only by tests
+- **Severity:** `P3`
+- **Location:** `crates/text/src/opentype.rs`; `crates/text/src/metrics/sfnt_parse.rs` (`script_metrics`)
+- **Evidence:** `substitute_single`, `resolve_script_run` and `substitute_tabular_numerals` have no caller outside the crate's own files and tests.
+- **Trigger / Impact:** Extra code to maintain, with tests that protect no drawn output.
+- **Suggested Fix:** Remove it.
+
+### CB-1802 — Tick number formats are written twice and have drifted apart
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/ticks.rs`; `crates/text/src/number.rs`
+- **Evidence:** Both have power-of-ten, scientific and engineering formats, one with three decimals and one with up to nine.
+- **Trigger / Impact:** The same value shows a different number of digits by format.
+- **Suggested Fix:** Keep the version in `curvebook-text` and pass the number of digits.
+
+#### Coverage: text, labels and fonts
+
+- One reviewer read all production code in `crates/text` except part of `stroke_tables.rs` (Greek and Cyrillic shapes) and the start of `opentype.rs`.
+- Reproduced with a temporary probe: CB-1789 to CB-1792, CB-1795 to CB-1797 and CB-1800. For CB-1797 only the label was drawn; the command was read.
+- Reported sound by the reviewer, not rerun: rounding and exponents in numbers, locale separators, limits for damaged fonts, font embedding, and style runs during editing.
+
+#### Section: import and link commands (left over from the engine sections)
+
+##### Pass 1: bugs
+
+### CB-1803 — Refreshing a linked Excel table can turn its headings into data
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/interchange.rs` (`exec_import_xlsx`, `header_rows` and `propagate_title_header` of the stored link)
+- **Evidence:** With `link: true` and `header_rows: 0`, the import still takes one heading row, because `has_header` is true by default. The stored link then says "one heading row" but "do not use headings as titles".
+- **Trigger / Impact:** The table is correct after the import. The next `table.relinkSource` on the same file puts "X" and "Y" in the first data row, and both variables change from continuous to categorical. No warning. The desktop dialog was not checked.
+- **Suggested Fix:** Work out the number of heading rows once and use it for the import and for both link settings, or refuse the combination.
+
+### CB-1804 — With several worksheets, every table is recorded as coming from the first one
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/interchange.rs` (`exec_import_xlsx`, `fallback_target`)
+- **Evidence:** One source description is made from the first worksheet and written to the info sheet of every imported table.
+- **Trigger / Impact:** Importing the worksheets "S" and "Second" with `record_source_constants: true` gives both info sheets "Source Location = S". The record of origin for the second table is wrong.
+- **Suggested Fix:** Use each table's own worksheet name.
+
+### CB-1805 — `table.relinkSource` ignores a new cell range without a worksheet name
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/relink.rs` (`resolve_shorthand_xlsx_target`)
+- **Evidence:** `xlsx_cell_range` is read only together with `xlsx_sheet`. If `xlsx_target` is given, the other target fields are also ignored, although the error text says that only one may be used.
+- **Trigger / Impact:** `{"xlsx_cell_range": "A1:B2"}` returns success, but the link still covers the whole worksheet and three rows are placed.
+- **Suggested Fix:** Keep the present worksheet when only a range is given, and refuse conflicting fields.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: import and link commands (left over from the engine sections)
+
+- Read in full: `interchange.rs`, `relink.rs`, `paste_link.rs`, `plate_map.rs` and `tidy.rs` in `crates/engine/src/cmd/table/import`.
+- All three findings were reproduced with a temporary probe in `curvebook-engine`, removed afterwards.
+- Read as sound: rollback after a failed link, checks for overlaps and cycles, plate sources and roles, and long-format mapping. Long-format import with a comma decimal and mixed JSON numbers and text was also run and is correct.
+
+#### Section: side panel for figures and results
+
+##### Pass 1: bugs
+
+### CB-1806 — Turning off the automatic axis range sets a range that differs from the one shown
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/axes_tab/bounds.rs` (`compute_auto_axis_bounds`, `scan_cell_rows`, `default_manual_bounds_for_scale`)
+- **Evidence:** The panel works out its own range from table cells and applies it at once. It does not ask for the range that is drawn. Survival, contingency, parts-of-whole and nested tables are not handled and get 0 to 10. For the other tables all subcolumns are read, so SD and n count as values. The zero line of bars is not kept.
+- **Trigger / Impact:** One click on "Auto", meant to fine-tune the axis, changes the figure:
+  - Survival data to 60 months: the time axis ends at month 10.
+  - Survival Y axis: the range becomes 0 to 10. The engine then reads the axis as percent, so a curve that ran from 0 to 1.0 is cut at 10%.
+  - Bars of 90, 95 and 100: Y starts at 90, which exaggerates the differences.
+- **Suggested Fix:** Use the limits of the axis as drawn.
+
+### CB-1807 — Turning off the automatic colour range of a heat map sets it to −1…1
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs` (range drafts and the "Auto bounds" switch)
+- **Evidence:** Without stored limits the fields hold the fixed texts −1 and 1, and the switch applies them at once.
+- **Trigger / Impact:** In a heat map with values from 0 to 100, every cell of 1 or more gets the top colour as soon as the switch is turned off.
+- **Suggested Fix:** Start from the range that is drawn.
+
+### CB-1808 — The volcano plot panel shows a fold-change cutoff that is not in use, and 0 does not remove it
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/specialized.rs` (`render_volcano_controls`); `crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs` (`volcano_thresholds`)
+- **Evidence:** Without stored cutoffs the panel shows 1.0. The drawing uses the X-axis reference lines if there are any, no cutoff for plain differences, and ±1 only for log2 values. Entering 0 deletes the stored cutoffs, which brings ±1 back.
+- **Trigger / Impact:** A user who enters 0 to select by *P* value alone still gets the ±1 lines and the up and down counts that depend on them. On a difference plot the panel says 1.0 while nothing is applied. If the two sides differ, only the upper one is shown, and one step overwrites both.
+- **Suggested Fix:** Show the cutoffs in use, add a "no cutoff" choice, and show both sides.
+
+### CB-1809 — With "All series", changing a size or width adds lines or symbols to series that have none
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs` (`build_pending_op_command`); `crates/engine/src/cmd/graph/axis_series_patch.rs` (`apply_marker_to_gdo`, `apply_line_to_gdo`)
+- **Evidence:** The panel sends the new width to every series, and the engine creates a missing line or symbol. Error bars avoid this by changing only the series that have them.
+- **Trigger / Impact:** Series A has points only and series B a line only. Changing the line width for all series joins A's points with a line; changing the symbol size puts symbols on B.
+- **Suggested Fix:** Do the same as for error bars, and let only "show symbols" and the line style create them.
+
+### CB-1810 — Removing one fitted curve with "All series" removes all fitted curves
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/series_controls.rs` (`render_regression_overlay_controls`); `crates/engine/src/cmd/graph/overlays.rs` (`exec_graph_set_regression_overlay`)
+- **Evidence:** Switching a fit off sends "clear, all series", and the engine then clears every series. Switching a fit on does not pass on the shaded band setting, which the engine sets to off.
+- **Trigger / Impact:** Two series have fits from different analyses. Switching off the first also removes the second. Replacing a fit turns a shaded band into outlines.
+- **Suggested Fix:** Clear only the series that use the chosen fit, and pass on all settings of the present one.
+
+### CB-1811 — Setting decimals for one column changes other columns and other tables
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/table_selection.rs` (`render_table_display_decimals_section`); `crates/ui-egui/src/egui_shell/data_grid/shared/formatting.rs` (`effective_column_display_decimals`)
+- **Evidence:** The value is stored for the column and also for the whole session. The grid uses the session value for each column without its own setting.
+- **Trigger / Impact:** After column A is set to 2 decimals, a value of 0.0004 in another table reads "0.00". Undo does not bring it back, and a restart does. Stored values do not change.
+- **Suggested Fix:** Remove the session value.
+
+### CB-1812 — The margin buttons rearrange a hand-made layout
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs` (margin buttons, `arrange_layout_grid_items`, `fit_size_in_cell`); `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs` (`PendingStudioEditOp::LayoutMargin`)
+- **Evidence:** Each click places all graphs and tables in a grid, 2 by 2 if the layout has none. Panels can shrink but not grow back, because their present size counts as their natural size. The margin shown belongs to the session, not to the layout.
+- **Trigger / Impact:** Pressing "+" on a layout placed by hand moves its panels into a grid; undo restores it. In a grid layout, going from 8 to 40 mm and back leaves the graphs small. After a switch to another layout, the panel shows a margin which that page does not have.
+- **Suggested Fix:** Store the margin with the layout, do not rearrange layouts without a grid, and use the graph's own size.
+
+### CB-1813 — The line width field shows 1.5 pt for a line drawn at 1.0 pt
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/series_controls.rs` (`render_line_controls`); `crates/chart-core/src/figure_style.rs` (`resolve_data_line_pt`)
+- **Evidence:** The panel shows the stored width. The drawing treats a stored 1.5 as "use the figure style", which is 1.0 pt by default. Symbol size and error bars show the real value. Related to CB-1463 and CB-1706.
+- **Trigger / Impact:** On a new graph one step down makes the line thicker, from 1.0 to 1.25 pt.
+- **Suggested Fix:** Show and step from the width that is drawn.
+
+### CB-1814 — Clicking into a panel's width or height and out again changes it
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs` (`render_panel_dim_drag_row`)
+- **Evidence:** The field starts with a rounded number, which is saved when the field loses focus.
+- **Trigger / Impact:** A width of 240.9 pt becomes 241 pt, with an undo step, although nothing was typed. Same kind of fault as CB-1525.
+- **Suggested Fix:** Save only after typing.
+
+### CB-1815 — Panel width and height do nothing for graphs in an aligned grid
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs` (panel size controls); `crates/chart/src/multivariate_layout/protrusions.rs` (`compile_protrusion_grid_layout`)
+- **Evidence:** In this mode the size comes from the graph and its scale, but the fields stay active.
+- **Trigger / Impact:** The number changes and the page does not. The new size appears later, when the aligned grid is switched off.
+- **Suggested Fix:** Disable the fields and say why.
+
+### CB-1816 — Two controls show a state that is not in effect
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/legends_annotations_canvas.rs` (`cur_pos_lbl`); `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs` (`mv_out_of_range`)
+- **Evidence:** A legend position that matches no preset is shown as "Auto". The colour range choice of a multivariate graph starts as "Clamp to bounds" and is not reset when there are no bounds.
+- **Trigger / Impact:** A legend placed by hand looks automatic. A graph without colour limits looks limited, and what is shown depends on the graph viewed before.
+- **Suggested Fix:** Add "Custom", and take the second state from the graph.
+
+### CB-1817 — Hiding and showing symbols cuts a series off from the figure style
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/mod.rs` (`restore_or_default_marker`); `crates/engine/src/cmd/graph/axis_series_patch.rs` (`apply_marker_to_gdo`)
+- **Evidence:** Showing symbols again sends every property, and each one sent is marked as chosen by hand.
+- **Trigger / Impact:** Later changes to the marker size in the figure style no longer reach this series.
+- **Suggested Fix:** Send only what was chosen by hand before.
+
+### CB-1818 — Error bar and raw data controls appear for graphs that ignore them
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/mod.rs` (`render_data_tab`)
+- **Evidence:** They are shown for all kinds except heat maps and multiple variables. The code that draws survival, contingency and parts-of-whole graphs does not use them.
+- **Trigger / Impact:** Choosing "SEM" on a survival graph adds an undo step and draws nothing. The control that works is elsewhere in the same tab.
+- **Suggested Fix:** Show them only where they are drawn.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No separate finding. CB-1806, CB-1807, CB-1808 and CB-1813 share one cause: the panel works out the value in effect by itself. Shared functions that return what is drawn would prevent all four.
+
+#### Coverage: side panel for figures and results
+
+- One reviewer read the production code in `trailing_studio` except the last 350 lines of `mod.rs`, part of `helpers/dropdowns.rs` and the end of `link_axes.rs`.
+- The desktop app was not run. The code behind each finding was read again before recording. Reproduced in the engine with a temporary probe: that the patches of CB-1809 add lines and symbols, and that limits of 0 to 10 turn a survival axis into percent (CB-1806).
+- Rejected or not settled: formula drafts that may follow the wrong column after a reorder, and renaming an info constant.
+- Reported sound by the reviewer, not rerun: colour and opacity edits, linked axes, scale changes, resets, locale in number fields, Escape, custom colour ramps, and drill-back from results.
