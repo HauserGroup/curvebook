@@ -612,7 +612,7 @@ fn aud_03_21_24_35_rout_row_means_union_and_shared_robust_rsdr() {
                 ..cfg_fast()
             },
         ),
-        Err(FitError::RequiresRawReplicates)
+        Err(FitError::RequiresRawReplicates { .. })
     ));
     let xs8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
     let reps: [[f64; 3]; 8] = std::array::from_fn(|r| {

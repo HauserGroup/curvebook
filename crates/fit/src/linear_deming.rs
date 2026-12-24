@@ -206,7 +206,7 @@ pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<D
         return Err(FitError::EmptyInput);
     }
     if points.iter().any(|p| p.sd.is_some() || p.n.is_some()) {
-        return Err(FitError::RequiresRawReplicates);
+        return Err(FitError::RequiresRawReplicates { analysis: "Deming (Model II) linear regression" });
     }
     if points.len() < 3 {
         return Err(FitError::InsufficientData { required: 3, actual: points.len() });

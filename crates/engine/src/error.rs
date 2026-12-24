@@ -467,6 +467,12 @@ impl From<FitError> for EngineError {
                 Some("Provide at least as many distinct points as fitted parameters."),
                 false,
             ),
+            FitError::InsufficientNumericColumns { required, actual } => (
+                ErrorCode::InsufficientData,
+                Some(json!({ "required": required, "actual": actual })),
+                Some("Add at least two numeric variables (one for X and one for Y) before running regression."),
+                false,
+            ),
             FitError::UnknownEquation { id } => (
                 ErrorCode::NotFound,
                 Some(json!({ "equation_id": id })),
@@ -483,7 +489,9 @@ impl From<FitError> for EngineError {
             FitError::ImpossibleWeights { reason } => {
                 (ErrorCode::BadInput, Some(json!({ "reason": reason })), Some("Switch weighting mode or remove non-positive Y values."), false)
             }
-            FitError::RequiresRawReplicates => (ErrorCode::BadInput, None, Some("Provide raw Y replicates instead of summary-only entries."), false),
+            FitError::RequiresRawReplicates { analysis } => {
+                (ErrorCode::BadInput, Some(json!({ "analysis": analysis })), Some("Provide raw Y replicates instead of summary-only entries."), false)
+            }
             FitError::UnsupportedSubcolumnMode { analysis, table_kind, mode, reason } => (
                 ErrorCode::BadInput,
                 Some(

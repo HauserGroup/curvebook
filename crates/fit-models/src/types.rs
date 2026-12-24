@@ -1084,7 +1084,7 @@ pub(crate) fn resolve_mv_columns_multi(
         vec![def]
     } else {
         let numeric_avail = mv.variables.iter().filter(|v| is_mv_numeric_role(v)).count();
-        return Err(FitError::InsufficientData { required: 2, actual: numeric_avail });
+        return Err(FitError::InsufficientNumericColumns { required: 2, actual: numeric_avail });
     };
     let y_used: HashSet<usize> = resolved_y_cols.iter().copied().collect();
 
@@ -1097,7 +1097,7 @@ pub(crate) fn resolve_mv_columns_multi(
         vec![def]
     } else {
         let numeric_avail = mv.variables.iter().filter(|v| is_mv_numeric_role(v)).count();
-        return Err(FitError::InsufficientData { required: 2, actual: numeric_avail });
+        return Err(FitError::InsufficientNumericColumns { required: 2, actual: numeric_avail });
     };
 
     let x_used: HashSet<usize> = x_cols.iter().copied().collect();
@@ -1272,7 +1272,7 @@ pub(crate) fn extract_from_multivar_multi_with_accounting(
     interpolate_unknowns: bool,
 ) -> Result<ExtractedFitData, FitError> {
     if mv.variables.len() < 2 {
-        return Err(FitError::InsufficientData { required: 2, actual: mv.variables.len() });
+        return Err(FitError::InsufficientNumericColumns { required: 2, actual: mv.variables.iter().filter(|v| is_mv_numeric_role(v)).count() });
     }
     let MvResolvedColumns { x_cols, y_cols, group_cols } = resolve_mv_columns_multi(mv, selected_data_sets, group_columns, x_columns, y_columns)?;
     let multi_y = y_cols.len() > 1;
