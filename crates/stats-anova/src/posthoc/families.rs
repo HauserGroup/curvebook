@@ -53,19 +53,30 @@ pub(crate) fn push_pairwise_outputs_with_footnote(
 }
 
 /// Resolve the multiplicity procedure that actually executes for a [`curvebook_doc::OneWayAnovaSpec`],
-/// accounting for runtime fallbacks: rank tests -> Dunn's rank-sum test (Dunn 1964),
-/// Welch/Brown–Forsythe pooled-range -> Games–Howell (Games & Howell 1976), and Yuen trimmed-means
-/// Studentized-range/Dunnett -> Dunnett's T3 Studentized maximum modulus (Yuen 1974; Dunnett 1980;
-/// Wilcox 2017).
+/// accounting for runtime fallbacks: Kruskal–Wallis rank-sum comparisons preserve unadjusted
+/// (`None`/`FisherLsd` -> `None`), pairwise FWER/FDR adjustments (`Bonferroni`, `Sidak`,
+/// `HolmBonferroni`, `Hochberg`, `Hommel`, `HolmSidak`, FDR), map `TamhaneT2` -> `Sidak`, and
+/// map parametric range/Dunnett/trend methods to `DunnRankSum` (Dunn 1964); Friedman rank
+/// comparisons preserve unadjusted, pairwise FWER/FDR adjustments, map `Dunnett` -> `DunnRankSum`,
+/// and omit parametric/trend methods (`None`); Welch/Brown–Forsythe pooled-range -> Games–Howell
+/// (Games & Howell 1976); and Yuen trimmed-means Studentized-range/Dunnett -> Dunnett's T3
+/// Studentized maximum modulus (Yuen 1974; Dunnett 1980; Wilcox 2017).
 #[must_use]
 pub fn executed_one_way_multiplicity_method(spec: &curvebook_doc::OneWayAnovaSpec) -> MultiplicityMethod {
     let requested = spec.multiplicity.method;
     match spec.method {
-        curvebook_doc::OneWayMethod::KruskalWallis | curvebook_doc::OneWayMethod::Friedman
-            if !matches!(requested, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) && !requested.is_fdr() =>
-        {
-            MultiplicityMethod::DunnRankSum
-        }
+        curvebook_doc::OneWayMethod::KruskalWallis => match requested {
+            MultiplicityMethod::None | MultiplicityMethod::FisherLsd => MultiplicityMethod::None,
+            MultiplicityMethod::TamhaneT2 => MultiplicityMethod::Sidak,
+            m if m.is_pairwise_adjustment() => m,
+            _ => MultiplicityMethod::DunnRankSum,
+        },
+        curvebook_doc::OneWayMethod::Friedman => match requested {
+            MultiplicityMethod::None | MultiplicityMethod::FisherLsd => MultiplicityMethod::None,
+            MultiplicityMethod::DunnRankSum | MultiplicityMethod::Dunnett { .. } => MultiplicityMethod::DunnRankSum,
+            m if m.is_pairwise_adjustment() => m,
+            _ => MultiplicityMethod::None,
+        },
         m if m.uses_welch_unequal_variances()
             && matches!(requested, MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan) =>
         {

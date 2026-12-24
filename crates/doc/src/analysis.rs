@@ -252,7 +252,7 @@ impl AnalysisKind {
             Self::Multivariate(MultivariateSpec::CorrelationMatrix { .. }) => String::from("Correlation matrix"),
             Self::Multivariate(MultivariateSpec::Clustering { .. }) => String::from("Cluster analysis"),
             Self::Multivariate(MultivariateSpec::MultipleImputation { .. }) => String::from("Multiple imputation"),
-            Self::LinearRegression(_) => String::from("Simple linear regression"),
+            Self::LinearRegression(s) => String::from(if s.deming_model_ii { "Deming regression" } else { "Simple linear regression" }),
             Self::NonlinearRegression(fit) => format!("Nonlinear regression ({})", humanize_equation_id(&fit.equation_id)),
             Self::FitSplineLowess(s) => format!("Spline / LOWESS ({})", s.method.label()),
             Self::PValueStack(s) => format!("Analyze stack of P values ({})", s.method.label()),
@@ -290,6 +290,9 @@ impl AnalysisKind {
     /// filtering and `Change Data Analyzed` retargeting).
     #[must_use]
     pub fn is_compatible_with(&self, table_kind: TableKind) -> bool {
+        if !self.descriptor().supports_table_kind(table_kind) {
+            return false;
+        }
         match self {
             Self::Contingency(s) => match table_kind {
                 TableKind::Contingency => true,
@@ -334,7 +337,7 @@ impl AnalysisKind {
                 TableKind::Grouped => matches!(s.method, OneWayMethod::RepeatedMeasures { .. }),
                 _ => false,
             },
-            other => other.descriptor().supports_table_kind(table_kind),
+            _ => true,
         }
     }
 

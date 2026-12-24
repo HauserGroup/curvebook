@@ -359,3 +359,105 @@ fn swap_direction_preserves_vs_inside_level_names_and_friedman_marks_asymptotic_
     let fr_tab = tab_by_id(&rs_fr, "friedman");
     assert!(fr_tab.footnotes.iter().any(|f| f.contains("asymptotic chi-square")), "footnotes={:?}", fr_tab.footnotes);
 }
+
+#[test]
+fn rank_posthoc_labels_match_executed_correction_and_missing_rm_reports_reml_assumptions() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, OneWayMethod, ResultTabKind, TableArchetype};
+
+    // 1. CB-1855: Kruskal-Wallis with FisherLsd runs unadjusted -> header must be "Unadjusted P",
+    // footnote must NOT claim FWER control; HolmBonferroni must name Holm-Bonferroni; TamhaneT2 -> Sidak.
+    let mut kw_ct = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).unwrap();
+    let kw_vals = [[1.0, 2.0, 3.0, 4.0, 5.0], [6.0, 7.0, 8.0, 9.0, 10.0], [15.0, 16.0, 17.0, 18.0, 19.0]];
+    for c in 0..3 {
+        for r in 0..5 {
+            kw_ct.data_sets[c].cells[r][0] = Cell::number(kw_vals[c][r]);
+        }
+    }
+    let sh_kw = DataSheet::new("kw-labels", "KW Labels", TableArchetype::Column(kw_ct)).unwrap();
+
+    let rs_kw_lsd = run_kind(
+        &sh_kw,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis)
+        }),
+    )
+    .unwrap();
+    let mc_lsd = rs_kw_lsd.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("KW LSD tab");
+    assert!(mc_lsd.column_headers.iter().any(|h| h == "Unadjusted P"), "headers={:?}", mc_lsd.column_headers);
+    assert!(!mc_lsd.column_headers.iter().any(|h| h == "Adjusted P"), "headers={:?}", mc_lsd.column_headers);
+    let lsd_notes = mc_lsd.footnotes.join(" ");
+    assert!(lsd_notes.contains("P values unadjusted"), "footnotes={lsd_notes}");
+    assert!(!lsd_notes.contains("controls familywise error rate"), "footnotes={lsd_notes}");
+
+    let rs_kw_holm = run_kind(
+        &sh_kw,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis)
+        }),
+    )
+    .unwrap();
+    let mc_holm = rs_kw_holm.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("KW Holm tab");
+    assert!(mc_holm.column_headers.iter().any(|h| h == "Adjusted P"), "headers={:?}", mc_holm.column_headers);
+    assert!(mc_holm.footnotes.join(" ").contains("Correction: Holm"), "footnotes={:?}", mc_holm.footnotes);
+
+    let rs_kw_t2 = run_kind(
+        &sh_kw,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TamhaneT2, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis)
+        }),
+    )
+    .unwrap();
+    let mc_t2 = rs_kw_t2.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("KW TamhaneT2 tab");
+    assert!(mc_t2.footnotes.join(" ").contains("Correction: Sidak"), "footnotes={:?}", mc_t2.footnotes);
+
+    // Friedman with FisherLsd and HolmBonferroni also match executed correction.
+    let mut fr_ct = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 5).unwrap();
+    for s in 0..5 {
+        fr_ct.data_sets[0].cells[s][0] = Cell::number(1.0 + s as f64);
+        fr_ct.data_sets[1].cells[s][0] = Cell::number(5.0 + s as f64);
+        fr_ct.data_sets[2].cells[s][0] = Cell::number(12.0 + s as f64);
+    }
+    let sh_fr = DataSheet::new("fr-labels", "Friedman Labels", TableArchetype::Column(fr_ct)).unwrap();
+    let rs_fr_lsd = run_kind(
+        &sh_fr,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::Friedman,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::Friedman)
+        }),
+    )
+    .unwrap();
+    let fr_mc_lsd = rs_fr_lsd.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("Friedman LSD tab");
+    assert!(fr_mc_lsd.column_headers.iter().any(|h| h == "Unadjusted P"), "headers={:?}", fr_mc_lsd.column_headers);
+    assert!(!fr_mc_lsd.footnotes.join(" ").contains("controls familywise error rate"), "footnotes={:?}", fr_mc_lsd.footnotes);
+
+    // 2. CB-1724: RM one-way ANOVA with a blank cell switches to mixed-effects REML and emits REML/MAR assumptions.
+    let mut rm_ct = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 5).unwrap();
+    for s in 0..5 {
+        rm_ct.data_sets[0].cells[s][0] = Cell::number(10.0 + s as f64 * 1.5);
+        rm_ct.data_sets[1].cells[s][0] = Cell::number(14.0 + s as f64 * 1.5 + (s % 2) as f64 * 0.3);
+        rm_ct.data_sets[2].cells[s][0] = Cell::number(20.0 + s as f64 * 1.5 + (s % 3) as f64 * 0.2);
+    }
+    rm_ct.data_sets[2].cells[4][0] = Cell::empty();
+    let sh_rm = DataSheet::new("rm-missing", "RM Missing", TableArchetype::Column(rm_ct)).unwrap();
+    let rs_rm = run_kind(
+        &sh_rm,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            mixed_effects_reml: false,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+        }),
+    )
+    .unwrap();
+    let assump =
+        rs_rm.checklist.iter().find(|c| c.assumption == "Null hypothesis and supporting assumptions").expect("stated assumptions checklist item");
+    assert!(assump.diagnostic_metric.as_deref().unwrap_or("").contains("REML"), "metric={:?}", assump.diagnostic_metric);
+    assert!(assump.explanation.contains("MAR"), "explanation={}", assump.explanation);
+    assert!(!assump.explanation.contains("classical F assumes sphericity"), "explanation={}", assump.explanation);
+}

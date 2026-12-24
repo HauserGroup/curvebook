@@ -24,7 +24,11 @@
 //! - Wasserstein, R. L., & Lazar, N. A. (2016). The ASA statement on p-values: context, process,
 //!   and purpose. *The American Statistician*, 70(2), 129–133.
 
-use super::{AnalysisKind, ContingencyMethod, CorrelationMethod, GlmFamily, MultivariateSpec, OneWayMethod, SurvivalAnalysisSpec, TwoGroupMethod};
+use super::{
+    AnalysisKind, ContingencyMethod, CorrelationMethod, FitMethod, GlmFamily, MixedModelDfMethod, MultiplicityErrorRate, MultivariateSpec,
+    OneWayMethod, SurvivalAnalysisSpec, TwoGroupMethod,
+};
+use crate::result::{ResultSheet, ResultTabKind};
 
 /// Stated null hypothesis, supporting statistical assumptions, and uncheckable design assumptions
 /// for a statistical test family (`SP8.3`).
@@ -60,6 +64,50 @@ const UNCHECKABLE_REGRESSION: &str =
     "Independent experimental units, correctly specified functional form without unmeasured confounding, and representative sampling.";
 const UNCHECKABLE_SURVIVAL: &str = "Independent experimental units, non-informative censoring (censoring unrelated to prognosis), representative sampling, and adequate follow-up (review median follow-up and number at risk).";
 
+/// Return `true` when `result` actually executed a mixed-effects REML model (as recorded by its
+/// emitted REML variance/covariance tabs or REML log-likelihood/AIC scalars, excluding non-REML
+/// unstructured shrinkage fallbacks).
+#[must_use]
+pub fn result_used_mixed_effects_reml(result: &ResultSheet) -> bool {
+    result.tabs.iter().any(|t| matches!(t.id.as_str(), "mixed-reml" | "ar1-reml") || t.title.contains("(REML)"))
+        || result.scalars.iter().any(|s| s.key == "REML log-likelihood" || s.key == "REML AIC")
+}
+
+/// Look up the declarative stated null hypothesis and supporting/uncheckable assumptions for
+/// the executed analysis stored in `result` (`SP8.3`, CB-1724).
+///
+/// Unlike [`test_assumptions_for_kind`], this inspects `result` so repeated-measures analyses
+/// that switched at runtime to mixed-effects REML (for example due to missing observations)
+/// report mixed-effects REML / MAR assumptions instead of classical sphericity assumptions.
+#[must_use]
+pub fn test_assumptions_for_result(result: &ResultSheet) -> Option<TestAssumptionsSpec> {
+    let used_reml = result_used_mixed_effects_reml(result);
+    match &result.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => Some(one_way_assumptions(spec.method, used_reml)),
+        AnalysisKind::FactorialAnova(spec) => Some(factorial_assumptions(spec, used_reml)),
+        other => test_assumptions_for_kind(other),
+    }
+}
+
+fn factorial_assumptions(spec: &super::FactorialAnovaSpec, mixed_effects_reml: bool) -> TestAssumptionsSpec {
+    TestAssumptionsSpec {
+        test_label: if mixed_effects_reml { "Factorial mixed-effects REML model" } else { "Factorial ANOVA" },
+        null_hypothesis: "H0: each tested main effect and interaction equals zero across factor levels.",
+        supporting_assumptions: if mixed_effects_reml {
+            "Normally distributed subject random effects and residuals under the chosen covariance structure; missing data assumed missing at random (MAR)."
+        } else if spec.repeated_measures != super::RepeatedMeasuresDesign::None {
+            "Approximately normal within-subject residuals with constant variance across cells and sphericity (relaxed by Greenhouse-Geisser / Huynh-Feldt corrections)."
+        } else {
+            "Approximately normal residuals with constant variance across cells."
+        },
+        uncheckable_assumptions: if mixed_effects_reml || spec.repeated_measures != super::RepeatedMeasuresDesign::None {
+            UNCHECKABLE_PAIRED_OR_RM
+        } else {
+            UNCHECKABLE_INDEPENDENT_GROUPS
+        },
+    }
+}
+
 /// Look up the declarative stated null hypothesis and supporting/uncheckable assumptions for
 /// `kind` (`SP8.3`, sourced from `docs/reference/analyses.md`).
 ///
@@ -69,22 +117,7 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
     match kind {
         AnalysisKind::TwoGroupComparison(spec) => Some(two_group_assumptions(spec.method)),
         AnalysisKind::OneWayAnova(spec) => Some(one_way_assumptions(spec.method, spec.mixed_effects_reml)),
-        AnalysisKind::FactorialAnova(spec) => Some(TestAssumptionsSpec {
-            test_label: if spec.mixed_effects_reml { "Factorial mixed-effects REML model" } else { "Factorial ANOVA" },
-            null_hypothesis: "H0: each tested main effect and interaction equals zero across factor levels.",
-            supporting_assumptions: if spec.mixed_effects_reml {
-                "Normally distributed subject random effects and residuals under the chosen covariance structure; missing data assumed missing at random (MAR)."
-            } else if spec.repeated_measures != super::RepeatedMeasuresDesign::None {
-                "Approximately normal within-subject residuals with constant variance across cells and sphericity (relaxed by Greenhouse-Geisser / Huynh-Feldt corrections)."
-            } else {
-                "Approximately normal residuals with constant variance across cells."
-            },
-            uncheckable_assumptions: if spec.mixed_effects_reml || spec.repeated_measures != super::RepeatedMeasuresDesign::None {
-                UNCHECKABLE_PAIRED_OR_RM
-            } else {
-                UNCHECKABLE_INDEPENDENT_GROUPS
-            },
-        }),
+        AnalysisKind::FactorialAnova(spec) => Some(factorial_assumptions(spec, spec.mixed_effects_reml)),
         AnalysisKind::Ancova(_) => Some(TestAssumptionsSpec {
             test_label: "One-way ANCOVA",
             null_hypothesis: "H0: covariate-adjusted group means are equal.",
@@ -370,9 +403,13 @@ fn one_way_assumptions(method: OneWayMethod, mixed_effects_reml: bool) -> TestAs
             uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
         },
         OneWayMethod::LognormalRepeatedMeasures { .. } => TestAssumptionsSpec {
-            test_label: "Lognormal repeated-measures one-way ANOVA",
+            test_label: if mixed_effects_reml { "Lognormal mixed-effects REML one-way model" } else { "Lognormal repeated-measures one-way ANOVA" },
             null_hypothesis: "H0: all condition geometric means are equal across matched subjects.",
-            supporting_assumptions: "Strictly positive observations that are approximately normal on the natural-log scale with valid within-subject covariance.",
+            supporting_assumptions: if mixed_effects_reml {
+                "Strictly positive observations with normally distributed log-scale subject random effects and residuals under the chosen covariance structure; missing data assumed missing at random (MAR)."
+            } else {
+                "Strictly positive observations that are approximately normal on the natural-log scale with valid within-subject covariance."
+            },
             uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
         },
         OneWayMethod::TrimmedMeansAnova => TestAssumptionsSpec {
@@ -580,10 +617,23 @@ pub fn statistical_default_rationale(id: &str) -> Option<&'static StatisticalDef
     ALL_STATISTICAL_DEFAULT_RATIONALES.iter().find(|r| r.id == id)
 }
 
-/// Return the statistical default rationales relevant to `kind` for the `"Why this default?"`
-/// details drawer (`SP4.1`, `SP10.4`).
-#[must_use]
-pub fn default_rationales_for_kind(kind: &AnalysisKind) -> Vec<&'static StatisticalDefaultRationale> {
+fn result_executed_fwer_follow_ups(result: &ResultSheet, configured: MultiplicityErrorRate) -> bool {
+    if configured != MultiplicityErrorRate::Fwer {
+        return false;
+    }
+    let mc_tab = result.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons);
+    match mc_tab {
+        Some(tab) => tab.column_headers.iter().any(|h| h == "Adjusted P"),
+        None => false,
+    }
+}
+
+fn collect_default_rationale_ids(
+    kind: &AnalysisKind,
+    executed_reml: Option<bool>,
+    executed_fwer: Option<bool>,
+    include_confidence_95: bool,
+) -> Vec<&'static str> {
     let mut ids: Vec<&'static str> = Vec::with_capacity(4);
     match kind {
         AnalysisKind::TwoGroupComparison(spec) => {
@@ -591,7 +641,9 @@ pub fn default_rationales_for_kind(kind: &AnalysisKind) -> Vec<&'static Statisti
                 ids.push("welch_unpaired");
             }
             ids.push("numeric_p_values");
-            ids.push("confidence_95");
+            if include_confidence_95 {
+                ids.push("confidence_95");
+            }
         }
         AnalysisKind::OneWayAnova(spec) => {
             if matches!(
@@ -600,32 +652,54 @@ pub fn default_rationales_for_kind(kind: &AnalysisKind) -> Vec<&'static Statisti
             ) {
                 ids.push("welch_unpaired");
             }
-            if spec.mixed_effects_reml
-                || matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-            {
+            let used_reml = executed_reml.unwrap_or(spec.mixed_effects_reml);
+            if used_reml && spec.df_method == MixedModelDfMethod::KenwardRoger {
                 ids.push("reml_kenward_roger");
             }
-            ids.push("fwer_follow_ups");
+            let used_fwer = executed_fwer.unwrap_or(spec.multiplicity.method.error_rate() == MultiplicityErrorRate::Fwer);
+            if used_fwer {
+                ids.push("fwer_follow_ups");
+            }
             ids.push("numeric_p_values");
-            ids.push("confidence_95");
+            if include_confidence_95 {
+                ids.push("confidence_95");
+            }
         }
         AnalysisKind::FactorialAnova(spec) => {
-            if spec.mixed_effects_reml || spec.repeated_measures != super::RepeatedMeasuresDesign::None {
+            let used_reml = executed_reml.unwrap_or(spec.mixed_effects_reml);
+            if used_reml && spec.df_method == MixedModelDfMethod::KenwardRoger {
                 ids.push("reml_kenward_roger");
             }
-            ids.push("fwer_follow_ups");
+            let used_fwer = executed_fwer.unwrap_or(spec.multiplicity.method.error_rate() == MultiplicityErrorRate::Fwer);
+            if used_fwer {
+                ids.push("fwer_follow_ups");
+            }
             ids.push("numeric_p_values");
-            ids.push("confidence_95");
+            if include_confidence_95 {
+                ids.push("confidence_95");
+            }
         }
-        AnalysisKind::NestedComparison(_) => {
-            ids.push("reml_kenward_roger");
-            ids.push("fwer_follow_ups");
+        AnalysisKind::NestedComparison(spec) => {
+            let used_reml = executed_reml.unwrap_or(true);
+            if used_reml && spec.df_method == MixedModelDfMethod::KenwardRoger {
+                ids.push("reml_kenward_roger");
+            }
+            let used_fwer = executed_fwer.unwrap_or(spec.multiplicity.method.error_rate() == MultiplicityErrorRate::Fwer);
+            if used_fwer {
+                ids.push("fwer_follow_ups");
+            }
             ids.push("numeric_p_values");
-            ids.push("confidence_95");
+            if include_confidence_95 {
+                ids.push("confidence_95");
+            }
         }
-        AnalysisKind::NonlinearRegression(_) => {
-            ids.push("profile_likelihood_ci");
-            ids.push("confidence_95");
+        AnalysisKind::NonlinearRegression(spec) => {
+            if spec.profile_likelihood_ci && spec.method != FitMethod::RobustCauchy {
+                ids.push("profile_likelihood_ci");
+            }
+            if include_confidence_95 {
+                ids.push("confidence_95");
+            }
         }
         AnalysisKind::Ancova(_)
         | AnalysisKind::MultipleRowTTests(_)
@@ -641,9 +715,36 @@ pub fn default_rationales_for_kind(kind: &AnalysisKind) -> Vec<&'static Statisti
         | AnalysisKind::LeveneTest(_)
         | AnalysisKind::Manova(_) => {
             ids.push("numeric_p_values");
-            ids.push("confidence_95");
+            if include_confidence_95 {
+                ids.push("confidence_95");
+            }
         }
         _ => {}
     }
-    ids.into_iter().filter_map(statistical_default_rationale).collect()
+    ids
+}
+
+/// Return the statistical default rationales relevant to `kind` for the `"Why this default?"`
+/// details drawer (`SP4.1`, `SP10.4`).
+///
+/// Prefer [`default_rationales_for_result`] when a computed [`ResultSheet`] is available so
+/// runtime REML fallbacks, executed follow-up adjustments, and non-95% confidence levels are
+/// reflected accurately (`CB-1723`).
+#[must_use]
+pub fn default_rationales_for_kind(kind: &AnalysisKind) -> Vec<&'static StatisticalDefaultRationale> {
+    collect_default_rationale_ids(kind, None, None, true).into_iter().filter_map(statistical_default_rationale).collect()
+}
+
+/// Return the statistical default rationales matching the methods that actually executed in
+/// `result` (`SP4.1`, `SP10.4`, `CB-1723`).
+#[must_use]
+pub fn default_rationales_for_result(result: &ResultSheet) -> Vec<&'static StatisticalDefaultRationale> {
+    let used_reml = result_used_mixed_effects_reml(result);
+    let configured_rate = result.analysis.kind.multiplicity_spec().map(|m| m.method.error_rate());
+    let used_fwer = configured_rate.map(|r| result_executed_fwer_follow_ups(result, r));
+    let is_95_ci = (result.analysis.confidence_level.percent() - 95.0).abs() < 1e-9;
+    collect_default_rationale_ids(&result.analysis.kind, Some(used_reml), used_fwer, is_95_ci)
+        .into_iter()
+        .filter_map(statistical_default_rationale)
+        .collect()
 }

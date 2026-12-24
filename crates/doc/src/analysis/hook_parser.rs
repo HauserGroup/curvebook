@@ -55,10 +55,7 @@ impl std::fmt::Display for ColumnTitleHookError {
                 write!(f, "column title `{title}` has an invalid or ambiguous trailing unit")
             }
             Self::IncompatibleUnits { first_unit, conflicting_unit, title } => {
-                write!(
-                    f,
-                    "column title `{title}` uses unit `{conflicting_unit}`, which cannot be converted to reference unit `{first_unit}`"
-                )
+                write!(f, "column title `{title}` uses unit `{conflicting_unit}`, which cannot be converted to reference unit `{first_unit}`")
             }
         }
     }
@@ -129,10 +126,7 @@ enum UnitDimension {
 }
 
 fn canonicalize_unit_token(raw: &str) -> String {
-    raw.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(['\u{00B5}', '\u{03BC}'], "u")
+    raw.split_whitespace().collect::<Vec<_>>().join(" ").replace(['\u{00B5}', '\u{03BC}'], "u")
 }
 
 fn known_linear_unit_scale(canon: &str) -> Option<(UnitDimension, f64)> {

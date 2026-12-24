@@ -451,15 +451,43 @@ fn executed_one_way_multiplicity_method_matches_all_runtime_fallbacks() {
         ..OneWayAnovaSpec::for_method(method)
     };
 
-    // Rank methods -> DunnRankSum (except None, DunnRankSum, FDR).
-    for rank_m in [OneWayMethod::KruskalWallis, OneWayMethod::Friedman] {
-        assert_eq!(executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::TukeyHsd)), MultiplicityMethod::DunnRankSum);
-        assert_eq!(executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::None)), MultiplicityMethod::None);
-        assert_eq!(
-            executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::BenjaminiHochbergFdr)),
-            MultiplicityMethod::BenjaminiHochbergFdr
-        );
+    // Kruskal-Wallis: unadjusted stays None, pairwise adjustments run as requested, TamhaneT2 -> Sidak, parametric range/Dunnett -> DunnRankSum.
+    assert_eq!(
+        executed_one_way_multiplicity_method(&spec_for(OneWayMethod::KruskalWallis, MultiplicityMethod::TukeyHsd)),
+        MultiplicityMethod::DunnRankSum
+    );
+    assert_eq!(
+        executed_one_way_multiplicity_method(&spec_for(OneWayMethod::KruskalWallis, MultiplicityMethod::TamhaneT2)),
+        MultiplicityMethod::Sidak
+    );
+    assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::KruskalWallis, MultiplicityMethod::FisherLsd)), MultiplicityMethod::None);
+    assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::KruskalWallis, MultiplicityMethod::None)), MultiplicityMethod::None);
+    for keep in [
+        MultiplicityMethod::Bonferroni,
+        MultiplicityMethod::Sidak,
+        MultiplicityMethod::HolmBonferroni,
+        MultiplicityMethod::Hochberg,
+        MultiplicityMethod::Hommel,
+        MultiplicityMethod::HolmSidak,
+        MultiplicityMethod::BenjaminiHochbergFdr,
+        MultiplicityMethod::BenjaminiYekutieliFdr,
+        MultiplicityMethod::TwoStageBkyFdr,
+    ] {
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::KruskalWallis, keep)), keep);
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::Friedman, keep)), keep);
     }
+    // Friedman: FisherLsd -> None, DunnRankSum/Dunnett -> DunnRankSum, unsupported parametric methods -> None.
+    assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::Friedman, MultiplicityMethod::FisherLsd)), MultiplicityMethod::None);
+    assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::Friedman, MultiplicityMethod::None)), MultiplicityMethod::None);
+    assert_eq!(
+        executed_one_way_multiplicity_method(&spec_for(OneWayMethod::Friedman, MultiplicityMethod::DunnRankSum)),
+        MultiplicityMethod::DunnRankSum
+    );
+    assert_eq!(
+        executed_one_way_multiplicity_method(&spec_for(OneWayMethod::Friedman, MultiplicityMethod::Dunnett { control_column: 0 })),
+        MultiplicityMethod::DunnRankSum
+    );
+    assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::Friedman, MultiplicityMethod::TukeyHsd)), MultiplicityMethod::None);
     // Welch/BF -> GamesHowell for pooled studentized-range methods.
     for w_m in [OneWayMethod::WelchAnova, OneWayMethod::BrownForsytheAndWelch] {
         for req in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan] {

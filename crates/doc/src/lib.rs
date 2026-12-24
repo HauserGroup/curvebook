@@ -86,11 +86,10 @@ pub use analysis::{
     AnalysisRecomputeStrategy, AnalysisSpec, AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline,
     BaselineKind, BaselineOperation, BayesFactorSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, ClusterDirection, ClusterDistance,
     ClusterLinkage, CmhSpec, ColumnSimulationSpec, ColumnTitleHookError, ColumnTitleNumericHook, CompetingRisksSpec, ContingencyMethod,
-    ContingencySimDesign,
-    ContingencySimulationSpec, ContingencySpec, ConvergenceStrictness, CorrelationMethod, CorrelationPowerMethod, CovariateProfile, CoxTieMethod,
-    CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DEFAULT_TRIM_PROPORTION,
-    DemingErrorSpec, DerivedColumnFormula, DescriptiveMetricVisibility, DescriptiveSpec, DiagnosticCiMethod, DistributionTailShade,
-    EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings, FactorialAnovaSpec,
+    ContingencySimDesign, ContingencySimulationSpec, ContingencySpec, ConvergenceStrictness, CorrelationMethod, CorrelationPowerMethod,
+    CovariateProfile, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec,
+    DEFAULT_TRIM_PROPORTION, DemingErrorSpec, DerivedColumnFormula, DescriptiveMetricVisibility, DescriptiveSpec, DiagnosticCiMethod,
+    DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings, FactorialAnovaSpec,
     FactorialComparisonFamilyMode, FitFlagRules, FitMethod, FormulaTerm, FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule,
     FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec,
     IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset,
@@ -106,10 +105,11 @@ pub use analysis::{
     SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells, SummaryModeSemantics, SummaryModeSupport, SurvivalAnalysisSpec,
     SurvivalOtherValuePolicy, SurvivalPowerMethod, TestAssumptionsSpec, TheoreticalDistributionFamily, TheoreticalDistributionSpec,
     TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod, WeightingScheme, WeightingSource, all_analysis_descriptors,
-    default_analysis_kind_id_for_table, default_rationales_for_kind, descriptor_by_serde_variant, descriptor_by_shorthand, descriptor_by_slug,
-    descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind, parse_column_title_numeric_hook, parse_column_title_numeric_hook_with_unit,
-    resolve_analysis_descriptor, resolve_column_title_hooks,
-    statistical_default_rationale, summary_mode_matrix_rows, summary_mode_row_for_spec, summary_mode_support, test_assumptions_for_kind,
+    default_analysis_kind_id_for_table, default_rationales_for_kind, default_rationales_for_result, descriptor_by_serde_variant,
+    descriptor_by_shorthand, descriptor_by_slug, descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind,
+    parse_column_title_numeric_hook, parse_column_title_numeric_hook_with_unit, resolve_analysis_descriptor, resolve_column_title_hooks,
+    result_used_mixed_effects_reml, statistical_default_rationale, summary_mode_matrix_rows, summary_mode_row_for_spec, summary_mode_support,
+    test_assumptions_for_kind, test_assumptions_for_result,
 };
 pub use archetypes::{
     CategoricalLevelSummary, CellCoord, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, GroupedTable, LevelOrderKind, LevelOrderSpec,
@@ -125,9 +125,8 @@ pub use cell::{
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
     BorrowedDelimitedField, DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
-    default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, format_linked_paste_tsv_cell, is_delimited_missing_sentinel,
-    parse_delimited_field_cell, parse_delimited_field_cell_with_mode, parse_delimited_token, parse_delimited_token_with_mode, scan_delimited,
-    scan_delimited_borrowed,
+    default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, is_delimited_missing_sentinel, parse_delimited_field_cell,
+    parse_delimited_field_cell_with_mode, parse_delimited_token, parse_delimited_token_with_mode, scan_delimited, scan_delimited_borrowed,
 };
 pub use error::{
     CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_IMPORT_CELLS, MAX_PROJECT_CELL_TEXT_BYTES,
@@ -853,18 +852,18 @@ mod tests {
         let mut spec = GraphSpec::default_for_data_sheet(&mv_sheet);
         assert_eq!(spec.multivariate.as_ref().unwrap().plot_mode, super::MultivariatePlotMode::BubbleScatter);
 
+        let inherited_primary = spec.palette.color_at(0);
         if let Some(enc) = &mut spec.multivariate {
             enc.plot_mode = super::MultivariatePlotMode::CategoricalSummary {
                 gdo: GraphicalDataObject::FloatingBar {
                     summary: Some(super::SummaryMeasure::Median),
-                    fill_color: Rgba8::rgba(10, 20, 30, 180),
+                    fill_color: inherited_primary.with_alpha(180),
                     border_color: Rgba8::BLACK,
                     border_width_pt: 1.25,
                 },
                 y_error_bars: Some(super::ErrorBarSpec::default()),
             };
         }
-        let inherited_primary = spec.palette.color_at(0);
         spec.series[0].gdo = GraphicalDataObject::FloatingBar {
             summary: None,
             fill_color: inherited_primary.with_alpha(200),
