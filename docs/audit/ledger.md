@@ -3500,3 +3500,397 @@ No separate finding. CB-1806, CB-1807, CB-1808 and CB-1813 share one cause: the 
 - The desktop app was not run. The code behind each finding was read again before recording. Reproduced in the engine with a temporary probe: that the patches of CB-1809 add lines and symbols, and that limits of 0 to 10 turn a survival axis into percent (CB-1806).
 - Rejected or not settled: formula drafts that may follow the wrong column after a reorder, and renaming an info constant.
 - Reported sound by the reviewer, not rerun: colour and opacity edits, linked axes, scale changes, resets, locale in number fields, Escape, custom colour ramps, and drill-back from results.
+
+#### Section: data grid and import dialogs
+
+##### Pass 1: bugs
+
+### CB-1819 — Paste starts at the end of the selection, not at its first cell
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`; `crates/ui-egui/src/egui_shell/intents/executors/clipboard.rs` (`execute_grid_clipboard_paste_with_transpose`)
+- **Evidence:** Extending a selection moves the active cell to its far end, and paste starts at the active cell. Pasting in the X column does use the first cell.
+- **Trigger / Impact:** Reproduced: with A1 to B3 selected, pasting 777 and 888 writes to B3 and C3. Values land in the wrong cells and overwrite data outside the selection.
+- **Suggested Fix:** Start at the top-left cell of the selection, also for "Paste transpose".
+
+### CB-1820 — "Open Plate Map Editor" puts values in the wrong wells
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/import_state/preview_eval.rs` (`extract_plate_values_for_editor`)
+- **Evidence:** All cells are read as one long list, whatever the width of the block. The plate size follows from the number of cells alone.
+- **Trigger / Impact:** Reproduced: in a block of 8 rows by 10 columns, the value for B1 lands in A11, and B1 gets the value for B3. A plate file with column numbers and row letters opens as a 384-well plate that starts with the numbers 1 to 12.
+- **Suggested Fix:** Place values by row and column, remove labels, and refuse shapes that are not a plate.
+
+### CB-1821 — Row filters in the import wizard also act on the title row
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/preview.rs` (`apply_wizard_grid_transforms`)
+- **Evidence:** The text filter, the row window and "every k-th row" run over all rows. Splitting and row matching do skip the titles.
+- **Trigger / Impact:** Reproduced: with k = 2, titles and rows 1 to 4 become titles, row 2 and row 4; the normal file import keeps rows 1 and 3. A filter text that is not in the titles removes them. By reading: the first remaining data row then becomes the titles.
+- **Suggested Fix:** Apply the three filters below the title row.
+
+### CB-1822 — After a failed import, the wizard keeps changed settings
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/commit.rs` (`commit_wizard_import`)
+- **Evidence:** The wizard state is replaced by the converted text with the filters cleared before the import runs. Nothing restores it after an error. By reading.
+- **Trigger / Impact:** Importing into a frozen table fails. After unfreezing, a second try works on data that was already converted, and transpose or unstack is no longer shown as chosen.
+- **Suggested Fix:** Import from a copy, and keep the wizard as it was on error.
+
+### CB-1823 — "Paste with options" ignores the selected cell
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/source_load.rs` (`open_wizard`)
+- **Evidence:** Opening does not set the start cell or reset the earlier settings. The start cell is row 1, column 1, or the one used last time. By reading.
+- **Trigger / Impact:** With B5 selected, the import overwrites the table from the first cell. The start cell is shown only in step 3.
+- **Suggested Fix:** Start at the selection, and reset the settings for each import.
+
+### CB-1824 — Opening and closing an excluded text cell changes its text and includes it again
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shared/formatting.rs` (`initial_edit_text_for_cell`, `parse_inline_cell_with_exclusion`)
+- **Evidence:** The editor starts with the displayed text, which has a "*" for excluded cells. In text columns the star is kept as text and the exclusion is dropped.
+- **Trigger / Impact:** Reproduced: an excluded "Smith" becomes an included "Smith*" after a double-click and Enter. Analyses then see a new group.
+- **Suggested Fix:** Leave the star out of the editor, and write nothing if the text did not change.
+
+### CB-1825 — An open cell editor scrolled out of view blocks the grid and can lose the value
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs` (`render_standard_inline_editor`, `begin_inline_edit`)
+- **Evidence:** The field is not drawn when its cell is out of view, but the edit stays open. A new edit replaces it without saving. By reading.
+- **Trigger / Impact:** Type a value, scroll away, and undo, copy and paste stop working. Double-clicking another cell discards the typed value without a message.
+- **Suggested Fix:** Save the value when its cell leaves the view.
+
+### CB-1826 — When undo makes a table shorter, Delete can clear the last row
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs` (`selected_visual_subranges`)
+- **Evidence:** The selection is kept after undo, and rows past the end are moved to the last row. By reading.
+- **Trigger / Impact:** Paste 10 rows into a table of 5, click row 8, undo, and press Delete. Row 5 is cleared although nothing is highlighted.
+- **Suggested Fix:** Drop selected cells that no longer exist.
+
+### CB-1827 — The menu on a row title acts on the cells selected before
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/multi_archetype/mod.rs` (row title handler)
+- **Evidence:** A right-click on a row title opens "Row N Actions" without selecting that row.
+- **Trigger / Impact:** Reproduced: with a cell in row 2 selected, "Exclude" in the menu for row 7 excludes the cell in row 2.
+- **Suggested Fix:** Select the row first, as the row number does.
+
+### CB-1828 — A right-click in a block of selected rows reduces it to one row
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/multi_archetype/mod.rs` (`row_already_selected`)
+- **Evidence:** The test for "already selected" reads the list of single cells, which is empty for a continuous block.
+- **Trigger / Impact:** Reproduced: with rows 3 to 8 selected, a right-click on row number 5 leaves only row 5 selected. Excluding or deleting then covers one row.
+- **Suggested Fix:** Test the block as well.
+
+### CB-1829 — Cmd/Ctrl-click after a large selection cuts it to 4,096 cells
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/grid_view/navigation/mod.rs` (`toggle_cmd_selection`)
+- **Evidence:** The selection is turned into a list of at most 4,096 cells. A further cell is not added, but becomes the active one. By reading.
+- **Trigger / Impact:** After selecting 10,000 rows and adding one cell, excluding or deleting covers the first 4,096 cells only, without a message.
+- **Suggested Fix:** Keep blocks as blocks, or refuse the click with a message.
+
+### CB-1830 — "Exclude with reason" covers at most 4,096 cells and no X values
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/exclude_reason.rs`
+- **Evidence:** The dialog uses the same limited list, which has no X cells. By reading.
+- **Trigger / Impact:** With 10,000 rows selected, the rest stay in the analysis; the dialog does show the smaller number. With X cells selected it shows 0, and OK is disabled.
+- **Suggested Fix:** Send blocks, as the plain exclude command does.
+
+### CB-1831 — Save and Quit in the menu ignore a value that is still being typed
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/gui_window/intent_dispatch.rs` (`execute_menu_command_with_params`); `crates/ui-egui/src/egui_shell/inspect_bridge/input.rs` (`commit_active_grid_inline_edit`)
+- **Evidence:** The function that should save an open edit handles an older editor, not the one the grid uses. By reading; the native menu was not run.
+- **Trigger / Impact:** On macOS, type a value and press Cmd+S: the file lacks it. Quitting then gives no warning.
+- **Suggested Fix:** Save the open grid edit before saving, closing and quitting.
+
+### CB-1832 — Choosing another worksheet keeps the title setting of the first one
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/source_load.rs` (`select_single_worksheet`)
+- **Evidence:** The number of title rows is detected again, but only stored as information. The import uses the old number. By reading.
+- **Trigger / Impact:** If the first sheet has titles and the second has not, the first data row of the second becomes titles. The preview shows this.
+- **Suggested Fix:** Use the new number unless the user set it.
+
+### CB-1833 — Ticking "Subtract blank well mean" can replace the plate layout
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/plate_reshape.rs` (blank mean checkbox)
+- **Evidence:** If no well is marked as blank, ticking the box replaces all roles with the default layout. By reading.
+- **Trigger / Impact:** Samples, doses and controls assigned by hand are lost without a message.
+- **Suggested Fix:** Keep the layout and ask for blank wells.
+
+### CB-1834 — The plate import treats row A as blanks by default
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/reshape.rs` (`ImportReshapeState::default`); `crates/ui-egui/src/egui_shell/import_wizard/plate_reshape.rs` (`default_plate_roles`)
+- **Evidence:** Blank subtraction is on by default, and the default layout marks all of row A as blank. The engine's default is off. By reading.
+- **Trigger / Impact:** Pasting 96 values and pressing Import drops row A and subtracts its mean from all other wells. The assumed layout is shown only on another tab.
+- **Suggested Fix:** Start without blanks and without subtraction.
+
+### CB-1835 — Plates with an empty corner well or an empty row are refused
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/reshape.rs` (`parse_plate_values_text_with_locale`); `crates/ui-egui/src/egui_shell/intents/executors/plate_map.rs` (`parse_plate_text_matrix`)
+- **Evidence:** Tabs at the ends of a line are removed, and empty lines are skipped, although both stand for empty wells.
+- **Trigger / Impact:** Reproduced: a full plate with A1 empty gives 95 values, which the plate import does not accept.
+- **Suggested Fix:** Remove only line ends.
+
+### CB-1836 — An invalid row or column range in the wizard imports everything
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/commit.rs` (`parse_opt_window`)
+- **Evidence:** A range with start after end counts as "no range", and so does text that is not a number. By reading.
+- **Trigger / Impact:** Entering rows 20 to 10 imports the whole source without a message.
+- **Suggested Fix:** Show an error and block the import.
+
+### CB-1837 — Cmd/Ctrl+Arrow moves one cell instead of to the edge of the data
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs` (arrow keys)
+- **Evidence:** `docs/interface-design.md` promises the jump. The grid looks only at Shift. By reading.
+- **Trigger / Impact:** The keyboard route to the end of a long table does not work.
+- **Suggested Fix:** Pass the key on to the existing jump function.
+
+### CB-1838 — Choosing another variable discards planned level changes
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/grid_view/variables_dialog.rs` (`open_for_column`); `crates/ui-egui/src/egui_shell/manage_vars_modal.rs`
+- **Evidence:** New titles are kept per variable until OK; new level names are cleared. By reading.
+- **Trigger / Impact:** Renaming "M" to "Male", clicking another variable and pressing OK loses the new name without a message.
+- **Suggested Fix:** Keep them per variable as well.
+
+##### Pass 2: hardening
+
+### CB-1839 — Cutting X values clears them even if copying failed
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs` (X column copy and cut)
+- **Evidence:** The result of writing to the clipboard is ignored. Cutting Y values does stop on an error. By reading.
+- **Trigger / Impact:** If the clipboard is not available, the values are removed without being copied. Undo restores them.
+- **Suggested Fix:** Stop on an error.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: data grid and import dialogs
+
+- Two reviewers read the grid, the import dialogs, the wizard, the plate editor, find and replace, and variable management. Not read: most of the sample gallery (`welcome_hub/gallery`), `column_profile.rs`, and small parts of five other files.
+- Reproduced with temporary tests, mostly through the interface test harness: CB-1819 to CB-1821, CB-1824, CB-1827, CB-1828 and CB-1835. The code behind the others was read again before recording.
+- Not settled: whether a live link drops the chosen value column, and the cost of the import preview for large files. An attempt to reproduce CB-1826 failed because of an error in the test itself.
+
+#### Section: figure canvas
+
+##### Pass 1: bugs
+
+### CB-1840 — The canvas can keep an old figure after its analysis changes
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs` (`compute_sheet_content_rev_recursive`, `hash_single_sheet_payload`)
+- **Evidence:** A figure is redrawn when its key changes. The key covers the graph and the sheets it refers to. Survival, volcano and diagnostic graphs also look up analyses of the same table, and these are not in the key.
+- **Trigger / Impact:** Reproduced: the key of a survival graph stays the same when the survival analysis of its table is deleted. By reading: after a change of settings, the screen shows the old curves or bands, while an export shows the new ones.
+- **Suggested Fix:** Add the analyses of the graph's table to the key.
+
+### CB-1841 — Resizing a text box has no effect
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs` (`commit_graph_embedded_move`)
+- **Evidence:** Text boxes have resize handles, but only the new position is stored.
+- **Trigger / Impact:** Reproduced: after dragging the lower right handle the size is unchanged, and an undo step was added.
+- **Suggested Fix:** Store the size as well.
+
+### CB-1842 — A layout panel dragged out of view does not finish its move
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs` (panel loop); `crates/ui-egui/src/egui_shell/canvas_view.rs` (edge scrolling)
+- **Evidence:** Panels out of view are skipped, also the one being dragged, so the release is not noticed. Scrolling at the edge does not check whether the button is down. By reading.
+- **Trigger / Impact:** The move is lost, and the page keeps scrolling until Escape or another drag.
+- **Suggested Fix:** Handle the release for skipped panels too, as graphs do.
+
+### CB-1843 — Axis alignment in layouts is wrong for scaled panels
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs` (`collect_layout_snap_plot_origins`, `snap_panel_with_tenth_precision`)
+- **Evidence:** The position of the axis within a graph is used without the panel's scale. The page is drawn with the scale. The second step also ignores the setting that turns alignment off. By reading.
+- **Trigger / Impact:** With panels at half size, the axes end up next to each other instead of in line, and the guide is drawn on neither.
+- **Suggested Fix:** Multiply by the panel scale, and respect the setting.
+
+### CB-1844 — Moving the view of one figure also moves all others
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/workspace.rs` (`CanvasPanDelta`); `crates/ui-egui/src/egui_shell/canvas_view.rs` (`resolve_canvas_pan`)
+- **Evidence:** Without split view, the shift is stored once for the whole app and added for every sheet. By reading.
+- **Trigger / Impact:** After moving graph A by 300 pt, graph B opens shifted and may be mostly out of view.
+- **Suggested Fix:** Store it per sheet.
+
+### CB-1845 — Dragging with the middle button over a panel moves the panel
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs` (panels and their handles)
+- **Evidence:** The panel accepts a drag with any button; the other objects accept only the left one. The middle button is meant for moving the view. By reading.
+- **Trigger / Impact:** A user who wants to move the view changes the layout by accident.
+- **Suggested Fix:** Accept only the left button.
+
+### CB-1846 — After undoing a change of order, another object is selected
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/app_commands.rs` (`reset_ephemeral_project_state`)
+- **Evidence:** The selection is a position in the list, and undo does not adjust it. CB-1565 covers the change of order itself. By reading.
+- **Trigger / Impact:** Bring A in front of B, undo, and press Delete: B is removed.
+- **Suggested Fix:** Clear or adjust the selection on undo and redo.
+
+### CB-1847 — "Duplicate" works only once for a layout panel
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs` (`offset_layout_item`)
+- **Evidence:** The copy always gets the same name, and the engine refuses names that exist. The original stays selected. By reading.
+- **Trigger / Impact:** A second press gives an error instead of a second copy.
+- **Suggested Fix:** Use the existing function that finds a free name.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: figure canvas
+
+- One reviewer read the canvas code, floating notes, split view, inline text and fit range inputs. Partly read: `rasterizer.rs`, `a11y_spatial.rs`, `bottom_banner.rs`, `text_fields.rs`, the command palette and the results hooks.
+- Reproduced with temporary tests: CB-1841, and the unchanged key of CB-1840. The code behind the others was read again before recording.
+- Not settled: repeated work for model equations while an object is selected, colour bar values with a decimal comma, and the click area of rotated images.
+
+#### Section: remaining chart, document and engine files
+
+##### Pass 1: bugs
+
+### CB-1848 — Error bars from entered limits are captioned "95% CI"
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/scales/dispersion.rs` (`error_bar_metric_label`); `crates/doc/src/cell.rs` (`supports_error_bar_metric`)
+- **Evidence:** For tables with a mean and entered limits, the bars always show those limits. The caption names the metric of the graph, which is 95% CI for a new graph.
+- **Trigger / Impact:** Reproduced: a new graph of a Mean / Low / High table says "Error bars: 95% CI". If the limits are a range or an SD, the figure makes a false claim.
+- **Suggested Fix:** Write "entered limits" for these tables.
+
+### CB-1849 — Two more error bar captions name the wrong quantity
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/dispersion.rs` (`error_bar_metric_label` and its callers)
+- **Evidence:** Bars from a %CV column are drawn as the SD but captioned "%CV". Bars around a geometric mean are captioned "SD" or "SEM" without "geometric". By reading.
+- **Trigger / Impact:** Mean 50, %CV 10: the bar runs from 45 to 55, and a reader takes the 5 units for 5% points of CV.
+- **Suggested Fix:** Use "SD" for the first, and name the geometric SD or SEM.
+
+### CB-1850 — Changing level names or info constants does not report analyses that fail as a result
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/multivariate.rs` (`exec_recode_levels`); `crates/engine/src/cmd/info.rs`
+- **Evidence:** These commands build their own reply and leave out the list of failed analyses, which other table commands include.
+- **Trigger / Impact:** Reproduced: merging the two levels of a factor made a dependent regression fail, while the reply had no warning and no failed list. Scripts and MCP clients see success. By reading: the same for info constants.
+- **Suggested Fix:** Use the shared reply function.
+
+### CB-1851 — A bubble plot leaves out points that a log axis cannot show, without a warning
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/multivariate.rs` (point loop of the bubble plot)
+- **Evidence:** Points that cannot be placed are skipped. Other graphs count them and add a warning.
+- **Trigger / Impact:** Reproduced: with Y values 0, 1, 10 and 100 on a log axis, only two of the four points were drawn, and there was no warning. The point at 1 fell just outside the automatic range.
+- **Suggested Fix:** Use the shared counter and warning, and choose the range from the points that can be shown.
+
+### CB-1852 — The colour bar of a correlation heat map always says "r"
+- **Severity:** `P3`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/param_corr_heatmap.rs`
+- **Evidence:** The title is fixed.
+- **Trigger / Impact:** Reproduced: a heat map of Kendall's tau-b is labelled "r". Readers take the values for Pearson coefficients.
+- **Suggested Fix:** Use r, ρ or τ-b, depending on the method.
+
+##### Pass 2: hardening
+
+### CB-1853 — A damaged project with an unknown file extension is tried as other formats
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/formats.rs` (`sniff_project_bytes`)
+- **Evidence:** If reading as a project fails, the error is dropped and the file is tried as a spreadsheet and then as a `.prism` file. By reading.
+- **Trigger / Impact:** For a damaged `study.curvebook.bak`, the message is about another format.
+- **Suggested Fix:** Return the project error if the file has a project manifest.
+
+### CB-1854 — `open_file` refuses more than 256 replicates, although 512 are allowed
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/formats/open.rs` (`parse_subcolumn_mode`)
+- **Evidence:** The limit is written as 256; the document limit is 512. By reading.
+- **Trigger / Impact:** A table with 384 replicates per row cannot be opened this way.
+- **Suggested Fix:** Use the document limit.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: remaining chart, document and engine files
+
+- One reviewer read the files that earlier sections had left: layouts and aligned grids, several diagnostic plots, captions, the project and error types, format detection, unpacked projects, the ZIP index, mipmaps, MCP prompts and the multivariate modules.
+- Reproduced with temporary engine tests: CB-1848, CB-1850, CB-1851 and CB-1852. The code behind the others was read again before recording.
+- Rejected: that the plot of a principal component regression includes the outcome. In a test it showed the three predictors only, with the same percentages as the result tables (64.7% and 31.2%).
+- Not settled: whether the command line warns about text in numeric CSV columns, as MCP does.
+- Not read: `stats-multivariate/src/manova` in this round.
+
+#### Section: methods report, tools, palette and translations
+
+##### Pass 1: bugs
+
+### CB-1855 — After Kruskal–Wallis or Friedman, unadjusted P values are labelled as adjusted
+- **Severity:** `P1`
+- **Location:** `crates/stats-anova/src/posthoc/families.rs` (`executed_one_way_multiplicity_method`); `crates/stats-core/src/multiplicity_tab.rs`
+- **Evidence:** For the table labels, nearly every chosen method is renamed to "Dunn", which stands for the Bonferroni correction. Fisher's LSD runs without a correction.
+- **Trigger / Impact:** Reproduced with LSD after Kruskal–Wallis on three groups: *P* = 0.0073 appears under "Adjusted P", and the footnote says that the familywise error rate is controlled. With Bonferroni it would be 0.0219. By reading: Holm, Šídák and similar run as chosen, but the footnote names only Dunn. The methods report is correct and contradicts the table.
+- **Suggested Fix:** Return the correction that ran.
+
+### CB-1856 — The methods report calls all P values exact
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/lib.rs` (`build_analysis_lead_runs`); `crates/methods-report/src/describe_groups/two_group.rs`; `crates/methods-report/src/describe_models.rs`
+- **Evidence:** The first sentence always says "exact P values". For Mann–Whitney, Wilcoxon and similar tests, the result stores whether *P* was exact or approximate, but the text does not use it.
+- **Trigger / Impact:** Reproduced: the sentence appears for Welch's ANOVA, and the Mann–Whitney text does not say how *P* was obtained. For large samples or ties the statement is wrong, and this text is meant for papers.
+- **Suggested Fix:** Write "P values", and add the method that was used.
+
+### CB-1857 — A curve drawn without fitting is described as a fit
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_regression.rs` (`describe_nonlinear_regression`)
+- **Evidence:** The option to only draw the curve is not used anywhere in the methods report. By reading.
+- **Trigger / Impact:** The text says that data were fitted, that parameters were estimated, and that confidence intervals were computed. None of this happened.
+- **Suggested Fix:** Describe the equation and the values used, and say that nothing was estimated.
+
+### CB-1858 — The methods report claims familywise control for Fisher's LSD
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_groups/correlation.rs` (`describe_multiplicity_runs`); `crates/methods-report/src/lib.rs` (familywise text)
+- **Evidence:** The same sentence is used for every method except "none".
+- **Trigger / Impact:** Reproduced for Welch's ANOVA, where the table does say "Unadjusted P". With 10 comparisons at 5% each, a paper would claim an overall error rate of 5%.
+- **Suggested Fix:** For LSD, write that each comparison was tested without correction.
+
+### CB-1859 — The methods report claims an equal-variance check that may not have run
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_groups/anova.rs` (`describe_one_way_anova`)
+- **Evidence:** The text of ordinary ANOVA always says "checked via Brown-Forsythe test". By reading.
+- **Trigger / Impact:** With Mean / SD / N data the test cannot run, and the result sheet says so.
+- **Suggested Fix:** Mention the test only if it has a result.
+
+### CB-1860 — The methods report gives wrong reasons for tests on contingency tables
+- **Severity:** `P3`
+- **Location:** `crates/methods-report/src/describe_models.rs` (`describe_contingency`)
+- **Evidence:** If Fisher's exact test falls back, the reason given is always "N > 1,000,000". For tables larger than 2×2 the limits are 50,000 observations or 4,096 cells. Yates' correction is mentioned for all sizes, although it is used for 2×2 only. By reading.
+- **Trigger / Impact:** A 2×3 table with 60,000 observations is described as having more than a million.
+- **Suggested Fix:** Take the reason from the result, and mention Yates only for 2×2 tables.
+
+### CB-1861 — The example figure contradicts itself
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/examples.rs` (`seed_publication_figure_layout`, `seed_dose_response_4pl`)
+- **Evidence:** At 100 nM, compound A has a mean of 9.4% in panel A and 19.5% in panel B. By reading.
+- **Trigger / Impact:** Users who open the example see two panels that disagree.
+- **Suggested Fix:** Use the same values.
+
+### CB-1862 — Simplified Chinese for Hong Kong and Macau selects Traditional Chinese
+- **Severity:** `P3`
+- **Location:** `crates/i18n/src/lib.rs` (`normalize_locale`)
+- **Evidence:** The region is checked before the script. By reading.
+- **Trigger / Impact:** `zh-Hans-HK` gives `zh-TW`.
+- **Suggested Fix:** Check for `hans` first.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: methods report, tools, palette and translations
+
+- Two reviewers read the methods report, `tools`, `palette`, `i18n`, the bundled examples, the private and confined file functions, sheet IDs, the rest of the schema file, and the engine's error types. The translation table was checked by script for placeholders, numbers and columns, not for wording.
+- Reproduced with temporary engine tests: CB-1855, CB-1856 and CB-1858. The code behind the others was read again before recording.
+- Rejected: a wrong alpha in the methods report (the two settings are kept equal), and joined words after pasting into a title (that code is not used for pasting).
