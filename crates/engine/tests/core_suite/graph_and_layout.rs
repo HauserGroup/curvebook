@@ -28,7 +28,7 @@ use crate::common::{
 };
 use crate::prelude::*;
 
-fn encode_quadrant_png(w: u32, h: u32) -> Vec<u8> {
+pub(crate) fn encode_quadrant_png(w: u32, h: u32) -> Vec<u8> {
     let img = RgbaImage::from_fn(w, h, |x, y| match (x >= w / 2, y >= h / 2) {
         (false, false) => Rgba([220, 30, 30, 140]),
         (true, false) => Rgba([30, 180, 40, 255]),

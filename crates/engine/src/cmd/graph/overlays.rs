@@ -96,6 +96,12 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
 
+    let clear_filter_res_id = if clear {
+        params.result_sheet_id.as_deref().map(parse_sheet_id).transpose()?
+    } else {
+        None
+    };
+
     let (overlay, eligibility) = if clear {
         (None, None)
     } else {
@@ -129,9 +135,28 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
             let mut updated = Vec::new();
             let mut preserved = Vec::new();
             for (idx, s) in spec.series.iter_mut().enumerate() {
+                if clear {
+                    let matches_clear_filter = clear_filter_res_id
+                        .as_ref()
+                        .is_none_or(|fid| s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == *fid));
+                    if matches_clear_filter {
+                        s.regression_overlay = None;
+                        updated.push(idx);
+                    } else {
+                        preserved.push(idx);
+                    }
+                    continue;
+                }
                 let eligible = eligibility.as_ref().is_none_or(|e| e.matches_series(s));
                 if eligible {
-                    s.regression_overlay = overlay.clone();
+                    let mut next = overlay.clone();
+                    if params.shaded_ribbon.is_none()
+                        && let Some(ref mut ov) = next
+                        && let Some(ref prev) = s.regression_overlay
+                    {
+                        ov.shaded_ribbon = prev.shaded_ribbon;
+                    }
+                    s.regression_overlay = next;
                     updated.push(idx);
                 } else {
                     preserved.push(idx);
@@ -197,7 +222,15 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
         };
 
         if let Some(s) = spec.series.get_mut(idx) {
-            s.regression_overlay = overlay;
+            let mut next = overlay;
+            if !clear
+                && params.shaded_ribbon.is_none()
+                && let Some(ref mut ov) = next
+                && let Some(ref prev) = s.regression_overlay
+            {
+                ov.shaded_ribbon = prev.shaded_ribbon;
+            }
+            s.regression_overlay = next;
         }
         let preserved: Vec<usize> = (0..spec.series.len()).filter(|&i| i != idx).collect();
         Ok((vec![idx], preserved))
@@ -259,8 +292,13 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                 if ga == gb {
                     return Err(bad_input(format!("comparison bracket requires two distinct groups, got index {ga} for both")));
                 }
+                let matched_cmp = comparisons.iter().find(|c| (c.group_a == ga && c.group_b == gb) || (c.group_a == gb && c.group_b == ga));
+                if matched_cmp.is_none() {
+                    return Err(bad_input(format!("comparison pair ({ga}, {gb}) does not exist in result sheet `{res_id}`"))
+                        .with_remediation("Supply a `(group_a, group_b)` pair present in the result sheet's pairwise comparisons."));
+                }
                 if let Some(grouped) = grouped_table_opt
-                    && let Some(cmp) = comparisons.iter().find(|c| (c.group_a == ga && c.group_b == gb) || (c.group_a == gb && c.group_b == ga))
+                    && let Some(cmp) = matched_cmp
                     && !curvebook_chart::column_grouped::is_grouped_cell_comparison(grouped, &cmp.label_a, &cmp.label_b, is_factorial)
                 {
                     return Err(bad_input(format!(

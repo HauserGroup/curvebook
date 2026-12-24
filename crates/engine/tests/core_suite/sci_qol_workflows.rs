@@ -832,3 +832,241 @@ fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_rep
     assert!((mean_col(1) - 9.4).abs() < 0.2, "CB-1861: Panel B Compound A 100 nM mean must match Panel A (~9.4%), got {}", mean_col(1));
     assert!((mean_col(2) - 48.6).abs() < 0.2, "CB-1861: Panel B Compound B 100 nM mean must match Panel A (~48.6%), got {}", mean_col(2));
 }
+
+#[test]
+fn graph_commands_presets_linked_axes_overlays_and_resize_regressions() {
+    use curvebook_doc::{AxisScale, EmbeddedTableStyle, GraphAnnotation, GraphicalDataObject, RectPt, SizePt};
+
+    let mut s = Session::new();
+
+    // Seed column data (3 groups) + XY data (2 series) + grouped data (2x2).
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "col1", "kind": "column", "cols": 3, "rows": 5 }));
+    for (c, base) in [(0, 1.0), (1, 5.0), (2, 10.0)] {
+        for r in 0..5 {
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "col1", "row": r, "col": c, "value": base + r as f64 }));
+        }
+    }
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy1", "kind": "xy", "cols": 2, "rows": 5 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "xy1", "values": [1.0, 2.0, 3.0, 4.0, 5.0] }));
+    for r in 0..5 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "xy1", "row": r, "col": 0, "value": 2.0 + r as f64 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "xy1", "row": r, "col": 1, "value": 10.0 + 2.0 * r as f64 }));
+    }
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "grp1", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 }));
+    for r in 0..2 {
+        for c in 0..2 {
+            for sub in 0..2 {
+                ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "grp1", "row": r, "col": c, "subcol": sub, "value": 3.0 + (r + c + sub) as f64 }));
+            }
+        }
+    }
+
+    // CB-1687: histogram Y title matches cumulative preset and updates unless user customized it.
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "freq1", "source_sheet_id": "col1", "kind": "frequency_distribution" }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "ghist", "data_sheet_id": "freq1", "kind": "histogram", "option_id": "hist.cumulative" }));
+    assert_eq!(s.document().graph_sheet(&SheetId::new("ghist")).unwrap().spec.y_axis.title.as_str(), "Cumulative count");
+    ok_cmd(&mut s, "graph.setKind", json!({ "sheet_id": "ghist", "kind": "histogram", "option_id": "hist.bars" }));
+    assert_eq!(s.document().graph_sheet(&SheetId::new("ghist")).unwrap().spec.y_axis.title.as_str(), "Number of values");
+    // Custom Y title must be preserved across preset switches.
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "ghist", "axis": "y", "title": "My Custom Y" }));
+    ok_cmd(&mut s, "graph.setKind", json!({ "sheet_id": "ghist", "kind": "histogram", "option_id": "hist.cumulative" }));
+    assert_eq!(s.document().graph_sheet(&SheetId::new("ghist")).unwrap().spec.y_axis.title.as_str(), "My Custom Y");
+
+    // CB-1696: grouped stacked graph rejects error_bar_metric via graph.setKind even without repeating option_id.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "ggrp", "data_sheet_id": "grp1", "kind": "grouped", "option_id": "grouped.stacked" }));
+    let stacked_err = s
+        .execute("graph.setKind", json!({ "sheet_id": "ggrp", "kind": "grouped", "error_bar_metric": "Sem" }))
+        .expect_err("CB-1696: error_bar_metric must be rejected on stacked grouped graph");
+    assert_eq!(stacked_err.code, ErrorCode::BadInput);
+
+    // CB-1697: invalid or mismatched kind alongside option_id is rejected on graph.create and graph.setKind.
+    for cmd_name in ["graph.create", "graph.setKind"] {
+        let mut base = if cmd_name == "graph.create" {
+            json!({ "sheet_id": "gbad", "data_sheet_id": "col1" })
+        } else {
+            ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gcol1", "data_sheet_id": "col1", "kind": "column" }));
+            json!({ "sheet_id": "gcol1" })
+        };
+        base["kind"] = json!("no_such_kind");
+        base["option_id"] = json!("col.violin");
+        let e1 = s.execute(cmd_name, base.clone()).expect_err("CB-1697: unknown kind must fail");
+        assert_eq!(e1.code, ErrorCode::BadInput);
+        base["kind"] = json!("survival");
+        let e2 = s.execute(cmd_name, base).expect_err("CB-1697: mismatched kind + option_id must fail");
+        assert_eq!(e2.code, ErrorCode::BadInput);
+    }
+
+    // CB-1698: reset_series_style restores palette_slot and clears style_overrides.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gcol2", "data_sheet_id": "col1", "kind": "column", "option_id": "col.aligned_dot" }));
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gcol2", "series_index": 0, "color": "#ff0000", "marker": { "size_pt": 9.0 } }));
+    let s0_before = &s.document().graph_sheet(&SheetId::new("gcol2")).unwrap().spec.series[0];
+    assert!(s0_before.palette_slot.is_none(), "custom color clears palette_slot");
+    assert!(s0_before.style_overrides.marker_size_pt, "custom marker size sets style_overrides.marker_size_pt");
+    ok_cmd(&mut s, "graph.setKind", json!({ "sheet_id": "gcol2", "kind": "column", "option_id": "col.box_whisker", "reset_series_style": true }));
+    let s0 = &s.document().graph_sheet(&SheetId::new("gcol2")).unwrap().spec.series[0];
+    assert_eq!(s0.palette_slot, Some(0), "CB-1698: reset_series_style must restore palette_slot");
+    assert!(!s0.style_overrides.marker_size_pt, "CB-1698: reset_series_style must clear style_overrides");
+
+    // CB-1695: Raincloud accepts marker updates; markerless BarWithReplicates rejects marker updates.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "grain", "data_sheet_id": "col1", "kind": "column", "option_id": "col.raincloud" }));
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "grain", "series_index": 0, "marker": { "size_pt": 6.5 } }));
+    if let GraphicalDataObject::Raincloud { marker, .. } = &s.document().graph_sheet(&SheetId::new("grain")).unwrap().spec.series[0].gdo {
+        assert!((marker.as_ref().unwrap().size_pt - 6.5).abs() < 1e-6, "CB-1695: Raincloud marker size must update");
+    } else {
+        panic!("expected Raincloud GDO");
+    }
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gvio", "data_sheet_id": "col1", "kind": "column", "option_id": "col.violin" }));
+    let bar_marker_err = s
+        .execute("graph.setSeries", json!({ "sheet_id": "gvio", "series_index": 0, "marker": { "size_pt": 6.0 } }))
+        .expect_err("CB-1695: markerless violin GDO must reject marker patch");
+    assert_eq!(bar_marker_err.code, ErrorCode::BadInput);
+
+    // CB-1689 & CB-1690: linkAxes aligns differing manual limits with warning; setSpec enforces scale and syncs limits.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gl1", "data_sheet_id": "xy1", "kind": "xy" }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gl2", "data_sheet_id": "xy1", "kind": "xy" }));
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "gl1", "axis": "y", "min": 0.0, "max": 10.0 }));
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "gl2", "axis": "y", "min": 0.0, "max": 100.0 }));
+    let link_out = ok_cmd(&mut s, "graph.linkAxes", json!({ "sheet_ids": ["gl1", "gl2"], "axis": "y" }));
+    assert!(!link_out.warnings.is_empty(), "CB-1690: differing manual limits must emit warning");
+    assert_eq!(s.document().graph_sheet(&SheetId::new("gl1")).unwrap().spec.y_axis.segments[0].max, Some(100.0));
+    assert_eq!(s.document().graph_sheet(&SheetId::new("gl2")).unwrap().spec.y_axis.segments[0].max, Some(100.0));
+
+    let mut bad_spec = s.document().graph_sheet(&SheetId::new("gl1")).unwrap().spec.clone();
+    bad_spec.y_axis.segments[0].scale = AxisScale::Log10;
+    let scale_err = s
+        .execute("graph.setSpec", json!({ "sheet_id": "gl1", "spec": bad_spec }))
+        .expect_err("CB-1689: graph.setSpec must refuse incompatible scale change on linked axis");
+    assert_eq!(scale_err.code, ErrorCode::BadInput);
+
+    let mut synced_spec = s.document().graph_sheet(&SheetId::new("gl1")).unwrap().spec.clone();
+    synced_spec.y_axis.segments[0].min = Some(-5.0);
+    synced_spec.y_axis.segments[0].max = Some(50.0);
+    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "gl1", "spec": synced_spec }));
+    let gl2_y = &s.document().graph_sheet(&SheetId::new("gl2")).unwrap().spec.y_axis.segments[0];
+    assert_eq!((gl2_y.min, gl2_y.max), (Some(-5.0), Some(50.0)), "CB-1689: graph.setSpec must sync linked axis limits");
+
+    // CB-1699: comparison brackets reject nonexistent group pair.
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "aov1", "source_sheet_id": "col1", "kind": "one_way_anova", "multiplicity": "tukey" }));
+    let bad_br = s
+        .execute("graph.addComparisonBrackets", json!({ "sheet_id": "gcol2", "result_sheet_id": "aov1", "group_a": 7, "group_b": 9 }))
+        .expect_err("CB-1699: nonexistent pair (7, 9) must fail");
+    assert_eq!(bad_br.code, ErrorCode::BadInput);
+
+    // CB-1719: formatSelectedPoints merges top-level shared fields with overrides and rejects conflicting clear+mode.
+    ok_cmd(&mut s, "graph.formatSelectedPoints", json!({
+        "sheet_id": "gl1",
+        "hidden": true,
+        "overrides": [{ "series_index": 0, "point_index": 1 }]
+    }));
+    let pt_ov = s.document().graph_sheet(&SheetId::new("gl1")).unwrap().spec
+        .point_overrides
+        .iter()
+        .find(|p| p.series_index == 0 && p.point_index == 1)
+        .expect("CB-1719: override must exist");
+    assert!(pt_ov.hidden, "CB-1719: top-level hidden=true must apply to overrides");
+    let conflict_err = s
+        .execute("graph.formatSelectedPoints", json!({
+            "sheet_id": "gl1",
+            "clear": true,
+            "mode": "merge",
+            "overrides": [{ "series_index": 0, "point_index": 1 }]
+        }))
+        .expect_err("CB-1719: conflicting clear=true + mode=merge must fail");
+    assert_eq!(conflict_err.code, ErrorCode::BadInput);
+
+    // CB-1809 & CB-1817: all_series marker/line size/width edits do not create hidden markers/lines; `{}` restores default without style_overrides.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gxy", "data_sheet_id": "xy1", "kind": "xy", "option_id": "xy.scatter" }));
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "series_index": 1, "marker": null, "connecting_line": { "kind": "straight" } }));
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "all_series": true, "marker": { "size_pt": 8.0 } }));
+    let gxy_s = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series;
+    if let GraphicalDataObject::ScatterAndLine { marker, .. } = &gxy_s[1].gdo {
+        assert!(marker.is_none(), "CB-1809: all_series marker.size_pt must not resurrect hidden markers on series 1");
+    }
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "all_series": true, "connecting_line": { "stroke_width_pt": 2.5 } }));
+    let gxy_s = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series;
+    if let GraphicalDataObject::ScatterAndLine { line, .. } = &gxy_s[0].gdo {
+        assert!(line.is_none(), "CB-1809: all_series connecting_line.stroke_width_pt must not add line to scatter-only series 0");
+    }
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "series_index": 1, "marker": {} }));
+    let s1 = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[1];
+    assert!(matches!(&s1.gdo, GraphicalDataObject::ScatterAndLine { marker: Some(_), .. }));
+    assert!(!s1.style_overrides.marker_shape && !s1.style_overrides.marker_size_pt, "CB-1817: re-enabling marker with {{}} must keep style_overrides false");
+
+    // CB-1810: clear + all_series + result_sheet_id only clears matching overlay; replacing preserves shaded_ribbon when omitted.
+    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit_a", "source_sheet_id": "xy1", "equation_id": "straight_line", "selected_data_sets": [0] }));
+    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit_b", "source_sheet_id": "xy1", "equation_id": "straight_line", "selected_data_sets": [1] }));
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 0, "result_sheet_id": "fit_a", "shaded_ribbon": false }));
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 1, "result_sheet_id": "fit_b", "shaded_ribbon": true }));
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 0, "result_sheet_id": "fit_a", "show_confidence_band": false }));
+    assert!(!s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[0].regression_overlay.as_ref().unwrap().shaded_ribbon, "CB-1810: shaded_ribbon must be preserved when omitted");
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "all_series": true, "clear": true, "result_sheet_id": "fit_a" }));
+    let gxy_s = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series;
+    assert!(gxy_s[0].regression_overlay.is_none(), "CB-1810: fit_a overlay must be cleared");
+    assert!(gxy_s[1].regression_overlay.is_some(), "CB-1810: fit_b overlay must be preserved");
+
+    // CB-1700 & CB-1722 (graph half): ProportionalScale scales line width, result-table font, figure_style overrides, and locked-aspect image uniformly.
+    let png_b64 = encode_base64(&crate::graph_and_layout::encode_quadrant_png(50, 50));
+    ok_cmd(&mut s, "graph.insertImage", json!({
+        "sheet_id": "gxy",
+        "bytes_base64": png_b64,
+        "bounds_pt": [10.0, 10.0, 50.0, 50.0],
+        "lock_aspect_ratio": true,
+        "crop": { "left_pt": 2.0, "right_pt": 2.0, "top_pt": 2.0, "bottom_pt": 2.0 }
+    }));
+    let mut rspec = s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.clone();
+    rspec.canvas_size_pt = SizePt::new(200.0, 200.0);
+    rspec.figure_style.stroke_roles.axis_pt = Some(1.0);
+    rspec.figure_style.type_roles.title_pt = Some(10.0);
+    rspec.annotations.push(GraphAnnotation::LineOrArrow {
+        start_pt: (10.0, 10.0),
+        end_pt: (60.0, 60.0),
+        arrowhead: true,
+        dash: curvebook_palette::LineDashStyle::Solid,
+        color: curvebook_palette::Rgba8::rgb(0, 0, 0),
+        width_pt: Some(2.0),
+    });
+    rspec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("fit_a"),
+        tab_id: None,
+        bounds_pt: RectPt::new(10.0, 80.0, 80.0, 40.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle { font_size_pt: 8.0, ..Default::default() },
+    });
+    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "gxy", "spec": rspec }));
+
+    // Non-uniform ProportionalScale via graph.applyCanvasPreset tests CB-1700 and CB-1722 (graph half).
+    let target = curvebook_doc::FigureCanvasPreset::Slide16x9.dimensions_pt();
+    let sx = target.width / 200.0;
+    let sy = target.height / 200.0;
+    let scale_1d = sx.min(sy);
+    assert!((sx - sy).abs() > 0.5, "Slide16x9 must be non-square for CB-1722");
+    ok_cmd(&mut s, "graph.applyCanvasPreset", json!({
+        "sheet_id": "gxy",
+        "preset": "Slide16x9",
+        "resize_mode": "ProportionalScale"
+    }));
+    let resized = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec;
+    assert!((resized.figure_style.stroke_roles.axis_pt.unwrap() - scale_1d).abs() < 1e-4, "CB-1700: figure_style axis_pt must scale by scale_1d");
+    assert!((resized.figure_style.type_roles.title_pt.unwrap() - 10.0 * scale_1d).abs() < 1e-3, "CB-1700: figure_style title_pt must scale by scale_1d");
+    if let GraphAnnotation::LineOrArrow { width_pt, .. } = &resized.annotations[1] {
+        assert!((width_pt.unwrap() - 2.0 * scale_1d).abs() < 1e-3, "CB-1700: LineOrArrow.width_pt must scale, got {width_pt:?}");
+    } else {
+        panic!("expected LineOrArrow");
+    }
+    if let GraphAnnotation::EmbeddedResultTable { style, .. } = &resized.annotations[2] {
+        assert!((style.font_size_pt - 8.0 * scale_1d).abs() < 1e-3, "CB-1700: EmbeddedResultTable font_size_pt must scale, got {}", style.font_size_pt);
+    } else {
+        panic!("expected EmbeddedResultTable");
+    }
+    if let GraphAnnotation::EmbeddedImage { bounds_pt, crop, .. } = &resized.annotations[0] {
+        let expected_side = 50.0 * scale_1d;
+        let expected_x = 10.0 * sx + (50.0 * sx - expected_side) * 0.5;
+        assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4, "CB-1722: locked-aspect graph image must stay square (got {}x{})", bounds_pt.width, bounds_pt.height);
+        assert!((bounds_pt.width - expected_side).abs() < 1e-3, "CB-1722: uniform scale min(sx, sy) preserves aspect ratio");
+        assert!((bounds_pt.x - expected_x).abs() < 1e-3, "CB-1722: image must be centered in scaled slot");
+        assert!((crop.left_pt - 2.0 * scale_1d).abs() < 1e-3 && (crop.top_pt - 2.0 * scale_1d).abs() < 1e-3, "CB-1722: crop must scale uniformly with min(sx, sy)");
+    } else {
+        panic!("expected EmbeddedImage");
+    }
+}
