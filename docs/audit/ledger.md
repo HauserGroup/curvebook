@@ -5166,7 +5166,7 @@ Read: the parts of the desktop and command-line apps, `ui-os`, `ui-kit`, fonts, 
 - **Severity:** `P3`
 - **Location:** `crates/testkit/reference/test_oracle_drift.py`; `.github/workflows/oracles.yml`
 - **Evidence:** A search finds no workflow, script or gate that runs this file. By reading.
-- **Trigger / Impact:** A change that makes the weekly check too lenient goes unnoticed. Related: CB-1952.
+- **Trigger / Impact:** A change that makes the weekly check too lenient goes unnoticed. Related: CB-1953.
 - **Suggested Fix:** Run the tests before the check.
 
 ##### Pass 3: performance
