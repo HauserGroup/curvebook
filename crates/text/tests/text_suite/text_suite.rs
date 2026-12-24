@@ -784,7 +784,10 @@ proptest! {
         prop_assert!(metrics.height_pt().is_finite() && metrics.height_pt() >= 0.0);
 
         let expanded = expand_template_hooks(&s, |key| Some(format!("[{key}]")));
-        prop_assert!(expanded.is_ascii() || !expanded.is_empty() || s.is_empty());
+        prop_assert!(expanded.len() <= s.len());
+        if !s.contains("{{") {
+            prop_assert_eq!(expanded.as_str(), s.as_str());
+        }
 
         let segments = parse_equation_segments(&s);
         for seg in &segments {

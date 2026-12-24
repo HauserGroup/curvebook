@@ -535,6 +535,8 @@ fn pdf_opentype_shaping_emits_tj_kerning_ligature_tounicode_and_w_advance_parity
 fn pdf_bundled_font_shapes_combining_mark_and_tabular_ticks_selectably() {
     let typography = ExportTypography::bundled_only();
     if !typography.has_primary_face() {
+        curvebook_testkit::Requirement::new("CURVEBOOK_REQUIRE_EXPORT_FONTS")
+            .skip("pdf_bundled_font_shapes_combining_mark_and_tabular_ticks_selectably", "no bundled export fonts staged");
         return;
     }
     let opts = PdfExportOptions { version: PdfVersion::Pdf17, compress_streams: false, ..PdfExportOptions::default() };

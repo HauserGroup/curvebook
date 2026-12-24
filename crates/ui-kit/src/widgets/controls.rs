@@ -184,6 +184,27 @@ pub struct TickSliderSpec<'a> {
     pub z_layer: ZLayer,
 }
 
+fn quantize_to_step(candidate: f64, lo: f64, hi: f64, step: f64) -> f64 {
+    if !step.is_finite() || step <= 0.0 {
+        return candidate.clamp_or_lo(lo, hi);
+    }
+    let steps = ((candidate - lo) / step).round();
+    let mut q = (lo + steps * step).clamp_or_lo(lo, hi);
+    let log10 = step.log10();
+    if log10.is_finite() {
+        #[allow(clippy::cast_possible_truncation)]
+        let dec = (-log10).ceil().clamp_or_lo(0.0, 14.0) as i32;
+        if dec > 0 {
+            let pow = 10.0_f64.powi(dec);
+            let snapped = (q * pow).round() / pow;
+            if (snapped - q).abs() <= step * 1e-9 {
+                q = snapped.clamp_or_lo(lo, hi);
+            }
+        }
+    }
+    if q == 0.0 { 0.0 } else { q }
+}
+
 /// Render a bounded continuous slider with labelled ticks, visible value, arrow-key stepping,
 /// and click-to-tick (`V7.4`, `V2.9`, WCAG 2.2 SC 2.5.7). Returns `Some(new_value)` when changed.
 pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &TickSliderSpec<'_>) -> Option<f64> {
@@ -240,30 +261,41 @@ pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
                 }
                 let frac = f64::from(((pos.x - rail_left) / rail_w).clamp_or_lo(0.0, 1.0));
                 let mut candidate = lo + frac * span;
+                let mut snapped_to_tick = false;
                 if resp.clicked() && !resp.dragged() {
                     for stop in spec.ticks {
                         let sx = rail_left + (((stop.value.clamp_or_lo(lo, hi) - lo) / span) as f32) * rail_w;
                         if (pos.x - sx).abs() <= 6.0 {
                             candidate = stop.value.clamp_or_lo(lo, hi);
+                            snapped_to_tick = true;
                             break;
                         }
                     }
+                }
+                if !snapped_to_tick {
+                    candidate = quantize_to_step(candidate, lo, hi, step);
                 }
                 if (candidate - clamped_val).abs() > update_eps {
                     next_val = Some(candidate);
                 }
             }
 
-            // Keyboard arrow / Home / End support (SC 2.5.7).
+            // Keyboard arrow / Home / End support (SC 2.5.7); lock arrows while focused (CB-1944).
             if spec.enabled && resp.has_focus() {
+                ui.memory_mut(|mem| {
+                    mem.set_focus_lock_filter(
+                        slider_id,
+                        egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false },
+                    );
+                });
                 let delta = if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowRight)
                     || super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowUp)
                 {
-                    Some(clamped_val + step)
+                    Some(quantize_to_step(clamped_val + step, lo, hi, step))
                 } else if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowLeft)
                     || super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowDown)
                 {
-                    Some(clamped_val - step)
+                    Some(quantize_to_step(clamped_val - step, lo, hi, step))
                 } else if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::Home) {
                     Some(lo)
                 } else if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::End) {
@@ -1113,6 +1145,27 @@ mod tests {
         }
         let val = observed.expect("dragging sub-1e-9 tick_slider must emit a new value");
         assert!((val - 5.0e-11).abs() <= 1.5e-11, "expected value near 5e-11 after midpoint click, got {val:e}");
+
+        // CB-1940: step quantization rounds drag positions cleanly to step (e.g. 0.01 power slider).
+        assert_eq!((super::quantize_to_step(0.8037, 0.50, 0.99, 0.01), super::quantize_to_step(0.8061, 0.50, 0.99, 0.01)), (0.80, 0.81));
+        // CB-1944: focused slider locks arrow keys and steps without losing focus to neighbor widgets.
+        let mut arrow_step = None;
+        let mut raw_arrow = egui::RawInput::default();
+        raw_arrow.events.push(egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut arrow_meta = FrameInspectMeta::default();
+        let mut out_arrow = ctx.run_ui(raw_arrow, |ui| {
+            let _ = ui.button("Sibling");
+            arrow_step = tick_slider(ui, &tokens, &mut arrow_meta, &spec);
+        });
+        out_arrow.textures_delta.clear();
+        assert!((arrow_step.expect("arrow step") - 3.0e-11).abs() <= 1e-18);
+        assert!(ctx.memory(|m| m.has_focus(arrow_meta.entries.iter().find(|e| e.widget_id == "conc_slider").expect("slider").egui_id)));
     }
 
     #[test]

@@ -231,7 +231,10 @@ fn helvetica_range_widths_match_core14_when_liberation_sans_or_export_fonts_pres
         if !EXPORT_FONTS.is_empty() { EXPORT_FONTS.to_vec() } else { owned_faces.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect() };
 
     if borrowed_faces.is_empty() {
-        // Host does not have Liberation Sans installed and EXPORT_FONTS is empty; nothing to compare.
+        curvebook_testkit::Requirement::new("CURVEBOOK_REQUIRE_EXPORT_FONTS").skip(
+            "helvetica_range_widths_match_core14_when_liberation_sans_or_export_fonts_present",
+            "neither EXPORT_FONTS nor host Liberation Sans is available",
+        );
         return;
     }
 
