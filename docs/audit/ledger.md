@@ -3332,3 +3332,46 @@ No finding recorded.
 - One reviewer read all production code in `crates/text` except part of `stroke_tables.rs` (Greek and Cyrillic shapes) and the start of `opentype.rs`.
 - Reproduced with a temporary probe: CB-1789 to CB-1792, CB-1795 to CB-1797 and CB-1800. For CB-1797 only the label was drawn; the command was read.
 - Reported sound by the reviewer, not rerun: rounding and exponents in numbers, locale separators, limits for damaged fonts, font embedding, and style runs during editing.
+
+#### Section: import and link commands (left over from the engine sections)
+
+##### Pass 1: bugs
+
+### CB-1803 — Refreshing a linked Excel table can turn its headings into data
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/interchange.rs` (`exec_import_xlsx`, `header_rows` and `propagate_title_header` of the stored link)
+- **Evidence:** With `link: true` and `header_rows: 0`, the import still takes one heading row, because `has_header` is true by default. The stored link then says "one heading row" but "do not use headings as titles".
+- **Trigger / Impact:** The table is correct after the import. The next `table.relinkSource` on the same file puts "X" and "Y" in the first data row, and both variables change from continuous to categorical. No warning. The desktop dialog was not checked.
+- **Suggested Fix:** Work out the number of heading rows once and use it for the import and for both link settings, or refuse the combination.
+
+### CB-1804 — With several worksheets, every table is recorded as coming from the first one
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/interchange.rs` (`exec_import_xlsx`, `fallback_target`)
+- **Evidence:** One source description is made from the first worksheet and written to the info sheet of every imported table.
+- **Trigger / Impact:** Importing the worksheets "S" and "Second" with `record_source_constants: true` gives both info sheets "Source Location = S". The record of origin for the second table is wrong.
+- **Suggested Fix:** Use each table's own worksheet name.
+
+### CB-1805 — `table.relinkSource` ignores a new cell range without a worksheet name
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/relink.rs` (`resolve_shorthand_xlsx_target`)
+- **Evidence:** `xlsx_cell_range` is read only together with `xlsx_sheet`. If `xlsx_target` is given, the other target fields are also ignored, although the error text says that only one may be used.
+- **Trigger / Impact:** `{"xlsx_cell_range": "A1:B2"}` returns success, but the link still covers the whole worksheet and three rows are placed.
+- **Suggested Fix:** Keep the present worksheet when only a range is given, and refuse conflicting fields.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: import and link commands (left over from the engine sections)
+
+- Read in full: `interchange.rs`, `relink.rs`, `paste_link.rs`, `plate_map.rs` and `tidy.rs` in `crates/engine/src/cmd/table/import`.
+- All three findings were reproduced with a temporary probe in `curvebook-engine`, removed afterwards.
+- Read as sound: rollback after a failed link, checks for overlaps and cycles, plate sources and roles, and long-format mapping. Long-format import with a comma decimal and mixed JSON numbers and text was also run and is correct.
