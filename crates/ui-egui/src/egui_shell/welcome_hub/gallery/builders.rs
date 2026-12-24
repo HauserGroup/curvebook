@@ -454,9 +454,7 @@ mod cb1874_tests {
 
     #[test]
     fn cb_1874_survival_empty_params_keep_elapsed_time_title_even_if_legacy_flag_set() {
-        let mut schema = WelcomeSchemaDraft::default();
-        schema.survival_time_kind = 1;
-        schema.survival_time_title = String::from("Elapsed Time (days)");
+        let schema = WelcomeSchemaDraft { survival_time_kind: 1, survival_time_title: String::from("Elapsed Time (days)"), ..Default::default() };
         let params = build_empty_create_params(WelcomeArchetypeChoice::Survival, &schema, "en");
         assert_eq!(params["time_title"].as_str(), Some("Elapsed Time (days)"));
     }

@@ -338,7 +338,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                     app.egui_views.import_wizard.plate.values_draft = app.grid.import_reshape.format_plate_values_text(&app.locale_preset);
                 }
             } else if app.grid.import.open {
-                app.grid.import.raw_text = clip.clone();
+                app.grid.import.apply_pasted_clipboard_text(clip.clone());
                 app.egui_views.import_wizard.wizard.raw_source_draft = clip;
             }
             Ok(UiIntentOutcome::ShellUpdated)

@@ -2789,22 +2789,25 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
     let target_wid = format!("result.cell.{}.1", sel_range.1);
     assert!(driver.frame_meta().find_by_widget_id(&target_wid).is_some(), "focused cell {target_wid} must be scrolled into view");
 
-    // Copy via Cmd/Ctrl+C (#35 removed redundant inline result.copy_selection) and verify strictly
-    // selected cell values (#27: no silently prepended headers or synthetic Row column).
+    // Copy via Cmd/Ctrl+C and verify strictly selected full-precision cells (no prepended headers).
     let _ = last_data_row;
     driver.press_egui_key(Key::C, Modifiers::COMMAND);
     let copied = driver.state().app.canvas_dialogs.result_view.last_copied_tsv.clone().ok_or("missing copied TSV")?;
-    let expected_lines: Vec<String> = (sel_range.0..=sel_range.1)
-        .map(|r| {
-            let mut parts = Vec::new();
-            for c in sel_range.2..=sel_range.3 {
-                parts.push(format_result_cell_display_text(&oracle_tab.rows[r][c], oracle_rs, oracle_tab));
+    let rows: Vec<Vec<&str>> = copied.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), sel_range.1 - sel_range.0 + 1);
+    for (ri, r) in (sel_range.0..=sel_range.1).enumerate() {
+        assert_eq!(rows[ri].len(), sel_range.3 - sel_range.2 + 1);
+        for (ci, c) in (sel_range.2..=sel_range.3).enumerate() {
+            match &oracle_tab.rows[r][c] {
+                ResultCell::Number { value, .. } => assert_eq!(rows[ri][ci].parse::<f64>().ok(), Some(*value)),
+                ResultCell::Integer(n) => assert_eq!(rows[ri][ci], n.to_string()),
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(a), upper: CiBound::Finite(b) } => {
+                    assert_eq!(rows[ri][ci], format!("[{a}, {b}]"))
+                }
+                cell => assert_eq!(rows[ri][ci], format_result_cell_display_text(cell, oracle_rs, oracle_tab)),
             }
-            parts.join("\t")
-        })
-        .collect();
-    let expected_tsv = expected_lines.join("\n");
-    assert_eq!(copied, expected_tsv, "copied keyboard range must match headless ResultTab values");
+        }
+    }
 
     // Verify Home / End / PageUp movement.
     driver.press_egui_key(Key::Home, Modifiers::NONE);

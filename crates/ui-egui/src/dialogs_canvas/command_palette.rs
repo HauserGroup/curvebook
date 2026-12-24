@@ -469,8 +469,7 @@ mod tests {
 
     #[test]
     fn live_palette_matches_skip_unused_params_doc_while_public_matches_populate_it_cb1894() {
-        let mut palette = CommandPaletteState::default();
-        palette.query = String::from("graph.setAxes");
+        let palette = CommandPaletteState { query: String::from("graph.setAxes"), ..Default::default() };
         let shortcuts = ShortcutRegistry::new();
         let labels = HashMap::new();
 

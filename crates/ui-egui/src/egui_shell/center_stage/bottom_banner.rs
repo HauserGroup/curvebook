@@ -704,17 +704,7 @@ pub(super) fn render_bottom_banner(
                         },
                         enabled,
                     ) {
-                        let mut params = json!({
-                            "sheet_id": sheet_id.as_str(),
-                            "x_axis": { "min": null, "max": null },
-                            "y_axis": { "min": null, "max": null }
-                        });
-                        if app.document().graph_sheet(sheet_id).is_some_and(|gs| gs.spec.y2_axis.is_some())
-                            && let Some(obj) = params.as_object_mut()
-                        {
-                            obj.insert(String::from("y2_axis"), json!({ "min": null, "max": null }));
-                        }
-                        intents.push_engine("graph.setAxes", params);
+                        intents.push_engine("graph.setAxes", fit_range_axes_params(app.document(), sheet_id));
                     }
                 }
             }
@@ -871,6 +861,20 @@ pub(super) fn render_bottom_banner(
     if is_nl_result {
         render_horizontal_line_comparison_popup(ui, tokens, rect, (true, enabled), sheet_id, &mut views.results_view, meta);
     }
+}
+
+fn fit_range_axes_params(doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) -> serde_json::Value {
+    let mut params = json!({
+        "sheet_id": sheet_id.as_str(),
+        "x_axis": { "min": null, "max": null },
+        "y_axis": { "min": null, "max": null }
+    });
+    if doc.graph_sheet(sheet_id).is_some_and(|gs| gs.spec.y2_axis.is_some())
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert(String::from("y2_axis"), json!({ "min": null, "max": null }));
+    }
+    params
 }
 
 fn dismiss_bottom_banner(views: &mut EguiShellViewState, kind: &BottomBannerKind, sheet_id: &SheetId, intents: &mut PendingUiIntents) {

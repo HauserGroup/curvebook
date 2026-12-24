@@ -20,7 +20,7 @@ fn format_clipboard_f64(value: f64, sig_figs: Option<u8>) -> String {
             return s;
         }
     }
-    value.to_string()
+    if !(5e-5..1e15).contains(&value.abs()) { format!("{value:e}") } else { value.to_string() }
 }
 
 fn format_clipboard_ci_bound(bound: CiBound, is_survival_summary: bool, sig_figs: Option<u8>) -> String {

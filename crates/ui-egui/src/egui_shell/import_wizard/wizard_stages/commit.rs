@@ -76,9 +76,13 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
             commit_wiz.decimal_separator,
             commit_wiz.filter.parse_asterisk_exclusions,
         );
+        // Internal data sheets emit pure data cells without a header row, and plate/row-wrap
+        // reshapes output reshaped data blocks; never consume row 0 as headers there. Otherwise
         // `prepared.grid` has already collapsed multi-row headers (`header_rows > 1`) into a
         // single header row, so clamp `header_rows` to 1 to avoid collapsing data rows again (`CB-1923`).
-        if commit_wiz.header_rows > 1 {
+        if commit_wiz.origin_kind == ImportOriginKind::InternalDataSheet || cx.state.wizard.block_reshape != WizardBlockReshape::None {
+            commit_wiz.set_header_rows(0);
+        } else if commit_wiz.header_rows > 1 {
             commit_wiz.set_header_rows(1);
         }
         // Clear transforms already baked into `raw_clipboard_text` so `table.paste` / `table.importCsv`
@@ -88,6 +92,8 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
         commit_wiz.filter.decimate_every_k = None;
         commit_wiz.filter.unstack_group_column = None;
         commit_wiz.filter.row_match = None;
+        commit_wiz.filter.missing_sentinels.clear();
+        commit_wiz.filter.filter_pattern = None;
         commit_wiz.split_by_column = split_col_after_window;
         commit_wiz.placement.transpose = false;
         commit_wiz.placement.skip_contiguous_blanks = false;

@@ -50,6 +50,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             if r.clicked() {
                 let w = wiz.to_mut();
                 w.origin_kind = kind;
+                if matches!(kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
+                    w.set_header_rows(0);
+                }
                 if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
                 {
                     w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());

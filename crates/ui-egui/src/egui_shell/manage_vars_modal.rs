@@ -1041,7 +1041,7 @@ fn render_detail_bulk_recode_section(
         }
         if apply_clicked {
             if has_pending_draft {
-                intents.push(UiIntent::StageManageVarRecode { from: pending_draft_from.into(), to: pending_draft_to.into() });
+                intents.push(UiIntent::StageManageVarRecode { from: pending_draft_from, to: pending_draft_to });
                 state.recode_from_draft.clear();
                 state.recode_to_draft.clear();
             }

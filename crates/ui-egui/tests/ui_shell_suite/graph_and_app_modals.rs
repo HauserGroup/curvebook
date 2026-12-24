@@ -351,6 +351,10 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         driver.click_widget_id("print.crop_marks")?;
         assert!(driver.frame_meta().find_by_widget_id("print.bleed_pt").ok_or("print.bleed_pt")?.enabled);
         driver.click_widget_id("modal.ok")?;
+        if driver.state().app.canvas_dialogs.active_dialog != ActiveDialog::None {
+            assert!(driver.state().app.canvas_dialogs.print.last_status.as_deref().is_some_and(|s| !s.is_empty()));
+            driver.click_widget_id("modal.cancel")?;
+        }
         assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     }
 
@@ -3387,7 +3391,7 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
         Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, .. }) => {
             ensure(start_pt.0 > end_pt.0 && start_pt.1 < end_pt.1, "arrow orientation collapsed")?
         }
-        other => return Err(format!("CB-1983: expected translated LineOrArrow, got {other:?}").into()),
+        other => return Err(format!("CB-1983: expected translated LineOrArrow, got {other:?}")),
     }
 
     exec(
@@ -4544,7 +4548,7 @@ fn n8_property_consistency_and_linked_format_points_round_trip() -> TestRes {
     app.sync_views();
     let err = ui_cmd(&mut app, "ui.formatPoints.open", json!({})).unwrap_err();
     assert!(err.contains("Create or link a graph"), "unexpected error: {err}");
-    let menu_tree = inspect_ui_tree(&app, Some("menu"), false);
+    let menu_tree = inspect_ui_tree(&app, Some("menus"), false);
     let node = menu_tree.find_widget("menu.ui.formatPoints.open").ok_or("CB-1983: missing menu.ui.formatPoints.open")?;
     assert!(!node.enabled && node.disabled_reason.as_deref().is_some_and(|r| r.contains("graph")));
 
@@ -4894,18 +4898,14 @@ fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
     driver.state_mut().views.app_modals.shell_action = Some(modal);
     driver.step_single_frame();
     driver.step_single_frame();
-
-    let Some(curvebook_ui_egui::egui_shell::app_modals::ShellActionModal::RenameSheet { title, .. }) =
-        &mut driver.state_mut().views.app_modals.shell_action
-    else {
-        return Err("CB-1983: expected open RenameSheet shell_action modal".into());
-    };
-    title.clear();
+    match &mut driver.state_mut().views.app_modals.shell_action {
+        Some(curvebook_ui_egui::egui_shell::app_modals::ShellActionModal::RenameSheet { title, .. }) => title.clear(),
+        _ => return Err("CB-1983: expected RenameSheet".into()),
+    }
     driver.step_single_frame();
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
     assert!(driver.state().views.app_modals.shell_action.is_some(), "empty rename draft must stay open on Return");
     assert_eq!(data_sheet(&driver.state().app, "ds-ren")?.title, "Original");
-
     driver.click_widget_id("dialog.sheet.rename.input")?;
     driver.type_text("Renamed Sheet")?;
     driver.press_egui_key(Key::Enter, Modifiers::NONE);

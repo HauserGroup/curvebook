@@ -17,6 +17,19 @@ impl ImportState {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Load pasted delimited clipboard text into the wizard and auto-detect delimiter, decimal
+    /// separator, and header rows so pure-numeric pastes do not consume row 0 as headers (`CB-1924`).
+    pub fn apply_pasted_clipboard_text(&mut self, text: String) {
+        let detected = CsvOptions::detect(&text);
+        self.delimiter = detected.delimiter;
+        self.decimal_separator = detected.decimal_separator;
+        let detected_hdr = detect_delimited_header_rows(&text, &detected);
+        self.set_header_rows(detected_hdr);
+        self.detected_header_rows = detected_hdr;
+        self.raw_text = text;
+        self.touch();
+    }
+
     /// Open the 5-stage Import & Paste Special / Paste Link wizard.
     pub fn open_wizard(&mut self, origin: ImportOriginKind, is_live_link: bool, target_sheet_id: Option<SheetId>, policy: ExternalPathPolicy) {
         let next_rev = self.revision.wrapping_add(1);

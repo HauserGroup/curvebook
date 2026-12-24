@@ -191,6 +191,11 @@ impl ImportState {
         if let Some(kind) = self.target_kind {
             map.insert(String::from("archetype"), json!(kind.as_wire_name()));
         }
+        // `table.importCsv`'s engine wire schema (`ImportFilterSchema`) rejects `missing_sentinels`
+        // and `filter_pattern`; strip them here (the wizard already applies them during preview/prep,
+        // while live links pass the full `ImportFilterSpec` via `table.pasteLink`).
+        filter.missing_sentinels.clear();
+        filter.filter_pattern = None;
         map.insert(String::from("filter"), json!(filter));
         if let Some(col) = split_col {
             map.insert(String::from("split_by_column"), json!(col));
@@ -221,6 +226,9 @@ impl ImportState {
 
         let delimiter = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
         let decimal_separator = if self.decimal_separator == ',' { "," } else { "." };
+        let mut paste_filter = self.filter.clone();
+        paste_filter.missing_sentinels.clear();
+        paste_filter.filter_pattern = None;
         ToolCommandIntent {
             command_id: String::from("table.paste"),
             params: json!({
@@ -233,7 +241,7 @@ impl ImportState {
                 "transpose": self.placement.transpose,
                 "propagate_title_header": self.has_header_row(),
                 "skip_contiguous_blanks": self.placement.skip_contiguous_blanks,
-                "filter": self.filter,
+                "filter": paste_filter,
             }),
         }
     }
