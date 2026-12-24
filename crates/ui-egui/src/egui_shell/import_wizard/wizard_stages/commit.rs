@@ -76,6 +76,11 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
             commit_wiz.decimal_separator,
             commit_wiz.filter.parse_asterisk_exclusions,
         );
+        // `prepared.grid` has already collapsed multi-row headers (`header_rows > 1`) into a
+        // single header row, so clamp `header_rows` to 1 to avoid collapsing data rows again (`CB-1923`).
+        if commit_wiz.header_rows > 1 {
+            commit_wiz.set_header_rows(1);
+        }
         // Clear transforms already baked into `raw_clipboard_text` so `table.paste` / `table.importCsv`
         // does not double-apply them.
         commit_wiz.filter.row_window = None;

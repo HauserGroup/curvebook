@@ -44,7 +44,7 @@ impl ImportState {
         }
         Some(XlsxImportOptions {
             sheet_names: selected,
-            has_header: header_rows > 0 || self.placement.propagate_title_header,
+            has_header: header_rows > 0,
             header_rows,
             has_row_titles: self.has_row_titles,
             include_hidden: true,
@@ -123,7 +123,7 @@ impl ImportState {
                     header_rows: self.header_rows,
                     has_row_titles: false,
                     parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
-                    missing_sentinels: Vec::new(),
+                    missing_sentinels: self.filter.missing_sentinels.clone(),
                 };
                 let row_start_margin = self.filter.row_window.map_or(0, |(r0, _)| r0.min(1024));
                 let preview_rows = MAX_PREVIEW_PARSE_ROWS.saturating_add(self.header_rows.min(16)).saturating_add(row_start_margin);

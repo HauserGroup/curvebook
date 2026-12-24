@@ -207,7 +207,7 @@ impl Default for ImportState {
             target_existing_sheet: false,
             destination: SpreadsheetImportDestination::AddToCurrentProject,
             project_has_content: false,
-            placement: ImportPlacementSpec::default(),
+            placement: ImportPlacementSpec { propagate_title_header: default_header_rows() > 0, ..ImportPlacementSpec::default() },
             is_live_link: false,
             link_id: default_link_id(),
             provenance_note: String::new(),
@@ -216,5 +216,20 @@ impl Default for ImportState {
             extract_preamble_info: false,
             more_options_expanded: false,
         }
+    }
+}
+
+impl ImportState {
+    /// Canonical header flag derived from [`Self::header_rows`] so header-row controls and
+    /// `table.paste` / `table.importCsv` / live-link parameters never disagree (`CB-1924`).
+    #[must_use]
+    pub const fn has_header_row(&self) -> bool {
+        self.header_rows > 0
+    }
+
+    /// Update [`Self::header_rows`] and keep [`ImportPlacementSpec::propagate_title_header`] in sync (`CB-1924`).
+    pub fn set_header_rows(&mut self, rows: usize) {
+        self.header_rows = rows;
+        self.placement.propagate_title_header = rows > 0;
     }
 }

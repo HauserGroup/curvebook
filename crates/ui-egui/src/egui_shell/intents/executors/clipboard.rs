@@ -48,28 +48,34 @@ pub(super) fn execute_canvas_paste(app: &mut UiApp, target_sheet_id: &SheetId, a
         app.interaction.last_clipboard_image_png = Some(bytes.clone());
         return execute_paste_image_bytes(app, target_sheet_id, anchor_pt, bytes);
     }
+    let current_os_text = app.read_clipboard_text().ok().filter(|s| s.available).and_then(|s| s.text);
     if let Some(copied) = app.interaction.last_copied_result_table.clone() {
-        if copied.has_unselected_cells {
-            return Err(EngineError::with_code(ErrorCode::Conflict, app.tr("r13.canvas.paste_table_contiguous")));
+        let clipboard_changed = current_os_text.as_deref().is_some_and(|os_text| !copied.copied_tsv.is_empty() && os_text != copied.copied_tsv);
+        if clipboard_changed {
+            app.interaction.last_copied_result_table = None;
+        } else {
+            if copied.has_unselected_cells {
+                return Err(EngineError::with_code(ErrorCode::Conflict, app.tr("r13.canvas.paste_table_contiguous")));
+            }
+            let mut params = serde_json::Map::new();
+            params.insert(String::from("source_sheet_id"), serde_json::json!(copied.source_sheet_id.as_str()));
+            params.insert(String::from("target_sheet_id"), serde_json::json!(target_sheet_id.as_str()));
+            if let Some(tab_id) = copied.tab_id {
+                params.insert(String::from("tab_id"), serde_json::json!(tab_id));
+            }
+            if let Some(rows) = copied.selected_rows {
+                params.insert(String::from("selected_rows"), serde_json::json!(rows));
+            }
+            if let Some(cols) = copied.selected_cols {
+                params.insert(String::from("selected_cols"), serde_json::json!(cols));
+            }
+            if let Some(bounds) = build_canvas_paste_bounds(anchor_pt, 180.0, 90.0) {
+                params.insert(String::from("bounds_pt"), serde_json::json!(bounds));
+            }
+            let outcome = app.execute_command("edit.pasteResultTable", serde_json::Value::Object(params))?;
+            app.sync_views();
+            return Ok(UiIntentOutcome::Engine { command_id: String::from("edit.pasteResultTable"), outcome });
         }
-        let mut params = serde_json::Map::new();
-        params.insert(String::from("source_sheet_id"), serde_json::json!(copied.source_sheet_id.as_str()));
-        params.insert(String::from("target_sheet_id"), serde_json::json!(target_sheet_id.as_str()));
-        if let Some(tab_id) = copied.tab_id {
-            params.insert(String::from("tab_id"), serde_json::json!(tab_id));
-        }
-        if let Some(rows) = copied.selected_rows {
-            params.insert(String::from("selected_rows"), serde_json::json!(rows));
-        }
-        if let Some(cols) = copied.selected_cols {
-            params.insert(String::from("selected_cols"), serde_json::json!(cols));
-        }
-        if let Some(bounds) = build_canvas_paste_bounds(anchor_pt, 180.0, 90.0) {
-            params.insert(String::from("bounds_pt"), serde_json::json!(bounds));
-        }
-        let outcome = app.execute_command("edit.pasteResultTable", serde_json::Value::Object(params))?;
-        app.sync_views();
-        return Ok(UiIntentOutcome::Engine { command_id: String::from("edit.pasteResultTable"), outcome });
     }
     if app.interaction.last_clipboard_image_png.is_some() {
         return execute_paste_image_from_clipboard(app, target_sheet_id, anchor_pt);
@@ -121,6 +127,7 @@ pub(super) fn execute_grid_clipboard_copy(app: &mut UiApp, cut: bool) -> Result<
         (plan, clear_reqs, clear_x_req)
     };
     app.interaction.last_clipboard_text = Some(plan.tsv.clone());
+    app.interaction.last_copied_result_table = None;
     if let Err(err) = app.write_clipboard_text(&plan.tsv) {
         let detail =
             if cut { format!("OS clipboard cut failed ({err}); cells were not cleared.") } else { format!("OS clipboard copy failed ({err}).") };
@@ -181,4 +188,57 @@ pub(super) fn execute_grid_clipboard_paste_with_transpose(
     let cmd_id = if transpose { "table.pasteTranspose" } else { "table.paste" };
     let outcome = app.execute_session_ui_cmd(cmd_id, paste_params)?;
     Ok(UiIntentOutcome::Engine { command_id: String::from(cmd_id), outcome })
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, GraphSheet, ProjectDocument, ResultCell, ResultSheet,
+        ResultTab, ResultTabKind, SheetId, TableArchetype,
+    };
+    use curvebook_engine::Session;
+
+    use super::execute_canvas_paste;
+    use crate::UiApp;
+
+    #[test]
+    fn canvas_paste_ignores_stale_result_table_after_external_clipboard_change_cb1884() {
+        let mut doc = ProjectDocument::default();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+        let ds = DataSheet::new("d1", "Data 1", TableArchetype::Column(col)).expect("ds");
+        let gs = GraphSheet::new_uninitialized_for_data("g1", &ds).expect("gs");
+        doc.add_data_sheet(ds).expect("add ds");
+        let spec = AnalysisSpec::new("r1", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.tabs.push(ResultTab {
+            id: String::from("summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Mean")],
+            row_labels: vec![String::from("Group A")],
+            rows: vec![vec![ResultCell::Number { value: 42.0, prefix: None, units: None }]],
+            footnotes: Vec::new(),
+        });
+        doc.add_result_sheet(rs).expect("add rs");
+        doc.add_graph_sheet(gs).expect("add gs");
+        doc.select_in_navigator(&SheetId::new("g1")).expect("select g1");
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.set_clipboard_adapter(std::sync::Arc::new(crate::StubPlatformClipboardAdapter::new()));
+        let _ = crate::dialogs_canvas::copy_result_table_to_clipboard(&mut app, "r1", true);
+        assert!(app.interaction.last_copied_result_table.is_some());
+
+        // Simulate copying unrelated text in another application.
+        app.write_clipboard_text("copied from browser").expect("overwrite clipboard");
+        execute_canvas_paste(&mut app, &SheetId::new("g1"), None).expect("canvas paste");
+        let gs = app.document().graph_sheet(&SheetId::new("g1")).expect("g1");
+        assert!(gs.spec.annotations.is_empty(), "stale result table must NOT be pasted after clipboard changed");
+        assert!(app.interaction.last_copied_result_table.is_none(), "stale result table reference must be cleared");
+
+        // Copying again without external overwrite must still paste the result table.
+        let _ = crate::dialogs_canvas::copy_result_table_to_clipboard(&mut app, "r1", true);
+        execute_canvas_paste(&mut app, &SheetId::new("g1"), None).expect("canvas paste matching clipboard");
+        let gs2 = app.document().graph_sheet(&SheetId::new("g1")).expect("g1");
+        assert_eq!(gs2.spec.annotations.len(), 1, "fresh result table matching clipboard must paste onto graph");
+    }
 }

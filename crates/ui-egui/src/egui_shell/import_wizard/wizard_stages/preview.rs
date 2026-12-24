@@ -573,7 +573,7 @@ fn apply_wizard_grid_transforms(
 ) -> (Option<String>, Option<String>) {
     let mut unstack_warning = None;
     let mut unstack_error = None;
-    let has_hdr = wiz.header_rows > 0 || wiz.placement.propagate_title_header;
+    let has_hdr = wiz.has_header_row();
     let body_start = usize::from(has_hdr && !grid.is_empty());
     apply_wizard_row_filter_and_window(grid, app, wiz, state, body_start);
     if let Some(scol) = wiz.split_by_column {
@@ -632,7 +632,7 @@ fn apply_wizard_grid_transforms(
         *grid = next;
     }
     if let Some(gcol) = wiz.filter.unstack_group_column {
-        let skip_header = wiz.header_rows >= 1 || wiz.placement.propagate_title_header;
+        let skip_header = wiz.has_header_row();
         let max_cells = if preview_cap { MAX_UNSTACK_PREVIEW_CELLS } else { MAX_UNSTACK_COMMIT_CELLS };
         match unstack_wizard_grid(grid, gcol, state.unstack_value_column, skip_header, max_cells, &app.locale_preset) {
             Ok((pivoted, warn)) => {

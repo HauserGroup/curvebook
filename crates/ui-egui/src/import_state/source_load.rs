@@ -125,7 +125,7 @@ impl ImportState {
                 next.raw_bytes_cache = std::sync::Arc::from(bytes);
                 next.xlsx_loaded_from_path = true;
                 let detected_hdr = detect_xlsx_header_rows(&next.raw_bytes_cache, next.active_preview_sheet_index);
-                next.header_rows = detected_hdr;
+                next.set_header_rows(detected_hdr);
                 next.detected_header_rows = detected_hdr;
             }
             SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => {
@@ -135,7 +135,7 @@ impl ImportState {
                 next.delimiter = detected.delimiter;
                 next.decimal_separator = detected.decimal_separator;
                 let detected_hdr = detect_delimited_header_rows(&text, &detected);
-                next.header_rows = detected_hdr;
+                next.set_header_rows(detected_hdr);
                 next.detected_header_rows = detected_hdr;
                 next.raw_text = text;
             }
@@ -182,7 +182,7 @@ impl ImportState {
         self.active_preview_sheet_index = self.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
         let detected_hdrs = detect_xlsx_header_rows(&self.raw_bytes_cache, self.active_preview_sheet_index);
         self.detected_header_rows = detected_hdrs;
-        self.header_rows = detected_hdrs;
+        self.set_header_rows(detected_hdrs);
         self.load_error = None;
         self.file_kind = SpreadsheetFileKind::Xlsx;
         self.origin_kind = ImportOriginKind::XlsxWorkbook;
@@ -252,7 +252,7 @@ impl ImportState {
         let next_detected = detect_xlsx_header_rows(&self.raw_bytes_cache, idx);
         self.detected_header_rows = next_detected;
         if was_auto_header {
-            self.header_rows = next_detected;
+            self.set_header_rows(next_detected);
         }
         self.touch();
     }

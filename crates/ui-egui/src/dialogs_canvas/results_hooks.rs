@@ -73,6 +73,7 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
         selected_rows: sel_rows,
         selected_cols: sel_cols,
         has_unselected_cells,
+        copied_tsv: tsv.clone(),
     });
     if let Err(err) = app.write_clipboard_text(&tsv) {
         app.canvas_dialogs.publish_notice(

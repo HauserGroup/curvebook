@@ -356,7 +356,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
-            let hdr = wiz.placement.propagate_title_header;
+            let hdr = wiz.has_header_row();
             if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
                 "import_paste.opt.propagate_headers",
                 "First row contains column titles",
@@ -364,7 +364,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 &ControlEnablement::enabled(),
                 tr(tokens.locale, "tooltip.import.wizard.propagate_headers"),
             ) {
-                wiz.to_mut().placement.propagate_title_header = !hdr;
+                wiz.to_mut().set_header_rows(usize::from(!hdr));
                 dirty = true;
             }
             if render_header_rows_selector(row, wiz, tokens, meta) {
@@ -406,7 +406,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 true,
             );
             if mr.changed() {
+                wiz.to_mut().filter.missing_sentinels = super::steps::parse_missing_sentinels(&state.missing_tokens_draft);
                 state.preset_saved_feedback = false;
+                dirty = true;
             }
         });
     }
@@ -440,9 +442,7 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tok
             true,
         );
         if hrn.clicked() {
-            let w = wiz.to_mut();
-            w.header_rows = n;
-            w.placement.propagate_title_header = n > 0;
+            wiz.to_mut().set_header_rows(n);
             dirty = true;
         }
     }

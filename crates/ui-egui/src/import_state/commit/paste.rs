@@ -141,7 +141,7 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
         params.insert(String::from("anchor"), json!(state.placement.anchor));
         params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
         params.insert(String::from("transpose"), json!(state.placement.transpose));
-        params.insert(String::from("propagate_title_header"), json!(state.placement.propagate_title_header));
+        params.insert(String::from("propagate_title_header"), json!(state.has_header_row()));
         params.insert(String::from("skip_contiguous_blanks"), json!(state.placement.skip_contiguous_blanks));
         if !state.link_id.trim().is_empty() {
             params.insert(String::from("link_id"), json!(state.link_id.trim()));
@@ -174,7 +174,8 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
 
     if state.target_existing_sheet {
         let target_id = resolve_existing_target_sheet(app, state)?;
-        let tsv = serialize_preview_as_tsv(&preview, state.placement.propagate_title_header);
+        let has_header = state.has_header_row();
+        let tsv = serialize_preview_as_tsv(&preview, has_header);
         if tsv.trim().is_empty() {
             return Err(String::from("no data rows available to paste after filtering"));
         }
@@ -191,7 +192,7 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                         "start_col": state.placement.anchor.col,
                         "start_subcol": state.placement.anchor.subcol,
                         "mode": placement_mode_wire_name(state.placement.mode),
-                        "propagate_title_header": state.placement.propagate_title_header,
+                        "propagate_title_header": has_header,
                         "skip_contiguous_blanks": false,
                         "transpose": false,
                     }),
@@ -335,7 +336,7 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
         params.insert(String::from("filter"), json!(state.filter));
         params.insert(String::from("anchor"), json!(state.placement.anchor));
         params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
-        params.insert(String::from("propagate_title_header"), json!(state.placement.propagate_title_header));
+        params.insert(String::from("propagate_title_header"), json!(state.has_header_row()));
         params.insert(String::from("skip_contiguous_blanks"), json!(state.placement.skip_contiguous_blanks));
         params.insert(String::from("transpose"), json!(state.placement.transpose));
         Some(target_id)
