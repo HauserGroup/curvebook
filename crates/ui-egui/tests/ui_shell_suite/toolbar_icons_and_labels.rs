@@ -522,28 +522,33 @@ fn preferences_button_and_pairwise_canvas_hud_work_without_overlap_in_en_and_de(
                 driver.frame_meta().find_by_widget_id("canvas.pairwise_hud").is_none(),
                 "[{tag}] XY scatter graph without comparisons must not stamp canvas.pairwise_hud onto the canvas"
             );
-            // When rendered on a categorical graph (or when comparisons exist), the HUD pill must
-            // stay strictly outside white figure paper (`paper_rect`) and remain localized.
+            // CB-1978: When rendered on a categorical graph, `graph.setSpec` sets `kind: "Column"`
+            // directly (no unknown `patch` key, no `.ok()`), and `canvas.pairwise_hud` MUST render
+            // strictly outside white figure paper (`paper_rect`) with localized text.
             let mut cat_app = app_for_context(&base, Some("gs-xy"), false)?;
-            cat_app.execute_command("graph.setSpec", json!({ "sheet_id": "gs-xy", "patch": { "kind": "Column" } })).ok();
+            cat_app
+                .execute_command("graph.setSpec", json!({ "sheet_id": "gs-xy", "kind": "Column" }))
+                .map_err(|e| format!("[{tag}] graph.setSpec Column failed: {e}"))?;
             let cat_drv = ShellFixture::driver_for_locale(cat_app, locale, 1.0, vw, vh);
-            if let Some(hud) = cat_drv.frame_meta().find_by_widget_id("canvas.pairwise_hud") {
-                if locale == "de" {
-                    assert!(
-                        !hud.label.contains("Pairwise / Letters"),
-                        "[{tag}] canvas.pairwise_hud leaked untranslated English label `{}`",
-                        hud.label
-                    );
-                }
-                if let Some(paper) = cat_drv.state().views.canvas_view.last_paper_rect_pt {
-                    let r = hud.clipped_rect;
-                    let strictly_outside = r.bottom() <= paper.top() + 0.5
-                        || r.top() >= paper.bottom() - 0.5
-                        || r.left() >= paper.right() - 0.5
-                        || r.right() <= paper.left() + 0.5;
-                    assert!(strictly_outside, "[{tag}] canvas.pairwise_hud ({r:?}) must stay strictly outside figure paper ({paper:?})");
-                }
+            let hud = cat_drv
+                .frame_meta()
+                .find_by_widget_id("canvas.pairwise_hud")
+                .ok_or_else(|| format!("[{tag}] CB-1978: missing canvas.pairwise_hud on Column graph"))?;
+            if locale == "de" {
+                assert!(!hud.label.contains("Pairwise / Letters"), "[{tag}] canvas.pairwise_hud leaked untranslated English label `{}`", hud.label);
             }
+            let paper = cat_drv
+                .state()
+                .views
+                .canvas_view
+                .last_paper_rect_pt
+                .ok_or_else(|| format!("[{tag}] CB-1978: missing last_paper_rect_pt for Column graph"))?;
+            let r = hud.clipped_rect;
+            let strictly_outside = r.bottom() <= paper.top() + 0.5
+                || r.top() >= paper.bottom() - 0.5
+                || r.left() >= paper.right() - 0.5
+                || r.right() <= paper.left() + 0.5;
+            assert!(strictly_outside, "[{tag}] canvas.pairwise_hud ({r:?}) must stay strictly outside figure paper ({paper:?})");
         }
     }
     Ok(())

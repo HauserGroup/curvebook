@@ -582,10 +582,10 @@ fn qa_palette_invariants_zero_truncation_localization_dedup_equations_and_snappe
 }
 
 #[test]
+#[ignore = "manual screenshot capture helper; set CB_CAPTURE_PALETTE_SHOTS_DIR and run with -- --ignored (CB-1979)"]
 fn capture_optional_palette_screenshots() -> TestRes {
-    let Ok(dir) = std::env::var("CB_CAPTURE_PALETTE_SHOTS_DIR") else {
-        return Ok(());
-    };
+    let dir = std::env::var("CB_CAPTURE_PALETTE_SHOTS_DIR")
+        .map_err(|_| String::from("set CB_CAPTURE_PALETTE_SHOTS_DIR when running manual screenshot capture"))?;
     let prefix = std::env::var("CB_SHOT_PREFIX").unwrap_or_else(|_| String::from("shot"));
     let out_dir = PathBuf::from(dir);
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create_dir_all: {e}"))?;

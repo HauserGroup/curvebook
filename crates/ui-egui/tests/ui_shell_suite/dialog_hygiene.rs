@@ -68,12 +68,11 @@ fn assert_disabled_reason_in_meta_and_accesskit(driver: &EguiHumanPathDriver<'_,
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| panic!("I5.9: disabled `{widget_id}` must expose a non-empty disabled_reason"));
     assert_ne!(reason, "unavailable", "I5.9: `{widget_id}` must state the statistical/structural constraint, not bare `unavailable`");
-    if let Some(tree) = driver.accesskit_tree() {
-        let (_, ak_node) =
-            tree.nodes.iter().find(|(id, _)| *id == entry.accesskit_id).unwrap_or_else(|| panic!("AccessKit missing node for `{widget_id}`"));
-        assert!(ak_node.is_disabled(), "AccessKit node for `{widget_id}` must report disabled");
-        assert_eq!(ak_node.description(), Some(reason), "I5.9: AccessKit description for `{widget_id}` must expose disabled_reason `{reason}`");
-    }
+    let tree = driver.accesskit_tree().expect("CB-1983: AccessKit tree must be enabled in dialog hygiene tests");
+    let (_, ak_node) =
+        tree.nodes.iter().find(|(id, _)| *id == entry.accesskit_id).unwrap_or_else(|| panic!("AccessKit missing node for `{widget_id}`"));
+    assert!(ak_node.is_disabled(), "AccessKit node for `{widget_id}` must report disabled");
+    assert_eq!(ak_node.description(), Some(reason), "I5.9: AccessKit description for `{widget_id}` must expose disabled_reason `{reason}`");
 }
 
 /// Audit a settled `ui.inspect` dialog snapshot against `interface-design.md` §9.1 failure modes.
@@ -245,13 +244,12 @@ fn two_group_modal_enforces_i5_6_to_i5_9_no_wrapping_clouds_and_specialist_stagi
     assert!(!two_sided.label.contains("!="), "Two-sided alternative must not use ASCII `!=`, got `{}`", two_sided.label);
     let why_welch = driver.frame_meta().find_by_widget_id("edit.tg.why_welch_toggle").ok_or("missing unified edit.tg.why_welch_toggle disclosure")?;
     assert_eq!(why_welch.role, "disclosure", "Why Welch disclosure must use unified modal_info_disclosure");
-    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
-        assert!(
-            dlg_rect.height() <= 640.0,
-            "Collapsed Two-Group modal must fit its content naturally without a ~200 px bottom void, got height {:.1}",
-            dlg_rect.height()
-        );
-    }
+    let dlg_rect = driver.state().dialog_rect_pt.ok_or("CB-1983: expected dialog_rect_pt for Two-Group modal")?;
+    assert!(
+        dlg_rect.height() <= 640.0,
+        "Collapsed Two-Group modal must fit its content naturally without a ~200 px bottom void, got height {:.1}",
+        dlg_rect.height()
+    );
 
     // Expand More methods -> select Brunner-Munzel -> collapse -> verify "(1 modified)" badge.
     driver.click_widget_id("edit.tg.more_methods_toggle")?;
@@ -502,13 +500,12 @@ fn one_way_anova_enforces_v7_4_segmented_caps_and_titled_more_methods() -> TestR
     }
     assert_eq!(distinct_x_rails(&primary_rects).len(), 2, "I5.7: 7 primary post-hoc radios must align on 2 vertical rails");
     assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.dunn");
-    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
-        assert!(
-            dlg_rect.height() <= 635.0,
-            "Collapsed ANOVA Multiple Comparisons modal must fit naturally without a ~170 px void, got height {:.1}",
-            dlg_rect.height()
-        );
-    }
+    let dlg_rect = driver.state().dialog_rect_pt.ok_or("CB-1983: expected dialog_rect_pt for ANOVA modal")?;
+    assert!(
+        dlg_rect.height() <= 635.0,
+        "Collapsed ANOVA Multiple Comparisons modal must fit naturally without a ~170 px void, got height {:.1}",
+        dlg_rect.height()
+    );
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_none(), "More methods must start collapsed");
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.none").is_none(), "Uncorrected None is staged inside More methods");
 
@@ -616,10 +613,9 @@ fn capture_dialog_png(app: &mut UiApp, mode: UiThemeMode, out_dir: &Path, name: 
 }
 
 #[test]
+#[ignore = "manual screenshot capture helper; set CB_R36_5_SHOT_DIR and run with -- --ignored (CB-1979)"]
 fn dialog_hygiene_screenshot_audit_fixture() -> TestRes {
-    let Some(dir_os) = std::env::var_os("CB_R36_5_SHOT_DIR") else {
-        return Ok(());
-    };
+    let dir_os = std::env::var_os("CB_R36_5_SHOT_DIR").ok_or_else(|| String::from("set CB_R36_5_SHOT_DIR when running manual screenshot capture"))?;
     let out_dir = PathBuf::from(dir_os);
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let modes = [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast];

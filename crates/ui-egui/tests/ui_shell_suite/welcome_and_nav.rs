@@ -403,7 +403,9 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert_eq!(driver.state().app.document().data_sheets[0].title, "Kinetic Updated");
 
-    let (from, to) = (widget_center(&driver, "nav.sheet.data-1")?, widget_center(&driver, "nav.sheet.data-2")?);
+    // CB-1890 / CB-1980: the drop line sits immediately above the hovered row, so dragging `data-2`
+    // up onto `data-1` moves `data-2` above `data-1` -> `("data-2", "data-1")`.
+    let (from, to) = (widget_center(&driver, "nav.sheet.data-2")?, widget_center(&driver, "nav.sheet.data-1")?);
     driver.drag(from, to)?;
     assert_eq!(
         (driver.state().app.document().data_sheets[0].id.as_str(), driver.state().app.document().data_sheets[1].id.as_str()),

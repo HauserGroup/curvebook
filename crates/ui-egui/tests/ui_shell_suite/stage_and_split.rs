@@ -1019,8 +1019,9 @@ fn canvas_view_heatmap_colorbar_hover_readout() -> BoxRes {
 
     let paper = driver.state().paper_rect.expect("heatmap paper rect");
     let scene = driver.state().app.session().render_sheet_scene(&SheetId::new("g-heat"))?;
-    let cb_rect = scene.primitives.iter().find_map(|p| {
-        let curvebook_chart::ScenePrimitive::Path { path, fill: Some(_), .. } = p else { return None };
+    // CB-1977: Union all narrow filled colorbar gradient bands right of the plot midpoint; fail closed if missing.
+    let cb_rect = scene.primitives.iter().fold(None::<(f64, f64, f64, f64)>, |acc, p| {
+        let curvebook_chart::ScenePrimitive::Path { path, fill: Some(_), .. } = p else { return acc };
         let pts: Vec<(f64, f64)> = path
             .commands
             .iter()
@@ -1030,20 +1031,23 @@ fn canvas_view_heatmap_colorbar_hover_readout() -> BoxRes {
             })
             .collect();
         if pts.len() < 4 {
-            return None;
+            return acc;
         }
         let (x0, x1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(x, _)| (lo.min(x), hi.max(x)));
         let (y0, y1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, y)| (lo.min(y), hi.max(y)));
-        (x1 - x0 <= 24.0 && y1 - y0 >= 40.0 && x0 >= scene.plot_rect_pt.x + scene.plot_rect_pt.width * 0.5).then_some((x0, x1, y0, y1))
+        let (w, h) = (x1 - x0, y1 - y0);
+        if !(w > 0.5 && w <= 24.0 && h > 0.1 && x0 >= scene.plot_rect_pt.x + scene.plot_rect_pt.width * 0.5) {
+            return acc;
+        }
+        Some(acc.map_or((x0, x1, y0, y1), |(ax0, ax1, ay0, ay1)| (ax0.min(x0), ax1.max(x1), ay0.min(y0), ay1.max(y1))))
     });
-
-    if let Some((x0, x1, y0, y1)) = cb_rect {
-        let cx = ((x0 + x1) * 0.5) as f32 / scene.width_pt as f32 * paper.width() + paper.left();
-        let cy = ((y0 + y1) * 0.5) as f32 / scene.height_pt as f32 * paper.height() + paper.top();
-        driver.hover_at(pos2(cx, cy))?;
-        assert!(driver.state().colorbar_hovered);
-        assert!(driver.state().view.hover_readout.as_ref().is_some_and(|h| h.value_summary.contains('#')));
-    }
+    let (x0, x1, y0, y1) = cb_rect.ok_or("CB-1977: expected heatmap colorbar gradient steps in rendered scene")?;
+    assert!(y1 - y0 >= 40.0, "CB-1977: colorbar union height {:.1} pt < 40 pt", y1 - y0);
+    let cx = ((x0 + x1) * 0.5) as f32 / scene.width_pt as f32 * paper.width() + paper.left();
+    let cy = ((y0 + y1) * 0.5) as f32 / scene.height_pt as f32 * paper.height() + paper.top();
+    driver.hover_at(pos2(cx, cy))?;
+    assert!(driver.state().colorbar_hovered, "CB-1977: hovering colorbar ({cx}, {cy}) must set colorbar_hovered");
+    assert!(driver.state().view.hover_readout.as_ref().is_some_and(|h| h.value_summary.contains('#')), "CB-1977: missing hex swatch readout");
     Ok(())
 }
 
