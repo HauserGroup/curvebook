@@ -427,15 +427,29 @@ mod tests {
         app.execute_command("sheet.createData", json!({ "title": "Unsaved Work", "kind": "column", "cols": 1, "rows": 2 })).expect("dirty project");
         assert!(app.session.is_dirty());
 
-        let _ =
-            apply_single_ui_intent(&mut app, UiIntent::EngineCommand { command_id: String::from("project.instantiateTemplate"), params: json!({}) })
-                .expect("prompt");
+        let tpl_params = json!({ "template_id": "dose_response_4pl" });
+        let _ = apply_single_ui_intent(
+            &mut app,
+            UiIntent::EngineCommand { command_id: String::from("project.instantiateTemplate"), params: tpl_params.clone() },
+        )
+        .expect("prompt");
         assert!(app.egui_views.app_modals.unsaved_changes_open, "dirty project must prompt before template instantiation");
         assert_eq!(app.egui_views.app_modals.unsaved_changes_context, UnsavedChangesPromptContext::InstantiateTemplate);
         assert_eq!(app.document().data_sheets.len(), 1, "unsaved project must remain intact while prompt is open");
 
+        // Save on an untitled dirty project defers to host Save As and MUST preserve pending_template_params.
+        let _ = apply_single_ui_intent(&mut app, UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save }).expect("save untitled");
+        assert_eq!(app.egui_views.app_modals.pending_template_params, Some(tpl_params.clone()));
+        assert_eq!(app.egui_views.app_modals.pending_unsaved_context, Some(UnsavedChangesPromptContext::InstantiateTemplate));
+        assert_eq!(app.egui_views.app_modals.pending_unsaved_action, Some(UnsavedCloseAction::Save));
+        assert_eq!(app.document().data_sheets.len(), 1);
+
+        // Cancel clears pending_template_params and leaves the dirty project intact.
+        app.egui_views.app_modals.unsaved_changes_open = true;
+        app.egui_views.app_modals.unsaved_changes_context = UnsavedChangesPromptContext::InstantiateTemplate;
         let _ = apply_single_ui_intent(&mut app, UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Cancel }).expect("cancel");
         assert!(!app.egui_views.app_modals.unsaved_changes_open);
+        assert_eq!(app.egui_views.app_modals.pending_template_params, None);
         assert_eq!(app.document().data_sheets.len(), 1);
     }
 

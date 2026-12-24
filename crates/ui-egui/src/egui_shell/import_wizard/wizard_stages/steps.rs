@@ -1107,13 +1107,55 @@ mod tests {
         assert_eq!(ds.archetype.column_title(1), Some("B"));
         assert_eq!(ds.cell(curvebook_doc::CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(1.0)));
 
-        // CB-1925: Missing sentinels typed in wizard draft must populate `filter.missing_sentinels` for live links.
+        // CB-1925: Missing sentinels typed in wizard draft must populate `filter.missing_sentinels`
+        // and execute end-to-end through `table.pasteLink` via both `build_command_intent` and
+        // `commit_import_paste_dialog` (live external CSV with `-99` -> `CellValue::Empty`).
+        let tmp = curvebook_testkit::TempDirGuard::new("cb1925_live_link").expect("temp dir");
+        let csv_path = tmp.path().join("sentinels.csv");
+        std::fs::write(&csv_path, "A,B\n-99,2\n3,4\n").expect("write csv");
+        let csv_path_str = csv_path.to_string_lossy().into_owned();
+        app.session.set_path_policy(curvebook_engine::ExternalPathPolicy::unconstrained());
+
         wiz.origin_kind = ImportOriginKind::ExternalDelimitedFile;
-        wiz.file_path = String::from("/tmp/example.csv");
+        wiz.file_path = csv_path_str.clone();
+        wiz.raw_text = String::from("A,B\n-99,2\n3,4\n");
         wiz.is_live_link = true;
+        wiz.link_id = String::from("link-intent");
         let draft = ImportWizardPipelineDraft { missing_tokens_draft: String::from("-99, N/A, ."), ..ImportWizardPipelineDraft::default() };
         sync_wizard_filter_from_drafts(&mut wiz, &draft).expect("sync filter drafts");
         let spec = wiz.to_link_spec(Some(app.document()));
         assert_eq!(spec.filter.missing_sentinels, vec![String::from("-99"), String::from("N/A"), String::from(".")]);
+
+        // Path 1: wizard `build_command_intent` -> `table.pasteLink`.
+        app.execute_command("sheet.createData", serde_json::json!({ "title": "LinkIntent", "kind": "column", "cols": 2, "rows": 4 }))
+            .expect("create intent target");
+        let intent_target = app.document().data_sheets[1].id.clone();
+        let link_intent = wiz.build_command_intent(&intent_target, Some(app.document()));
+        assert_eq!(link_intent.command_id, "table.pasteLink");
+        app.execute_command(&link_intent.command_id, link_intent.params).expect("execute wizard pasteLink");
+        let ds_intent = app.document().data_sheet(&intent_target).expect("intent target");
+        assert_eq!(ds_intent.archetype.column_title(0), Some("A"));
+        assert_eq!(ds_intent.cell(curvebook_doc::CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Empty));
+        assert_eq!(ds_intent.cell(curvebook_doc::CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(2.0)));
+
+        // Path 2: `commit_import_paste_dialog` live-link (both populated `raw_text` and empty `raw_text` -> `commit_external_csv_live`).
+        for (idx, raw_text) in [String::from("A,B\n-99,2\n3,4\n"), String::new()].into_iter().enumerate() {
+            app.execute_command(
+                "sheet.createData",
+                serde_json::json!({ "title": format!("LinkCommit{idx}"), "kind": "column", "cols": 2, "rows": 4 }),
+            )
+            .expect("create commit target");
+            let commit_target = app.document().data_sheets.last().expect("commit target").id.clone();
+            let mut commit_wiz = wiz.clone();
+            commit_wiz.raw_text = raw_text;
+            commit_wiz.target_sheet_id = Some(commit_target.clone());
+            commit_wiz.link_id = format!("link-commit-{idx}");
+            app.grid.import = commit_wiz;
+            crate::import_state::commit_import_paste_dialog(&mut app).expect("commit live link with custom missing_sentinels");
+            let ds_commit = app.document().data_sheet(&commit_target).expect("commit target");
+            assert_eq!(ds_commit.archetype.column_title(0), Some("A"));
+            assert_eq!(ds_commit.cell(curvebook_doc::CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Empty));
+            assert_eq!(ds_commit.cell(curvebook_doc::CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(2.0)));
+        }
     }
 }

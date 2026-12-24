@@ -729,11 +729,12 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     }
                 }
             } else if prompt_ctx == crate::egui_shell::app_modals::UnsavedChangesPromptContext::InstantiateTemplate {
-                let tpl_params = app.egui_views.app_modals.pending_template_params.take();
                 match action {
-                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {}
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {
+                        app.egui_views.app_modals.pending_template_params = None;
+                    }
                     crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
-                        if let Some(params) = tpl_params {
+                        if let Some(params) = app.egui_views.app_modals.pending_template_params.take() {
                             let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
                             app.egui_views.launcher_open = false;
                             app.nav.welcome.open = false;
@@ -742,7 +743,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
                         if save_before_transition(app, action, prompt_ctx)?
-                            && let Some(params) = tpl_params
+                            && let Some(params) = app.egui_views.app_modals.pending_template_params.take()
                         {
                             let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
                             app.egui_views.launcher_open = false;

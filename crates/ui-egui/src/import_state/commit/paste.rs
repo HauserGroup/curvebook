@@ -135,36 +135,7 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
         )
     {
         let target_id = resolve_existing_target_sheet(app, state)?;
-        let mut params = serde_json::Map::new();
-        params.insert(String::from("target_sheet_id"), json!(target_id.as_str()));
-        params.insert(String::from("filter"), json!(state.filter));
-        params.insert(String::from("anchor"), json!(state.placement.anchor));
-        params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
-        params.insert(String::from("transpose"), json!(state.placement.transpose));
-        params.insert(String::from("propagate_title_header"), json!(state.has_header_row()));
-        params.insert(String::from("skip_contiguous_blanks"), json!(state.placement.skip_contiguous_blanks));
-        if !state.link_id.trim().is_empty() {
-            params.insert(String::from("link_id"), json!(state.link_id.trim()));
-        }
-        if !state.provenance_note.trim().is_empty() {
-            params.insert(String::from("provenance"), json!(state.provenance_note.trim()));
-        }
-        if let Some(pred) = live_row_predicate(&state.exclude_predicate, &app.locale_preset) {
-            params.insert(String::from("exclude_row_predicate"), json!(pred));
-        }
-        if matches!(state.origin_kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
-            let src = state.source_sheet_id.as_ref().ok_or_else(|| String::from("select an internal source sheet first"))?;
-            params.insert(String::from("source_sheet_id"), json!(src.as_str()));
-        } else {
-            let path = effective_text(app, "import_paste.input.path", &state.file_path);
-            if path.trim().is_empty() {
-                return Err(String::from("live external CSV link requires a file path"));
-            }
-            let (delim, dec) = effective_delimiter_and_decimal(app, state);
-            params.insert(String::from("source_path"), json!(path.trim()));
-            params.insert(String::from("delimiter"), json!(delim.to_string()));
-            params.insert(String::from("decimal_separator"), json!(dec.to_string()));
-        }
+        let params = build_live_link_params(app, state, &target_id, None)?;
         return app.execute_atomic_group(|a| {
             let out = a.execute_command("table.pasteLink", Value::Object(params)).map_err(|e| e.to_string())?;
             maybe_append_provenance_to_info(a, state, Some(target_id.as_str()))?;
@@ -290,29 +261,51 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
     })
 }
 
-fn commit_external_csv_live(app: &mut UiApp, state: &ImportState, path: &str) -> Result<Value, String> {
-    let target_id = resolve_existing_target_sheet(app, state)?;
+fn build_live_link_params(
+    app: &UiApp,
+    state: &ImportState,
+    target_id: &SheetId,
+    external_path_override: Option<&str>,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let mut link_spec = state.to_link_spec(Some(app.document()));
+    if matches!(state.origin_kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
+        if state.source_sheet_id.is_none() {
+            return Err(String::from("select an internal source sheet first"));
+        }
+    } else {
+        let resolved_path = match external_path_override {
+            Some(p) => p.to_owned(),
+            None => effective_text(app, "import_paste.input.path", &state.file_path),
+        };
+        if resolved_path.trim().is_empty() {
+            return Err(String::from("live external CSV link requires a file path"));
+        }
+        let (delim, dec) = effective_delimiter_and_decimal(app, state);
+        link_spec.source = curvebook_doc::LinkSource::ExternalDelimitedFile {
+            path: resolved_path.trim().to_owned(),
+            relative_path: None,
+            delimiter: delim,
+            decimal_separator: dec,
+        };
+    }
+    if let Some(pred) = live_row_predicate(&state.exclude_predicate, &app.locale_preset) {
+        link_spec.filter.exclude_row_predicate = Some(pred);
+    }
     let mut params = serde_json::Map::new();
     params.insert(String::from("target_sheet_id"), json!(target_id.as_str()));
-    params.insert(String::from("filter"), json!(state.filter));
-    params.insert(String::from("anchor"), json!(state.placement.anchor));
-    params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
-    params.insert(String::from("transpose"), json!(state.placement.transpose));
-    params.insert(String::from("propagate_title_header"), json!(state.placement.propagate_title_header));
-    params.insert(String::from("skip_contiguous_blanks"), json!(state.placement.skip_contiguous_blanks));
+    params.insert(String::from("link_spec"), json!(link_spec));
     if !state.link_id.trim().is_empty() {
         params.insert(String::from("link_id"), json!(state.link_id.trim()));
     }
     if !state.provenance_note.trim().is_empty() {
         params.insert(String::from("provenance"), json!(state.provenance_note.trim()));
     }
-    if let Some(pred) = live_row_predicate(&state.exclude_predicate, &app.locale_preset) {
-        params.insert(String::from("exclude_row_predicate"), json!(pred));
-    }
-    let (delim, dec) = effective_delimiter_and_decimal(app, state);
-    params.insert(String::from("source_path"), json!(path.trim()));
-    params.insert(String::from("delimiter"), json!(delim.to_string()));
-    params.insert(String::from("decimal_separator"), json!(dec.to_string()));
+    Ok(params)
+}
+
+fn commit_external_csv_live(app: &mut UiApp, state: &ImportState, path: &str) -> Result<Value, String> {
+    let target_id = resolve_existing_target_sheet(app, state)?;
+    let params = build_live_link_params(app, state, &target_id, Some(path))?;
     app.execute_atomic_group(|a| {
         let out = a.execute_command("table.pasteLink", Value::Object(params)).map_err(|e| e.to_string())?;
         maybe_append_provenance_to_info(a, state, Some(target_id.as_str()))?;
@@ -327,13 +320,16 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
     params.insert(String::from("link"), json!(false));
     params.insert(String::from("delimiter"), json!(delim.to_string()));
     params.insert(String::from("decimal_separator"), json!(dec.to_string()));
-    params.insert(String::from("has_header"), json!(state.header_rows > 0));
+    params.insert(String::from("has_header"), json!(state.has_header_row()));
     params.insert(String::from("header_rows"), json!(state.header_rows));
     params.insert(String::from("has_row_titles"), json!(state.has_row_titles));
     let target_id_opt = if state.target_existing_sheet {
         let target_id = resolve_existing_target_sheet(app, state)?;
+        let mut csv_filter = state.filter.clone();
+        csv_filter.missing_sentinels.clear();
+        csv_filter.filter_pattern = None;
         params.insert(String::from("sheet_id"), json!(target_id.as_str()));
-        params.insert(String::from("filter"), json!(state.filter));
+        params.insert(String::from("filter"), json!(csv_filter));
         params.insert(String::from("anchor"), json!(state.placement.anchor));
         params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
         params.insert(String::from("propagate_title_header"), json!(state.has_header_row()));
