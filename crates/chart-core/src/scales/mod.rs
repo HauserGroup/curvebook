@@ -51,9 +51,9 @@ pub(crate) use segments::{clip_edge_for_area_top, clip_edge_to_segment_cell, cli
 pub(crate) use segments::{resolve_exact_domain_with_warnings, resolve_sample_segment_domain};
 pub use shapes::{draw_arrow, summarize_warnings};
 pub(crate) use ticks::{
-    AdditionalXTickLayout, AdditionalYTickLayout, SegmentTickLabelSpec, compute_additional_ticks_for_segments,
-    compute_segment_major_ticks_with_multiplier, emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives,
-    emit_additional_y_tick_primitives, resolve_template_hooks_with_info, tick_span_offsets,
+    AdditionalTicksFormatCtx, AdditionalXTickLayout, AdditionalYTickLayout, SegmentTickLabelSpec, active_segment_scientific_multiplier_exp,
+    compute_additional_ticks_for_segments, compute_segment_major_ticks_with_multiplier, emit_additional_tick_gridline_segments,
+    emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, resolve_template_hooks_with_info, tick_span_offsets,
 };
 pub use ticks::{
     AxisTick, CategoricalTick, ResolvedAdditionalTick, TickComputeConfig, TickKind, compute_additional_ticks, compute_axis_ticks,

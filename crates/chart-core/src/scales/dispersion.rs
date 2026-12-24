@@ -5,7 +5,7 @@
 
 use curvebook_doc::{
     ErrorBarMetric, FigureStyleProfile, GraphKind, GraphSpec, GraphicalDataObject, MultivariatePlotMode, ProjectDocument, SubcolumnMode,
-    TableArchetype, WhiskerMethod,
+    SummaryMeasure, TableArchetype, WhiskerMethod, XColumnMode,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
@@ -17,9 +17,12 @@ use crate::scene::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnch
 const DISPERSION_SUBTITLE_COLOR: Rgba8 = Rgba8::rgb(82, 88, 98);
 const MIN_SUBTITLE_FONT_PT: f64 = 5.5;
 
-/// Canonical human-readable label for an [`ErrorBarMetric`] (`F4.5`).
+/// Canonical human-readable label for an [`ErrorBarMetric`] (`F4.5`, `CB-1848`, `CB-1849`).
 #[must_use]
 pub const fn error_bar_metric_label(metric: ErrorBarMetric, subcolumn_mode: Option<SubcolumnMode>) -> &'static str {
+    if matches!(subcolumn_mode, Some(SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits)) {
+        return "entered limits";
+    }
     match metric {
         ErrorBarMetric::Sd => "SD",
         ErrorBarMetric::Sem => "SEM",
@@ -27,13 +30,37 @@ pub const fn error_bar_metric_label(metric: ErrorBarMetric, subcolumn_mode: Opti
         ErrorBarMetric::InterquartileRange => "IQR",
         ErrorBarMetric::Range => "Range",
         ErrorBarMetric::ExplicitSubcolumns => match subcolumn_mode {
-            Some(SubcolumnMode::MeanSd | SubcolumnMode::MeanSdN) => "SD",
+            Some(SubcolumnMode::MeanSd | SubcolumnMode::MeanSdN | SubcolumnMode::MeanCvN) => "SD",
             Some(SubcolumnMode::MeanSem | SubcolumnMode::MeanSemN) => "SEM",
-            Some(SubcolumnMode::MeanCvN) => "%CV",
             Some(SubcolumnMode::MedianIqr) => "IQR",
-            Some(SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits) | None => "explicit bounds",
-            Some(SubcolumnMode::Single | SubcolumnMode::RawReplicates(_)) => "explicit bounds",
+            Some(SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits) => "entered limits",
+            None | Some(SubcolumnMode::Single | SubcolumnMode::RawReplicates(_)) => "explicit bounds",
         },
+    }
+}
+
+const fn error_bar_metric_label_for_summary(
+    metric: ErrorBarMetric,
+    subcolumn_mode: Option<SubcolumnMode>,
+    summary: Option<SummaryMeasure>,
+) -> &'static str {
+    if matches!(subcolumn_mode, Some(SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits)) {
+        return "entered limits";
+    }
+    if matches!(summary, Some(SummaryMeasure::GeometricMean)) {
+        match metric {
+            ErrorBarMetric::Sd => return "geometric SD",
+            ErrorBarMetric::Sem => return "geometric SEM",
+            _ => {}
+        }
+    }
+    error_bar_metric_label(metric, subcolumn_mode)
+}
+
+const fn gdo_summary_measure(gdo: &GraphicalDataObject) -> Option<SummaryMeasure> {
+    match gdo {
+        GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. } => Some(*summary),
+        _ => None,
     }
 }
 
@@ -111,14 +138,24 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
                             _ => false,
                         };
                         if can_draw_y_err && let Some(eb) = series.y_error_bars {
-                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, subcol_mode));
+                            push_unique_str(
+                                &mut error_bars,
+                                error_bar_metric_label_for_summary(eb.metric, subcol_mode, gdo_summary_measure(&series.gdo)),
+                            );
                         }
+                        let x_subcol_mode = ds.and_then(|d| match &d.archetype {
+                            TableArchetype::Xy(t) => match t.x_mode {
+                                XColumnMode::Numbers { subcolumn_mode, .. } => Some(subcolumn_mode),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
                         let can_draw_x_err = matches!(
                             ds.map(|d| &d.archetype),
                             Some(TableArchetype::Xy(t)) if t.x_mode.subcolumn_count() > 1
                         );
                         if can_draw_x_err && let Some(eb) = series.x_error_bars {
-                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, None));
+                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, x_subcol_mode));
                         }
                     }
                     GraphicalDataObject::Violin { .. } | GraphicalDataObject::BeforeAfterLines { .. } | GraphicalDataObject::PartsOfWhole { .. } => {}
@@ -138,7 +175,7 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
                     | GraphicalDataObject::ScatterAndLine { .. }
                     | GraphicalDataObject::FloatingBar { .. } => {
                         if let Some(eb) = y_error_bars {
-                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, None));
+                            push_unique_str(&mut error_bars, error_bar_metric_label_for_summary(eb.metric, None, gdo_summary_measure(gdo)));
                         }
                     }
                     _ => {}
@@ -270,7 +307,44 @@ pub fn emit_dispersion_subtitle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec};
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, DataSheet, ErrorBarMetric, ErrorBarSpec, GraphKind, GraphSheet, GraphicalDataObject, ProjectDocument, SheetId,
+        SubcolumnMode, SummaryMeasure, TableArchetype, XyTable,
+    };
+    use curvebook_palette::Rgba8;
+
+    #[test]
+    fn cb_1848_and_cb_1849_dispersion_labels_match_entered_limits_cv_and_geometric_summaries() {
+        assert_eq!(error_bar_metric_label(ErrorBarMetric::ConfidenceInterval95, Some(SubcolumnMode::MeanLowHigh)), "entered limits");
+        assert_eq!(error_bar_metric_label(ErrorBarMetric::Sd, Some(SubcolumnMode::UpperLowerLimits)), "entered limits");
+        assert_eq!(error_bar_metric_label(ErrorBarMetric::ExplicitSubcolumns, Some(SubcolumnMode::MeanCvN)), "SD");
+
+        let xy = XyTable::new(SubcolumnMode::MeanLowHigh, 1, 2).expect("xy");
+        let ds_mlh = DataSheet::new(SheetId::new("xy-mlh"), "MLH", TableArchetype::Xy(xy)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds_mlh.clone()).expect("add ds");
+        let mut gs_mlh = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mlh"), &ds_mlh).expect("gs");
+        gs_mlh.spec.kind = GraphKind::Xy;
+        gs_mlh.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
+        assert_eq!(dispersion_caption_for_graph(&gs_mlh.spec, &doc).as_deref(), Some("Error bars: entered limits"));
+
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4).expect("col");
+        let ds_geo = DataSheet::new(SheetId::new("col-geo"), "Geo", TableArchetype::Column(col)).expect("ds_geo");
+        doc.add_data_sheet(ds_geo.clone()).expect("add ds_geo");
+        let mut gs_geo = GraphSheet::new_uninitialized_for_data(SheetId::new("g-geo"), &ds_geo).expect("gs_geo");
+        gs_geo.spec.kind = GraphKind::Column;
+        gs_geo.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::GeometricMean,
+            fill_color: Rgba8::rgb(0, 114, 178),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 0.75,
+            replicate_overlay: None,
+        };
+        gs_geo.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+        assert_eq!(dispersion_caption_for_graph(&gs_geo.spec, &doc).as_deref(), Some("Error bars: geometric SD"));
+        gs_geo.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sem, ..ErrorBarSpec::default() });
+        assert_eq!(dispersion_caption_for_graph(&gs_geo.spec, &doc).as_deref(), Some("Error bars: geometric SEM"));
+    }
 
     #[test]
     fn dispersion_subtitle_bottom_y_returns_none_without_emitted_error_bars() {

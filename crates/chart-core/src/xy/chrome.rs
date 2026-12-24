@@ -60,13 +60,14 @@ pub fn render_cartesian_chrome_full(
         scene.warnings.extend(y2.warnings.iter().cloned());
     }
 
-    let x_add = resolve_segmented_additional_ticks(x_axis, &graph.spec.x_axis, &policy, doc, primary_opt);
-    let y_add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, primary_opt);
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let allow_mult = !matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let x_add = resolve_segmented_additional_ticks(x_axis, &graph.spec.x_axis, &policy, doc, primary_opt, allow_mult);
+    let y_add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, primary_opt, allow_mult);
     let y2_add = match (y2_axis, graph.spec.y2_axis.as_ref()) {
-        (Some(y2), Some(y2_spec)) => resolve_segmented_additional_ticks(y2, y2_spec, &policy, doc, primary_opt),
+        (Some(y2), Some(y2_spec)) => resolve_segmented_additional_ticks(y2, y2_spec, &policy, doc, primary_opt, allow_mult),
         _ => Vec::new(),
     };
-    let style = crate::resolve_figure_style(doc, &graph.spec);
     let x_spans: Vec<(f64, f64)> = x_axis.segments.iter().map(|s| (s.span_start_pt, s.span_end_pt)).collect();
     let y_spans: Vec<(f64, f64)> = y_axis.segments.iter().map(|s| (s.span_start_pt, s.span_end_pt)).collect();
     scene.with_group("grid", |scene| {

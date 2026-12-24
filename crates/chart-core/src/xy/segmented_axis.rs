@@ -6,7 +6,8 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, parse_markup};
 
 use crate::scales::{
-    AxisOrientation, ResolvedAdditionalTick, ResolvedAxis, compute_additional_ticks_for_segments, compute_segment_major_ticks_with_multiplier,
+    AdditionalTicksFormatCtx, AxisOrientation, ResolvedAdditionalTick, ResolvedAxis, active_segment_scientific_multiplier_exp,
+    compute_additional_ticks_for_segments, compute_segment_major_ticks_with_multiplier,
 };
 use crate::scene::{ChartScene, ChartWarning, LineCap, LineJoin, RectPt, StrokePaint};
 
@@ -179,7 +180,7 @@ pub(crate) fn preview_y_ticks_for_axis(
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut labels = y_axis.preview_tick_labels_with_multiplier(&policy, !legacy_v1, typography);
     if !graph.spec.y_axis.additional_ticks.is_empty() {
-        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id));
+        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id), !legacy_v1);
         for t in add {
             if let Some(rich) = t.label {
                 labels.push(rich.plain_text());
@@ -317,11 +318,18 @@ pub(super) fn resolve_segmented_additional_ticks(
     policy: &LocaleNumberPolicy,
     doc: &ProjectDocument,
     primary_id: Option<&SheetId>,
+    allow_multiplier: bool,
 ) -> Vec<ResolvedAdditionalTick> {
     if spec.additional_ticks.is_empty() {
         return Vec::new();
     }
+    let multiplier_exp = if allow_multiplier && axis.segments.len() == 1 && axis.show_tick_labels {
+        axis.segments.first().and_then(|seg| active_segment_scientific_multiplier_exp(seg, axis.tick_format, true))
+    } else {
+        None
+    };
     let segs: Vec<(usize, crate::scales::AxisMapping, f64, f64)> =
         axis.segments.iter().map(|s| (s.segment_index, s.mapping(), s.span_start_pt, s.span_end_pt)).collect();
-    compute_additional_ticks_for_segments(&segs, &spec.additional_ticks, axis.tick_format, policy, Some(doc), primary_id)
+    let fmt_ctx = AdditionalTicksFormatCtx { tick_format: axis.tick_format, policy, doc: Some(doc), primary_id, multiplier_exp };
+    compute_additional_ticks_for_segments(&segs, &spec.additional_ticks, &fmt_ctx)
 }
