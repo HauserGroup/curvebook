@@ -431,12 +431,59 @@ pub(super) struct ProtrusionCompileCtx<'a> {
     pub typography: &'a ExportTypography,
 }
 
+/// Exact resolved per-panel drawn geometry from the layout compiler (`CB-1721`).
+///
+/// Reflects the exact placement produced by [`crate::compile_layout`] for both freeform
+/// (`align_plot_origins`) and `protrusion_grid` + `shared_legend` modes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedLayoutPanelMetrics {
+    pub panel_index: usize,
+    pub panel_id: String,
+    pub graph_sheet_id: SheetId,
+    pub sub_width_pt: f64,
+    pub sub_height_pt: f64,
+    pub sub_plot_rect_pt: RectPt,
+    pub effective_scale: f64,
+    pub drawn_plot_rect_pt: RectPt,
+}
+
+pub(super) fn collect_resolved_panel_metrics(
+    live_graph_metas: &[LiveGraphMeta<'_>],
+    panels: &[PlacedPanel],
+    compiled_graphs: &[CompiledGraphEntry],
+) -> Vec<ResolvedLayoutPanelMetrics> {
+    let mut out = Vec::with_capacity(panels.len());
+    for panel in panels {
+        let Some(meta) = live_graph_metas.get(panel.panel_idx) else {
+            continue;
+        };
+        let Some(sub) = panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|e| e.scene.as_ref()) else {
+            continue;
+        };
+        let pr = sub.plot_rect_pt;
+        let s = panel.scale;
+        let drawn_plot_rect_pt = RectPt::new(panel.tx + s * pr.x, panel.ty + s * pr.y, pr.width * s, pr.height * s);
+        out.push(ResolvedLayoutPanelMetrics {
+            panel_index: panel.panel_idx,
+            panel_id: meta.item_id.to_owned(),
+            graph_sheet_id: meta.graph_sheet_id.clone(),
+            sub_width_pt: sub.width_pt,
+            sub_height_pt: sub.height_pt,
+            sub_plot_rect_pt: pr,
+            effective_scale: s,
+            drawn_plot_rect_pt,
+        });
+    }
+    out
+}
+
 /// Compile a [`LayoutSheet`] using the two-pass Protrusions Grid Layout Solver (`F6.3`, `F6.6`)
 /// and optional page-level shared & merged legend (`F6.4`).
 pub(super) fn compile_protrusion_grid_layout(
     layout: &LayoutSheet,
     doc: &ProjectDocument,
     ctx: &ProtrusionCompileCtx<'_>,
+    panel_metrics_out: Option<&mut Vec<ResolvedLayoutPanelMetrics>>,
 ) -> Result<ChartScene, ChartError> {
     let page_pt = layout.spec.page_size_pt();
     let pg = &layout.spec.protrusion_grid;
@@ -727,6 +774,11 @@ pub(super) fn compile_protrusion_grid_layout(
                 paint_order.push(LayoutPaintOrder::Other(item, eff_bounds));
             }
         }
+    }
+
+    if let Some(metrics_out) = panel_metrics_out {
+        *metrics_out = collect_resolved_panel_metrics(ctx.live_graph_metas, &panels, &pass2_graphs);
+        return Ok(scene);
     }
 
     let shared_legend_draw = prepared_legend.map(|(prep, lstyle)| {

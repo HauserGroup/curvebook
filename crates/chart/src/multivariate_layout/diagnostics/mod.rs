@@ -33,6 +33,37 @@ pub(super) use residuals_qq::{compile_lognormal_qq_plot, compile_normal_qq_plot,
 pub(super) use roc_forest::{compile_forest_plot, compile_roc_curve};
 pub(super) use volcano_ba::{compile_bland_altman, compile_volcano};
 
+pub(super) fn volcano_thresholds(spec: &curvebook_doc::GraphSpec, is_difference_units: bool) -> (Option<(f64, f64)>, f64) {
+    let volc = &spec.volcano;
+    let cuts = match (volc.fc_lower, volc.fc_upper) {
+        (Some(lo), Some(hi)) if lo.abs() <= 1e-12 && hi.abs() <= 1e-12 => None,
+        (Some(lo), Some(hi)) => Some((lo, hi)),
+        (Some(lo), None) if lo.abs() <= 1e-12 => None,
+        (Some(lo), None) => Some((-lo.abs(), lo.abs())),
+        (None, Some(hi)) if hi.abs() <= 1e-12 => None,
+        (None, Some(hi)) => Some((-hi.abs(), hi.abs())),
+        (None, None) => {
+            let mut fc_cuts: Vec<f64> = spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
+            fc_cuts.sort_by(f64::total_cmp);
+            match fc_cuts.as_slice() {
+                [neg, pos, ..] => Some((*neg, *pos)),
+                [one] => Some((-one.abs(), one.abs())),
+                [] => (!is_difference_units).then_some((-1.0, 1.0)),
+            }
+        }
+    };
+    let p_cut = spec.y_axis.thresholds.first().map_or_else(|| -(0.05_f64.log10()), |t| t.value);
+    (cuts, p_cut)
+}
+
+/// Resolve the active volcano-plot fold-change cutoffs `(lower, upper)` matching the exact
+/// rendering logic (including `(Some(0.0), Some(0.0))` meaning explicit no cutoff; `CB-1808`).
+#[must_use]
+pub fn resolve_volcano_fc_cutoffs(graph: &GraphSheet, doc: &ProjectDocument) -> Option<(f64, f64)> {
+    let is_diff = volcano_ba::volcano_is_difference_units(graph, doc);
+    volcano_thresholds(&graph.spec, is_diff).0
+}
+
 use crate::scene::{ChartWarning, SourceCellId};
 
 // ============================================================================
@@ -176,7 +207,14 @@ fn ols_residuals(pairs: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let my = pairs.iter().map(|p| p.1).sum::<f64>() / nf;
     let sxx = pairs.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum::<f64>();
     let sxy = pairs.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>();
-    let slope = if sxx > 1e-12 { sxy / sxx } else { 0.0 };
+    let x_scale_sq = pairs.iter().map(|p| p.0 * p.0).fold(0.0_f64, f64::max);
+    let sxx_tol = x_scale_sq * f64::EPSILON * f64::EPSILON;
+    let slope = if sxx.is_finite() && sxx > sxx_tol {
+        let s = sxy / sxx;
+        if s.is_finite() { s } else { 0.0 }
+    } else {
+        0.0
+    };
     let intercept = my - slope * mx;
     pairs
         .iter()
