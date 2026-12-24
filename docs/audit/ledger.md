@@ -5122,3 +5122,61 @@ No finding recorded.
 #### Coverage: remaining app, widget and corpus-tool files
 
 Read: the parts of the desktop and command-line apps, `ui-os`, `ui-kit`, fonts, text shapes and corpus tool that earlier sections had listed as unread. The second half of `ui-kit/src/icons/svg_parser.rs` was also read, without a finding. Not read: `startup_log.rs` after line 480. All rows of the generated `ui_catalog.rs` were compared with their source and match. Checked and in order: Greek and Cyrillic shapes, icon names, theme contrast and the Mac menu. The first, second and seventh findings were reproduced with the command-line program.
+
+#### Section: remaining tooling and test-helper files
+
+##### Pass 1: bugs
+
+### CB-1994 — The manual shows raw HTML tags around the "Automation" sections
+
+- **Severity:** `P2`
+- **Location:** `xtask/src/docs_site/markdown.rs` (`HtmlRenderer::emit_leaf_event`); `xtask/src/docs_site/verify.rs` (`check_unrendered_markup`)
+- **Evidence:** The page builder escapes all HTML except comments and `<br>`, but eight analysis guides use `<details>` and `<summary>`. The check looks only for some formula and callout marks. Confirmed in the code, with 32 blocks in the sources; the review saw the same tags on the public pages.
+- **Trigger / Impact:** Readers see text such as `<details>` on the page, and options that should be folded away are always open.
+- **Suggested Fix:** Allow these two tags without attributes, and make any other HTML in a guide a build error.
+
+### CB-1995 — Some formulas in the manual show command names as words
+
+- **Severity:** `P3`
+- **Location:** `xtask/src/docs_site/markdown.rs` (`render_tex_command`, `TEX_SYMBOL_PAIRS`)
+- **Evidence:** An unknown command is printed as its name without the backslash, so the page check cannot find it. `\mid` and `\top` are missing from the table. Confirmed in the code; the review saw `P(Y=1 mid X)` and `c^top` on the public pages.
+- **Trigger / Impact:** The formulas for logistic regression, survival and contrasts are hard to read or look wrong.
+- **Suggested Fix:** Add the missing symbols, and make an unknown command a build error.
+
+### CB-1996 — A one-word author name is credited as a GitHub account
+
+- **Severity:** `P3`
+- **Location:** `xtask/src/contributors.rs` (`resolve_github_login`)
+- **Evidence:** Without a GitHub address, any name of up to 39 letters, digits or hyphens is taken as an account name. By reading. No wrong credit exists today.
+- **Trigger / Impact:** A commit by "Anna" would credit an unrelated account with that name.
+- **Suggested Fix:** Accept such a name only if it is listed in `people.toml`.
+
+##### Pass 2: hardening
+
+### CB-1997 — A code block right after a table hides later tables from the status check
+
+- **Severity:** `P3`
+- **Location:** `xtask/src/scan_util.rs` (`parse_md_tables`)
+- **Evidence:** The line that opens the code block is processed twice, which opens and closes the block. Its real end then starts a new block. By reading; the review reproduced it in a copy of the logic. No current document has this layout.
+- **Trigger / Impact:** A duplicate entry in a later table is not reported (pitfall #27).
+- **Suggested Fix:** Do not update the code-block state inside the row loop, and add a test.
+
+### CB-1998 — The tests of the reference-value check are never run
+
+- **Severity:** `P3`
+- **Location:** `crates/testkit/reference/test_oracle_drift.py`; `.github/workflows/oracles.yml`
+- **Evidence:** A search finds no workflow, script or gate that runs this file. By reading.
+- **Trigger / Impact:** A change that makes the weekly check too lenient goes unnoticed. Related: CB-1952.
+- **Suggested Fix:** Run the tests before the check.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: remaining tooling and test-helper files
+
+Read: nearly all of the remaining `xtask` modules and the shared test helpers. Not read: the end of `scan_util.rs`, `null_oracle.rs`, `render_parity.rs` and the separate test files of two gates (some of these were covered in the first tooling section). Checked and in order: generated-file checks, the build lock, the archive reader, the brand scan and the number and hash helpers. The page builder was not run here.
