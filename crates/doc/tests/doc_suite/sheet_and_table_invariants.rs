@@ -466,11 +466,7 @@ fn fa_sec02_11_deserialize_enforces_domain_bounds_on_specs_and_sheets() -> TestR
             "replicate_overlay": null
         }
     });
-    assert_width_rejected(
-        bar_spec,
-        |v| v["series"][0]["gdo"]["BarWithReplicates"]["border_width_pt"] = serde_json::json!(-1.0),
-        "border_width_pt",
-    );
+    assert_width_rejected(bar_spec, |v| v["series"][0]["gdo"]["BarWithReplicates"]["border_width_pt"] = serde_json::json!(-1.0), "border_width_pt");
 
     let mut line_spec = base_gjson.clone();
     line_spec["series"][0]["gdo"] = serde_json::json!({
@@ -501,11 +497,7 @@ fn fa_sec02_11_deserialize_enforces_domain_bounds_on_specs_and_sheets() -> TestR
             "border_width_pt": 1.0
         }
     });
-    assert_width_rejected(
-        fbar_spec,
-        |v| v["series"][0]["gdo"]["FloatingBar"]["border_width_pt"] = serde_json::json!(-2.0),
-        "border_width_pt",
-    );
+    assert_width_rejected(fbar_spec, |v| v["series"][0]["gdo"]["FloatingBar"]["border_width_pt"] = serde_json::json!(-2.0), "border_width_pt");
 
     let mut ba_spec = base_gjson.clone();
     ba_spec["series"][0]["gdo"] = serde_json::json!({
@@ -515,11 +507,7 @@ fn fa_sec02_11_deserialize_enforces_domain_bounds_on_specs_and_sheets() -> TestR
             "stroke_width_pt": 1.0
         }
     });
-    assert_width_rejected(
-        ba_spec,
-        |v| v["series"][0]["gdo"]["BeforeAfterLines"]["stroke_width_pt"] = serde_json::json!(-1.0),
-        "stroke_width_pt",
-    );
+    assert_width_rejected(ba_spec, |v| v["series"][0]["gdo"]["BeforeAfterLines"]["stroke_width_pt"] = serde_json::json!(-1.0), "stroke_width_pt");
 
     let mut km_spec = base_gjson;
     km_spec["series"][0]["gdo"] = serde_json::json!({
@@ -531,11 +519,7 @@ fn fa_sec02_11_deserialize_enforces_domain_bounds_on_specs_and_sheets() -> TestR
             "ci_dashed": false
         }
     });
-    assert_width_rejected(
-        km_spec,
-        |v| v["series"][0]["gdo"]["KaplanMeierStep"]["stroke_width_pt"] = serde_json::json!(-1.0),
-        "stroke_width_pt",
-    );
+    assert_width_rejected(km_spec, |v| v["series"][0]["gdo"]["KaplanMeierStep"]["stroke_width_pt"] = serde_json::json!(-1.0), "stroke_width_pt");
 
     let mv = MultipleVariablesTable::new(2, 2)?;
     let mv_ds = DataSheet::new("mv-g", "MV", TableArchetype::MultipleVariables(mv))?;

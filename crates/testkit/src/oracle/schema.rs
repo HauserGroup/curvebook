@@ -341,13 +341,7 @@ impl ExpectedValue {
                     }
                 }
             }
-            Self::NonFinite(_)
-            | Self::Bool(_)
-            | Self::String(_)
-            | Self::Null
-            | Self::StringVec(_)
-            | Self::BoolVec(_)
-            | Self::OptBoolVec(_) => {}
+            Self::NonFinite(_) | Self::Bool(_) | Self::String(_) | Self::Null | Self::StringVec(_) | Self::BoolVec(_) | Self::OptBoolVec(_) => {}
         }
         min_nz
     }
