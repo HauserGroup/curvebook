@@ -5044,3 +5044,151 @@ No finding recorded.
 About 4,030 test functions and the reference files were scanned for weak patterns, and those with a hit were read in context; whole files were not read. No unused reference values and no test that is always true by construction were found in these crates. The loose tolerances for small *P* values that this review also found are recorded with the tooling findings.
 
 _Remediation: every finding in this wave (`CB-1863`–`CB-1984`: 122 findings — 8 `P1`, 58 `P2`, 56 `P3`; combined across Waves 1–3 completing all 483/483 findings `CB-1502`–`CB-1984`: 29 `P1`, 208 `P2`, 246 `P3`) is fixed and verified on branch `fix/post-66bcaf8d-wave` (descended from ledger-only `audit/post-66bcaf8d-wave`). Note on prior-wave overlap: `CB-1957` was already resolved by Wave 2 `CB-1856` (Wave 3 tightened 3 stale CB-411 negative `methods_report` guards), and `CB-1980` was already resolved across Wave 1 `CB-1612` / Wave 2 `CB-1820` & `CB-1855` (Wave 3 aligned navigator drag-reorder assertions with `CB-1890`)._
+
+#### Section: remaining app, widget and corpus-tool files
+
+##### Pass 1: bugs
+
+### CB-1985 — Entering "Yes" or "no" from the command line stores "true" or "false"
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook-cli/src/cmd_commands.rs` (`parse_multi_branch`, `parse_bool_literal`)
+- **Evidence:** If a value may have several types, every other type is tried before text, and yes/no counts as a boolean. Reproduced: `table.setCell --value Yes` on a category column stored the text `true` and reported success.
+- **Trigger / Impact:** The cell becomes a new category next to the existing "Yes" cells, so group counts and tests are wrong.
+- **Suggested Fix:** Where text is also allowed, accept only `true` and `false` as booleans.
+
+### CB-1986 — Category names with a comma are split, and the wrong order is reported as success
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook-cli/src/cmd_commands.rs` (`parse_array_value`); `table.setCategoricalOrder` in `crates/engine`
+- **Evidence:** A list is split at every comma, and quotes do not protect a name. Reproduced: `--levels "Dose, low,Dose, high"` stored the order `Dose`, `low`, `Dose`, `high` and returned success with the order high, low, the reverse of the request. The JSON form gave the right order.
+- **Trigger / Impact:** The order sets the reference category and the order in graphs, so a comparison can be read the wrong way round.
+- **Suggested Fix:** Split with CSV quoting rules, and reject names that match no level.
+
+### CB-1987 — Shortcuts from `shortcuts.json` disappear after the first save of preferences
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/paths_and_prefs.rs` (`load_shortcut_preferences_inner`, `save_shortcut_preferences_with_key`); `docs/reference/settings.md`
+- **Evidence:** `shortcuts.json` is read only when `preferences.json` does not exist. The next save creates `preferences.json`, but leaves out the shortcuts because they are unchanged. From then on neither file supplies them. The manual says that both files are written and that `shortcuts.json` can be copied alone. By reading.
+- **Trigger / Impact:** Shortcuts copied to a new computer work for one session. On a computer that already has preferences they never load.
+- **Suggested Fix:** Read `shortcuts.json` when the preferences hold no shortcuts, or save them after reading, and correct the manual.
+
+### CB-1988 — The print size is wrong on a rotated Linux monitor
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/gui_window/screen_density.rs` (`parse_xrandr_output_line`)
+- **Evidence:** The size in pixels is paired with the size in millimetres as printed. For a rotated screen `xrandr` gives the first after rotation and the second before it, from general knowledge of the tool. By reading.
+- **Trigger / Impact:** The two directions disagree, so the default of 96 pixels per inch is used and "Actual Print Size" is off, by about 12% on a typical 27-inch screen.
+- **Suggested Fix:** Swap the millimetres when the line says `left` or `right`.
+
+### CB-1989 — The Traditional Chinese font on Windows is never loaded
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-os/src/font_discovery.rs` (`is_relevant_host_font_filename`); `crates/ui-egui/src/egui_shell/fonts/assembly.rs`
+- **Evidence:** The font list asks for Microsoft JhengHei, but its file `msjh.ttc` is not in the list of files and matches none of the filter words. By reading; the file name is from general knowledge.
+- **Trigger / Impact:** Traditional Chinese text is drawn with another font and may show mainland letter shapes.
+- **Suggested Fix:** Add the file and the word `msjh`.
+
+### CB-1990 — Deming regression on summary data blames an option that was not chosen
+
+- **Severity:** `P3`
+- **Location:** `crates/fit-models/src/error.rs` (`FitError::RequiresRawReplicates`); `crates/fit/src/linear_deming.rs`
+- **Evidence:** The message says that the "selected robust/outlier/normality option" needs raw replicates. Deming regression raises the same error without any such option. Confirmed in the code; the review also reproduced it.
+- **Trigger / Impact:** The user looks for a setting that is not the cause.
+- **Suggested Fix:** Name the analysis in the message.
+
+### CB-1991 — A missing numeric column is reported as too few observations
+
+- **Severity:** `P3`
+- **Location:** `crates/fit-models/src/types.rs`
+- **Evidence:** The code counts columns but uses the error for observations. Reproduced: a table with one numeric variable and four rows gives "insufficient observations: need at least 2, got 1".
+- **Trigger / Impact:** The user adds rows when a second numeric variable is missing.
+- **Suggested Fix:** Say that regression needs one numeric variable for X and one for Y.
+
+### CB-1992 — The corpus tool does not count upper-case superscript and subscript tags
+
+- **Severity:** `P3`
+- **Location:** `tools/interop-corpus/src/observe/pzfx.rs`
+- **Evidence:** The tag list has `sup` and `Sup` but not `SUP`, which another list in the same file does have. By reading. Developer tool only.
+- **Trigger / Impact:** The summary understates how often these tags occur.
+- **Suggested Fix:** Ignore case when comparing tags.
+
+##### Pass 2: hardening
+
+### CB-1993 — Two intended size limits count as unexpected failures in the corpus check
+
+- **Severity:** `P3`
+- **Location:** `tools/interop-corpus/src/conformance/pipeline.rs` (`is_documented_safety_cap_error`)
+- **Evidence:** The list lacks `ImageAssetsTooLarge`, which the archive import raises, and `ProjectCellTextTooLarge`. By reading. Developer tool only.
+- **Trigger / Impact:** A valid file that is refused for its size makes the strict check fail.
+- **Suggested Fix:** Add both, and list every variant instead of using a catch-all.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: remaining app, widget and corpus-tool files
+
+Read: the parts of the desktop and command-line apps, `ui-os`, `ui-kit`, fonts, text shapes and corpus tool that earlier sections had listed as unread. The second half of `ui-kit/src/icons/svg_parser.rs` was also read, without a finding. Not read: `startup_log.rs` after line 480. All rows of the generated `ui_catalog.rs` were compared with their source and match. Checked and in order: Greek and Cyrillic shapes, icon names, theme contrast and the Mac menu. The first, second and seventh findings were reproduced with the command-line program.
+
+#### Section: remaining tooling and test-helper files
+
+##### Pass 1: bugs
+
+### CB-1994 — The manual shows raw HTML tags around the "Automation" sections
+
+- **Severity:** `P2`
+- **Location:** `xtask/src/docs_site/markdown.rs` (`HtmlRenderer::emit_leaf_event`); `xtask/src/docs_site/verify.rs` (`check_unrendered_markup`)
+- **Evidence:** The page builder escapes all HTML except comments and `<br>`, but eight analysis guides use `<details>` and `<summary>`. The check looks only for some formula and callout marks. Confirmed in the code, with 32 blocks in the sources; the review saw the same tags on the public pages.
+- **Trigger / Impact:** Readers see text such as `<details>` on the page, and options that should be folded away are always open.
+- **Suggested Fix:** Allow these two tags without attributes, and make any other HTML in a guide a build error.
+
+### CB-1995 — Some formulas in the manual show command names as words
+
+- **Severity:** `P3`
+- **Location:** `xtask/src/docs_site/markdown.rs` (`render_tex_command`, `TEX_SYMBOL_PAIRS`)
+- **Evidence:** An unknown command is printed as its name without the backslash, so the page check cannot find it. `\mid` and `\top` are missing from the table. Confirmed in the code; the review saw `P(Y=1 mid X)` and `c^top` on the public pages.
+- **Trigger / Impact:** The formulas for logistic regression, survival and contrasts are hard to read or look wrong.
+- **Suggested Fix:** Add the missing symbols, and make an unknown command a build error.
+
+### CB-1996 — A one-word author name is credited as a GitHub account
+
+- **Severity:** `P3`
+- **Location:** `xtask/src/contributors.rs` (`resolve_github_login`)
+- **Evidence:** Without a GitHub address, any name of up to 39 letters, digits or hyphens is taken as an account name. By reading. No wrong credit exists today.
+- **Trigger / Impact:** A commit by "Anna" would credit an unrelated account with that name.
+- **Suggested Fix:** Accept such a name only if it is listed in `people.toml`.
+
+##### Pass 2: hardening
+
+### CB-1997 — A code block right after a table hides later tables from the status check
+
+- **Severity:** `P3`
+- **Location:** `xtask/src/scan_util.rs` (`parse_md_tables`)
+- **Evidence:** The line that opens the code block is processed twice, which opens and closes the block. Its real end then starts a new block. By reading; the review reproduced it in a copy of the logic. No current document has this layout.
+- **Trigger / Impact:** A duplicate entry in a later table is not reported (pitfall #27).
+- **Suggested Fix:** Do not update the code-block state inside the row loop, and add a test.
+
+### CB-1998 — The tests of the reference-value check are never run
+
+- **Severity:** `P3`
+- **Location:** `crates/testkit/reference/test_oracle_drift.py`; `.github/workflows/oracles.yml`
+- **Evidence:** A search finds no workflow, script or gate that runs this file. By reading.
+- **Trigger / Impact:** A change that makes the weekly check too lenient goes unnoticed. Related: CB-1953.
+- **Suggested Fix:** Run the tests before the check.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: remaining tooling and test-helper files
+
+Read: nearly all of the remaining `xtask` modules and the shared test helpers. Not read: the end of `scan_util.rs`, `null_oracle.rs`, `render_parity.rs` and the separate test files of two gates (some of these were covered in the first tooling section). Checked and in order: generated-file checks, the build lock, the archive reader, the brand scan and the number and hash helpers. The page builder was not run here.
