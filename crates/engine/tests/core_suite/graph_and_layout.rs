@@ -2673,21 +2673,18 @@ fn graph_apply_style_from_batch_toggles_four_groups_inheritance_and_overrides() 
 #[test]
 fn axis_link_groups_f5_3_advisories_direct_label_offset_and_pointer_guards() {
     // 1. Axis link groups lifecycle, union autorange, propagation, unlink, duplicate, delete, & refusals.
-    let mut s = session_with(
-        "Axis Link Groups",
-        vec![xy_sheet(
-            "d-xy",
-            "Dose",
-            "X",
-            &[1.0, 2.0, 3.0, 4.0],
-            &[("S1", &[2.0, 4.0, 5.0, 3.0]), ("S2", &[3.0, 6.0, 8.0, 7.0]), ("S3", &[1.5, 2.5, 3.5, 2.0])],
-        )],
+    let d = xy_sheet(
+        "d-xy",
+        "Dose",
+        "X",
+        &[1.0, 2.0, 3.0, 4.0],
+        &[("S1", &[2.0, 4.0, 5.0, 3.0]), ("S2", &[3.0, 6.0, 8.0, 7.0]), ("S3", &[1.5, 2.5, 3.5, 2.0])],
     );
+    let mut s = session_with("Axis Link Groups", vec![d]);
     let created = ok_cmd(&mut s, "graph.create", json!({ "data_sheet_id": "d-xy", "sheet_id": "g-set", "one_per_data_set": true, "kind": "xy" }));
     assert_eq!((created.payload["axis_link_group_ids"].as_array().unwrap().len(), s.document().axis_link_groups.len()), (2, 2));
     let (sc1, sc2) = (compile_graph(gs(&s, "g-set_1"), s.document()).unwrap(), compile_graph(gs(&s, "g-set_2"), s.document()).unwrap());
     assert!(sc1.resolved_y_domain == sc2.resolved_y_domain && sc1.resolved_y_domain.unwrap().1 >= 8.0);
-
     set_cell(&mut s, "d-xy", 3, 1, json!(45.0));
     let (sc1e, sc2e) = (compile_graph(gs(&s, "g-set_1"), s.document()).unwrap(), compile_graph(gs(&s, "g-set_2"), s.document()).unwrap());
     assert!(sc1e.resolved_y_domain == sc2e.resolved_y_domain && sc1e.resolved_y_domain.unwrap().1 >= 45.0);
@@ -2696,7 +2693,6 @@ fn axis_link_groups_f5_3_advisories_direct_label_offset_and_pointer_guards() {
     assert!(compile_graph(gs(&s, "g-set_1"), s.document()).unwrap().resolved_y_domain.unwrap().1 >= 45.0);
     ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g-set_2", "spec": { "hide_excluded_points": true } }));
     assert!(compile_graph(gs(&s, "g-set_1"), s.document()).unwrap().resolved_y_domain.unwrap().1 < 20.0);
-
     assert_bad_input(&mut s, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "scale": "log10" } }));
     ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "scale": "log10" }, "propagate_to_link_group": true }));
     assert_eq!(gs(&s, "g-set_2").spec.y_axis.segments[0].scale, GraphAxisScale::Log10);
