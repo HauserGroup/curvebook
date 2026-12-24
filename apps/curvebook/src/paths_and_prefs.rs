@@ -460,11 +460,10 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
         for (key, err) in load_bool_pref_specs(app, &prefs.extra) {
             eprintln!("curvebook preferences warning: ignoring invalid {key} in `{}`: {err}", paths.preferences_file.display());
         }
-        if prefs.shortcuts.is_empty() {
-            return Ok(0);
+        if !prefs.shortcuts.is_empty() {
+            let text = serde_json::to_string(&prefs.shortcuts).map_err(|err| err.to_string())?;
+            return app.shortcuts.import_overrides_json(&text);
         }
-        let text = serde_json::to_string(&prefs.shortcuts).map_err(|err| err.to_string())?;
-        return app.shortcuts.import_overrides_json(&text);
     }
     if paths.shortcuts_file.is_file() {
         let raw = curvebook_platform::fs::read_regular_file_utf8(&paths.shortcuts_file, MAX_PREFERENCES_FILE_BYTES)
@@ -501,7 +500,7 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
     let raw_shortcuts = app.shortcuts.export_overrides_json()?;
     let shortcuts: BTreeMap<String, String> = serde_json::from_str(&raw_shortcuts).map_err(|err| err.to_string())?;
     prefs.version = CURRENT_PREFERENCES_VERSION;
-    if shortcuts != baseline.shortcuts {
+    if shortcuts != baseline.shortcuts || (prefs.shortcuts.is_empty() && !shortcuts.is_empty()) {
         prefs.shortcuts = shortcuts;
     }
     if (app.ui_scale() - baseline.ui_scale).abs() > 0.001 || !prefs.extra.contains_key("ui_scale") {
@@ -550,5 +549,68 @@ mod xdg_tests {
         .expect("relative XDG vars should fall back to HOME");
         assert_eq!(cfg, PathBuf::from("/opt/researcher/.config/curvebook"));
         assert_eq!(data, PathBuf::from("/opt/researcher/.local/share/curvebook"));
+    }
+}
+
+#[cfg(test)]
+mod shortcuts_persistence_tests {
+    use curvebook_format::versioned::{PreferencesFile, load_preferences_file, save_preferences_file};
+    use curvebook_ui_egui::{UiApp, UiThemeMode};
+
+    use super::{load_shortcut_preferences, resolve_app_paths, save_shortcut_preferences};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cb-prefs-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp prefs dir");
+        dir
+    }
+
+    #[test]
+    fn shortcuts_json_survives_first_preferences_save_and_loads_when_prefs_has_no_shortcuts() {
+        // Case 1: New machine with only shortcuts.json copied in -> saved into preferences.json
+        // even when shortcuts are not modified during the first session (CB-1987).
+        let dir1 = temp_dir("new-machine");
+        let paths1 = resolve_app_paths(None, Some(&dir1)).expect("resolve portable paths");
+        std::fs::create_dir_all(&paths1.config_dir).expect("create config dir");
+        std::fs::write(&paths1.shortcuts_file, r#"{"ui.palette.open":"F6","ui.pane.cycle":"Cmd+K"}"#).expect("write shortcuts.json");
+
+        let mut app1 = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app1, &paths1).expect("load shortcuts.json"), 2);
+        assert_eq!(app1.shortcuts.active_combo("ui.palette.open"), Some("F6"));
+        app1.set_theme_mode(UiThemeMode::Dark);
+        save_shortcut_preferences(&app1, &paths1).expect("first save creates preferences.json");
+
+        let saved1 = load_preferences_file(&paths1.preferences_file).expect("read saved preferences.json");
+        assert_eq!(saved1.shortcuts.get("ui.palette.open").map(String::as_str), Some("F6"));
+        assert_eq!(saved1.shortcuts.get("ui.pane.cycle").map(String::as_str), Some("Cmd+K"));
+
+        // Removing shortcuts.json afterwards must still load the persisted shortcuts on next launch.
+        std::fs::remove_file(&paths1.shortcuts_file).expect("remove standalone shortcuts.json");
+        let mut app1_reopened = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app1_reopened, &paths1).expect("reload preferences.json"), 2);
+        assert_eq!(app1_reopened.shortcuts.active_combo("ui.palette.open"), Some("F6"));
+        assert_eq!(app1_reopened.theme.mode, UiThemeMode::Dark);
+        let _ = std::fs::remove_dir_all(&dir1);
+
+        // Case 2: Machine already has preferences.json with empty shortcuts and user copies shortcuts.json.
+        let dir2 = temp_dir("existing-prefs");
+        let paths2 = resolve_app_paths(None, Some(&dir2)).expect("resolve portable paths");
+        std::fs::create_dir_all(&paths2.config_dir).expect("create config dir");
+        let existing_prefs = PreferencesFile { theme: Some(String::from("dark")), ..PreferencesFile::default() };
+        save_preferences_file(&paths2.preferences_file, &existing_prefs).expect("seed preferences.json");
+        std::fs::write(&paths2.shortcuts_file, r#"{"ui.palette.open":"F7"}"#).expect("write shortcuts.json");
+
+        let mut app2 = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app2, &paths2).expect("load fallback shortcuts.json"), 1);
+        assert_eq!(app2.theme.mode, UiThemeMode::Dark);
+        assert_eq!(app2.shortcuts.active_combo("ui.palette.open"), Some("F7"));
+        save_shortcut_preferences(&app2, &paths2).expect("persist imported shortcuts");
+        let saved2 = load_preferences_file(&paths2.preferences_file).expect("read updated preferences.json");
+        assert_eq!(saved2.shortcuts.get("ui.palette.open").map(String::as_str), Some("F7"));
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

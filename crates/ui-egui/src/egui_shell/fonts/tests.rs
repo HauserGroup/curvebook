@@ -581,6 +581,27 @@ fn cjk_locale_precedence_reorders_fallback_families() {
     assert!(first_cjk_for(CjkFontPrecedence::SimplifiedChinese).contains("noto_sans_cjk_sc"));
     assert!(first_cjk_for(CjkFontPrecedence::TraditionalChinese).contains("noto_sans_cjk_tc"));
     assert!(first_cjk_for(CjkFontPrecedence::Korean).contains("noto_sans_cjk_kr"));
+
+    // Windows CJK precedence: zh-TW picks Microsoft JhengHei ahead of Microsoft YaHei (`CB-1989`).
+    let mut win_db = fontdb::Database::new();
+    let mut win_os_ids = Vec::new();
+    for fam in ["Segoe UI", "Microsoft YaHei", "Microsoft JhengHei"] {
+        win_os_ids.extend(win_db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf(fam, 950, -250, 700)))));
+    }
+    let first_win_cjk = |prec: CjkFontPrecedence| -> String {
+        let built = assemble_font_definitions_for_platform_and_precedence(
+            &win_db,
+            &[],
+            &[],
+            &win_os_ids,
+            super::FontDiscoveryReport { os_faces: win_os_ids.len(), ..Default::default() },
+            super::TargetFontPlatform::Windows,
+            prec,
+        );
+        built.report.proportional_chain.into_iter().find(|k| k.starts_with("os_cjk_")).expect("expected a Windows os_cjk_ face")
+    };
+    assert!(first_win_cjk(CjkFontPrecedence::TraditionalChinese).contains("microsoft_jhenghei"));
+    assert!(first_win_cjk(CjkFontPrecedence::SimplifiedChinese).contains("microsoft_yahei"));
 }
 
 #[test]
