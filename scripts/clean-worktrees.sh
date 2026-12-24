@@ -50,6 +50,25 @@ BASE_REF="origin/main"
 if ! git -C "$REPO_ROOT" rev-parse --verify --quiet "$BASE_REF" >/dev/null; then
   BASE_REF="main"
 fi
+BASE_SHA="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$BASE_REF" 2>/dev/null || true)"
+
+# Minimum age (seconds) before a clean merged worktree can be auto-removed (CB-1951).
+MIN_AGE_SECS="${CURVEBOOK_WORKTREE_MIN_AGE_SECS:-3600}"
+if [[ ! "$MIN_AGE_SECS" =~ ^[0-9]+$ ]]; then
+  printf 'Invalid CURVEBOOK_WORKTREE_MIN_AGE_SECS=%s (expected non-negative integer)\n' "$MIN_AGE_SECS" >&2
+  exit 2
+fi
+
+file_mtime_epoch() {
+  local p="$1"
+  if stat -c %Y "$p" >/dev/null 2>&1; then
+    stat -c %Y "$p"
+  elif stat -f %m "$p" >/dev/null 2>&1; then
+    stat -f %m "$p"
+  else
+    printf '0\n'
+  fi
+}
 
 WT_ROOT_REAL="$(cd "$WT_ROOT" && pwd -P)"
 REGISTERED_WORKTREES=()
@@ -120,10 +139,27 @@ for wt in "$WT_ROOT_REAL"/*; do
   status_rc=0
   dirty="$(git -C "$wt_real" status --porcelain 2>/dev/null)" || status_rc=$?
   merged=0
+  unstarted=0
   merge_kind="merged"
   if [ "$branch" != "detached" ]; then
     if git -C "$REPO_ROOT" merge-base --is-ancestor "$branch" "$BASE_REF" 2>/dev/null; then
-      merged=1
+      branch_sha="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "$branch" 2>/dev/null || true)"
+      # A freshly created worktree branch with zero commits of its own is an ancestor of BASE_REF
+      # (either having only a single `branch: Created from ...` reflog entry, or pointing at
+      # BASE_SHA when reflog history is unavailable). Never auto-remove unstarted branches (CB-1951).
+      reflog_entries="$(git -C "$REPO_ROOT" log -g --format='%gs' -n 2 "$branch" 2>/dev/null || true)"
+      if [ -n "$reflog_entries" ]; then
+        if [[ "$reflog_entries" != *$'\n'* ]]; then
+          case "$reflog_entries" in
+            "branch: Created from "*) unstarted=1 ;;
+          esac
+        fi
+      elif [ -n "$BASE_SHA" ] && [ "$branch_sha" = "$BASE_SHA" ]; then
+        unstarted=1
+      fi
+      if [ "$unstarted" -eq 0 ]; then
+        merged=1
+      fi
     else
       # Detect squash-merged branches: synthesize a single commit at merge-base with the
       # branch's tree and check whether `git cherry` finds an equivalent patch on BASE_REF.
@@ -139,8 +175,19 @@ for wt in "$WT_ROOT_REAL"/*; do
     fi
   fi
 
+  recent=0
+  if [ "$MIN_AGE_SECS" -gt 0 ]; then
+    now_epoch="$(date +%s 2>/dev/null || printf '%(%s)T' -1)"
+    wt_stamp_path="${wt_real}/.git"
+    [ -e "$wt_stamp_path" ] || wt_stamp_path="$wt_real"
+    wt_mtime="$(file_mtime_epoch "$wt_stamp_path")"
+    if [ -n "$wt_mtime" ] && [ "$wt_mtime" -gt 0 ] && [ $((now_epoch - wt_mtime)) -lt "$MIN_AGE_SECS" ]; then
+      recent=1
+    fi
+  fi
+
   eligible=0
-  if [ "$status_rc" -eq 0 ] && [ "$merged" -eq 1 ] && [ -z "$dirty" ]; then
+  if [ "$status_rc" -eq 0 ] && [ "$merged" -eq 1 ] && [ "$recent" -eq 0 ] && [ -z "$dirty" ]; then
     eligible=1
   fi
 
@@ -188,6 +235,10 @@ for wt in "$WT_ROOT_REAL"/*; do
     printf '  [keep status-unverified] %s (%s)\n' "$name" "$branch"
   elif [ -n "$dirty" ]; then
     printf '  [keep dirty] %s (%s)\n' "$name" "$branch"
+  elif [ "$unstarted" -eq 1 ]; then
+    printf '  [keep fresh (no commits)] %s (%s)\n' "$name" "$branch"
+  elif [ "$merged" -eq 1 ] && [ "$recent" -eq 1 ]; then
+    printf '  [keep recent (<%ss)] %s (%s)\n' "$MIN_AGE_SECS" "$name" "$branch"
   else
     printf '  [keep unmerged] %s (%s)\n' "$name" "$branch"
   fi

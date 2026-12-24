@@ -11,8 +11,32 @@ use crate::layers::Crate;
 use crate::slot_lock::{BuildSlotGuard, DEFAULT_SLOT_COUNT};
 use crate::{cargo_metadata_resolved, ci, has_cargo_nextest, layers, run_cargo_strs_with_target_dir, run_cargo_with_target_dir};
 
-const WORKSPACE_WIDE_FILES: &str = "Cargo.toml Cargo.lock rust-toolchain.toml rust-toolchain clippy.toml .clippy.toml .config/nextest.toml deny.toml docs/control-protocol.md docs/evidence/overview.md docs/release/github-pages.md docs/implementation/scripting-and-automation.md";
-const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/", ".github/", "assets/app-icon/", "packaging/", "docs/schemas/", "corpus/nist-strd/"];
+/// Canonical list of `docs/` files read by Rust tests (kept in 1:1 parity with
+/// `.github/workflows/ci.yml` `TEST_READ_DOCS_FILES` by `test_read_docs_parity_with_ci_workflow`; CB-1947).
+const TEST_READ_DOCS_FILES: &[&str] = &[
+    "docs/architecture.md",
+    "docs/ci.md",
+    "docs/commands.md",
+    "docs/control-protocol.md",
+    "docs/development.md",
+    "docs/evidence/overview.md",
+    "docs/extending.md",
+    "docs/faq.html",
+    "docs/file-formats.md",
+    "docs/images/curvebook.png",
+    "docs/index.html",
+    "docs/open-pzfx-files.html",
+    "docs/pzfx-format-specification.html",
+    "docs/release/github-pages.md",
+    "docs/release/releasing.md",
+    "docs/site.css",
+];
+/// Canonical list of `docs/` directories read by Rust tests (kept in 1:1 parity with
+/// `.github/workflows/ci.yml` `TEST_READ_DOCS_PREFIXES`; CB-1947).
+const TEST_READ_DOCS_DIRS: &[&str] = &["docs/implementation/", "docs/reference/", "docs/schemas/"];
+
+const WORKSPACE_WIDE_FILES: &str = "Cargo.toml Cargo.lock rust-toolchain.toml rust-toolchain clippy.toml .clippy.toml .config/nextest.toml deny.toml";
+const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/", ".github/", "assets/app-icon/", "packaging/", "corpus/nist-strd/"];
 const I18N_PACKAGES: &[&str] = &["curvebook-i18n", "curvebook-ui-egui"];
 const XTASK_PACKAGE: &str = "xtask";
 
@@ -173,7 +197,9 @@ fn default_base(root: &Path) -> Result<String, String> {
 }
 
 fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, String> {
-    let diff = git_stdout(root, &["-c", "core.quotePath=false", "diff", "--name-only", "-z", base, "--"])?;
+    // `--no-renames` emits both the old and new paths for moved files so moving a crate source into `docs/`
+    // cannot hide the crate deletion from change classification (`CB-1948`).
+    let diff = git_stdout(root, &["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", base, "--"])?;
     let untracked = git_stdout(root, &["-c", "core.quotePath=false", "ls-files", "-z", "--others", "--exclude-standard"])?;
     let mut files: Vec<String> = diff.split('\0').chain(untracked.split('\0')).filter(|p| !p.is_empty()).map(str::to_owned).collect();
     files.sort();
@@ -222,7 +248,10 @@ fn package_dirs(meta: &Value) -> Result<Vec<(String, String)>, String> {
 }
 
 fn is_workspace_wide(path: &str) -> bool {
-    WORKSPACE_WIDE_FILES.split_ascii_whitespace().any(|f| f == path) || WORKSPACE_WIDE_DIRS.iter().any(|dir| path.starts_with(dir))
+    WORKSPACE_WIDE_FILES.split_ascii_whitespace().any(|f| f == path)
+        || TEST_READ_DOCS_FILES.contains(&path)
+        || WORKSPACE_WIDE_DIRS.iter().any(|dir| path.starts_with(dir))
+        || TEST_READ_DOCS_DIRS.iter().any(|dir| path.starts_with(dir))
 }
 
 fn owning_package<'a>(path: &str, dirs: &'a [(String, String)]) -> Option<&'a str> {
@@ -380,5 +409,56 @@ mod tests {
             (&pd, plan(&files(&["crates/math/src/lib.rs"]), &pd, &pg, ScopeMode::Default).lint_selection),
             (&vec![("curvebook-math".into(), "crates/math/".into()), ("curvebook-stats".into(), "crates/stats/".into())], Selection::Workspace)
         );
+    }
+
+    #[test]
+    fn test_read_docs_parity_with_ci_workflow_and_rename_tracking() {
+        use super::{TEST_READ_DOCS_DIRS, TEST_READ_DOCS_FILES, changed_files, git_stdout, is_workspace_wide};
+
+        // CB-1947: Every test-read doc path in `ci_quick.rs` must stay in exact 1:1 parity with `.github/workflows/ci.yml`.
+        let ci_yml = include_str!("../../.github/workflows/ci.yml");
+        let extract_py_strings = |marker: &str, close: char| -> BTreeSet<String> {
+            let after = ci_yml.split(marker).nth(1).unwrap_or_else(|| panic!("missing `{marker}` in ci.yml"));
+            let body = after.split(close).next().unwrap_or("");
+            body.lines()
+                .filter_map(|line| {
+                    let trimmed = line.trim().trim_end_matches(',');
+                    trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')).map(str::to_owned)
+                })
+                .collect()
+        };
+        let ci_files = extract_py_strings("TEST_READ_DOCS_FILES = {", '}');
+        let ci_prefixes = extract_py_strings("TEST_READ_DOCS_PREFIXES = (", ')');
+        let local_files: BTreeSet<String> = TEST_READ_DOCS_FILES.iter().map(|&s| s.to_owned()).collect();
+        let local_prefixes: BTreeSet<String> = TEST_READ_DOCS_DIRS.iter().map(|&s| s.to_owned()).collect();
+        assert_eq!(ci_files, local_files, "CB-1947: TEST_READ_DOCS_FILES diverged between ci.yml and xtask/src/ci_quick.rs");
+        assert_eq!(ci_prefixes, local_prefixes, "CB-1947: TEST_READ_DOCS_PREFIXES diverged between ci.yml and xtask/src/ci_quick.rs");
+        assert!(is_workspace_wide("docs/reference/using-the-app.md"));
+        assert!(is_workspace_wide("docs/file-formats.md"));
+        assert!(is_workspace_wide("docs/open-pzfx-files.html"));
+        assert!(!is_workspace_wide("docs/ROADMAP.md"));
+
+        // CB-1948: All three git-diff callers must pass `--no-renames`, and `changed_files` must emit both old and new paths.
+        assert!(ci_yml.contains("diff --no-renames --name-only"), "ci.yml missing --no-renames");
+        let search_deploy_yml = include_str!("../../.github/workflows/search-deploy.yml");
+        assert!(search_deploy_yml.contains("\"diff\", \"--no-renames\", \"--name-only\""), "search-deploy.yml missing --no-renames");
+
+        let tmp = std::env::temp_dir().join(format!("cb-ci-quick-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("crates/demo/src")).unwrap();
+        std::fs::create_dir_all(tmp.join("docs")).unwrap();
+        git_stdout(&tmp, &["init", "-q"]).unwrap();
+        git_stdout(&tmp, &["config", "user.name", "CurveBook Test"]).unwrap();
+        git_stdout(&tmp, &["config", "user.email", "test@curvebook.invalid"]).unwrap();
+        std::fs::write(tmp.join("crates/demo/src/lib.rs"), "pub fn x() -> u32 { 1 }\n").unwrap();
+        git_stdout(&tmp, &["add", "."]).unwrap();
+        git_stdout(&tmp, &["commit", "-q", "-m", "init"]).unwrap();
+        let base = git_stdout(&tmp, &["rev-parse", "HEAD"]).unwrap();
+        let base = base.trim();
+        git_stdout(&tmp, &["mv", "crates/demo/src/lib.rs", "docs/moved.md"]).unwrap();
+        let list = changed_files(&tmp, base).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(list.iter().any(|p| p == "crates/demo/src/lib.rs"), "rename must still report old path: {list:?}");
+        assert!(list.iter().any(|p| p == "docs/moved.md"), "rename must also report new path: {list:?}");
     }
 }
