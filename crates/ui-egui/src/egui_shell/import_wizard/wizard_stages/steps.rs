@@ -15,7 +15,6 @@ use super::super::{
     ImportModalCtx, ImportWizardPipelineDraft, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, attach_modal_disabled_tooltip,
     attach_modal_tooltip, choice_pill,
 };
-use super::commit::parse_opt_window;
 use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table};
 
 pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>) {
@@ -177,7 +176,9 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             true,
         );
         if r0.changed() || r1.changed() {
-            wiz.to_mut().filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
+            if let Ok(win) = super::commit::validate_opt_window("Row range", &state.row_start_draft, &state.row_end_draft) {
+                wiz.to_mut().filter.row_window = win;
+            }
             dirty = true;
         }
 
@@ -235,7 +236,9 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             },
         );
         if col_range_enabled && (c0.changed() || c1.changed()) {
-            wiz.to_mut().filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
+            if let Ok(win) = super::commit::validate_opt_window("Column range", &state.col_start_draft, &state.col_end_draft) {
+                wiz.to_mut().filter.col_window = win;
+            }
             dirty = true;
         }
     });
@@ -257,7 +260,9 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             true,
         );
         if dr.changed() {
-            wiz.to_mut().filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
+            if let Ok(k) = super::commit::validate_decimate_draft(&state.decimate_draft) {
+                wiz.to_mut().filter.decimate_every_k = k;
+            }
             dirty = true;
         }
         FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
@@ -371,10 +376,11 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
+    let filter_validation_err = validate_wizard_filter_drafts(&cx.wiz, state).err();
     let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
-    state.parse_error.clone_from(&prepared.parse_error);
+    state.parse_error = filter_validation_err.or_else(|| prepared.parse_error.clone());
     state.unstack_error.clone_from(&prepared.unstack_error);
-    if let Some(err) = &prepared.parse_error {
+    if let Some(err) = &state.parse_error {
         let er = ui.label(RichText::new(err).color(tokens.error).small());
         FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
     }
@@ -557,10 +563,11 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
+    let filter_validation_err = validate_wizard_filter_drafts(&cx.wiz, state).err();
     let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
-    state.parse_error.clone_from(&prepared.parse_error);
+    state.parse_error = filter_validation_err.or_else(|| prepared.parse_error.clone());
     state.unstack_error.clone_from(&prepared.unstack_error);
-    if let Some(err) = &prepared.parse_error {
+    if let Some(err) = &state.parse_error {
         let er = ui.label(RichText::new(err).color(tokens.error).small());
         FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
     }
@@ -803,18 +810,28 @@ pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &
     }
 }
 
-pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) {
-    wiz.filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
+pub(super) fn validate_wizard_filter_drafts(wiz: &ImportState, state: &ImportWizardPipelineDraft) -> Result<(), String> {
+    let _ = super::commit::validate_opt_window("Row range", &state.row_start_draft, &state.row_end_draft)?;
     if wiz.filter.unstack_group_column.is_none() {
-        wiz.filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
+        let _ = super::commit::validate_opt_window("Column range", &state.col_start_draft, &state.col_end_draft)?;
     }
-    wiz.filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
+    let _ = super::commit::validate_decimate_draft(&state.decimate_draft)?;
+    Ok(())
+}
+
+pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) -> Result<(), String> {
+    wiz.filter.row_window = super::commit::validate_opt_window("Row range", &state.row_start_draft, &state.row_end_draft)?;
+    if wiz.filter.unstack_group_column.is_none() {
+        wiz.filter.col_window = super::commit::validate_opt_window("Column range", &state.col_start_draft, &state.col_end_draft)?;
+    }
+    wiz.filter.decimate_every_k = super::commit::validate_decimate_draft(&state.decimate_draft)?;
     wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
     wiz.extract_preamble_info = state.extract_info_metadata;
     sync_column_split_from_drafts(wiz, state);
     if !state.raw_source_draft.is_empty() {
         wiz.raw_text = state.raw_source_draft.clone();
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -957,5 +974,39 @@ mod tests {
             assert_eq!(has_vals, expect_inputs, "mode={mode:?} plate_values_per_row visibility");
             assert_eq!(has_rows, expect_inputs, "mode={mode:?} plate_rows_per_dataset visibility");
         }
+    }
+
+    #[test]
+    fn row_filters_preserve_header_and_invalid_windows_return_err_cb1821_cb1836() {
+        let app = UiApp::new();
+        let mut wiz = ImportState {
+            open: true,
+            origin_kind: ImportOriginKind::Clipboard,
+            delimiter: ',',
+            header_rows: 1,
+            raw_text: String::from("Group,Val\nA,10\nB,20\nA,30\nB,40\n"),
+            ..ImportState::default()
+        };
+        let mut draft = ImportWizardPipelineDraft { filter_predicate_draft: String::from("A"), ..ImportWizardPipelineDraft::default() };
+        let prep_text = super::super::preview::prepare_wizard_import_data(&app, &wiz, &draft, false);
+        assert_eq!(prep_text.grid.len(), 3, "header + 2 matching rows");
+        assert_eq!(prep_text.grid[0][0], curvebook_doc::Cell::text("Group"), "text filter must preserve header row");
+
+        // Row window & decimate must also preserve header row (`CB-1821`).
+        draft.filter_predicate_draft.clear();
+        wiz.filter.row_window = Some((1, 2));
+        wiz.filter.decimate_every_k = Some(2);
+        let prep_win = super::super::preview::prepare_wizard_import_data(&app, &wiz, &draft, false);
+        assert_eq!(prep_win.grid.len(), 2, "header + decimated data row");
+        assert_eq!(prep_win.grid[0][0], curvebook_doc::Cell::text("Group"), "row_window + decimate must preserve header row");
+        assert_eq!(prep_win.grid[1][0], curvebook_doc::Cell::text("B"));
+
+        // Invalid ranges (`20..10`, `abc`, decimate `0`) must error instead of importing everything (`CB-1836`).
+        assert!(super::super::commit::validate_opt_window("Row range", "20", "10").is_err());
+        assert!(super::super::commit::validate_opt_window("Row range", "abc", "").is_err());
+        assert!(super::super::commit::validate_opt_window("Column range", "", "xyz").is_err());
+        assert!(super::super::commit::validate_decimate_draft("0").is_err());
+        assert!(super::super::commit::validate_decimate_draft("bad").is_err());
+        assert_eq!(super::super::commit::validate_opt_window("Row range", "2", "5").expect("valid"), Some((2, 5)));
     }
 }

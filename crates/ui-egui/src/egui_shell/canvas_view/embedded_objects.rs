@@ -883,25 +883,19 @@ fn finalize_clipped_graph_gesture_if_released(
                 super::nudge::commit_graph_move_or_duplicate(gs, g.target_index, kind, g, "en", state, intents);
             }
         }
-        ImageGestureKind::ResizeHandle(_) => {
-            if g.current_bounds_pt != g.initial_bounds_pt {
-                match ann {
-                    GraphAnnotation::EmbeddedImage { .. } => {
-                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::Image, g.current_bounds_pt, intents);
-                    }
-                    GraphAnnotation::Shape { .. } => {
-                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::Shape, g.current_bounds_pt, intents);
-                    }
-                    GraphAnnotation::TextBox { .. } => {
-                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::TextBox, g.current_bounds_pt, intents);
-                    }
-                    GraphAnnotation::EmbeddedResultTable { .. } => {
-                        commit_graph_embedded_move(gs, g.target_index, EmbeddedAnnKind::ResultTable, g.current_bounds_pt, intents);
-                    }
-                    _ => {}
-                }
+        ImageGestureKind::ResizeHandle(_) if g.current_bounds_pt != g.initial_bounds_pt => {
+            let kind = match ann {
+                GraphAnnotation::EmbeddedImage { .. } => Some(EmbeddedAnnKind::Image),
+                GraphAnnotation::Shape { .. } => Some(EmbeddedAnnKind::Shape),
+                GraphAnnotation::TextBox { .. } => Some(EmbeddedAnnKind::TextBox),
+                GraphAnnotation::EmbeddedResultTable { .. } => Some(EmbeddedAnnKind::ResultTable),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                super::nudge::commit_graph_embedded_bounds(gs, g.target_index, kind, g.current_bounds_pt, true, intents);
             }
         }
+        ImageGestureKind::ResizeHandle(_) => {}
         ImageGestureKind::Rotate => {
             if (g.current_rotation_deg - g.initial_rotation_deg).abs() > 1e-6 && matches!(ann, GraphAnnotation::EmbeddedImage { .. }) {
                 intents.push_engine(
@@ -910,33 +904,6 @@ fn finalize_clipped_graph_gesture_if_released(
                 );
             }
         }
-    }
-}
-
-pub(super) fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnnKind, bounds: DocRectPt, intents: &mut PendingUiIntents) {
-    if kind == EmbeddedAnnKind::Image {
-        intents.push_engine(
-            "graph.updateImage",
-            json!({
-                "sheet_id": gs.id.as_str(),
-                "annotation_index": ann_idx,
-                "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height],
-            }),
-        );
-        return;
-    }
-    let mut updated = gs.spec.annotations.clone();
-    match updated.get_mut(ann_idx) {
-        Some(GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } | GraphAnnotation::Shape { bounds_pt, .. }) => {
-            *bounds_pt = bounds;
-            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
-        }
-        Some(GraphAnnotation::TextBox { bounds_pt, .. } | GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
-            bounds_pt.x = bounds.x;
-            bounds_pt.y = bounds.y;
-            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
-        }
-        _ => {}
     }
 }
 
@@ -1122,7 +1089,7 @@ pub(super) fn render_selected_image_handles(
                 }
                 RectHandleCommit::GraphAnnotation { gs, kind } => {
                     if b != orig_b {
-                        commit_graph_embedded_move(gs, target_idx, kind, b, intents);
+                        super::nudge::commit_graph_embedded_bounds(gs, target_idx, kind, b, true, intents);
                         let msg = a11y_spatial::format_canvas_resized(&ov.app.locale, kind.label(), b.width, b.height);
                         state.live_announcements.push_polite("canvas", msg, Some(format!("canvas.graph_ann.{target_idx}")));
                     }

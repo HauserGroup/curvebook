@@ -675,9 +675,10 @@ pub fn render_canvas_view_for_sheet(
     let live_region_id = if ctx_in.is_secondary_split { "canvas_secondary" } else { "canvas_primary" };
     a11y_spatial::emit_polite_live_region(ui, live_region_id, crate::tr(&app.locale, "a11y.live_region.canvas"), state.live_announcements.latest());
 
-    // Edge-scrolling during active layout/annotation drag when pointer is held near a canvas edge.
+    // Edge-scrolling during active layout/annotation drag when primary pointer is held near a canvas edge (`CB-1842`).
     if hud_ctx_in.enabled
         && (state.layout_drag.is_some() || state.image_gesture.is_some())
+        && ui.input(|i| i.pointer.primary_down())
         && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
     {
         let vp = RectPt::new(f64::from(mat_rect.left()), f64::from(mat_rect.top()), f64::from(mat_rect.width()), f64::from(mat_rect.height()));
@@ -759,34 +760,16 @@ pub fn render_canvas_view_for_sheet(
     report
 }
 
-fn resolve_canvas_pan(app: &UiApp, state: &mut CanvasViewEguiState, is_secondary_split: bool, paper_size: egui::Vec2, mat_rect: Rect) -> egui::Vec2 {
-    if !is_secondary_split
-        && let Some(prev_split) = state.last_split_enabled
-        && prev_split != app.split.enabled
-    {
-        #[allow(clippy::cast_possible_truncation)]
-        let shared = [app.canvas_dialogs.canvas.pan_pt.x as f32, app.canvas_dialogs.canvas.pan_pt.y as f32];
-        if app.split.enabled {
-            state.pan_pt[0] += shared[0];
-            state.pan_pt[1] += shared[1];
-        } else {
-            state.pan_pt[0] -= shared[0];
-            state.pan_pt[1] -= shared[1];
-        }
-    }
+fn resolve_canvas_pan(app: &UiApp, state: &mut CanvasViewEguiState, _is_secondary_split: bool, paper_size: egui::Vec2, mat_rect: Rect) -> egui::Vec2 {
     state.last_split_enabled = Some(app.split.enabled);
     let max_pan_x = (paper_size.x * 0.5 + mat_rect.width() * 0.5 - 32.0).max(0.0);
     let max_pan_y = (paper_size.y * 0.5 + mat_rect.height() * 0.5 - 32.0).max(0.0);
     state.last_max_pan_pt = Some([max_pan_x, max_pan_y]);
-    if app.split.enabled {
-        state.pan_pt[0] = state.pan_pt[0].clamp_or_lo(-max_pan_x, max_pan_x);
-        state.pan_pt[1] = state.pan_pt[1].clamp_or_lo(-max_pan_y, max_pan_y);
-        vec2(state.pan_pt[0], state.pan_pt[1])
-    } else {
-        #[allow(clippy::cast_possible_truncation)]
-        let raw = vec2(state.pan_pt[0] + app.canvas_dialogs.canvas.pan_pt.x as f32, state.pan_pt[1] + app.canvas_dialogs.canvas.pan_pt.y as f32);
-        vec2(raw.x.clamp_or_lo(-max_pan_x, max_pan_x), raw.y.clamp_or_lo(-max_pan_y, max_pan_y))
-    }
+    // Pan is always stored per sheet on `state.pan_pt` (saved/restored via `sheet_viewports`) so
+    // moving one figure's view never moves other sheets (`CB-1844`).
+    state.pan_pt[0] = state.pan_pt[0].clamp_or_lo(-max_pan_x, max_pan_x);
+    state.pan_pt[1] = state.pan_pt[1].clamp_or_lo(-max_pan_y, max_pan_y);
+    vec2(state.pan_pt[0], state.pan_pt[1])
 }
 
 fn is_supported_image_extension(path: &std::path::Path) -> bool {

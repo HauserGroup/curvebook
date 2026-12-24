@@ -19,12 +19,18 @@ impl ImportState {
 
     /// Open the 5-stage Import & Paste Special / Paste Link wizard.
     pub fn open_wizard(&mut self, origin: ImportOriginKind, is_live_link: bool, target_sheet_id: Option<SheetId>, policy: ExternalPathPolicy) {
-        self.open = true;
-        self.origin_kind = origin;
-        self.is_live_link = is_live_link;
-        self.target_sheet_id = target_sheet_id;
-        self.path_policy = policy;
-        self.touch();
+        let next_rev = self.revision.wrapping_add(1);
+        let next_open_seq = self.open_seq.wrapping_add(1).max(1);
+        *self = Self {
+            open: true,
+            origin_kind: origin,
+            is_live_link,
+            target_sheet_id,
+            path_policy: policy,
+            revision: next_rev,
+            open_seq: next_open_seq,
+            ..Self::default()
+        };
     }
 
     /// Close the 5-stage Import & Paste Special / Paste Link wizard.
@@ -174,6 +180,9 @@ impl ImportState {
         self.xlsx_defined_names = targets.defined_names;
         self.xlsx_target_mode = super::XlsxTargetMode::WorksheetRange;
         self.active_preview_sheet_index = self.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
+        let detected_hdrs = detect_xlsx_header_rows(&self.raw_bytes_cache, self.active_preview_sheet_index);
+        self.detected_header_rows = detected_hdrs;
+        self.header_rows = detected_hdrs;
         self.load_error = None;
         self.file_kind = SpreadsheetFileKind::Xlsx;
         self.origin_kind = ImportOriginKind::XlsxWorkbook;
@@ -235,28 +244,41 @@ impl ImportState {
         if idx >= self.xlsx_sheets.len() {
             return;
         }
+        let was_auto_header = self.header_rows == self.detected_header_rows;
         for (i, sheet) in self.xlsx_sheets.iter_mut().enumerate() {
             sheet.selected = i == idx;
         }
         self.active_preview_sheet_index = idx;
-        self.detected_header_rows = detect_xlsx_header_rows(&self.raw_bytes_cache, idx);
+        let next_detected = detect_xlsx_header_rows(&self.raw_bytes_cache, idx);
+        self.detected_header_rows = next_detected;
+        if was_auto_header {
+            self.header_rows = next_detected;
+        }
         self.touch();
     }
 
     /// Select all visible (or all, when `include_hidden_sheets`) `.xlsx` worksheets.
     pub fn select_all_eligible_worksheets(&mut self) {
+        let was_auto_header = self.header_rows == self.detected_header_rows;
         let any_visible = self.xlsx_sheets.iter().any(|s| !s.hidden);
         for sheet in &mut self.xlsx_sheets {
             sheet.selected = self.include_hidden_sheets || !any_visible || !sheet.hidden;
         }
         if let Some(first_sel) = self.xlsx_sheets.iter().position(|s| s.selected) {
             self.active_preview_sheet_index = first_sel;
+            let next_detected = detect_xlsx_header_rows(&self.raw_bytes_cache, first_sel);
+            self.detected_header_rows = next_detected;
+            if was_auto_header {
+                self.header_rows = next_detected;
+            }
         }
         self.touch();
     }
 
     /// Toggle one worksheet's inclusion in multi-sheet import, keeping the active preview valid.
     pub fn toggle_worksheet_selected(&mut self, idx: usize) {
+        let was_auto_header = self.header_rows == self.detected_header_rows;
+        let prev_preview = self.active_preview_sheet_index;
         if let Some(sheet) = self.xlsx_sheets.get_mut(idx) {
             sheet.selected = !sheet.selected;
             if sheet.selected {
@@ -265,6 +287,13 @@ impl ImportState {
                 && let Some(first_sel) = self.xlsx_sheets.iter().position(|s| s.selected)
             {
                 self.active_preview_sheet_index = first_sel;
+            }
+            if self.active_preview_sheet_index != prev_preview {
+                let next_detected = detect_xlsx_header_rows(&self.raw_bytes_cache, self.active_preview_sheet_index);
+                self.detected_header_rows = next_detected;
+                if was_auto_header {
+                    self.header_rows = next_detected;
+                }
             }
             self.touch();
         }

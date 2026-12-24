@@ -74,6 +74,8 @@ pub struct ImportState {
     pub open: bool,
     pub stage: ImportWizardStage,
     pub revision: u64,
+    #[serde(skip)]
+    pub open_seq: u64,
 
     // --- Source & File Payloads ---
     pub origin_kind: ImportOriginKind,
@@ -161,6 +163,7 @@ impl Default for ImportState {
             open: false,
             stage: ImportWizardStage::Source,
             revision: 0,
+            open_seq: 0,
             origin_kind: ImportOriginKind::Clipboard,
             file_kind: SpreadsheetFileKind::Csv,
             file_path: String::new(),

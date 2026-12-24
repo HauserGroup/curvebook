@@ -1263,7 +1263,8 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape));
     let plate96_csv = (1..=96).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
     set_textbox(&mut driver, "import_paste.input.plate_values", &plate96_csv)?;
-    click_seq(&mut driver, &["import.subtract_blank_mean", "modal.ok"])?;
+    // Blank subtraction defaults to off with zero Blank wells (`CB-1834`); toggle on then off before commit.
+    click_seq(&mut driver, &["import.subtract_blank_mean", "import.subtract_blank_mean", "modal.ok"])?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "ImportReshape error: {:?}", driver.state().last_intent_error);
     select_sheet(&mut driver, "ds-col")?;
     driver.click_widget_id("toolbar.convert_archetype")?;
@@ -2239,6 +2240,8 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
         format!("expected B01=Compound A @ -9, got {:?}", saved_plate.wells.get(12)),
     )?;
     run.click("import_plate.btn.load_cbplate")?;
+    // Blank subtraction defaults to off (`CB-1834`); opt in explicitly after marking Blank wells A01..A04.
+    run.click("import.subtract_blank_mean")?;
     run.commit_modal_ok()?;
     let plate_sheet_id =
         run.document().data_sheets.iter().find(|d| d.title == "AUC Dose Response").map(|d| d.id.clone()).ok_or("missing mapped sheet")?;

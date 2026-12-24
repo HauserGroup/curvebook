@@ -589,21 +589,21 @@ fn wf04_human_import_reshape_and_convert_archetype() -> TestRes {
     clipboard.write_text("Dose,Response\nVehicle,10.0\nVehicle,12.0\nDrug,22.0\nDrug,24.0").map_err(|e| e.to_string())?;
     let mut run = WorkflowRun::start_with_clipboard("WF-04", clipboard);
 
-    // 1. Real File > Import > Plate Map Editor (96-well plate with blank subtraction).
+    // 1. Real File > Import > Plate Map Editor (96-well plate with explicit blank wells + blank subtraction).
     run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.reshape.open")?;
     run.replace_textbox("import_paste.input.title", "Plate96 Screen")?;
-    run.click("import.subtract_blank_mean")?;
     let vals: String = (0..96).map(|i| format!("{:.1}", 10.0 + f64::from(i % 12) * 5.0)).collect::<Vec<_>>().join(", ");
     run.replace_textbox("import_paste.input.plate_values", &vals)?;
+    ["import_plate.subtab.layout", "import_plate.well.A01", "import_plate.assign.blank", "import.subtract_blank_mean"]
+        .into_iter()
+        .try_for_each(|id| run.click(id))?;
     run.commit_modal_ok()?;
 
     let plate_id = run.document().data_sheets.last().map(|d| d.id.clone()).ok_or_else(|| String::from("missing imported Plate96 sheet"))?;
 
     // 2. Real File > Import > Plate Map Editor -> Tidy Long Pivot tab via GUI target/delimiter/column/clipboard controls.
     run.open_menu_and_click("menu.file", &["menu.file.import"], "menu.ui.import.reshape.open")?;
-    run.click("import_paste.source.tidy")?;
-    run.click("import_paste.target.column")?;
-    run.click("import_paste.delim.comma")?;
+    ["import_paste.source.tidy", "import_paste.target.column", "import_paste.delim.comma"].into_iter().try_for_each(|id| run.click(id))?;
     run.replace_textbox("import_paste.input.title", "Tidy Pivot Cohort")?;
     run.replace_textbox("import_paste.input.group_col", "Dose")?;
     run.replace_textbox("import_paste.input.value_col", "Response")?;
@@ -613,8 +613,7 @@ fn wf04_human_import_reshape_and_convert_archetype() -> TestRes {
     // 3. Convert Table Format via Change > Convert Table Type...
     run.select_sheet(&plate_id)?;
     run.open_menu_and_click("menu.change", &[], "menu.ui.table.convertArchetype.open")?;
-    run.click("convert.target.column")?;
-    run.click("convert.allow_lossy")?;
+    ["convert.target.column", "convert.allow_lossy"].into_iter().try_for_each(|id| run.click(id))?;
     run.commit_modal_ok()?;
 
     let converted = run.document().data_sheet(&plate_id).ok_or_else(|| String::from("missing converted sheet"))?;
