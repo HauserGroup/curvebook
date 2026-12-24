@@ -4414,3 +4414,413 @@ No finding recorded.
 - Partly confirmed with temporary tests: the rounding in CB-1908 and the refused rule in CB-1911. The code behind the others was read again before recording. No dialog was operated.
 - Checked and sound: normalizing, baseline removal, transposing, row pruning, random samples, creating graphs, bubble plots, and number entry with a decimal comma.
 - Not read: the dialog that borrows a style from another project, and part of the user equation library.
+
+#### Section: remaining interface files
+
+##### Pass 1: bugs
+
+### CB-1923 — Splitting an import by a column loses the first data rows when there are 2 or 3 header rows
+
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/commit.rs` (`commit_wizard_import`); `crates/ui-egui/src/import_state/command_params.rs` (`build_csv_import_params`)
+- **Evidence:** The wizard writes the grid with its header rows already merged back to `raw_text`, but leaves `header_rows` at 2 or 3. The import then merges that many rows a second time. Reproduced in the wizard with two header rows and four data rows, split by the third column: sheet "a" holds one row (2, 20) instead of two, and the lost row became part of the titles ("Dose - Low - 1", "Resp - High - 10").
+- **Trigger / Impact:** One data row is lost with two header rows, and two with three, with no warning. It can only be seen in the column titles. The missing row belongs to the first group in the file.
+- **Suggested Fix:** Set `header_rows` to 1 when the merged grid is written back, and test the split with 1, 2 and 3 header rows.
+
+### CB-1924 — The import dialog shows one header row but pastes the header as data
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/mod.rs`; header controls in `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/`
+- **Evidence:** `header_rows` starts at 1 while `placement.propagate_title_header` starts as off. The checkbox changes only the second, the header buttons change both, and `table.paste` reads only the second. Reproduced: pasting `A,B / 1,2 / 3,4` into an existing table without touching the header controls put the text "A" and "B" in row 1 and the numbers in rows 2 and 3.
+- **Trigger / Impact:** Titles are not set and each column starts with a text cell, although the dialog shows one header row.
+- **Suggested Fix:** Keep one header setting and derive both parameters from it.
+
+### CB-1925 — Text entered under "Missing sentinels" is ignored for live file links
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/command_params.rs` (`to_link_spec`)
+- **Evidence:** The link copies `self.filter`, but nothing in the interface fills `filter.missing_sentinels`; the dialog keeps its text in another field that only the preview and ordinary import read. By reading.
+- **Trigger / Impact:** `-99` is shown as empty in the preview, then linked as the number -99 and used in the analyses.
+- **Suggested Fix:** Fill `missing_sentinels` from the dialog field when the link is built.
+
+### CB-1926 — "Auto-Add Brackets" removes brackets that belong to other results
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/graph_overlays.rs` (`build_auto_add_brackets_intent`); `crates/engine/src/cmd/graph/overlays.rs`
+- **Evidence:** The command is sent with `clear_existing: true`, and the engine then clears every comparison on the graph. The callers also pass `significant_only = false`, while the tooltip promises the significant pairs. By reading.
+- **Trigger / Impact:** Brackets added by hand or from another analysis disappear, and non-significant pairs are drawn. Undo restores the graph.
+- **Suggested Fix:** Remove only brackets from the same result, and make the tooltip and the option agree.
+
+### CB-1927 — Every reopening reports updates to linked sources
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/status_footer/links.rs` (`collect_project_reopen_rollup`)
+- **Evidence:** The function counts any external source, whether or not it changed. By reading.
+- **Trigger / Impact:** The message appears each time a project with a link is opened, so a real change is easy to miss.
+- **Suggested Fix:** Count only sources whose content changed.
+
+### CB-1928 — Manage Variables ignores a level name that was typed but not staged
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/manage_vars_modal.rs` (`recode_from_draft`)
+- **Evidence:** Apply uses only staged level names. The draft and the search text are also kept when the dialog is opened for another sheet. By reading; the second part was only partly checked.
+- **Trigger / Impact:** A typed name is lost without a message, or a draft for one sheet shows up for the next.
+- **Suggested Fix:** Stage the open field on Apply and clear the state when the sheet changes.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+### CB-1929 — The result viewer dialog cannot be opened
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/result_viewer.rs`
+- **Evidence:** No production code sets `ActiveDialog::ResultViewer`; a search finds only a test that does. By reading.
+- **Trigger / Impact:** The dialog must be maintained and translated although no user can reach it.
+- **Suggested Fix:** Remove it, or connect it to a command.
+
+#### Coverage: remaining interface files
+
+Read: the interface files that earlier sections had listed as unread. `specimen.rs` was only skimmed. Not read: the last part of `fonts/assembly.rs` and about 20 lines of `rasterizer.rs`. The first two findings were reproduced in the import wizard; the others were confirmed in the code.
+
+#### Section: remaining engine, statistics and platform files
+
+##### Pass 1: bugs
+
+### CB-1930 — MANOVA reports a significant result for a response that never varies
+
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/manova.rs`
+- **Evidence:** The check for zero variance compares with exactly zero, after rounding errors have entered. Reproduced with groups of 3, 3 and 20 and a second response fixed at 0.7 or 0.1: Pillai F = 3.99, *P* = 0.0073, while the first response alone gives *P* = 0.84. With the constant 0.5 the analysis stops with "sample variance is zero", as it should. Related: CB-1544, CB-1621.
+- **Trigger / Impact:** A constant column gives a significant multivariate test that comes entirely from rounding.
+- **Suggested Fix:** Compare the variance with the size of the values, and refuse any response without variation.
+
+### CB-1931 — `open_file` with an explicit delimiter misreads decimal commas
+
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/open.rs`; `crates/engine/src/services/export/options.rs` (`parse_csv_delimiter_opt`)
+- **Evidence:** Giving a delimiter also fixes the decimal separator to a point, because the options start from the ordinary CSV defaults. Reproduced with `1.234,5`, `1.234` and `0,5` in a semicolon file: with `delimiter: ";"` the cells become text, 1.234 and text; without it they become 1234.5, 1234 and 0.5.
+- **Trigger / Impact:** A correct extra argument makes one value 1,000 times too small. The reply warns about the two text cells but not about the wrong number.
+- **Suggested Fix:** Set the decimal separator only when the caller gives one; otherwise keep detecting it.
+
+### CB-1932 — `edit.pasteResultTable` ignores `fill_color: null`
+
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/edit.rs`
+- **Evidence:** The field is an `Option<Value>`, which reads an explicit `null` as "not given". By reading.
+- **Trigger / Impact:** A caller cannot ask for no fill; the default is used without a message.
+- **Suggested Fix:** Tell a missing field from an explicit `null`.
+
+### CB-1933 — `open_file` ignores `title` for several formats
+
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/tools/catalog.rs`; `crates/mcp/src/formats/open.rs`
+- **Evidence:** The parameter is offered for all formats but used only for some, and for workbooks it names the project instead of the sheet. By reading.
+- **Trigger / Impact:** The new sheet gets another name than the one asked for.
+- **Suggested Fix:** Apply it everywhere, or reject it where it has no meaning.
+
+### CB-1934 — `open_file` drops the warnings from the CSV import
+
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/formats/open.rs` (`execute_csv_import_on_session`)
+- **Evidence:** The outcome of `table.importCsv` is discarded. Reproduced with times such as `0:05:00` in X: the command itself advises `convert_x_time_unit`, while `open_file` only says that three text cells were found.
+- **Trigger / Impact:** The caller is not told how to repair the import.
+- **Suggested Fix:** Add the command's warnings to the reply.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: remaining engine, statistics and platform files
+
+A list of 1,090 production files was compared with the earlier coverage notes, and files without a review were read in full. Not read: the generated `crates/mcp/src/ui_catalog.rs`, the Greek and Cyrillic shapes in `crates/text` and the message texts in `fit-models/src/error.rs`. Reproduced: MANOVA and both `open_file` import findings. Not settled: `info.removeConstant` and `layout.removePanel` lack the "may discard data" flag, and unknown nested fields.
+
+#### Section: interface state and shared widgets
+
+##### Pass 1: bugs
+
+### CB-1935 — Changing from principal component regression to PCA still runs the regression
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/analyze_dialog/selection.rs` (`select_catalog_entry`), `build_intent.rs`
+- **Evidence:** The chosen outcome column is kept in `mv_corr.pcr_outcome_column` and always copied to the PCA. Reproduced: after choosing regression with outcome column 3 and then PCA, the command contains `"pcr_outcome_column": 3`.
+- **Trigger / Impact:** The user asks for a PCA and gets a regression.
+- **Suggested Fix:** Clear the outcome when PCA is chosen, and send it only for the regression.
+
+### CB-1936 — Turning on the mixed model replaces Dunnett's test with all pairs
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/edit_params/mutations.rs` (`set_mixed_effects_reml`); `crates/ui-egui/src/egui_shell/stat_anova_modal/multiple_comparisons.rs`
+- **Evidence:** Dunnett is not offered for the mixed model, so the method becomes Bonferroni and the control column is dropped. Reproduced: `Dunnett { control_column: 1 }` becomes `Bonferroni` without a control. The checkbox for comparing with a control is then disabled. Related: CB-1898.
+- **Trigger / Impact:** A planned comparison with one control becomes all pairs, with a larger correction and without a message.
+- **Suggested Fix:** Keep the control and use a Bonferroni or Holm correction for the comparisons with it, or say that the design changed.
+
+### CB-1937 — Paired tests are blocked by columns that are not in the analysis
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/modal_predicates/mod.rs` (`r1_paired_or_matched_allowed`)
+- **Evidence:** The check counts replicates in every column of the table and is not given the selected data sets. By reading.
+- **Trigger / Impact:** Two complete columns cannot be compared as pairs if a third, unused column has another number of values.
+- **Suggested Fix:** Pass the selected data sets and check only those.
+
+### CB-1938 — The graph of ranks for a signed-rank test shows ranks of another test
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/edit_params/commit_intents.rs` (`push_ranked_column_graph`)
+- **Evidence:** The function ranks all values of all columns together, whatever the test. The Wilcoxon signed-rank test ranks the absolute differences. By reading.
+- **Trigger / Impact:** The graph does not show the ranks that the result is based on.
+- **Suggested Fix:** Rank the differences for paired tests, or do not offer the graph.
+
+### CB-1939 — An exact binomial test gets a sample-size warning because of a word match
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/workspace_dialogs/assumption_banner.rs` (`is_inconclusive_info_item`)
+- **Evidence:** The function searches the text for "ties", which is also the end of "probabilities". By reading.
+- **Trigger / Impact:** A sound result carries a banner about its limitations.
+- **Suggested Fix:** Use a typed flag on the checklist item instead of searching English text.
+
+### CB-1940 — Dragging the target power slider stores an unrounded value
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-kit/src/widgets/controls.rs` (`tick_slider`)
+- **Evidence:** The position is turned into a value without rounding to `step`; only the keyboard uses it. By reading.
+- **Trigger / Impact:** The dialog shows 80% but calculates with, for example, 0.8037, so the sample size does not match the text.
+- **Suggested Fix:** Round to the step when dragging.
+
+### CB-1941 — Bleed is still applied after crop marks are turned off
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/print_job.rs` (`spool_pdf`); `crates/ui-egui/src/egui_shell/app_modals/print.rs`
+- **Evidence:** The field is disabled when crop marks are off, but its value stays in the job and still changes the margin and the page boxes. By reading. Related: CB-1887.
+- **Trigger / Impact:** The page is larger than the dialog suggests, and the field that causes it cannot be edited.
+- **Suggested Fix:** Ignore the bleed when crop marks are off.
+
+### CB-1942 — The print dialog says 100% while another scale is kept
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/print_dialog.rs` (`open_for_document`)
+- **Evidence:** Opening resets the sheet, title and printer, but not `scale_percent`, while the text "Ready to spool PDF at 100% physical scale" is fixed. By reading.
+- **Trigger / Impact:** The next print uses the previous scale.
+- **Suggested Fix:** Reset the scale, or show the actual one.
+
+### CB-1943 — The value picker numbers data sets from zero
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/results_hooks.rs`
+- **Evidence:** The label is written as `[ds {index}]` with the internal index. By reading.
+- **Trigger / Impact:** The first data set is called 0, so the wrong value is easily chosen.
+- **Suggested Fix:** Show the title of the data set, or start at 1.
+
+##### Pass 2: hardening
+
+### CB-1944 — Arrow keys can move the focus away from a slider
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-kit/src/widgets/controls.rs` (`tick_slider`)
+- **Evidence:** The slider reads the arrow keys but does not lock them to itself, and the toolkit uses the same keys to move the focus. By reading; not tried.
+- **Trigger / Impact:** A keyboard user may change the value once and then lose the slider.
+- **Suggested Fix:** Lock the arrow keys while the slider has focus.
+
+### CB-1945 — Clicking outside a menu moves the focus back to its button
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-kit/src/widgets/action_menu.rs`
+- **Evidence:** Escape and an outside click both call `restore_popover_opener`; only an active text field is excepted. Pitfall #34 asks for this on keyboard dismissal only. By reading.
+- **Trigger / Impact:** After a click on the canvas, the keyboard still acts on the menu button.
+- **Suggested Fix:** Restore the focus only after Escape.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: interface state and shared widgets
+
+`ui-nav` and `ui-state` were read in full and `ui-kit` mostly. Not read: the second half of `icons/svg_parser.rs`, the ends of `buttons.rs` and `working_indicator.rs`, `tokens.rs`, `theme.rs` and `icons/catalog.rs`. The first two findings were reproduced; the others were confirmed in the code.
+
+#### Section: tooling, workflows and website
+
+##### Pass 1: bugs
+
+### CB-1946 — A documentation push can cancel the full test run of the code push before it
+
+- **Severity:** `P2`
+- **Location:** `.github/workflows/ci.yml` (`concurrency`, `classify`)
+- **Evidence:** All pushes to a branch share one group, and `cancel-in-progress` is on for everything except manual runs. On a push, only the files since the previous push are compared; whether that run finished is not checked. By reading.
+- **Trigger / Impact:** A code change merged shortly before a documentation change never gets its full run on `main`, and the last run is green.
+- **Suggested Fix:** Do not cancel runs on `main`, or compare with the last commit whose full run passed.
+
+### CB-1947 — Documentation changes skip tests that read the documents
+
+- **Severity:** `P2`
+- **Location:** `.github/workflows/ci.yml` (`is_docs_only_path`); `xtask/src/ci_quick.rs` (`WORKSPACE_WIDE_FILES`)
+- **Evidence:** Almost everything in `docs/` skips the tests, but some tests read those files, for example `manual_menu_paths.rs` (`docs/reference/`) and `convert_and_info.rs` (`docs/file-formats.md`, `docs/open-pzfx-files.html`). The two lists also differ. By reading.
+- **Trigger / Impact:** An error in a manual passes its own check and makes the next, unrelated code change fail.
+- **Suggested Fix:** Keep one list of documents that tests read, or move these checks to an `xtask` gate (pitfall #15).
+
+### CB-1948 — Moved files hide their old path from the change checks
+
+- **Severity:** `P3`
+- **Location:** `.github/workflows/ci.yml`; `.github/workflows/search-deploy.yml`; `xtask/src/ci_quick.rs`
+- **Evidence:** All three use `git diff --name-only`, which prints only the new path of a moved file. Checked in a scratch repository; `--no-renames` prints both.
+- **Trigger / Impact:** Moving a file that a crate includes into `docs/` counts as a documentation change and is never compiled.
+- **Suggested Fix:** Add `--no-renames` to all three.
+
+### CB-1949 — The mutation test job loses its report when a mutant times out
+
+- **Severity:** `P3`
+- **Location:** `.github/workflows/mutants.yml`
+- **Evidence:** Only exit codes 0 and 2 are accepted. The tool uses 3 for a timeout, from general knowledge of the tool. The step then stops before the summary, which has a row for timeouts. By reading.
+- **Trigger / Impact:** One endless loop loses all results of the weekly run.
+- **Suggested Fix:** Accept 3, and upload the report with `if: always()`.
+
+### CB-1950 — The Flatpak package lacks the third-party licence texts
+
+- **Severity:** `P3`
+- **Location:** `packaging/linux/flatpak/org.curvebook.CurveBook.yml`; `.github/workflows/flatpak.yml`
+- **Evidence:** It installs `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE`, but not `THIRD-PARTY-LICENSES.html`, and the workflow does not create that file. By reading.
+- **Trigger / Impact:** The licence texts of the bundled dependencies are missing from the package.
+- **Suggested Fix:** Create and install the file, and check that it is there.
+
+### CB-1951 — The worktree cleanup removes a new worktree without commits
+
+- **Severity:** `P3`
+- **Location:** `scripts/clean-worktrees.sh`
+- **Evidence:** A branch counts as merged when it is an ancestor of the base. That also holds for a branch that was just created. Ignored files do not stop the removal. By reading.
+- **Trigger / Impact:** One agent's cleanup can remove the worktree and branch another agent has just made.
+- **Suggested Fix:** Keep branches without commits of their own, or require a minimum age.
+
+##### Pass 2: hardening
+
+### CB-1952 — Reference tests of small *P* values would accept 0
+
+- **Severity:** `P2`
+- **Location:** `crates/testkit/src/oracle/validate.rs` (`validate_assertion`); `crates/testkit/src/metrics.rs` (`approx_eq`); case files in `crates/*/tests/oracles/`
+- **Evidence:** A value passes if it is within the larger of the absolute and relative tolerance. A script over the case files found 42 assertions where the absolute tolerance is at least as large as every nonzero expected value, and 72 where that holds for at least one element. A second script confirmed the examples: `p_value_profile` 2.7e-20 with tolerance 1e-12, `p_holm_ca` 1.65e-13 with 1e-10, and `p_among_groups_lme` 3.7e-5 with 1e-4. A few of the 72 are rightly about zero.
+- **Trigger / Impact:** A *P* value of 0, or one wrong by orders of magnitude, passes its reference test.
+- **Suggested Fix:** Use a relative or logarithmic comparison, and let the loader refuse such a tolerance unless the case is marked.
+
+### CB-1953 — The weekly check of reference values cannot see changes below 1e-11
+
+- **Severity:** `P2`
+- **Location:** `crates/testkit/reference/check_oracle_drift.py` (`drift_tolerances`)
+- **Evidence:** Relative comparisons also get an absolute allowance of 1e-11. By reading. Affected values include 8.2e-25 in `math_src.json` and 1.9e-23 in `contingency.json`.
+- **Trigger / Impact:** A tail value that changes, or becomes 0, is reported as unchanged.
+- **Suggested Fix:** Use no absolute allowance for relative comparisons unless the value is exactly 0.
+
+### CB-1954 — Four reference values name a script that does not compute them
+
+- **Severity:** `P2`
+- **Location:** `crates/fit/tests/oracles/linear_and_fieller.json`; `crates/fit/tests/reference/linear_fieller_oracles.R`; `crates/testkit/reference/check_oracle_drift.py`
+- **Evidence:** A search finds `deming_50_digit_high_lambda_sy_x`, `fieller_weak_y8_two_rays`, `fieller_weak_y15_two_rays` and `fieller_weak_y_neg10_two_rays` only in the case file and the tests. The scripts update the file in place, so a case that no script sets keeps its value and passes the weekly check.
+- **Trigger / Impact:** The values cannot be reproduced and could be typed by hand, which pitfall #8 forbids. They were not shown to be wrong.
+- **Suggested Fix:** Add the four calculations, and fail the check for any case that no script sets.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: tooling, workflows and website
+
+Read in full: all workflows and actions, most of the packaging, the search worker, the main `xtask` gates, the shared test helpers, the scripts and the fuzz targets. Not read: several smaller `xtask` modules and its tests, the remaining interop tools, the icon and store generators, and the text of the web pages. Checked and in order: pinned actions, read-only permissions, the release sequence, and the secrets, clean-room, licence and telemetry gates. No workflow was run.
+
+#### Section: tests of the engine, document, chart and format crates
+
+##### Pass 1: bugs
+
+### CB-1955 — Tests of invalid files pass for the wrong reason
+
+- **Severity:** `P2`
+- **Location:** `crates/doc/tests/doc_suite/error_and_schema.rs` (`forged_sheet`), `sheet_and_table_invariants.rs` (`bad_line`); `crates/format/tests/format_suite/schema_and_migrations.rs` (`seq_bomb`, `v_curr_array_bomb`), `archive_and_csv.rs` (`forged_mv`); `crates/engine/tests/core_suite/path_policy_regression.rs`
+- **Evidence:** The tests only ask for some error, and the input is wrong for another reason too. `forged_sheet` lacks the required fields `role_inferred` and `level_order`; `bad_line` uses the unknown value `MeanTrajectory`; `seq_bomb` uses the unknown mode `Numeric`; `v_curr_array_bomb` is only a list, never a project. By reading; the last two files were not rechecked.
+- **Trigger / Impact:** The checks for uneven columns, negative line width and too many elements could be removed without a failing test. This is pitfall #25.
+- **Suggested Fix:** Start from a valid object that loads, change one field, and check the exact error.
+
+### CB-1956 — Known import errors are recorded only in tests, under old IDs
+
+- **Severity:** `P2`
+- **Location:** `crates/engine/tests/core_suite/data_ingestion_locale_matrix.rs`; `crates/format/tests/format_suite/ingestion_locale_matrix.rs`; `crates/engine/tests/core_suite/metamorphic_coherence.rs`
+- **Evidence:** These tests expect wrong results and cite `CB-125`, `CB-115`, `CB-R28-17-03` and `CB-R28-17-05`, which are not in `docs/`. According to them, `table.setCell` and `table.importTidyLong` do not read thousands separators, `table.importCsv` with a decimal comma reads `100.000` as 100, and a `.pzfx` column with decimal commas reads `10.000` as 10. By reading.
+- **Trigger / Impact:** Two of the faults give values 1,000 times too small, and the ledger did not mention them. The `.pzfx` test accepts any wrong value.
+- **Suggested Fix:** Track each fault under a current ID, and check the exact present value.
+
+### CB-1957 — Tests require the "exact P values" text that CB-1856 records as wrong
+
+- **Severity:** `P3`
+- **Location:** `crates/methods-report/src/tests.rs`; `crates/engine/tests/core_suite/methods_report.rs`
+- **Evidence:** Four checks require the words "exact P values", whether or not the *P* value was exact. By reading.
+- **Trigger / Impact:** The fix for CB-1856 will make these tests fail and look like a regression.
+- **Suggested Fix:** Change them together with CB-1856.
+
+##### Pass 2: hardening
+
+### CB-1958 — Tests of embedded fonts are skipped without a trace
+
+- **Severity:** `P2`
+- **Location:** `crates/pdf/tests/pdf_suite/pdf17_truetype_embed.rs`, `ocg_and_shaping.rs`; `crates/text/tests/text_suite/export_typography.rs`
+- **Evidence:** The tests return at once when no export font is present, without using the shared skip log. The test stage in `ci.yml` sets no export font folder. By reading.
+- **Trigger / Impact:** Font subsets and text extraction are reported as passed on a pull request although nothing ran.
+- **Suggested Fix:** Use the shared `Requirement` skip, or a small generated test font.
+
+### CB-1959 — Tests of failed saves check nothing when the save reports success
+
+- **Severity:** `P2`
+- **Location:** `crates/format/tests/format_suite/recovery_and_unpacked.rs`; `crates/format-core/src/archive/tests.rs`
+- **Evidence:** The folder is made read-only, and the only check is inside `if res.is_err()`. Confirmed in the first file; the second was not rechecked.
+- **Trigger / Impact:** A save that wrote nothing but returned success would pass, which is the data loss the test is for.
+- **Suggested Fix:** On success, check that the reopened project is the new version.
+
+### CB-1960 — The test of task cancellation may never cancel
+
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/protocol/tests.rs` (`async_task_lifecycle_completes_commits_session_and_supports_cancel_and_conflict`)
+- **Evidence:** The test accepts both "cancelled" and "already completed", and the speed of the machine decides which. By reading.
+- **Trigger / Impact:** A broken cancellation can go unnoticed.
+- **Suggested Fix:** Hold the task until the cancellation is sent, and require "cancelled".
+
+### CB-1961 — Chart and text tests claim more than they check
+
+- **Severity:** `P3`
+- **Location:** `crates/chart/tests/chart_suite/estimation_plot.rs`, `equations_and_overlays.rs`; `crates/text/tests/text_suite/text_suite.rs`; `crates/text/src/lib.rs`
+- **Evidence:** The estimate check also accepts any text with "Δ =", and the method check any "95% CI". In `text_suite.rs` one condition is always true, and `bundled_fonts_slice_is_accessible` checks nothing. By reading.
+- **Trigger / Impact:** A wrong effect size or a missing curve would not be found.
+- **Suggested Fix:** Compare the exact text and values, and remove checks that cannot fail.
+
+##### Pass 3: performance
+
+### CB-1962 — Tests named for speed do not measure it, and timed tests run in parallel
+
+- **Severity:** `P3`
+- **Location:** `crates/pdf/tests/pdf_suite/pdf17_truetype_embed.rs` (`empty_bundled_fonts_core14_and_outlined_fallback_is_fast`); `crates/doc/tests/doc_suite/sheet_and_table_invariants.rs`; timed tests in `chart`, `text`, `palette`, `render` and `platform`
+- **Evidence:** The first test prints the elapsed time and never checks it. The second is named for linear growth but uses one size. Others have limits of 50 to 500 ms but run in parallel with the rest. By reading; only the first was rechecked, and no random failure was seen.
+- **Trigger / Impact:** Slowdowns are missed, and a busy machine can fail a sound change.
+- **Suggested Fix:** Count work instead of time, or move the tests to the performance suites.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: tests of the engine, document, chart and format crates
+
+About 2,560 test functions were scanned for weak patterns, and those with a hit were read in context; whole files were not read. A further note: many rejection tests ask only for some error, but no other wrong-reason case was found. CB-1410 looks fixed: `order_extract.rs` returns early for a frozen result.
