@@ -36,7 +36,10 @@ mod desktop_host_tests {
         doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
         doc.active_sheet_id = Some(SheetId::new("ds-large"));
 
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(std::sync::Arc::new(curvebook_ui_egui::StubPlatformClipboardAdapter::new())),
+            ..DesktopHostConfig::default()
+        });
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
         {
             let win = rt.window_mut(wid)?;
@@ -71,7 +74,10 @@ mod desktop_host_tests {
         doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
         doc.active_sheet_id = Some(SheetId::new("ds-1"));
 
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(std::sync::Arc::new(curvebook_ui_egui::StubPlatformClipboardAdapter::new())),
+            ..DesktopHostConfig::default()
+        });
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
         {
             let win = rt.window_mut(wid)?;
@@ -130,7 +136,10 @@ mod desktop_host_tests {
         doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
         doc.active_sheet_id = Some(SheetId::new("ds-1"));
 
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(std::sync::Arc::new(curvebook_ui_egui::StubPlatformClipboardAdapter::new())),
+            ..DesktopHostConfig::default()
+        });
         let wid = rt.open_window_with_session(Session::from_document(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
         rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::new("ds-1"), CellCoord::new(0, 0, 0).into());
 

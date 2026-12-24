@@ -184,6 +184,45 @@ impl Drop for PendingDonorLoad {
     }
 }
 
+/// Snapshot of open inline grid editors captured before a frame rendered while a background
+/// analysis is active so a blocked commit restores the editor instead of dropping the user's draft (`CB-1881`).
+#[derive(Debug, Clone)]
+pub(crate) struct BackgroundInlineEditSnapshot {
+    pub(crate) primary: Option<curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer>,
+    pub(crate) secondary: Option<curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer>,
+    pub(crate) app_inline: Option<curvebook_ui_egui::interaction::InlineEditorState>,
+}
+
+pub(crate) fn capture_inline_edit_snapshot(app: &curvebook_ui_egui::UiApp) -> Option<BackgroundInlineEditSnapshot> {
+    let primary = app.egui_views.column_grid.inline_edit.clone();
+    let secondary = app.egui_views.center_stage.secondary_column_grid.inline_edit.clone();
+    let app_inline = app.inline_editor.active.then(|| app.inline_editor.clone());
+    (primary.is_some() || secondary.is_some() || app_inline.is_some()).then_some(BackgroundInlineEditSnapshot { primary, secondary, app_inline })
+}
+
+pub(crate) fn extract_blocked_inline_draft(intent: &UiIntent) -> Option<String> {
+    let extract_from_wire = |cmd_id: &str, params: &serde_json::Value| -> Option<String> {
+        match cmd_id {
+            "table.setCell" => match params.get("value")? {
+                serde_json::Value::Null => Some(String::new()),
+                serde_json::Value::String(s) => Some(s.clone()),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                serde_json::Value::Bool(b) => Some(b.to_string()),
+                _ => None,
+            },
+            "table.renameColumn" | "table.setRowTitle" | "table.setRowTitles" => {
+                params.get("title").and_then(serde_json::Value::as_str).map(ToOwned::to_owned)
+            }
+            _ => None,
+        }
+    };
+    match intent {
+        UiIntent::Exec(cmd) => extract_from_wire(cmd.command_id(), &cmd.to_wire_json().ok()?),
+        UiIntent::EngineCommand { command_id, params } => extract_from_wire(command_id, params),
+        _ => None,
+    }
+}
+
 /// Background worker state owned by [`CurveBookNativeApp`].
 pub(crate) struct NativeBackgroundTaskState {
     pub(crate) enabled: bool,
@@ -277,13 +316,83 @@ impl CurveBookNativeApp {
     }
 
     pub(super) fn notify_background_task_busy(&mut self, window_id: DesktopWindowId) {
+        self.notify_background_task_busy_with_edit(window_id, false);
+    }
+
+    pub(super) fn notify_background_task_busy_with_edit(&mut self, window_id: DesktopWindowId, kept_inline_edit: bool) {
+        let (msg, remediation) = if kept_inline_edit {
+            (
+                "A background operation is still running — your cell entry was kept open and not yet applied.",
+                "Wait for it to finish or cancel it, then press Enter to commit.",
+            )
+        } else {
+            (
+                "A background operation is still running — your change was not applied.",
+                "Cancel it or wait for it to finish before modifying or saving this project.",
+            )
+        };
         self.set_window_notice(
             window_id,
             NoticeSeverity::Warning,
-            "A background operation is still running.",
-            Some(String::from("Cancel it or wait for it to finish before modifying or saving this project.")),
+            msg,
+            Some(String::from(remediation)),
             Some(NoticeKey::Operation(String::from("background.busy"))),
         );
+    }
+
+    pub(super) fn restore_blocked_inline_edit_if_needed(
+        &mut self,
+        window_id: DesktopWindowId,
+        blocked_draft: Option<String>,
+        remaining_intents: &mut PendingUiIntents,
+    ) -> bool {
+        let Some(snap) = self.frame.bg_inline_edit_snapshot.take() else {
+            return false;
+        };
+        let Ok(win) = self.runtime.window_mut(window_id) else {
+            return false;
+        };
+        let mut restored = false;
+        if let Some(mut edit) = snap.primary
+            && win.app().egui_views.column_grid.inline_edit.is_none()
+        {
+            if let Some(draft) = blocked_draft.as_ref() {
+                edit.draft.clone_from(draft);
+            }
+            edit.focused_once = false;
+            win.app_mut().egui_views.column_grid.inline_edit = Some(edit);
+            restored = true;
+        }
+        if let Some(mut edit) = snap.secondary
+            && win.app().egui_views.center_stage.secondary_column_grid.inline_edit.is_none()
+        {
+            if let Some(draft) = blocked_draft.as_ref() {
+                edit.draft.clone_from(draft);
+            }
+            edit.focused_once = false;
+            win.app_mut().egui_views.center_stage.secondary_column_grid.inline_edit = Some(edit);
+            restored = true;
+        }
+        if let Some(mut app_edit) = snap.app_inline
+            && !win.app().inline_editor.active
+        {
+            if let Some(draft) = blocked_draft.as_ref() {
+                app_edit.buffer.clone_from(draft);
+                app_edit.caret_byte = app_edit.buffer.len();
+            }
+            win.app_mut().inline_editor = app_edit;
+            restored = true;
+        }
+        if restored {
+            let mut filtered = PendingUiIntents::default();
+            for intent in remaining_intents.intents().iter().cloned() {
+                if !matches!(intent, UiIntent::SelectGridCell { .. }) {
+                    filtered.push(intent);
+                }
+            }
+            *remaining_intents = filtered;
+        }
+        restored
     }
 
     /// Request cooperative cancellation of the currently running background task, if any.
@@ -662,6 +771,31 @@ impl CurveBookNativeApp {
             ctx.request_repaint();
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_dummy_active_task(window_id: DesktopWindowId) -> (ActiveBackgroundTask, Box<dyn std::any::Any>) {
+    let (tx, rx) = mpsc::channel::<BackgroundTaskResult>();
+    (
+        ActiveBackgroundTask {
+            window_id,
+            spawn_mutation_seq: 0,
+            spawn_session_id: 0,
+            command_id: String::from("stats.run"),
+            params: serde_json::json!({}),
+            title: String::from("Running analysis…"),
+            detail: None,
+            started_at: Instant::now(),
+            prev_active_id: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancelling: false,
+            can_cancel: true,
+            rx,
+            join_handle: None,
+            post_intents: PendingUiIntents::default(),
+        },
+        Box::new(tx),
+    )
 }
 
 #[cfg(test)]

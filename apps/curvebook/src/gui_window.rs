@@ -93,6 +93,7 @@ pub(crate) struct NativeFrameState {
     pub(super) logic_ran_for_pass: bool,
     pub(super) last_non_toast_focus_id: Option<egui::Id>,
     pub(super) interactive_accesskit_gating: bool,
+    pub(super) bg_inline_edit_snapshot: Option<background_task::BackgroundInlineEditSnapshot>,
 }
 
 /// Window close/quit confirmation, exit cleanup, and OS open-file queue state.
@@ -648,6 +649,11 @@ impl CurveBookNativeApp {
         self.frame.inspect_meta.set_recording(needs_inspect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), !needs_inspect));
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region"), true));
+        self.frame.bg_inline_edit_snapshot = if self.has_active_background_task_on(input_window_id) {
+            self.runtime.window(input_window_id).ok().and_then(|win| background_task::capture_inline_edit_snapshot(win.app()))
+        } else {
+            None
+        };
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);
             let rep = inspect_bridge::render_egui_shell_frame_with_host(
