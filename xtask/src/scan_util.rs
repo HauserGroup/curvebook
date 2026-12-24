@@ -330,7 +330,9 @@ pub(crate) fn parse_md_tables(md: &str) -> Vec<MdTable<'_>> {
             idx += 2;
             while let Some(&row_raw) = lines.get(idx) {
                 let rt = row_raw.trim();
-                if fence.update(rt) || !is_md_table_row(rt) {
+                // CB-1997: Do not toggle `fence` here; leave fence lines for the outer loop so a
+                // fence immediately following a table is not processed twice.
+                if !is_md_table_row(rt) {
                     break;
                 }
                 rows.push(MdTableRow { line: idx + 1, raw: rt });
@@ -1115,5 +1117,25 @@ pub(crate) mod test_support {
             out.extend_from_slice(&if little_endian { u.to_le_bytes() } else { u.to_be_bytes() });
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_md_tables;
+
+    #[test]
+    fn cb_1997_code_fence_immediately_after_table_preserves_subsequent_tables() {
+        for fence in ["```", "~~~"] {
+            let md = format!(
+                "| A | B |\n|---|---|\n| r1 | v1 |\n{fence}markdown\n| Fake | Ignored |\n|---|---|\n| nope | nope |\n{fence}\n\n| C | D |\n|---|---|\n| r2 | v2 |\n"
+            );
+            let tables = parse_md_tables(&md);
+            assert_eq!(tables.len(), 2, "fence `{fence}` immediately after table must not hide later tables");
+            assert_eq!(tables[0].rows.len(), 1);
+            assert_eq!(tables[0].rows[0].raw, "| r1 | v1 |");
+            assert_eq!(tables[1].rows.len(), 1);
+            assert_eq!(tables[1].rows[0].raw, "| r2 | v2 |");
+        }
     }
 }

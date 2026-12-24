@@ -242,3 +242,49 @@ fn snapshots_and_readability() {
     let err_t1_html = super::check_guide_readability(t2.path()).unwrap_err();
     assert!(err_t1_html.contains("Tier 1 landing page contains repo-internal path `xtask/`"), "{err_t1_html}");
 }
+
+#[test]
+fn cb_1994_and_cb_1995_details_summary_raw_html_and_tex_symbol_enforcement() {
+    use super::super::markdown::{IdentityResolver, render_markdown};
+
+    // CB-1994: Attribute-free <details> and <summary> render as real tags with escaped summary text.
+    let ok_md = "# Guide\n\n<details>\n<summary>Automation (CLI & JSON options)</summary>\n\n- Run `analysis.run`.\n\n</details>\n";
+    let ok = render_markdown(ok_md, &IdentityResolver);
+    assert!(ok.errors.is_empty(), "attribute-free details/summary must succeed: {:?}", ok.errors);
+    assert!(
+        ok.html.contains("<details>\n<summary>Automation (CLI &amp; JSON options)</summary>\n") && ok.html.contains("</details>\n"),
+        "unexpected rendered details HTML:\n{}",
+        ok.html
+    );
+    assert!(!ok.html.contains("&lt;details&gt;") && !ok.html.contains("&lt;summary&gt;"));
+
+    // CB-1994: Attributes on details/summary, nested HTML inside summary, or any other HTML tag must error.
+    for bad in [
+        "<details open>\n<summary>Title</summary>\n</details>\n",
+        "<details>\n<summary class=\"x\">Title</summary>\n</details>\n",
+        "<details>\n<summary><b>Bold</b></summary>\n</details>\n",
+        "<div>raw</div>\n",
+        "Inline <span>tag</span>.\n",
+    ] {
+        let ren = render_markdown(bad, &IdentityResolver);
+        assert!(ren.errors.iter().any(|e| e.contains("disallowed raw HTML")), "expected disallowed raw HTML error for `{bad}`, got {:?}", ren.errors);
+    }
+
+    // CB-1994: verify::check_unrendered_markup also rejects leaked escaped details/summary outside <code>/<pre>.
+    assert!(super::check_unrendered_markup("page.html", "See &lt;details&gt; here").unwrap_err().contains("unrendered HTML tag"));
+    assert!(super::check_unrendered_markup("page.html", "See &lt;/summary&gt; here").unwrap_err().contains("unrendered HTML tag"));
+
+    // CB-1995: \mid and \top render as Unicode symbols, while unknown TeX commands become errors.
+    let math_ok =
+        render_markdown("Conditional $P(Y=1 \\mid X)$ and transpose $\\mathbf{c}^\\top (Z^\\top Z)^{-1} \\mathbf{c}$.\n", &IdentityResolver);
+    assert!(math_ok.errors.is_empty(), "known TeX symbols must succeed: {:?}", math_ok.errors);
+    assert!(math_ok.html.contains("P(Y=1 ∣ X)"), "expected \\mid symbol in:\n{}", math_ok.html);
+    assert!(math_ok.html.contains("<sup>⊤</sup>"), "expected \\top symbol in:\n{}", math_ok.html);
+
+    let math_bad = render_markdown("Broken $x \\notarealcommand y$.\n", &IdentityResolver);
+    assert!(
+        math_bad.errors.iter().any(|e| e.contains("unknown TeX command `\\notarealcommand`")),
+        "expected unknown TeX command error, got {:?}",
+        math_bad.errors
+    );
+}

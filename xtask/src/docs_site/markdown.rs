@@ -20,6 +20,7 @@ pub struct RenderedMarkdown {
     pub title: Option<String>,
     pub headings: Vec<TocHeading>,
     pub html: String,
+    pub errors: Vec<String>,
 }
 
 #[cfg(test)]
@@ -105,9 +106,10 @@ pub fn render_markdown(input: &str, resolver: &dyn LinkResolver) -> RenderedMark
         in_table_head: false,
         table_tbody_open: false,
         in_code_block: false,
+        errors: Vec::new(),
     };
     r.render_stream(Parser::new_ext(&protected, opts));
-    RenderedMarkdown { title: r.title, headings: r.headings, html: r.out }
+    RenderedMarkdown { title: r.title, headings: r.headings, html: r.out, errors: r.errors }
 }
 
 fn choose_math_sentinel(input: &str) -> String {
@@ -135,6 +137,7 @@ struct HtmlRenderer<'a> {
     in_table_head: bool,
     table_tbody_open: bool,
     in_code_block: bool,
+    errors: Vec<String>,
 }
 
 impl HtmlRenderer<'_> {
@@ -186,7 +189,8 @@ impl HtmlRenderer<'_> {
     }
 
     fn emit_inline_image<'e>(&mut self, dest_url: &str, title: &str, iter: &mut impl Iterator<Item = Event<'e>>) {
-        let alt = events_to_plain_text(&collect_until_end(iter, |t| matches!(t, TagEnd::Image)), self.sentinel_open, self.math_slots);
+        let alt =
+            events_to_plain_text(&collect_until_end(iter, |t| matches!(t, TagEnd::Image)), self.sentinel_open, self.math_slots, &mut self.errors);
         self.push_img_tag(dest_url, &alt, title);
     }
 
@@ -194,9 +198,9 @@ impl HtmlRenderer<'_> {
         if let Some(slot_id) = standalone_display_math_slot(&events, self.sentinel_open)
             && let Some(slot) = self.math_slots.get(slot_id).filter(|s| s.kind == MathKind::DisplayBlock)
         {
-            return push_math_span(&mut self.out, MathKind::DisplayBlock, &slot.tex, true);
+            return push_math_span(&mut self.out, MathKind::DisplayBlock, &slot.tex, true, &mut self.errors);
         }
-        if let Some((dest_url, alt)) = standalone_figure_image(&events, self.sentinel_open, self.math_slots) {
+        if let Some((dest_url, alt)) = standalone_figure_image(&events, self.sentinel_open, self.math_slots, &mut self.errors) {
             self.out.push_str("<figure class=\"doc-figure\">");
             self.push_img_tag(&dest_url, &alt, "");
             if !alt.trim().is_empty() {
@@ -213,7 +217,7 @@ impl HtmlRenderer<'_> {
     }
 
     fn flush_heading(&mut self, level: HeadingLevel, explicit_id: Option<&str>, events: Vec<Event<'_>>) {
-        let plain = events_to_plain_text(&events, self.sentinel_open, self.math_slots);
+        let plain = events_to_plain_text(&events, self.sentinel_open, self.math_slots, &mut self.errors);
         let lvl = match level {
             HeadingLevel::H1 => 1,
             HeadingLevel::H2 => 2,
@@ -349,30 +353,19 @@ impl HtmlRenderer<'_> {
         match event {
             Event::Text(text) if self.in_code_block => push_html_escaped(&self.restore(&text), &mut self.out),
             Event::Text(text) => visit_math_sentinels(&text, self.sentinel_open, self.math_slots, &mut self.out, push_html_escaped, |slot, out| {
-                push_math_span(out, slot.kind, &slot.tex, false);
+                push_math_span(out, slot.kind, &slot.tex, false, &mut self.errors);
             }),
             Event::Code(code) => {
                 self.out.push_str("<code>");
                 push_html_escaped(&self.restore(&code), &mut self.out);
                 self.out.push_str("</code>");
             }
-            Event::InlineMath(tex) => push_math_span(&mut self.out, MathKind::Inline, &tex, false),
-            Event::DisplayMath(tex) => push_math_span(&mut self.out, MathKind::DisplayBlock, &tex, true),
+            Event::InlineMath(tex) => push_math_span(&mut self.out, MathKind::Inline, &tex, false, &mut self.errors),
+            Event::DisplayMath(tex) => push_math_span(&mut self.out, MathKind::DisplayBlock, &tex, true, &mut self.errors),
             Event::SoftBreak => self.out.push(if inline_context { ' ' } else { '\n' }),
             Event::HardBreak => self.out.push_str("<br>\n"),
             Event::Rule => self.out.push_str("<hr>\n"),
-            Event::Html(raw) | Event::InlineHtml(raw) => {
-                let r = self.restore(&raw);
-                let t = r.trim();
-                if t.is_empty() || (t.starts_with("<!--") && t.ends_with("-->")) {
-                    return;
-                }
-                if matches!(t.to_ascii_lowercase().as_str(), "<br>" | "<br/>" | "<br />") {
-                    self.out.push_str("<br>");
-                } else {
-                    push_html_escaped(&r, &mut self.out);
-                }
-            }
+            Event::Html(raw) | Event::InlineHtml(raw) => self.emit_raw_html(&raw, inline_context),
             Event::TaskListMarker(checked) => {
                 self.out.push_str(if checked { "<input type=\"checkbox\" disabled checked> " } else { "<input type=\"checkbox\" disabled> " })
             }
@@ -384,16 +377,58 @@ impl HtmlRenderer<'_> {
             Event::Start(_) | Event::End(_) => {}
         }
     }
+
+    fn emit_raw_html(&mut self, raw: &str, inline_context: bool) {
+        let (r, nl) = (self.restore(raw), if inline_context { "" } else { "\n" });
+        let is_comment =
+            |s: &str| s.starts_with("<!--") && s.ends_with("-->") && !s.get(4..s.len().saturating_sub(3)).is_some_and(|m| m.contains("-->"));
+        let t = r.trim();
+        if t.is_empty() || is_comment(t) {
+            return;
+        }
+        for piece in if inline_context { vec![t] } else { r.lines().map(str::trim).collect() } {
+            if piece.is_empty() || is_comment(piece) {
+                continue;
+            }
+            let low = piece.to_ascii_lowercase();
+            let summary = (low.starts_with("<summary>") && low.ends_with("</summary>") && piece.len() >= 19)
+                .then(|| piece.get(9..piece.len() - 10))
+                .flatten()
+                .filter(|inner| !inner.contains(['<', '>']));
+            if matches!(low.as_str(), "<br>" | "<br/>" | "<br />") {
+                self.out.push_str("<br>");
+            } else if matches!(low.as_str(), "<details>" | "</details>" | "<summary>" | "</summary>") {
+                self.out.push_str(&low);
+                if low != "<summary>" {
+                    self.out.push_str(nl);
+                }
+            } else if let Some(inner) = summary {
+                self.out.push_str("<summary>");
+                push_html_escaped(inner, &mut self.out);
+                self.out.push_str(&format!("</summary>{nl}"));
+            } else {
+                let msg = format!("disallowed raw HTML `{piece}` (only comments, `<br>`, and attribute-free `<details>`/`<summary>` are allowed)");
+                record_render_error(&mut self.errors, msg);
+                push_html_escaped(piece, &mut self.out);
+            }
+        }
+    }
 }
 
-fn push_math_span(out: &mut String, kind: MathKind, tex: &str, trailing_nl: bool) {
+fn record_render_error(errors: &mut Vec<String>, msg: String) {
+    if errors.len() < 32 && !errors.contains(&msg) {
+        errors.push(msg);
+    }
+}
+
+fn push_math_span(out: &mut String, kind: MathKind, tex: &str, trailing_nl: bool, errors: &mut Vec<String>) {
     let (open, close) = match kind {
         MathKind::DisplayBlock => ("<div class=\"math-block\"><span class=\"math\">", if trailing_nl { "</span></div>\n" } else { "</span></div>" }),
         MathKind::InlineBlockSpan => ("<span class=\"math math-block\">", "</span>"),
         MathKind::Inline => ("<span class=\"math\">", "</span>"),
     };
     out.push_str(open);
-    render_tex_math(tex.trim(), 0, false, out);
+    render_tex_math(tex.trim(), 0, false, out, errors);
     out.push_str(close);
 }
 
@@ -454,7 +489,7 @@ fn standalone_display_math_slot(events: &[Event<'_>], sentinel_open: &str) -> Op
     after.is_empty().then(|| digits.parse().ok()).flatten()
 }
 
-fn standalone_figure_image(events: &[Event<'_>], sentinel_open: &str, slots: &[MathSlot]) -> Option<(String, String)> {
+fn standalone_figure_image(events: &[Event<'_>], sentinel_open: &str, slots: &[MathSlot], errors: &mut Vec<String>) -> Option<(String, String)> {
     let (Some(Event::Start(Tag::Image { dest_url, .. })), Some(Event::End(TagEnd::Image))) = (events.first(), events.last()) else { return None };
     let inner = events.get(1..events.len().saturating_sub(1))?;
     let mut depth = 1usize;
@@ -470,18 +505,25 @@ fn standalone_figure_image(events: &[Event<'_>], sentinel_open: &str, slots: &[M
             _ => {}
         }
     }
-    Some((dest_url.to_string(), events_to_plain_text(inner, sentinel_open, slots)))
+    Some((dest_url.to_string(), events_to_plain_text(inner, sentinel_open, slots, errors)))
 }
 
-fn events_to_plain_text(events: &[Event<'_>], sentinel_open: &str, slots: &[MathSlot]) -> String {
+fn events_to_plain_text(events: &[Event<'_>], sentinel_open: &str, slots: &[MathSlot], errors: &mut Vec<String>) -> String {
     let mut out = String::new();
     for ev in events {
         match ev {
-            Event::Text(t) => {
-                visit_math_sentinels(t, sentinel_open, slots, &mut out, |s, o| o.push_str(s), |slot, o| render_tex_math(slot.tex.trim(), 0, true, o))
-            }
+            Event::Text(t) => visit_math_sentinels(
+                t,
+                sentinel_open,
+                slots,
+                &mut out,
+                |s, o| o.push_str(s),
+                |slot, o| {
+                    render_tex_math(slot.tex.trim(), 0, true, o, errors);
+                },
+            ),
             Event::Code(c) => out.push_str(&restore_math_sentinels(c, sentinel_open, slots)),
-            Event::InlineMath(m) | Event::DisplayMath(m) => render_tex_math(m.trim(), 0, true, &mut out),
+            Event::InlineMath(m) | Event::DisplayMath(m) => render_tex_math(m.trim(), 0, true, &mut out, errors),
             Event::SoftBreak | Event::HardBreak => out.push(' '),
             _ => {}
         }
@@ -745,7 +787,7 @@ fn parse_delimited_math<'a>(rest: &'a str, line_offset: usize, last_ticks: &BTre
 #[must_use]
 pub fn render_math_html(tex: &str) -> String {
     let mut out = String::with_capacity(tex.len().saturating_mul(2) + 32);
-    push_math_span(&mut out, MathKind::Inline, tex, false);
+    push_math_span(&mut out, MathKind::Inline, tex, false, &mut Vec::new());
     out
 }
 
@@ -755,13 +797,13 @@ fn push_math_text(s: &str, plain: bool, out: &mut String) {
 fn push_math_char(ch: char, plain: bool, out: &mut String) {
     if plain { out.push(ch) } else { push_char_escaped(ch, out) }
 }
-fn render_wrapped_tex(out: &mut String, open: &str, tex: &str, close: &str, depth: usize, plain: bool) {
+fn render_wrapped_tex(out: &mut String, open: &str, tex: &str, close: &str, depth: usize, plain: bool, errors: &mut Vec<String>) {
     out.push_str(open);
-    render_tex_math(tex, depth + 1, plain, out);
+    render_tex_math(tex, depth + 1, plain, out, errors);
     out.push_str(close);
 }
 
-fn render_tex_math(tex: &str, depth: usize, plain: bool, out: &mut String) {
+fn render_tex_math(tex: &str, depth: usize, plain: bool, out: &mut String, errors: &mut Vec<String>) {
     if depth > MAX_MATH_DEPTH {
         return push_math_text(tex, plain, out);
     }
@@ -781,7 +823,7 @@ fn render_tex_math(tex: &str, depth: usize, plain: bool, out: &mut String) {
         if ch == '{'
             && let Some((inner, consumed)) = extract_braced(rest)
         {
-            render_tex_math(inner, depth + 1, plain, out);
+            render_tex_math(inner, depth + 1, plain, out, errors);
             i += consumed;
         } else if (ch == '_' || ch == '^')
             && let Some((arg, consumed)) = extract_math_arg(rest.get(1..).unwrap_or(""), depth)
@@ -793,10 +835,10 @@ fn render_tex_math(tex: &str, depth: usize, plain: bool, out: &mut String) {
             } else {
                 ("<sup>", "</sup>")
             };
-            render_wrapped_tex(out, o, arg, c, depth, plain);
+            render_wrapped_tex(out, o, arg, c, depth, plain, errors);
             i += 1 + consumed;
         } else if ch == '\\' {
-            i += render_tex_command(rest, depth, plain, out);
+            i += render_tex_command(rest, depth, plain, out, errors);
         } else {
             push_math_char(ch, plain, out);
             i += ch.len_utf8();
@@ -804,7 +846,7 @@ fn render_tex_math(tex: &str, depth: usize, plain: bool, out: &mut String) {
     }
 }
 
-fn render_tex_command(rest: &str, depth: usize, plain: bool, out: &mut String) -> usize {
+fn render_tex_command(rest: &str, depth: usize, plain: bool, out: &mut String, errors: &mut Vec<String>) -> usize {
     let Some(after) = rest.get(1..) else { return 1 };
     let Some(first) = after.chars().next() else { return 1 };
     if !first.is_ascii_alphabetic() {
@@ -829,18 +871,18 @@ fn render_tex_command(rest: &str, depth: usize, plain: bool, out: &mut String) -
         } else {
             ("<span class=\"math-frac\"><span class=\"math-num\">", "</span><span class=\"math-den\">", "</span></span>")
         };
-        render_wrapped_tex(out, o, num.trim(), m, depth, plain);
-        render_wrapped_tex(out, "", den.trim(), e, depth, plain);
+        render_wrapped_tex(out, o, num.trim(), m, depth, plain, errors);
+        render_wrapped_tex(out, "", den.trim(), e, depth, plain, errors);
         return 1 + nlen + c;
     }
     if name == "sqrt"
         && let Some((deg, rad, c)) = extract_sqrt_args(tail, depth)
     {
         if !plain && let Some(d) = deg {
-            render_wrapped_tex(out, "<sup>", d.trim(), "</sup>", depth, false);
+            render_wrapped_tex(out, "<sup>", d.trim(), "</sup>", depth, false, errors);
         }
         let (o, e) = if plain { ("\u{221A}", "") } else { ("\u{221A}<span class=\"math-rad\">", "</span>") };
-        render_wrapped_tex(out, o, rad.trim(), e, depth, plain);
+        render_wrapped_tex(out, o, rad.trim(), e, depth, plain, errors);
         return 1 + nlen + c;
     }
     if matches!(name, "text" | "mathrm" | "textrm" | "operatorname" | "textbf" | "mathbf" | "mbox" | "textit" | "mathit")
@@ -862,7 +904,7 @@ fn render_tex_command(rest: &str, depth: usize, plain: bool, out: &mut String) -
         && let Some((arg, c)) = extract_math_arg(tail, depth)
     {
         if plain {
-            render_tex_math(arg.trim(), depth + 1, true, out);
+            render_tex_math(arg.trim(), depth + 1, true, out, errors);
         } else {
             let accent = match name {
                 "bar" | "overline" => '\u{0304}',
@@ -870,7 +912,7 @@ fn render_tex_command(rest: &str, depth: usize, plain: bool, out: &mut String) -
                 _ => '\u{0303}',
             };
             let mut inner_html = String::new();
-            render_tex_math(arg.trim(), depth + 1, false, &mut inner_html);
+            render_tex_math(arg.trim(), depth + 1, false, &mut inner_html, errors);
             push_accented_html(&inner_html, accent, out);
         }
         return 1 + nlen + c;
@@ -903,6 +945,7 @@ fn render_tex_command(rest: &str, depth: usize, plain: bool, out: &mut String) -
         push_math_text(sym, plain, out);
         return 1 + nlen + extra;
     }
+    record_render_error(errors, format!("unknown TeX command `\\{name}`"));
     push_math_text(name, plain, out);
     1 + nlen
 }
@@ -1067,7 +1110,7 @@ alpha=α beta=β gamma=γ delta=δ epsilon=ε varepsilon=ε zeta=ζ eta=η theta
 Alpha=Α Beta=Β Gamma=Γ Delta=Δ Epsilon=Ε Zeta=Ζ Eta=Η Theta=Θ Iota=Ι Kappa=Κ Lambda=Λ Mu=Μ Nu=Ν Xi=Ξ Omicron=Ο Pi=Π Rho=Ρ Sigma=Σ Tau=Τ Upsilon=Υ Phi=Φ Chi=Χ Psi=Ψ Omega=Ω \
 ge=≥ geq=≥ le=≤ leq=≤ pm=± mp=∓ times=× div=÷ cdot=· bullet=• in=∈ notin=∉ ne=≠ neq=≠ infty=∞ propto=∝ approx=≈ equiv=≡ sim=∼ ll=≪ gg=≫ \
 partial=∂ nabla=∇ sum=∑ prod=∏ int=∫ to=→ rightarrow=→ leftarrow=← leftrightarrow=↔ subset=⊂ subseteq=⊆ cup=∪ cap=∩ emptyset=∅ forall=∀ exists=∃ \
-dots=… ldots=… cdots=… prime=′ dprime=″ degree=° deg=° textdegree=° langle=⟨ rangle=⟩ lceil=⌈ rceil=⌉ lfloor=⌊ rfloor=⌋ textbackslash=\\ textless=< textgreater=>";
+dots=… ldots=… cdots=… prime=′ dprime=″ degree=° deg=° textdegree=° mid=∣ top=⊤ bot=⊥ perp=⊥ langle=⟨ rangle=⟩ lceil=⌈ rceil=⌉ lfloor=⌊ rfloor=⌋ textbackslash=\\ textless=< textgreater=>";
 
 fn lookup_tex_symbol(name: &str) -> Option<&'static str> {
     if name == "space" {
