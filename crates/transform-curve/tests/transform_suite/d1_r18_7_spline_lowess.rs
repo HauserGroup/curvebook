@@ -350,12 +350,9 @@ fn spline_extrapolation_unavailable_series_and_compact_formatting() {
         interpolate_unknowns: true,
         ..SplineLowessSpec::default()
     };
-    let res = execute_spline_lowess(
-        &sheet,
-        &AnalysisSpec::new("an-extrap", "sp-extrap", AnalysisKind::FitSplineLowess(spec.clone())).unwrap(),
-        &spec,
-    )
-    .unwrap();
+    let res =
+        execute_spline_lowess(&sheet, &AnalysisSpec::new("an-extrap", "sp-extrap", AnalysisKind::FitSplineLowess(spec.clone())).unwrap(), &spec)
+            .unwrap();
     let itab = res.tabs.iter().find(|t| t.id == "interpolated-unknowns").expect("interpolated-unknowns tab");
     assert_eq!(itab.rows.len(), 2);
     assert!(matches!(&itab.rows[0][4], ResultCell::Text(s) if s.starts_with("Extrapolated")), "row 0 status={:?}", itab.rows[0][4]);
@@ -370,17 +367,10 @@ fn spline_extrapolation_unavailable_series_and_compact_formatting() {
     }
     xy_nm.data_sets[0].cells[3][0] = Cell::number(2.0); // blank X -> inverse unknown with 2 crossings
     let sheet_nm = DataSheet::new("sp-nm", "Nano", TableArchetype::Xy(xy_nm)).unwrap();
-    let spec_nm = SplineLowessSpec {
-        method: SplineLowessMethod::NaturalCubicSpline,
-        interpolate_unknowns: true,
-        ..SplineLowessSpec::default()
-    };
-    let res_nm = execute_spline_lowess(
-        &sheet_nm,
-        &AnalysisSpec::new("an-nm", "sp-nm", AnalysisKind::FitSplineLowess(spec_nm.clone())).unwrap(),
-        &spec_nm,
-    )
-    .unwrap();
+    let spec_nm = SplineLowessSpec { method: SplineLowessMethod::NaturalCubicSpline, interpolate_unknowns: true, ..SplineLowessSpec::default() };
+    let res_nm =
+        execute_spline_lowess(&sheet_nm, &AnalysisSpec::new("an-nm", "sp-nm", AnalysisKind::FitSplineLowess(spec_nm.clone())).unwrap(), &spec_nm)
+            .unwrap();
     let itab_nm = res_nm.tabs.iter().find(|t| t.id == "interpolated-unknowns").unwrap();
     let ResultCell::Text(status_nm) = &itab_nm.rows[0][4] else {
         panic!("expected text status");

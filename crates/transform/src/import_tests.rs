@@ -609,3 +609,68 @@ fn dot_decimal_paste_under_comma_locale_overrides_with_warning_while_ambiguous_k
     assert_eq!(ds_quoted.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(1.25));
     assert_eq!(ds_quoted.cell(Cc::new(1, 2, 0)).unwrap(), &Cell::excluded_text("ctrl"));
 }
+
+#[test]
+fn reshape_wrap_by_columns_raw_headers_append_rows_and_blank_line_resilience() {
+    // 1. CB-1675: ByRows drops blank lines, keeps interior missing cells, and matches shared helper.
+    let mut wrap_dst = col_dst("cb1675-wrap", 3, 1);
+    let wrap_spec =
+        clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 3, wrap_after_rows: None }, ..Default::default() });
+    csv(&mut wrap_dst, &wrap_spec, "1,2,3\n\n4,5,6\n").unwrap();
+    assert_eq!(th::as_col(&wrap_dst).row_count(), 2);
+    assert_eq!(wrap_dst.cell(Cc::new(1, 0, 0)).unwrap().active_number(), Some(4.0));
+    assert_eq!(wrap_dst.cell(Cc::new(1, 2, 0)).unwrap().active_number(), Some(6.0));
+
+    let mut interior_dst = col_dst("cb1675-int", 2, 1);
+    let wrap2_spec =
+        clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 2, wrap_after_rows: None }, ..Default::default() });
+    csv(&mut interior_dst, &wrap2_spec, "1,,3,4\n").unwrap();
+    assert_eq!(interior_dst.cell(Cc::new(0, 0, 0)).unwrap().active_number(), Some(1.0));
+    assert!(interior_dst.cell(Cc::new(0, 1, 0)).unwrap().is_empty());
+    assert_eq!(interior_dst.cell(Cc::new(1, 0, 0)).unwrap().active_number(), Some(3.0));
+    assert_eq!(interior_dst.cell(Cc::new(1, 1, 0)).unwrap().active_number(), Some(4.0));
+
+    let wrapped_strings =
+        super::wrap_grid_rows_preserving_interior_blanks(vec![vec!["1", "", "3", "4"], vec!["", ""], vec!["5", "6"]], 2, |s| s.trim().is_empty());
+    assert_eq!(wrapped_strings, vec![vec!["1", ""], vec!["3", "4"], vec!["5", "6"]]);
+
+    // 2. CB-1676: ByColumns pads short rows with empty cells before stacking.
+    let mut by_col_dst = col_dst("cb1676", 2, 1);
+    let by_col_spec = clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByColumns { values_per_col: Some(3) }, ..Default::default() });
+    csv(&mut by_col_dst, &by_col_spec, "1,2\n3\n5,6\n").unwrap();
+    assert_eq!(by_col_dst.cell(Cc::new(0, 1, 0)).unwrap().active_number(), Some(2.0));
+    assert!(by_col_dst.cell(Cc::new(1, 1, 0)).unwrap().is_empty());
+    assert_eq!(by_col_dst.cell(Cc::new(2, 1, 0)).unwrap().active_number(), Some(6.0));
+
+    // 3. CB-1677: Column titles from delimited imports stay verbatim ("0.10", "007", "NA", "Drug*").
+    let mut hdr_dst = col_dst("cb1677", 4, 1);
+    let hdr_spec = clip(Ifs { parse_asterisk_exclusions: true, ..Default::default() }, Ips { propagate_title_header: true, ..Default::default() });
+    csv(&mut hdr_dst, &hdr_spec, "0.10,007,NA,Drug*\n1,2,3,4\n").unwrap();
+    let titles: Vec<&str> = th::as_col(&hdr_dst).data_sets.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(titles, vec!["0.10", "007", "NA", "Drug*"]);
+
+    // 4. CB-1681: AppendRows starts after the last non-empty row (5 filled of 12 -> starts at row 5).
+    let mut app_dst = col_dst("cb1681", 1, 12);
+    for r in 0..5 {
+        app_dst.set_cell(Cc::new(r, 0, 0), Cell::number((r + 1) as f64)).unwrap();
+    }
+    let app_spec = clip(Ifs::default(), Ips { mode: PlacementMode::AppendRows, ..Default::default() });
+    let rep = csv(&mut app_dst, &app_spec, "100\n200\n").unwrap();
+    assert_eq!(rep.target_range.start.row, 5);
+    assert_eq!(app_dst.cell(Cc::new(5, 0, 0)).unwrap().active_number(), Some(100.0));
+    assert_eq!(app_dst.cell(Cc::new(6, 0, 0)).unwrap().active_number(), Some(200.0));
+
+    // 5. CB-1683: Blank lines do not break unstack_group_column or baseline transforms.
+    let mut uns_dst = col_dst("cb1683-uns", 2, 1);
+    let uns_spec = clip(Ifs { unstack_group_column: Some(1), ..Default::default() }, Ips { propagate_title_header: true, ..Default::default() });
+    csv(&mut uns_dst, &uns_spec, "1,A\n\n2,B\n").unwrap();
+    assert_eq!(uns_dst.cell(Cc::new(0, 0, 0)).unwrap().active_number(), Some(1.0));
+    assert_eq!(uns_dst.cell(Cc::new(0, 1, 0)).unwrap().active_number(), Some(2.0));
+
+    let mut base_dst = col_dst("cb1683-base", 2, 1);
+    let base_spec = clip(Ifs { baseline: Some((0, BaselineOperation::Difference)), ..Default::default() }, Ips::default());
+    csv(&mut base_dst, &base_spec, "10,15\n\n20,27\n").unwrap();
+    assert_eq!(th::as_col(&base_dst).row_count(), 2);
+    assert_eq!(base_dst.cell(Cc::new(0, 1, 0)).unwrap().active_number(), Some(5.0));
+    assert_eq!(base_dst.cell(Cc::new(1, 1, 0)).unwrap().active_number(), Some(7.0));
+}

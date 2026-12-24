@@ -245,9 +245,7 @@ fn column_title_constant_converts_mixed_concentration_units_and_rejects_incompat
 
     // Competitive inhibition: V = Vmax * S / (Km * (1 + I / Ki) + S), with Vmax=100, Km=10, Ki=50 (in nM).
     let s_vals = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
-    let make_curve = |inhib_nm: f64| -> Vec<f64> {
-        s_vals.iter().map(|&s| 100.0 * s / (10.0 * (1.0 + inhib_nm / 50.0) + s)).collect()
-    };
+    let make_curve = |inhib_nm: f64| -> Vec<f64> { s_vals.iter().map(|&s| 100.0 * s / (10.0 * (1.0 + inhib_nm / 50.0) + s)).collect() };
     let c0 = make_curve(0.0);
     let c1 = make_curve(100.0);
     let c2 = make_curve(1000.0); // 1 uM = 1000 nM

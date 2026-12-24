@@ -1247,11 +1247,7 @@ fn resolve_dataset_column_title_constants(datasets: &[DatasetSeries], pname: &st
 pub(in crate::solver) fn collect_column_title_values(datasets: &[DatasetSeries]) -> Vec<f64> {
     let parsed: Vec<(&str, ColumnTitleNumericHook)> =
         datasets.iter().filter_map(|ds| parse_dataset_title_hook(ds).map(|h| (ds.label.as_str(), h))).collect();
-    if let Ok((vals, _)) = resolve_column_title_hooks(&parsed) {
-        vals
-    } else {
-        parsed.into_iter().map(|(_, h)| h.value).collect()
-    }
+    if let Ok((vals, _)) = resolve_column_title_hooks(&parsed) { vals } else { parsed.into_iter().map(|(_, h)| h.value).collect() }
 }
 
 pub(in crate::solver) fn uses_shared_global(rules: &[ParameterRule]) -> bool {
