@@ -3896,3 +3896,1149 @@ No finding recorded.
 - Rejected: a wrong alpha in the methods report (the two settings are kept equal), and joined words after pasting into a title (that code is not used for pasting).
 
 _Remediation: every finding in this wave (`CB-1661`–`CB-1862`: 202 findings — 9 `P1`, 86 `P2`, 107 `P3`; combined with `CB-1502`–`CB-1660` completing all 361/361 findings `CB-1502`–`CB-1862`: 21 `P1`, 150 `P2`, 190 `P3`) is fixed and verified on branch `audit/post-66bcaf8d-wave`. Note on `CB-1773`: `TimeOnly` header serials are formatted via exact clock arithmetic and date/date-time header cells now emit an explicit `ImportWarning`, while full `YYYY-MM-DD` Excel calendar-serial conversion is deferred under `AGENTS.md` §1 (no `chrono`, no hand-rolled calendar/leap-year math, and no date crate in `Cargo.lock`)._
+
+#### Section: app dialogs, welcome screen, results and info views
+
+##### Pass 1: bugs
+
+### CB-1863 — "Print / Save as PDF" neither prints nor saves
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/print.rs` (`modal.ok`); `crates/ui-egui/src/egui_shell/dialog_actions.rs` (`ActiveDialog::Print`); `crates/ui-egui/src/app_methods.rs` (`execute_print_dialog_spool`)
+- **Evidence:** The option to send the job to the printer is off each time the dialog opens. The button then builds the PDF, throws it away and closes the dialog. The status text is shown only in the dialog that has just closed. By reading.
+- **Trigger / Impact:** Open Print and click the main button: there is no print job, no file and no message. "System Print Dialog" works.
+- **Suggested Fix:** Open the system print dialog or a Save dialog, and close only after that succeeds.
+
+### CB-1864 — Creating a project from a template replaces unsaved work without asking
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors.rs` (`apply_single_ui_intent`); `crates/ui-egui/src/egui_shell/welcome_hub/hero_recent.rs`; `crates/ui-egui/src/control_io/host_routing/classify.rs` (`command_replaces_project`)
+- **Evidence:** The question about unsaved changes is asked for new and opened projects, not for `project.instantiateTemplate`. A function that lists all such commands exists, but only the command palette uses it. By reading.
+- **Trigger / Impact:** Choose a starter template while a project has unsaved edits: the project is replaced at once. Undo restores it, unless the new project has been saved over or closed by then.
+- **Suggested Fix:** Use the shared list everywhere.
+
+### CB-1865 — Exporting several figures as images stretches those with another shape
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/export_figure.rs` (`build_export_figure_commands`)
+- **Evidence:** All selected sheets get the pixel width and height of the sheet that opened the dialog, and the two directions are scaled separately. By reading.
+- **Trigger / Impact:** A 4×4 inch graph exported together with a 6×4 inch graph at 300 dpi becomes 1800×1200 pixels instead of 1200×1200. Circles become ellipses.
+- **Suggested Fix:** Compute the size for each sheet.
+
+### CB-1866 — High resolution distorts an exported image although the aspect ratio is locked
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/layout_export.rs` (`set_width_preserving_aspect`, `set_height_preserving_aspect`)
+- **Evidence:** Width and height are limited to 9,600 pixels separately. By reading.
+- **Trigger / Impact:** A 6×4 inch figure at 2,400 dpi should be 14,400×9,600 pixels and becomes 9,600×9,600.
+- **Suggested Fix:** Reduce both sides by the same factor, and say that the size was limited.
+
+### CB-1867 — An edited info constant is dropped when another sheet or row is opened
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/info_view.rs` (`sync_notes_draft_with_sheet`, `begin_constant_edit`)
+- **Evidence:** Changing the sheet stores open notes but clears an open constant. Editing another row overwrites it. By reading. Same kind of fault as CB-1831.
+- **Trigger / Impact:** Change a dilution factor from 10 to 20 and click the results: it is still 10, and linked analyses keep using 10, without a message.
+- **Suggested Fix:** Store a valid value when the user leaves the field.
+
+### CB-1868 — Copied results have fewer digits than the table on screen
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/results_hooks.rs` (`format_compact_f64`); `crates/ui-egui/src/egui_shell/results_view/formatting.rs`
+- **Evidence:** The screen chooses the digits from the standard error. Copying uses four decimals, or three after the point in scientific notation. The documentation in `crates/doc/src/result/rounding.rs` promises full precision. By reading.
+- **Trigger / Impact:** 1523456.1 is shown as 1523456 but copied as `1.523e6`, which a spreadsheet reads as 1523000.
+- **Suggested Fix:** Copy full precision, as documented.
+
+### CB-1869 — Saving Preferences can bring back an old interface scale
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/modals.rs` (`ClosePreferences`); `crates/ui-egui/src/egui_shell/app_modals/mod.rs` (`open_preferences`)
+- **Evidence:** Saving applies the last scale chosen in the dialog. That value is not cleared after saving or when the dialog is opened again. By reading.
+- **Trigger / Impact:** Set 150% and save, reset the zoom by shortcut, then change only the theme: the interface returns to 150%.
+- **Suggested Fix:** Clear the value when the dialog opens.
+
+### CB-1870 — Copy can take an old results cell that is no longer highlighted
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/workspace.rs` (`SelectResultTab`); `crates/ui-state/src/dialogs_canvas/results_hooks.rs` (`select_tab`)
+- **Evidence:** The selection is stored twice. Changing the tab clears only one of them, because the executor sets the tab number directly. By reading.
+- **Trigger / Impact:** Click a cell, visit another tab, come back and copy: one cell is copied instead of the table.
+- **Suggested Fix:** Use `select_tab`.
+
+### CB-1871 — Dismissing one message hides all later ones on that sheet
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/workspace.rs` (`DismissDiagnosticBanner`); `crates/ui-egui/src/egui_shell/results_view.rs`; `crates/ui-egui/src/egui_shell/center_stage/bottom_banner.rs`
+- **Evidence:** Only the sheet is stored, not the message. Nothing removes the entry later in the session. By reading. Found by two reviewers.
+- **Trigger / Impact:** Dismiss a mild notice, then edit the data so that the fit becomes unreliable or points are cut off: the new warning does not appear.
+- **Suggested Fix:** Store the message with the sheet.
+
+### CB-1872 — Actions on several gallery cards include sheets hidden by the search
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/portfolio_gallery/mod.rs` (`selected_ordered`)
+- **Evidence:** Selected sheets that a search or filter hides are added to the list. By reading.
+- **Trigger / Impact:** Select five graphs, search so that two are shown, and delete: all five go. If nothing depends on them, no list is shown. Undo restores them.
+- **Suggested Fix:** Say how many hidden sheets are included, and ask first.
+
+### CB-1873 — Reordering sheets keeps only the last section
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs` (`render_reorder_body`)
+- **Evidence:** Choosing another section replaces the list. By reading. Same pattern as CB-1838.
+- **Trigger / Impact:** Reorder tables, switch to graphs, reorder those and confirm: only the graphs change.
+- **Suggested Fix:** Keep one list per section.
+
+### CB-1874 — The option "Dates" for a survival table only changes a title
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/welcome_hub/gallery/builders.rs` (`build_empty_create_params`)
+- **Evidence:** The choice sets the column title to "Date". Survival analysis accepts elapsed numbers only. By reading.
+- **Trigger / Impact:** Users who want to enter start and end dates get a table that cannot use them.
+- **Suggested Fix:** Remove the option until dates are supported.
+
+### CB-1875 — Exporting several sheets asks for each file with the same name
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/desktop_host/runtime.rs` (`dispatch_native_export_spec_dialog`)
+- **Evidence:** The suggested name is fixed for the format. By reading.
+- **Trigger / Impact:** Six graphs give six dialogs, all suggesting the same name and none naming the graph.
+- **Suggested Fix:** Suggest the sheet title, or ask once for a folder.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: app dialogs, welcome screen, results and info views
+
+- One reviewer read the dialogs for export, printing, preferences, checkpoints, links and imports, and the results, info, welcome and gallery views. I checked every recorded claim in the code. No interface tests were run for this section.
+- Merged: a click into the export width that changes the size has the cause of CB-1814.
+- Checked and sound: the unsaved-changes and write-conflict dialogs, Cancel in Preferences, restoring checkpoints, office and multi-page PDF export, and labels for failed or outdated results.
+- Not read: the preview part of the welcome gallery, and parts of the shortcut, recent-files, help and citation views.
+
+#### Section: interface commands and desktop routing
+
+##### Pass 1: bugs
+
+### CB-1876 — Excluding cells from the native menu also excludes cells that were not selected
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/control_io/host_routing/command_routes.rs` (`build_table_context_params`, `table.excludeCells`)
+- **Evidence:** The menu uses the rectangle between the first and the last selected cell. Cells picked separately are ignored. The keyboard shortcut uses the right cells. Found by two reviewers.
+- **Trigger / Impact:** Reproduced: with rows 1 and 3 selected, the command covers rows 1 to 3. On macOS, row 2 is then left out of every linked analysis without a message.
+- **Suggested Fix:** Build the command with the function that the shortcut uses.
+
+### CB-1877 — Paste in the desktop app can write to cells that are not selected
+- **Severity:** `P1`
+- **Location:** `apps/curvebook/src/gui_window/intent_dispatch.rs` (`GridPasteFromClipboard`); `apps/curvebook/src/desktop_host/runtime_clipboard.rs` (`handle_clipboard_paste_with_transpose`)
+- **Evidence:** The grid sends the target cell, but the desktop app drops it and uses the last active cell, without checking which sheet it belongs to. A fix for CB-1819 would not reach this path.
+- **Trigger / Impact:** Reproduced: with row 8 of column 3 selected on sheet A, a paste on sheet B without a selection wrote to row 8 of column 3 there. By reading: a paste from the context menu goes to the active cell instead of the clicked one, and with an X cell active it goes to the first Y cell. Existing data is overwritten; undo restores it.
+- **Suggested Fix:** Pass the target on, and check the sheet.
+
+### CB-1878 — Clusters are assigned to the wrong rows when row titles repeat
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/control_io/ui_commands/table_and_graph.rs` (`map_cluster_row_label_to_mv_row`); `crates/stats-multivariate/src/multivariate/sheet/extract.rs`
+- **Evidence:** Rows with missing values are left out of the analysis, and the original row number is not kept. Rows are found again by title. By reading.
+- **Trigger / Impact:** With titles ctrl, ctrl, ctrl and a missing value in row 2, the cluster of row 3 is written to row 2. Later analyses by cluster use wrong groups.
+- **Suggested Fix:** Keep the row number.
+
+### CB-1879 — "Exclude Cells" in the toolbar and in the window menu does nothing
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/top_chrome/menu_parity.rs` (`push_menu_command_intent`); `crates/ui-egui/src/egui_shell/command_palette/routing.rs` (`resolve_engine_route_with_policy`)
+- **Evidence:** The command needs a sheet, but none is supplied, so no command is made. The caller ignores this. Found by two reviewers.
+- **Trigger / Impact:** Reproduced: no command is sent. This affects the toolbar everywhere and the menu on Windows and Linux. Users may believe that an outlier is excluded.
+- **Suggested Fix:** Supply the selection, and show a message if a menu command cannot run.
+
+### CB-1880 — Copy Graph Style, Paste Graph Style and Copy Troubleshooting Info do nothing in the window menu
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/top_chrome/menu_parity.rs` (`push_menu_command_intent`)
+- **Evidence:** Interface commands are recognised by the start of their name. These three do not match and are looked up in the wrong list.
+- **Trigger / Impact:** Reproduced: none of the three sends a command. This affects Windows and Linux.
+- **Suggested Fix:** Look in the list of interface commands.
+
+### CB-1881 — A value entered during a background analysis is lost
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/gui_window/intent_dispatch.rs` (`partition_pending_intents`)
+- **Evidence:** Changes are refused while a background analysis runs, but the cell editor has already closed. By reading.
+- **Trigger / Impact:** The cell shows its old value. The notice says to wait, not that the entry was dropped.
+- **Suggested Fix:** Keep the editor open, or do not let it open.
+
+### CB-1882 — Cut clears cells even if copying failed
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/desktop_host/runtime_clipboard.rs` (`cut_selection`, `format_os_clipboard_write`)
+- **Evidence:** A failure of the system clipboard changes only the name of the result; it still counts as done. Separate blocks are cleared one by one, each as its own undo step. By reading.
+- **Trigger / Impact:** If the clipboard is unavailable, the cells are emptied and nothing can be pasted into another program. After cutting three blocks, one undo restores one.
+- **Suggested Fix:** Clear only after a successful copy, and as one step.
+
+### CB-1883 — "Larger text" can make a text box smaller
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/control_io/ui_commands/text_and_analyze.rs` (`GraphTextBox`)
+- **Evidence:** The step is added to a fixed 8.5 pt if the box has no size of its own, although the figure may use another size. By reading.
+- **Trigger / Impact:** With 12 pt annotations, "Larger" gives about 10.5 pt.
+- **Suggested Fix:** Start from the size that is drawn.
+
+### CB-1884 — Pasting on a figure can insert an old result table
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/clipboard.rs` (`execute_canvas_paste`)
+- **Evidence:** The last copied result table is remembered and never cleared. By reading.
+- **Trigger / Impact:** Copy a result table, then text in another program, then paste on a graph: the old table is inserted.
+- **Suggested Fix:** Use it only while the clipboard still holds that table.
+
+### CB-1885 — "Append Cluster Column" can overwrite a column of the user
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/control_io/ui_commands/table_and_graph.rs` (`dispatch_ui_append_cluster_column`)
+- **Evidence:** An existing column titled "Cluster" is reused, whoever made it. By reading.
+- **Trigger / Impact:** A user's own "Cluster" variable is replaced without a message. Undo restores it.
+- **Suggested Fix:** Reuse only a column made by this command.
+
+##### Pass 2: hardening
+
+### CB-1886 — Batches sent to the interface skip steps around saving and opening
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/control_io/dispatch.rs` (`try_execute_pure_engine_atomic_batch`)
+- **Evidence:** The fast path does not store open notes first and does not reset drafts afterwards. It accepts saving and opening projects. By reading.
+- **Trigger / Impact:** A batch that only saves reports success, but the file lacks notes that are still being typed.
+- **Suggested Fix:** Leave project commands out of the fast path.
+
+### CB-1887 — Print and find commands ignore parameters
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/control_io/ui_commands/sheet_dialogs.rs` (`dispatch_ui_print_open`, `dispatch_ui_sheet_find`)
+- **Evidence:** `bleed_pt` is used only together with `crop_marks`, and `sheet_id` is not read by the find command. By reading.
+- **Trigger / Impact:** The commands report success but do something else.
+- **Suggested Fix:** Use the parameters, or return an error.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: interface commands and desktop routing
+
+- One reviewer read the command handlers, the routing from menus and shortcuts, the control server, preferences and the clipboard code, and followed them into the desktop app.
+- Reproduced with temporary tests in `ui-egui` and in the desktop app: CB-1876, CB-1877, CB-1879 and CB-1880. The code behind the others was read again before recording.
+- Shared cause: at least four places build the same command from the selection.
+- Checked and sound: background results are discarded if the project changed meanwhile; the control server is local only and limits clients before sign-in; an atomic group restores everything if one step fails.
+- Not read: the frame inspection snapshots and the parity checks of the test driver.
+
+#### Section: menus, navigator, search and status bar
+
+##### Pass 1: bugs
+
+### CB-1888 — Zoom buttons in the status bar start from the wrong zoom
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/status_footer/mod.rs` (`render_footer_trailing_controls`)
+- **Evidence:** The buttons use the manual zoom, which is 100% while the figure is fitted to the window. The zoom commands use the zoom on screen. By reading.
+- **Trigger / Impact:** A figure fitted at 45% jumps to 80% when the user zooms out.
+- **Suggested Fix:** Send the zoom commands.
+
+### CB-1889 — Arrow keys go to the navigator if the pointer rests over it
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/leading_dock/state.rs` (`handle_navigator_keyboard`); `crates/ui-egui/src/egui_shell/leading_dock.rs` (`can_rename`)
+- **Evidence:** The navigator takes the keys if it has focus or if the pointer is over it. It is drawn before the table and so comes first. By reading.
+- **Trigger / Impact:** Click a cell and leave the pointer over the navigator: Down changes the sheet instead of the cell, and F2 renames the sheet instead of editing the cell.
+- **Suggested Fix:** Use focus only.
+
+### CB-1890 — Dragging a sheet in the navigator puts it in the wrong place
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/leading_dock/drag_drop.rs`; `crates/ui-nav/src/workspace_nav/mod.rs` (`build_folders`); `crates/engine/src/cmd/sheet/order_extract.rs` (`move_item_to_index`)
+- **Evidence:** The position of the target is sent, but the engine removes the sheet first and then inserts it. During a search, positions are counted in the filtered list.
+- **Trigger / Impact:** With A, B, C, D, dragging A to the line above D sends position 3. Reproduced in the engine: this gives B, C, D, A instead of B, C, A, D. By reading: with a search active, sheets can land far from the target.
+- **Suggested Fix:** Look up the target sheet in the full list, and correct for moves downwards.
+
+### CB-1891 — "Fit range" ignores the right Y axis
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/center_stage/bottom_banner.rs` (`GraphClipping`)
+- **Evidence:** The button appears for manual limits on the right axis too, but resets only the X and left Y axes. By reading.
+- **Trigger / Impact:** Points on the right axis stay cut off after the click.
+- **Suggested Fix:** Reset the right axis as well, if there is one.
+
+### CB-1892 — Statistics in the status bar lose digits for small values
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/status_footer/quick_stats.rs` (`format_compact_stat`)
+- **Evidence:** Values from 0.001 upwards are shown with three decimals. By reading.
+- **Trigger / Impact:** A mean of 0.00125 is shown as 0.001.
+- **Suggested Fix:** Use significant digits.
+
+##### Pass 2: hardening
+
+### CB-1893 — Custom shortcuts do not supply the current sheet
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/menus/shortcuts.rs` (`handle_key_combo_for_context`); `crates/ui-egui/src/egui_shell/inspect_bridge/shell_frame.rs`
+- **Evidence:** The current sheet is added only if the parameters are null, but the function always returns an object. By reading.
+- **Trigger / Impact:** A shortcut for a command such as `graph.create` fails, although it works from the command palette.
+- **Suggested Fix:** Use the route of the command palette.
+
+##### Pass 3: performance
+
+### CB-1894 — The command palette builds unused parameter descriptions on every key press
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/dialogs_canvas/command_palette.rs` (`collect_matches`)
+- **Evidence:** For each match, the parameter schema is built and turned into text. The field is not shown in the palette. By reading, not measured.
+- **Trigger / Impact:** Extra work on every key press.
+- **Suggested Fix:** Build the text only when it is needed.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: menus, navigator, search and status bar
+
+- One reviewer read the menu tables, shortcuts, toolbar, status bar, navigator, command palette, search and shared input fields. I checked every recorded claim in the code.
+- The reviewer's reports on Exclude Cells, the graph style commands and dismissed messages are recorded above as CB-1876, CB-1879, CB-1880 and CB-1871.
+- Checked and sound: the statistics themselves, default shortcuts without conflicts, deleting and renaming in the navigator, and number fields in all languages.
+- Not read: the synonym list, fonts, icons and the performance display.
+
+#### Section: statistics and power dialogs
+
+##### Pass 1: bugs
+
+### CB-1895 — The control group for Dunnett's test is chosen from the wrong list
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/stat_params_tabs.rs` ("Dunnett Control Group Column"); `crates/stats-anova/src/ancova.rs`
+- **Evidence:** For ANCOVA, the dialog lists the columns of the table. The analysis reads the number as a group level, in order of appearance. By reading; an engine test in `ancova_multivariate_workflows.rs` confirms the second part.
+- **Trigger / Impact:** With columns Score, Group and Age and groups Vehicle, Low and High, choosing "Group" compares everything with Low. There is no error, and the user cannot choose the control by name. Factorial ANOVA on a multiple-variables table uses the same list.
+- **Suggested Fix:** List the group levels.
+
+### CB-1896 — Predictor boxes do not change a saved model formula
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/model_formula.rs` (`build_live_symbolic_formula`); `crates/stats-regression/src/regression/design.rs`; `crates/stats-survival/src/survival/sheet/cox_sheet.rs`
+- **Evidence:** The analysis uses the saved formula if there is one. The boxes change only the list of predictors, and the preview is built from that list. By reading.
+- **Trigger / Impact:** For a model made by script or MCP as x1 + x2 + x1:x2, ticking x3 shows x3 in the preview, but the fit leaves it out. Unticking x2 makes the analysis fail.
+- **Suggested Fix:** Show the formula, and update or clear it when predictors change.
+
+### CB-1897 — The "Familywise Alpha" setting has no effect
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/stat_anova_modal/multiple_comparisons.rs`; `crates/engine/src/cmd/analysis/spec_build.rs` (`has_explicit_alpha_param`, `sync_multiplicity_and_confidence`)
+- **Evidence:** The dialog sends the value inside the analysis kind, where the engine does not look for it. The engine then uses 1 − confidence.
+- **Trigger / Impact:** Reproduced: 0.01 sent this way was stored as 0.05, without a message. Stars and decisions use 0.05.
+- **Suggested Fix:** Let the setting change the confidence level, or make it read-only.
+
+### CB-1898 — Switching "Gaussian" off and on drops the control group
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/edit_params/mutations.rs` (`set_assume_gaussian`)
+- **Evidence:** The control is restored for Dunnett's method only.
+- **Trigger / Impact:** Reproduced: Welch's ANOVA with Holm against a control comes back as Holm without a control. With four groups this means six comparisons instead of three, and a stricter correction.
+- **Suggested Fix:** Store the control with the method.
+
+### CB-1899 — Power planning for correlation and chi-square fails with pilot data
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/power_wizard.rs` (`set_family`, `build_effect_spec`)
+- **Evidence:** The choice is offered for all tests, but these two accept a standardized effect only.
+- **Trigger / Impact:** Reproduced for correlation: after entering pilot means for a t test, switching to correlation gives an error. The visible controls do not help.
+- **Suggested Fix:** Hide the choice for these tests.
+
+### CB-1900 — Changing the test keeps the old effect size, which then means something else
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/power_wizard.rs` (`default_effect_for_family`)
+- **Evidence:** The default of the new test is used only if the current value is zero or invalid.
+- **Trigger / Impact:** Reproduced: a d of 0.8 becomes a correlation of 0.8. The plan asks for 10 subjects instead of 85 for the default of 0.3.
+- **Suggested Fix:** Reset the effect when its measure changes.
+
+### CB-1901 — Editing a saved survival power analysis adds an event probability
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/power_wizard.rs` (`sync_from_doc_spec`, `to_request`)
+- **Evidence:** If the saved analysis has no probability, the dialog keeps its own value, 0.60 at first, and always sends it. By reading; the value sent was confirmed.
+- **Trigger / Impact:** The number of subjects rises although nothing was changed.
+- **Suggested Fix:** Keep "not set" as such.
+
+### CB-1902 — One-sided designs for a decrease cannot be planned
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/power_studio/stages.rs`; `crates/ui-egui/src/egui_shell/power_studio/inputs.rs`
+- **Evidence:** The dialog offers "Less", but effects cannot be set below 0.05.
+- **Trigger / Impact:** Reproduced: a t test with "Less" and an effect of 0.8 gives an error. Users must choose "Greater", and the report then states the wrong direction.
+- **Suggested Fix:** Allow negative effects, or take the sign from the direction.
+
+### CB-1903 — Ctrl+Shift+Tab goes to the next tab
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stat_anova_modal/mod.rs` (`handle_modal_keyboard`); `crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs`; `crates/ui-egui/src/egui_shell/fit_modal/mod.rs`
+- **Evidence:** Ctrl+Tab is tested first and also matches with Shift held. By reading.
+- **Trigger / Impact:** The shortcut for the previous tab goes the wrong way in three dialogs.
+- **Suggested Fix:** Test the combination with Shift first.
+
+### CB-1904 — The comparison method depends on the path through the dialog
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/edit_params/mutations.rs` (`set_one_way_method`)
+- **Evidence:** Going from Welch to ordinary ANOVA resets Games–Howell to Tukey. Going through Kruskal–Wallis restores Games–Howell. By reading.
+- **Trigger / Impact:** The same final choices give different tests.
+- **Suggested Fix:** Check the method after restoring it.
+
+### CB-1905 — Spaces are removed while typing the reason for an equivalence margin
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/two_group.rs` (`render_tost_equivalence_fields`)
+- **Evidence:** The text is trimmed after every key press. By reading. Same fault as CB-1522.
+- **Trigger / Impact:** "10 percent margin" becomes "10percentmargin".
+- **Suggested Fix:** Trim when the dialog is confirmed.
+
+### CB-1906 — The Diagnostics tab promises residual plots for every analysis
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/stat_params_tabs.rs` (`render_stat_diagnostics_tab`)
+- **Evidence:** All analyses without their own text get the same sentence. By reading.
+- **Trigger / Impact:** It appears for contingency tables, clustering and others that have no residuals.
+- **Suggested Fix:** Write the text per analysis, or hide the tab.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+### CB-1907 — Unused code for saved defaults, and a second handler for arrow keys
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stat_anova_modal/mod.rs`; `crates/ui-egui/src/egui_shell/fit_modal/mod.rs`; `crates/ui-egui/src/egui_shell/fit_modal/helpers.rs`
+- **Evidence:** `saved_default_spec` is read but never set in either dialog. The ANOVA dialog also handles arrow keys that the shared tab bar already handles, using data that normal frames do not record (pitfall #33). By reading.
+- **Trigger / Impact:** No visible effect, but the code suggests that defaults are remembered.
+- **Suggested Fix:** Remove both.
+
+#### Coverage: statistics and power dialogs
+
+- One reviewer read the dialogs for ANOVA, two groups, contingency tables, survival, regression, multivariate methods and power, and the state behind them.
+- Reproduced with temporary tests: CB-1897, CB-1898, CB-1899, CB-1900 and CB-1902. The code behind the others was read again before recording.
+- Checked and sound: two-group options and labels, equivalence bounds, bootstrap settings, column roles, pair selection, and the retrospective design view.
+- Not settled: whether mixed models keep Tukey when repeated measures change, whether the 2×2 checks count blank rows, and how reversed limits are handled in ranges.
+
+#### Section: fit, transform and graph dialogs
+
+##### Pass 1: bugs
+
+### CB-1908 — Editing one limit of the fit range can leave out the highest dose
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/range_weight.rs` (`render_fit_range_tab`); `crates/ui-egui/src/egui_shell/fit_modal/helpers.rs` (`format_fit_number`)
+- **Evidence:** When one limit is edited, both are read again from the text on screen, which has six decimals. The fit compares exactly.
+- **Trigger / Impact:** A highest dose of log10(3e-5) = −4.52287875 becomes −4.522879 as soon as the lower limit is edited. The dose then lies above the limit, and all its replicates are left out without a message. The rounding was confirmed in a test; the rest is by reading.
+- **Suggested Fix:** Read only the edited field.
+
+### CB-1909 — Setting a start value silently stops a parameter from being shared
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/helpers.rs` (`update_param_rule`); `crates/fit/src/solver/layout.rs`
+- **Evidence:** Some models share parameters between curves by default. The dialog does not show this. When the user sets a start value or a bound, it adds a rule with separate values per curve, which replaces the default. By reading.
+- **Trigger / Impact:** In a Schild analysis, a start value for pA2 makes the fit estimate one pA2 per curve instead of one in total. The dialog says "No constraint" before and after.
+- **Suggested Fix:** Start from the model's default, and show it.
+
+### CB-1910 — Changing the equation leaves a comparison that refers to the old one
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/model_data.rs`; `crates/fit/src/solver/comparison.rs` (`resolve_canonical_param_name`)
+- **Evidence:** Rules and constraints are cleared, but not the comparison question. The parameter it names no longer exists, and this error stops the whole fit. By reading.
+- **Trigger / Impact:** Ask whether LogEC50 differs, then choose a model without it: the fit fails, and the dialog does not show the old name.
+- **Suggested Fix:** Remove names that the new model does not have.
+
+### CB-1911 — Renaming a parameter in a custom equation makes the fit fail
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/model_data.rs` (custom equation text)
+- **Evidence:** Rules for names that no longer occur are kept and not shown.
+- **Trigger / Impact:** Give Kd a start value and rename it to K. Reproduced in the engine: a rule for an unknown name is refused. The only way out clears all rules.
+- **Suggested Fix:** Remove rules for missing names.
+
+### CB-1912 — The dialog says that outliers are kept while they are removed
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/range_weight.rs` (`render_fit_outlier_controls`); `crates/doc/src/analysis/regression.rs` (`effective_outlier_handling`)
+- **Evidence:** With the ROUT method, "None" is treated as "remove", but the dialog still shows "None". A click on the selected method also resets Q to 1%. By reading.
+- **Trigger / Impact:** Users who see "None" get estimates without some of their points.
+- **Suggested Fix:** Show what will happen, and keep Q.
+
+### CB-1913 — Clicking the current equation clears all constraints
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/model_data.rs`
+- **Evidence:** The click is handled without checking whether the equation changed. By reading.
+- **Trigger / Impact:** Fix Bottom at 0, go back and click the highlighted equation: the constraint is gone.
+- **Suggested Fix:** Do nothing if the equation is the same.
+
+### CB-1914 — Looking at the "Pharmacology & Kinetics" tab changes the X transform
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs` (`render_transform_values_body`)
+- **Evidence:** Opening the tab sets X to −log10 of a molar concentration. Going back does not undo this. By reading.
+- **Trigger / Impact:** With log10(X) chosen, a look at the tab turns X = 10 into 5 instead of 1.
+- **Suggested Fix:** Do not change settings when a tab is opened.
+
+### CB-1915 — A kinetics preset is combined with an old "Y × K" step
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs` (`apply_math_pharmacology_patch`); `crates/ui-egui/src/egui_shell/transform_modals/mod.rs` (`commit_edit_transform_draft_if_needed`)
+- **Evidence:** The preset clears the step in the draft, but the dialog adds it again when it is confirmed. By reading.
+- **Trigger / Impact:** Change a saved "Y × 2" to Lineweaver–Burk: Y becomes 2/v, and Vmax reads as half.
+- **Suggested Fix:** Clear the chosen step with the preset.
+
+### CB-1916 — Confirming a saved column or 2×2 simulation turns it into an XY curve
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/simulate.rs` (`validate_and_build_simulate_spec`)
+- **Evidence:** The dialog always sends no mode, which means an XY curve. By reading.
+- **Trigger / Impact:** Open such a simulation, made by script, and press OK without changes: its settings are lost, and later analyses get another table.
+- **Suggested Fix:** Keep the mode.
+
+### CB-1917 — Change Graph Type changes settings that the user did not touch
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/graph_type.rs` (`open_for_graph`, `active_graph_type_option_id`)
+- **Evidence:** The dialog shows SD if there are no error bars, donut for every parts-of-whole graph, and bars for every histogram. It sends all of this and resets the style. By reading.
+- **Trigger / Impact:** Open the dialog on a pie chart and press OK: it becomes a donut. Changing the type of a graph without error bars adds SD bars.
+- **Suggested Fix:** Show the real state, and send only changes.
+
+### CB-1918 — "Insert Model Equation" replaces another equation
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/graph_overlays.rs` (`InsertModelEquationDialogState`)
+- **Evidence:** If the graph has any equation, it is updated, even one for another result. The data set cannot be chosen. By reading.
+- **Trigger / Impact:** Adding the equation of a second analysis removes the first. The equation of a second curve cannot be inserted.
+- **Suggested Fix:** Update only the equation of the same curve, and offer the data sets.
+
+### CB-1919 — The source of significance brackets can be neither seen nor chosen
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/graph_modals/pairwise.rs` (`render_pairwise_body`); `crates/ui-state/src/dialogs_canvas/graph_overlays.rs` (`sync_from_graph`)
+- **Evidence:** The first suitable analysis in the project is used, and the dialog does not name it. By reading.
+- **Trigger / Impact:** If a table has both a corrected and an uncorrected analysis, the figure may show *P* values from the wrong one.
+- **Suggested Fix:** Show the source, and let the user choose.
+
+### CB-1920 — Typing a new image size shrinks the crop
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/graph_modals/canvas_modals.rs` (`apply_format_image_width`, `clamp_image_crop_to_bounds`)
+- **Evidence:** Each key press is applied, and the crop is reduced to fit the size typed so far. By reading.
+- **Trigger / Impact:** While typing 250, the width is first 8 pt. A crop of 40 pt is cut to 6 pt and stays there.
+- **Suggested Fix:** Apply the size when the field is left.
+
+### CB-1921 — "Link Constant from Info Sheet" copies the number
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs` (`render_inline_hook_picker`)
+- **Evidence:** Only the current value is stored. By reading.
+- **Trigger / Impact:** Later changes to the constant do not reach the transform.
+- **Suggested Fix:** Store a link, or change the label.
+
+### CB-1922 — A custom equation cannot be compared with the built-in one it came from
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/compare.rs` (`render_alternative_equation_picker`)
+- **Evidence:** The built-in equation is left out of the list even when a custom one is fitted. By reading.
+- **Trigger / Impact:** The most natural comparison is missing.
+- **Suggested Fix:** Leave it out only if it is the fitted model.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: fit, transform and graph dialogs
+
+- One reviewer read the dialogs for curve fitting, transforms, graph types, brackets, equations, images and page layout, and the engine code that receives their settings.
+- Partly confirmed with temporary tests: the rounding in CB-1908 and the refused rule in CB-1911. The code behind the others was read again before recording. No dialog was operated.
+- Checked and sound: normalizing, baseline removal, transposing, row pruning, random samples, creating graphs, bubble plots, and number entry with a decimal comma.
+- Not read: the dialog that borrows a style from another project, and part of the user equation library.
+
+#### Section: remaining interface files
+
+##### Pass 1: bugs
+
+### CB-1923 — Splitting an import by a column loses the first data rows when there are 2 or 3 header rows
+
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/commit.rs` (`commit_wizard_import`); `crates/ui-egui/src/import_state/command_params.rs` (`build_csv_import_params`)
+- **Evidence:** The wizard writes the grid with its header rows already merged back to `raw_text`, but leaves `header_rows` at 2 or 3. The import then merges that many rows a second time. Reproduced in the wizard with two header rows and four data rows, split by the third column: sheet "a" holds one row (2, 20) instead of two, and the lost row became part of the titles ("Dose - Low - 1", "Resp - High - 10").
+- **Trigger / Impact:** One data row is lost with two header rows, and two with three, with no warning. It can only be seen in the column titles. The missing row belongs to the first group in the file.
+- **Suggested Fix:** Set `header_rows` to 1 when the merged grid is written back, and test the split with 1, 2 and 3 header rows.
+
+### CB-1924 — The import dialog shows one header row but pastes the header as data
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/mod.rs`; header controls in `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/`
+- **Evidence:** `header_rows` starts at 1 while `placement.propagate_title_header` starts as off. The checkbox changes only the second, the header buttons change both, and `table.paste` reads only the second. Reproduced: pasting `A,B / 1,2 / 3,4` into an existing table without touching the header controls put the text "A" and "B" in row 1 and the numbers in rows 2 and 3.
+- **Trigger / Impact:** Titles are not set and each column starts with a text cell, although the dialog shows one header row.
+- **Suggested Fix:** Keep one header setting and derive both parameters from it.
+
+### CB-1925 — Text entered under "Missing sentinels" is ignored for live file links
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/command_params.rs` (`to_link_spec`)
+- **Evidence:** The link copies `self.filter`, but nothing in the interface fills `filter.missing_sentinels`; the dialog keeps its text in another field that only the preview and ordinary import read. By reading.
+- **Trigger / Impact:** `-99` is shown as empty in the preview, then linked as the number -99 and used in the analyses.
+- **Suggested Fix:** Fill `missing_sentinels` from the dialog field when the link is built.
+
+### CB-1926 — "Auto-Add Brackets" removes brackets that belong to other results
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/graph_overlays.rs` (`build_auto_add_brackets_intent`); `crates/engine/src/cmd/graph/overlays.rs`
+- **Evidence:** The command is sent with `clear_existing: true`, and the engine then clears every comparison on the graph. The callers also pass `significant_only = false`, while the tooltip promises the significant pairs. By reading.
+- **Trigger / Impact:** Brackets added by hand or from another analysis disappear, and non-significant pairs are drawn. Undo restores the graph.
+- **Suggested Fix:** Remove only brackets from the same result, and make the tooltip and the option agree.
+
+### CB-1927 — Every reopening reports updates to linked sources
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/status_footer/links.rs` (`collect_project_reopen_rollup`)
+- **Evidence:** The function counts any external source, whether or not it changed. By reading.
+- **Trigger / Impact:** The message appears each time a project with a link is opened, so a real change is easy to miss.
+- **Suggested Fix:** Count only sources whose content changed.
+
+### CB-1928 — Manage Variables ignores a level name that was typed but not staged
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/manage_vars_modal.rs` (`recode_from_draft`)
+- **Evidence:** Apply uses only staged level names. The draft and the search text are also kept when the dialog is opened for another sheet. By reading; the second part was only partly checked.
+- **Trigger / Impact:** A typed name is lost without a message, or a draft for one sheet shows up for the next.
+- **Suggested Fix:** Stage the open field on Apply and clear the state when the sheet changes.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+### CB-1929 — The result viewer dialog cannot be opened
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/result_viewer.rs`
+- **Evidence:** No production code sets `ActiveDialog::ResultViewer`; a search finds only a test that does. By reading.
+- **Trigger / Impact:** The dialog must be maintained and translated although no user can reach it.
+- **Suggested Fix:** Remove it, or connect it to a command.
+
+#### Coverage: remaining interface files
+
+Read: the interface files that earlier sections had listed as unread. `specimen.rs` was only skimmed. Not read: the last part of `fonts/assembly.rs` and about 20 lines of `rasterizer.rs`. The first two findings were reproduced in the import wizard; the others were confirmed in the code.
+
+#### Section: remaining engine, statistics and platform files
+
+##### Pass 1: bugs
+
+### CB-1930 — MANOVA reports a significant result for a response that never varies
+
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/manova.rs`
+- **Evidence:** The check for zero variance compares with exactly zero, after rounding errors have entered. Reproduced with groups of 3, 3 and 20 and a second response fixed at 0.7 or 0.1: Pillai F = 3.99, *P* = 0.0073, while the first response alone gives *P* = 0.84. With the constant 0.5 the analysis stops with "sample variance is zero", as it should. Related: CB-1544, CB-1621.
+- **Trigger / Impact:** A constant column gives a significant multivariate test that comes entirely from rounding.
+- **Suggested Fix:** Compare the variance with the size of the values, and refuse any response without variation.
+
+### CB-1931 — `open_file` with an explicit delimiter misreads decimal commas
+
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/open.rs`; `crates/engine/src/services/export/options.rs` (`parse_csv_delimiter_opt`)
+- **Evidence:** Giving a delimiter also fixes the decimal separator to a point, because the options start from the ordinary CSV defaults. Reproduced with `1.234,5`, `1.234` and `0,5` in a semicolon file: with `delimiter: ";"` the cells become text, 1.234 and text; without it they become 1234.5, 1234 and 0.5.
+- **Trigger / Impact:** A correct extra argument makes one value 1,000 times too small. The reply warns about the two text cells but not about the wrong number.
+- **Suggested Fix:** Set the decimal separator only when the caller gives one; otherwise keep detecting it.
+
+### CB-1932 — `edit.pasteResultTable` ignores `fill_color: null`
+
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/edit.rs`
+- **Evidence:** The field is an `Option<Value>`, which reads an explicit `null` as "not given". By reading.
+- **Trigger / Impact:** A caller cannot ask for no fill; the default is used without a message.
+- **Suggested Fix:** Tell a missing field from an explicit `null`.
+
+### CB-1933 — `open_file` ignores `title` for several formats
+
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/tools/catalog.rs`; `crates/mcp/src/formats/open.rs`
+- **Evidence:** The parameter is offered for all formats but used only for some, and for workbooks it names the project instead of the sheet. By reading.
+- **Trigger / Impact:** The new sheet gets another name than the one asked for.
+- **Suggested Fix:** Apply it everywhere, or reject it where it has no meaning.
+
+### CB-1934 — `open_file` drops the warnings from the CSV import
+
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/formats/open.rs` (`execute_csv_import_on_session`)
+- **Evidence:** The outcome of `table.importCsv` is discarded. Reproduced with times such as `0:05:00` in X: the command itself advises `convert_x_time_unit`, while `open_file` only says that three text cells were found.
+- **Trigger / Impact:** The caller is not told how to repair the import.
+- **Suggested Fix:** Add the command's warnings to the reply.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: remaining engine, statistics and platform files
+
+A list of 1,090 production files was compared with the earlier coverage notes, and files without a review were read in full. Not read: the generated `crates/mcp/src/ui_catalog.rs`, the Greek and Cyrillic shapes in `crates/text` and the message texts in `fit-models/src/error.rs`. Reproduced: MANOVA and both `open_file` import findings. Not settled: `info.removeConstant` and `layout.removePanel` lack the "may discard data" flag, and unknown nested fields.
+
+#### Section: interface state and shared widgets
+
+##### Pass 1: bugs
+
+### CB-1935 — Changing from principal component regression to PCA still runs the regression
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/analyze_dialog/selection.rs` (`select_catalog_entry`), `build_intent.rs`
+- **Evidence:** The chosen outcome column is kept in `mv_corr.pcr_outcome_column` and always copied to the PCA. Reproduced: after choosing regression with outcome column 3 and then PCA, the command contains `"pcr_outcome_column": 3`.
+- **Trigger / Impact:** The user asks for a PCA and gets a regression.
+- **Suggested Fix:** Clear the outcome when PCA is chosen, and send it only for the regression.
+
+### CB-1936 — Turning on the mixed model replaces Dunnett's test with all pairs
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/edit_params/mutations.rs` (`set_mixed_effects_reml`); `crates/ui-egui/src/egui_shell/stat_anova_modal/multiple_comparisons.rs`
+- **Evidence:** Dunnett is not offered for the mixed model, so the method becomes Bonferroni and the control column is dropped. Reproduced: `Dunnett { control_column: 1 }` becomes `Bonferroni` without a control. The checkbox for comparing with a control is then disabled. Related: CB-1898.
+- **Trigger / Impact:** A planned comparison with one control becomes all pairs, with a larger correction and without a message.
+- **Suggested Fix:** Keep the control and use a Bonferroni or Holm correction for the comparisons with it, or say that the design changed.
+
+### CB-1937 — Paired tests are blocked by columns that are not in the analysis
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/modal_predicates/mod.rs` (`r1_paired_or_matched_allowed`)
+- **Evidence:** The check counts replicates in every column of the table and is not given the selected data sets. By reading.
+- **Trigger / Impact:** Two complete columns cannot be compared as pairs if a third, unused column has another number of values.
+- **Suggested Fix:** Pass the selected data sets and check only those.
+
+### CB-1938 — The graph of ranks for a signed-rank test shows ranks of another test
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/edit_params/commit_intents.rs` (`push_ranked_column_graph`)
+- **Evidence:** The function ranks all values of all columns together, whatever the test. The Wilcoxon signed-rank test ranks the absolute differences. By reading.
+- **Trigger / Impact:** The graph does not show the ranks that the result is based on.
+- **Suggested Fix:** Rank the differences for paired tests, or do not offer the graph.
+
+### CB-1939 — An exact binomial test gets a sample-size warning because of a word match
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/workspace_dialogs/assumption_banner.rs` (`is_inconclusive_info_item`)
+- **Evidence:** The function searches the text for "ties", which is also the end of "probabilities". By reading.
+- **Trigger / Impact:** A sound result carries a banner about its limitations.
+- **Suggested Fix:** Use a typed flag on the checklist item instead of searching English text.
+
+### CB-1940 — Dragging the target power slider stores an unrounded value
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-kit/src/widgets/controls.rs` (`tick_slider`)
+- **Evidence:** The position is turned into a value without rounding to `step`; only the keyboard uses it. By reading.
+- **Trigger / Impact:** The dialog shows 80% but calculates with, for example, 0.8037, so the sample size does not match the text.
+- **Suggested Fix:** Round to the step when dragging.
+
+### CB-1941 — Bleed is still applied after crop marks are turned off
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/print_job.rs` (`spool_pdf`); `crates/ui-egui/src/egui_shell/app_modals/print.rs`
+- **Evidence:** The field is disabled when crop marks are off, but its value stays in the job and still changes the margin and the page boxes. By reading. Related: CB-1887.
+- **Trigger / Impact:** The page is larger than the dialog suggests, and the field that causes it cannot be edited.
+- **Suggested Fix:** Ignore the bleed when crop marks are off.
+
+### CB-1942 — The print dialog says 100% while another scale is kept
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/print_dialog.rs` (`open_for_document`)
+- **Evidence:** Opening resets the sheet, title and printer, but not `scale_percent`, while the text "Ready to spool PDF at 100% physical scale" is fixed. By reading.
+- **Trigger / Impact:** The next print uses the previous scale.
+- **Suggested Fix:** Reset the scale, or show the actual one.
+
+### CB-1943 — The value picker numbers data sets from zero
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-state/src/dialogs_canvas/results_hooks.rs`
+- **Evidence:** The label is written as `[ds {index}]` with the internal index. By reading.
+- **Trigger / Impact:** The first data set is called 0, so the wrong value is easily chosen.
+- **Suggested Fix:** Show the title of the data set, or start at 1.
+
+##### Pass 2: hardening
+
+### CB-1944 — Arrow keys can move the focus away from a slider
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-kit/src/widgets/controls.rs` (`tick_slider`)
+- **Evidence:** The slider reads the arrow keys but does not lock them to itself, and the toolkit uses the same keys to move the focus. By reading; not tried.
+- **Trigger / Impact:** A keyboard user may change the value once and then lose the slider.
+- **Suggested Fix:** Lock the arrow keys while the slider has focus.
+
+### CB-1945 — Clicking outside a menu moves the focus back to its button
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-kit/src/widgets/action_menu.rs`
+- **Evidence:** Escape and an outside click both call `restore_popover_opener`; only an active text field is excepted. Pitfall #34 asks for this on keyboard dismissal only. By reading.
+- **Trigger / Impact:** After a click on the canvas, the keyboard still acts on the menu button.
+- **Suggested Fix:** Restore the focus only after Escape.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: interface state and shared widgets
+
+`ui-nav` and `ui-state` were read in full and `ui-kit` mostly. Not read: the second half of `icons/svg_parser.rs`, the ends of `buttons.rs` and `working_indicator.rs`, `tokens.rs`, `theme.rs` and `icons/catalog.rs`. The first two findings were reproduced; the others were confirmed in the code.
+
+#### Section: tooling, workflows and website
+
+##### Pass 1: bugs
+
+### CB-1946 — A documentation push can cancel the full test run of the code push before it
+
+- **Severity:** `P2`
+- **Location:** `.github/workflows/ci.yml` (`concurrency`, `classify`)
+- **Evidence:** All pushes to a branch share one group, and `cancel-in-progress` is on for everything except manual runs. On a push, only the files since the previous push are compared; whether that run finished is not checked. By reading.
+- **Trigger / Impact:** A code change merged shortly before a documentation change never gets its full run on `main`, and the last run is green.
+- **Suggested Fix:** Do not cancel runs on `main`, or compare with the last commit whose full run passed.
+
+### CB-1947 — Documentation changes skip tests that read the documents
+
+- **Severity:** `P2`
+- **Location:** `.github/workflows/ci.yml` (`is_docs_only_path`); `xtask/src/ci_quick.rs` (`WORKSPACE_WIDE_FILES`)
+- **Evidence:** Almost everything in `docs/` skips the tests, but some tests read those files, for example `manual_menu_paths.rs` (`docs/reference/`) and `convert_and_info.rs` (`docs/file-formats.md`, `docs/open-pzfx-files.html`). The two lists also differ. By reading.
+- **Trigger / Impact:** An error in a manual passes its own check and makes the next, unrelated code change fail.
+- **Suggested Fix:** Keep one list of documents that tests read, or move these checks to an `xtask` gate (pitfall #15).
+
+### CB-1948 — Moved files hide their old path from the change checks
+
+- **Severity:** `P3`
+- **Location:** `.github/workflows/ci.yml`; `.github/workflows/search-deploy.yml`; `xtask/src/ci_quick.rs`
+- **Evidence:** All three use `git diff --name-only`, which prints only the new path of a moved file. Checked in a scratch repository; `--no-renames` prints both.
+- **Trigger / Impact:** Moving a file that a crate includes into `docs/` counts as a documentation change and is never compiled.
+- **Suggested Fix:** Add `--no-renames` to all three.
+
+### CB-1949 — The mutation test job loses its report when a mutant times out
+
+- **Severity:** `P3`
+- **Location:** `.github/workflows/mutants.yml`
+- **Evidence:** Only exit codes 0 and 2 are accepted. The tool uses 3 for a timeout, from general knowledge of the tool. The step then stops before the summary, which has a row for timeouts. By reading.
+- **Trigger / Impact:** One endless loop loses all results of the weekly run.
+- **Suggested Fix:** Accept 3, and upload the report with `if: always()`.
+
+### CB-1950 — The Flatpak package lacks the third-party licence texts
+
+- **Severity:** `P3`
+- **Location:** `packaging/linux/flatpak/org.curvebook.CurveBook.yml`; `.github/workflows/flatpak.yml`
+- **Evidence:** It installs `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE`, but not `THIRD-PARTY-LICENSES.html`, and the workflow does not create that file. By reading.
+- **Trigger / Impact:** The licence texts of the bundled dependencies are missing from the package.
+- **Suggested Fix:** Create and install the file, and check that it is there.
+
+### CB-1951 — The worktree cleanup removes a new worktree without commits
+
+- **Severity:** `P3`
+- **Location:** `scripts/clean-worktrees.sh`
+- **Evidence:** A branch counts as merged when it is an ancestor of the base. That also holds for a branch that was just created. Ignored files do not stop the removal. By reading.
+- **Trigger / Impact:** One agent's cleanup can remove the worktree and branch another agent has just made.
+- **Suggested Fix:** Keep branches without commits of their own, or require a minimum age.
+
+##### Pass 2: hardening
+
+### CB-1952 — Reference tests of small *P* values would accept 0
+
+- **Severity:** `P2`
+- **Location:** `crates/testkit/src/oracle/validate.rs` (`validate_assertion`); `crates/testkit/src/metrics.rs` (`approx_eq`); case files in `crates/*/tests/oracles/`
+- **Evidence:** A value passes if it is within the larger of the absolute and relative tolerance. A script over the case files found 42 assertions where the absolute tolerance is at least as large as every nonzero expected value, and 72 where that holds for at least one element. A second script confirmed the examples: `p_value_profile` 2.7e-20 with tolerance 1e-12, `p_holm_ca` 1.65e-13 with 1e-10, and `p_among_groups_lme` 3.7e-5 with 1e-4. A few of the 72 are rightly about zero.
+- **Trigger / Impact:** A *P* value of 0, or one wrong by orders of magnitude, passes its reference test.
+- **Suggested Fix:** Use a relative or logarithmic comparison, and let the loader refuse such a tolerance unless the case is marked.
+
+### CB-1953 — The weekly check of reference values cannot see changes below 1e-11
+
+- **Severity:** `P2`
+- **Location:** `crates/testkit/reference/check_oracle_drift.py` (`drift_tolerances`)
+- **Evidence:** Relative comparisons also get an absolute allowance of 1e-11. By reading. Affected values include 8.2e-25 in `math_src.json` and 1.9e-23 in `contingency.json`.
+- **Trigger / Impact:** A tail value that changes, or becomes 0, is reported as unchanged.
+- **Suggested Fix:** Use no absolute allowance for relative comparisons unless the value is exactly 0.
+
+### CB-1954 — Four reference values name a script that does not compute them
+
+- **Severity:** `P2`
+- **Location:** `crates/fit/tests/oracles/linear_and_fieller.json`; `crates/fit/tests/reference/linear_fieller_oracles.R`; `crates/testkit/reference/check_oracle_drift.py`
+- **Evidence:** A search finds `deming_50_digit_high_lambda_sy_x`, `fieller_weak_y8_two_rays`, `fieller_weak_y15_two_rays` and `fieller_weak_y_neg10_two_rays` only in the case file and the tests. The scripts update the file in place, so a case that no script sets keeps its value and passes the weekly check.
+- **Trigger / Impact:** The values cannot be reproduced and could be typed by hand, which pitfall #8 forbids. They were not shown to be wrong.
+- **Suggested Fix:** Add the four calculations, and fail the check for any case that no script sets.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: tooling, workflows and website
+
+Read in full: all workflows and actions, most of the packaging, the search worker, the main `xtask` gates, the shared test helpers, the scripts and the fuzz targets. Not read: several smaller `xtask` modules and its tests, the remaining interop tools, the icon and store generators, and the text of the web pages. Checked and in order: pinned actions, read-only permissions, the release sequence, and the secrets, clean-room, licence and telemetry gates. No workflow was run.
+
+#### Section: tests of the engine, document, chart and format crates
+
+##### Pass 1: bugs
+
+### CB-1955 — Tests of invalid files pass for the wrong reason
+
+- **Severity:** `P2`
+- **Location:** `crates/doc/tests/doc_suite/error_and_schema.rs` (`forged_sheet`), `sheet_and_table_invariants.rs` (`bad_line`); `crates/format/tests/format_suite/schema_and_migrations.rs` (`seq_bomb`, `v_curr_array_bomb`), `archive_and_csv.rs` (`forged_mv`); `crates/engine/tests/core_suite/path_policy_regression.rs`
+- **Evidence:** The tests only ask for some error, and the input is wrong for another reason too. `forged_sheet` lacks the required fields `role_inferred` and `level_order`; `bad_line` uses the unknown value `MeanTrajectory`; `seq_bomb` uses the unknown mode `Numeric`; `v_curr_array_bomb` is only a list, never a project. By reading; the last two files were not rechecked.
+- **Trigger / Impact:** The checks for uneven columns, negative line width and too many elements could be removed without a failing test. This is pitfall #25.
+- **Suggested Fix:** Start from a valid object that loads, change one field, and check the exact error.
+
+### CB-1956 — Known import errors are recorded only in tests, under old IDs
+
+- **Severity:** `P2`
+- **Location:** `crates/engine/tests/core_suite/data_ingestion_locale_matrix.rs`; `crates/format/tests/format_suite/ingestion_locale_matrix.rs`; `crates/engine/tests/core_suite/metamorphic_coherence.rs`
+- **Evidence:** These tests expect wrong results and cite `CB-125`, `CB-115`, `CB-R28-17-03` and `CB-R28-17-05`, which are not in `docs/`. According to them, `table.setCell` and `table.importTidyLong` do not read thousands separators, `table.importCsv` with a decimal comma reads `100.000` as 100, and a `.pzfx` column with decimal commas reads `10.000` as 10. By reading.
+- **Trigger / Impact:** Two of the faults give values 1,000 times too small, and the ledger did not mention them. The `.pzfx` test accepts any wrong value.
+- **Suggested Fix:** Track each fault under a current ID, and check the exact present value.
+
+### CB-1957 — Tests require the "exact P values" text that CB-1856 records as wrong
+
+- **Severity:** `P3`
+- **Location:** `crates/methods-report/src/tests.rs`; `crates/engine/tests/core_suite/methods_report.rs`
+- **Evidence:** Four checks require the words "exact P values", whether or not the *P* value was exact. By reading.
+- **Trigger / Impact:** The fix for CB-1856 will make these tests fail and look like a regression.
+- **Suggested Fix:** Change them together with CB-1856.
+
+##### Pass 2: hardening
+
+### CB-1958 — Tests of embedded fonts are skipped without a trace
+
+- **Severity:** `P2`
+- **Location:** `crates/pdf/tests/pdf_suite/pdf17_truetype_embed.rs`, `ocg_and_shaping.rs`; `crates/text/tests/text_suite/export_typography.rs`
+- **Evidence:** The tests return at once when no export font is present, without using the shared skip log. The test stage in `ci.yml` sets no export font folder. By reading.
+- **Trigger / Impact:** Font subsets and text extraction are reported as passed on a pull request although nothing ran.
+- **Suggested Fix:** Use the shared `Requirement` skip, or a small generated test font.
+
+### CB-1959 — Tests of failed saves check nothing when the save reports success
+
+- **Severity:** `P2`
+- **Location:** `crates/format/tests/format_suite/recovery_and_unpacked.rs`; `crates/format-core/src/archive/tests.rs`
+- **Evidence:** The folder is made read-only, and the only check is inside `if res.is_err()`. Confirmed in the first file; the second was not rechecked.
+- **Trigger / Impact:** A save that wrote nothing but returned success would pass, which is the data loss the test is for.
+- **Suggested Fix:** On success, check that the reopened project is the new version.
+
+### CB-1960 — The test of task cancellation may never cancel
+
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/protocol/tests.rs` (`async_task_lifecycle_completes_commits_session_and_supports_cancel_and_conflict`)
+- **Evidence:** The test accepts both "cancelled" and "already completed", and the speed of the machine decides which. By reading.
+- **Trigger / Impact:** A broken cancellation can go unnoticed.
+- **Suggested Fix:** Hold the task until the cancellation is sent, and require "cancelled".
+
+### CB-1961 — Chart and text tests claim more than they check
+
+- **Severity:** `P3`
+- **Location:** `crates/chart/tests/chart_suite/estimation_plot.rs`, `equations_and_overlays.rs`; `crates/text/tests/text_suite/text_suite.rs`; `crates/text/src/lib.rs`
+- **Evidence:** The estimate check also accepts any text with "Δ =", and the method check any "95% CI". In `text_suite.rs` one condition is always true, and `bundled_fonts_slice_is_accessible` checks nothing. By reading.
+- **Trigger / Impact:** A wrong effect size or a missing curve would not be found.
+- **Suggested Fix:** Compare the exact text and values, and remove checks that cannot fail.
+
+##### Pass 3: performance
+
+### CB-1962 — Tests named for speed do not measure it, and timed tests run in parallel
+
+- **Severity:** `P3`
+- **Location:** `crates/pdf/tests/pdf_suite/pdf17_truetype_embed.rs` (`empty_bundled_fonts_core14_and_outlined_fallback_is_fast`); `crates/doc/tests/doc_suite/sheet_and_table_invariants.rs`; timed tests in `chart`, `text`, `palette`, `render` and `platform`
+- **Evidence:** The first test prints the elapsed time and never checks it. The second is named for linear growth but uses one size. Others have limits of 50 to 500 ms but run in parallel with the rest. By reading; only the first was rechecked, and no random failure was seen.
+- **Trigger / Impact:** Slowdowns are missed, and a busy machine can fail a sound change.
+- **Suggested Fix:** Count work instead of time, or move the tests to the performance suites.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: tests of the engine, document, chart and format crates
+
+About 2,560 test functions were scanned for weak patterns, and those with a hit were read in context; whole files were not read. A further note: many rejection tests ask only for some error, but no other wrong-reason case was found. CB-1410 looks fixed: `order_extract.rs` returns early for a frozen result.
+
+#### Section: desktop app, command line and system integration
+
+##### Pass 1: bugs
+
+### CB-1963 — The toolbar Paste button on a results sheet overwrites a data table that is not shown
+
+- **Severity:** `P1`
+- **Location:** `apps/curvebook/src/desktop_host/runtime_clipboard.rs` (`handle_clipboard_paste_with_transpose`); `crates/ui-egui/src/egui_shell/top_chrome/tier2_groups/shared.rs` (`toolbar.paste`)
+- **Evidence:** If the active sheet is not a data table, the paste goes to the first data table in the project. The menu item is disabled there, but the toolbar button only needs any open sheet. Reproduced at the desktop paste handler: with a results sheet active, pasting "999" replaced the first cell (0.5) of the data table and was reported as `clipboard.pasted_table`. CB-1877 is about a different case.
+- **Trigger / Impact:** Raw data are replaced and the analyses recalculate, with nothing on screen to show which table changed. Undo restores them.
+- **Suggested Fix:** Refuse the paste unless a data table is active, and enable the button under the same condition as the menu item.
+
+### CB-1964 — Edits discarded with "Don't Save" come back in the next empty window
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/desktop_host/session.rs` (`close_journal_cleanly`), `recovery.rs` (`claim_isolated_journal_dir`); `crates/engine/src/recovery.rs`
+- **Evidence:** Closing an unsaved window writes a last recovery snapshot, including the edits the user chose to discard. A later empty window with the same number loads it. Reproduced: an unsaved project was closed with the forced close that "Don't Save" uses, and the next empty window held the same table, without a file path and not marked as unsaved. `apps/curvebook/src/tests.rs` expects a normal close to restore the sheet, so part of this may be intended.
+- **Trigger / Impact:** Discarded data return and stay on disk. By reading, a second window can also show the project it held last time, detached from its file.
+- **Suggested Fix:** Delete the snapshot when the user discards, and load one only after an unclean end.
+
+### CB-1965 — Converting a CSV on the command line does not warn about text in numeric columns
+
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/formats.rs` (`load_delimited_with_importer`)
+- **Evidence:** The function always returns an empty list of warnings. Reproduced: `curvebook-cli convert` with `ND` and `N/A` in number columns printed no warning and exited with 0. The MCP tool `open_file` does warn.
+- **Trigger / Impact:** Cells that will be left out of the analyses go unnoticed in a script.
+- **Suggested Fix:** Use the same check in the shared loader.
+
+### CB-1966 — Direct commands with `--out` do not report dropped content
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook-cli/src/cmd_commands.rs` (`persist_session_output`)
+- **Evidence:** The result of the export, with its warnings, is thrown away. Reproduced: `stats.run --out x.pzfx` printed only that it had saved the file, while `convert` of the same project warned that one analysis and one graph were dropped. Related: CB-1473.
+- **Trigger / Impact:** The command says the analysis was saved to a file that cannot hold it.
+- **Suggested Fix:** Return the warnings and print them, also with `--json`.
+
+### CB-1967 — Paste can insert an older CurveBook copy when the system clipboard cannot be read
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/desktop_host/runtime_clipboard.rs` (`read_paste_text_from_os_or_cache`); `apps/curvebook/src/gui_window/intent_dispatch.rs` (`dispatch_host_clipboard_intents`)
+- **Evidence:** On a read error the code uses its own last copy and returns a note, but the window discards the note. By reading. That the Linux tools fail when the clipboard holds no text is an assumption.
+- **Trigger / Impact:** Old cells may be pasted over the target without a message, for example after copying an image elsewhere.
+- **Suggested Fix:** Use the older copy only when there is no system clipboard at all, and show the note.
+
+### CB-1968 — Copied text can lose special characters when the Mac app is started from Finder
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-os/src/os_integration/clipboard/mod.rs`; `crates/platform/src/process.rs`
+- **Evidence:** Text goes through `pbcopy` and `pbpaste` with a reduced environment. `LANG` and `LC_*` are only passed on if they are set, and nothing supplies a default. By reading; the effect was not tested.
+- **Trigger / Impact:** Text such as `µM` or `α` may arrive changed, because apps started from Finder normally have no language setting.
+- **Suggested Fix:** Set a UTF-8 locale for these two calls, and check a build started from Finder.
+
+### CB-1969 — The same file can be open in two windows
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/desktop_host/runtime_events.rs`
+- **Evidence:** Not every way of opening a file checks `find_open_window_for_path`; dropping a file does not. By reading.
+- **Trigger / Impact:** Two windows show different versions of one project. The changed-file question on save prevents a silent overwrite.
+- **Suggested Fix:** Use the same check for every way of opening a file.
+
+### CB-1970 — A completed save is reported as failed if the recovery step fails
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/desktop_host/session.rs`
+- **Evidence:** After the file has been written, an error from `checkpoint_recovery_journal_from_saved_file` is returned as the error of the save (pitfall #26). By reading. Related: CB-1562.
+- **Trigger / Impact:** With a full or read-only recovery folder, the user is told that a good save failed.
+- **Suggested Fix:** Report the save as done and show the recovery problem as a warning.
+
+### CB-1971 — Files opened from the system are lost if a side-panel edit is invalid
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/gui_window.rs` (`drain_os_open_files`)
+- **Evidence:** The queue is emptied first. If the pending edit cannot be applied, the loop stops and the other paths are gone. By reading.
+- **Trigger / Impact:** The files never open, and only the edit error is shown.
+- **Suggested Fix:** Put the remaining paths back in the queue.
+
+### CB-1972 — Starting a second copy without a file stops the first from receiving files
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/main.rs`; `apps/curvebook/src/single_instance.rs`
+- **Evidence:** Handing over to the running copy is only tried when files are given. A second copy then replaces `instance.json` and removes it when it closes. By reading.
+- **Trigger / Impact:** On Windows and Linux, double-clicked projects then open in a new process instead of the running one.
+- **Suggested Fix:** Leave `instance.json` alone while its owner is running.
+
+### CB-1973 — Save As always suggests "untitled.curvebook"
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/desktop_host/runtime.rs` (`execute_native_save_with_adapter`)
+- **Evidence:** The suggested name is fixed. By reading. CB-1875 is the same fault for sheet exports.
+- **Trigger / Impact:** The user must type the name again, or saves under a wrong one.
+- **Suggested Fix:** Suggest the current file name or the project title.
+
+##### Pass 2: hardening
+
+### CB-1974 — `thumbnail` can replace a project with an image
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook-cli/src/cmd_thumbnail.rs`
+- **Evidence:** The image is written directly, without the check that other exports use to protect project files. Reproduced: `curvebook-cli thumbnail v.curvebook v.curvebook` exited with 0 and left a PNG image in place of the project.
+- **Trigger / Impact:** One slip or wrong script variable destroys the project, and there is no undo.
+- **Suggested Fix:** Write through `write_guarded_bytes` as an export.
+
+### CB-1975 — `convert` ignores options that do not apply
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook-cli/src/cmd_convert.rs`
+- **Evidence:** `--xlsx-*` options are accepted for other inputs, and `--sheet` for outputs that always hold the whole project. By reading.
+- **Trigger / Impact:** A user who names one sheet may share the whole project.
+- **Suggested Fix:** Give the same usage error as for `--transparent-bg`.
+
+##### Pass 3: performance
+
+### CB-1976 — Copy and paste can block the window on macOS and Windows
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-os/src/os_integration/clipboard/mod.rs`
+- **Evidence:** Only Linux uses a worker with a 2 s limit. The other systems wait for an external program on the interface thread. By reading; the delay was not measured.
+- **Trigger / Impact:** The window stops responding while the program runs or hangs.
+- **Suggested Fix:** Use the same worker everywhere.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: desktop app, command line and system integration
+
+Read in full: most of `apps/curvebook-cli`, the desktop host, the window code and the clipboard and printing code. Partly read: `cmd_commands.rs`, `cmd_bench_perf.rs`, `mac_menu.rs`, `gpu_startup.rs`, `live_control/*`, `paths_and_prefs.rs` and `crash_notice.rs`. Five findings were reproduced: the paste and the discarded edits in a test of the desktop host, the other three with the command-line program. The app itself was not run. Checked and in order: the unsaved-changes check on quitting, several windows sharing preferences, local control sign-in, and the graphics fallback at startup.
+
+#### Section: tests of the statistics, fitting and interface crates
+
+##### Pass 1: bugs
+
+### CB-1977 — The colour bar hover test never reaches its checks
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/tests/ui_shell_suite/stage_and_split.rs` (`canvas_view_heatmap_colorbar_hover_readout`)
+- **Evidence:** The test looks for one filled shape at least 40 pt high, but the bar is drawn as 48 thin steps. The checks sit inside `if let Some(..)` without an `else`. No other test covers the readout. By reading.
+- **Trigger / Impact:** The readout can break unnoticed although a test carries its name.
+- **Suggested Fix:** Find the bar from all its steps, and fail if it is missing.
+
+### CB-1978 — The test of the bracket button uses an invalid command and hides the error
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/tests/ui_shell_suite/toolbar_icons_and_labels.rs`
+- **Evidence:** `graph.setSpec` is sent with an unknown `patch` field, the result is dropped with `.ok()`, and the checks run only if the button exists. By reading.
+- **Trigger / Impact:** The graph stays an XY graph without the button, so its position and German text are never checked.
+- **Suggested Fix:** Send `kind` directly, pass the error on, and require the button.
+
+### CB-1979 — Five screenshot helpers count as passed tests
+
+- **Severity:** `P3`
+- **Location:** `bilingual_search.rs`, `data_table_integrity.rs`, `dialog_hygiene.rs`, `menu_and_shortcuts.rs` and `in_situ_definitions.rs` in `crates/ui-egui/tests/ui_shell_suite/`
+- **Evidence:** Each returns at once unless its own environment variable is set. By reading.
+- **Trigger / Impact:** They report a pass without doing anything.
+- **Suggested Fix:** Move them to a developer tool, or mark them as manual.
+
+### CB-1980 — Some tests expect behaviour that the ledger records as wrong
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/import_state/tests.rs`; `crates/ui-egui/tests/ui_shell_suite/ui_parity_ux.rs`, `welcome_and_nav.rs`; `crates/stats-anova/tests/core_suite/anova_reml_unstructured.rs`; `crates/stats-anova/src/posthoc/tests.rs`
+- **Evidence:** The plate test expects the order of CB-1820. By the review, two drag tests expect the position in CB-1890 and one mixed-model test the fallback in CB-1612; these three were not rechecked. The last test covers rank tests only for Tukey, none and Benjamini–Hochberg, not the methods in CB-1855.
+- **Trigger / Impact:** A correct fix makes tests fail and may look like a regression.
+- **Suggested Fix:** Change these tests together with each fix, and add the missing methods.
+
+##### Pass 2: hardening
+
+### CB-1981 — A third of the confidence limits in the fit tests accept an interval without width
+
+- **Severity:** `P2`
+- **Location:** `crates/fit/tests/oracles/extended_fit_oracles.json`
+- **Evidence:** The tolerance is a share of the limit itself, not of the width of the interval. A script confirmed that it is at least half the width on both sides for 38 of 113 pairs.
+- **Trigger / Impact:** An interval that equals the estimate, or uses a wrong critical value, passes. The standard error is checked separately.
+- **Suggested Fix:** Set the tolerance from the width of the interval.
+
+### CB-1982 — Weak checks in several statistical tests
+
+- **Severity:** `P3`
+- **Location:** `crates/math/tests/math_suite/special_functions_and_distributions.rs` (`anderson_darling_extreme_tail_uses_exact_norm_ln_sf`); `crates/stats/tests/oracles/reference_categorical_survival_glm.json` (`fisher_3x3_mod`); `crates/fit/tests/core_suite/dsl_and_ode.rs`; `crates/stats-regression/tests/core_suite/glm_oracles.rs`
+- **Evidence:** The Anderson–Darling test for CB-708 asks only for more than 38.0; the review calculated 38.238 now and 38.084 with the old fault. Fisher's test accepts 0.0044 ± 0.003. One work-limit test checks its result only if the fit fails. Four weighting schemes are only checked for finite numbers. By reading.
+- **Trigger / Impact:** Old faults can return, and a wrong weight or a biased sampler can pass.
+- **Suggested Fix:** Compare with exact reference values and require the expected outcome.
+
+### CB-1983 — Some interface and command-line checks accept almost any output
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook-cli/src/cmd_convert_tests.rs`; `apps/curvebook-cli/tests/cli_suite/workflow_guides.rs`; `xtask/tests/xtask_suite/policy_and_security.rs`; `dialog_hygiene.rs`, `menu_and_shortcuts.rs` and `graph_and_app_modals.rs` in `crates/ui-egui/tests/ui_shell_suite/`
+- **Evidence:** The convert test accepts an image that contains "Mean" or the digit 5. By the review, the guides are checked for words and not numbers, and some interface checks are skipped if a control is missing. Only the first was rechecked. Related: CB-1498.
+- **Trigger / Impact:** A missing table, a wrong number in a guide or a lost control does not fail a test.
+- **Suggested Fix:** Check the one expected fact, and fail when the control is missing.
+
+##### Pass 3: performance
+
+### CB-1984 — Several release speed limits are never applied
+
+- **Severity:** `P3`
+- **Location:** `.config/nextest.toml` (`release-perf`); `apps/curvebook/tests/desktop_perf_suite/perf_scenarios.rs`; `crates/stats/tests/stats_perf.rs`; `crates/ui-egui/tests/anova_and_1m_perf.rs`
+- **Evidence:** The limits apply only in release builds, but the release run leaves these suites out, apart from one named test. By reading.
+- **Trigger / Impact:** The desktop and Tukey limits can be exceeded without a failure.
+- **Suggested Fix:** Add the suites to the release run, or remove the limits.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: tests of the statistics, fitting and interface crates
+
+About 4,030 test functions and the reference files were scanned for weak patterns, and those with a hit were read in context; whole files were not read. No unused reference values and no test that is always true by construction were found in these crates. The loose tolerances for small *P* values that this review also found are recorded with the tooling findings.
