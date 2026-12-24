@@ -228,8 +228,8 @@ fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_comm
         ("welcome.arch.contingency", &[], &[], TableKind::Contingency),
         (
             "welcome.arch.survival",
+            &["welcome.survival.event_code.inc", "welcome.survival.time_elapsed"],
             &["welcome.survival.event_code.inc"],
-            &["welcome.survival.event_code.inc", "welcome.survival.time_date"],
             TableKind::Survival,
         ),
         ("welcome.arch.parts_of_whole", &[], &[], TableKind::PartsOfWhole),

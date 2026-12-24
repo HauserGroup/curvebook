@@ -42,6 +42,7 @@ pub(super) struct GalleryPrimaryToolbarSpec<'a> {
     pub(super) enabled: bool,
     pub(super) visible_ids: &'a [SheetId],
     pub(super) selected_count: usize,
+    pub(super) hidden_selected_count: usize,
     pub(super) counts: GalleryFolderCounts,
 }
 
@@ -122,7 +123,7 @@ fn render_gallery_sort_dropdown(
 }
 
 pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryPrimaryToolbarSpec<'_>, io: &mut GalleryFrameIo<'_>) {
-    let GalleryPrimaryToolbarSpec { inner_w, tokens, enabled, visible_ids, selected_count, counts } = spec;
+    let GalleryPrimaryToolbarSpec { inner_w, tokens, enabled, visible_ids, selected_count, hidden_selected_count, counts } = spec;
     let GalleryFrameIo { views, meta, intents } = io;
     let locale = app.locale.as_str();
     let gap = tokens.metrics.space_xs + 1.0;
@@ -134,7 +135,13 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
         .x
         + 6.0;
 
-    let sel_lbl = (selected_count >= 2).then(|| format!("{selected_count} {}", tr(locale, "nav.selected_suffix")));
+    let sel_lbl = (selected_count >= 2 || hidden_selected_count > 0).then(|| {
+        if hidden_selected_count > 0 {
+            format!("{selected_count} {} ({hidden_selected_count} hidden)", tr(locale, "nav.selected_suffix"))
+        } else {
+            format!("{selected_count} {}", tr(locale, "nav.selected_suffix"))
+        }
+    });
     let sel_badge_w = sel_lbl.as_deref().map(|lbl| {
         egui::WidgetText::from(RichText::new(lbl).small().strong())
             .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small)
@@ -442,13 +449,44 @@ pub(super) struct GalleryBatchToolbarSpec<'a> {
     pub(super) tokens: &'a Tokens,
     pub(super) enabled: bool,
     pub(super) selected_ordered: &'a [SheetId],
+    pub(super) visible_ids: &'a [SheetId],
+    pub(super) hidden_selected_count: usize,
 }
 
 pub(super) fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryBatchToolbarSpec<'_>, io: &mut GalleryFrameIo<'_>) {
-    let GalleryBatchToolbarSpec { doc, inner_w, tokens, enabled, selected_ordered } = spec;
+    let GalleryBatchToolbarSpec { doc, inner_w, tokens, enabled, selected_ordered, visible_ids, hidden_selected_count } = spec;
     let GalleryFrameIo { views, meta, intents } = io;
     let locale = app.locale.as_str();
     let gap = tokens.metrics.space_xs + 1.0;
+    if hidden_selected_count > 0 {
+        let hidden_notice = if hidden_selected_count == 1 {
+            String::from("1 selected sheet is hidden by the active search or filter and is included in batch actions.")
+        } else {
+            format!("{hidden_selected_count} selected sheets are hidden by the active search or filter and are included in batch actions.")
+        };
+        ui.horizontal_wrapped(|row| {
+            let lbl = row.add(egui::Label::new(RichText::new(&hidden_notice).small().color(tokens.warning)).selectable(false));
+            meta.record_response(
+                row,
+                &lbl,
+                inspect_input(
+                    "gallery.batch.hidden_selected_notice",
+                    "Label",
+                    &hidden_notice,
+                    None,
+                    Some(json!(hidden_selected_count)),
+                    true,
+                    ZLayer::Workspace,
+                ),
+            );
+            let keep_visible_spec = GalleryBtnSpec::new("gallery.batch.deselect_hidden", "Keep visible only", enabled)
+                .tooltip("Deselect sheets hidden by the active search or filter");
+            if gallery_action_button(row, tokens, keep_visible_spec, meta).clicked() && enabled {
+                let visible_only: Vec<SheetId> = selected_ordered.iter().filter(|id| visible_ids.contains(id)).cloned().collect();
+                intents.push(UiIntent::SetGallerySelection { sheet_ids: visible_only });
+            }
+        });
+    }
     let selected_graphs: Vec<SheetId> = selected_ordered.iter().filter(|id| doc.graph_sheet(id).is_some()).cloned().collect();
     let selected_renderables: Vec<SheetId> =
         selected_ordered.iter().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).cloned().collect();
@@ -625,7 +663,7 @@ pub(super) fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec:
                             let cmds = selected_data.iter().map(|id| (String::from(freeze_cmd), json!({ "sheet_id": id.as_str() }))).collect();
                             intents.push(UiIntent::EngineCommandGroup { commands: cmds });
                         }
-                        BatchAction::Delete => trigger_gallery_delete(app, selected_ordered, views, intents, bar.ctx()),
+                        BatchAction::Delete => trigger_gallery_delete(app, selected_ordered, hidden_selected_count > 0, views, intents, bar.ctx()),
                     }
                 }
             }

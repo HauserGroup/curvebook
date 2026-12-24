@@ -38,6 +38,7 @@ pub use external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, build_authorize_external_links_modal, build_relink_external_source_modal,
     collect_unauthorized_external_links, is_external_link_authorized, resolve_external_link_display_path,
 };
+pub(crate) use print::commit_print_dialog_ok_action;
 pub use shell_actions::{
     DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
     build_rename_sheet_modal, build_reorder_sheets_modal,

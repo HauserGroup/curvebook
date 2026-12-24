@@ -176,7 +176,14 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     resp
 }
 
-fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShellViewState, intents: &mut PendingUiIntents, ctx: &egui::Context) {
+fn trigger_gallery_delete(
+    app: &UiApp,
+    targets: &[SheetId],
+    force_confirm: bool,
+    views: &mut EguiShellViewState,
+    intents: &mut PendingUiIntents,
+    ctx: &egui::Context,
+) {
     if targets.is_empty() {
         return;
     }
@@ -185,7 +192,7 @@ fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShel
     let Some((_, confirm)) = super::leading_dock::build_delete_confirm_state(doc, targets, app.mutation_seq(), locale) else {
         return;
     };
-    if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
+    if force_confirm || !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
         views.leading_dock.delete_confirm = Some(confirm);
         ctx.request_repaint();
     } else if confirm.selected_targets.len() == 1 {
@@ -442,7 +449,7 @@ fn render_gallery_context_menu(ctx: &egui::Context, app: &UiApp, doc: &ProjectDo
             }
             GalCtxAction::Print => intents.push(UiIntent::OpenPrintForSheets { sheet_ids: vec![menu.sheet_id.clone()] }),
             GalCtxAction::Delete => {
-                trigger_gallery_delete(app, &[menu.sheet_id], views, intents, ctx);
+                trigger_gallery_delete(app, &[menu.sheet_id], false, views, intents, ctx);
             }
         }
         views.center_stage.gallery_context_menu = None;
@@ -518,6 +525,9 @@ pub(super) fn render_portfolio_gallery(
         }
     }
 
+    let visible_set: HashSet<&SheetId> = visible_ids.iter().collect();
+    let hidden_selected_count = selected_ordered.iter().filter(|id| !visible_set.contains(id)).count();
+
     let inner_rect = rect.shrink(tokens.metrics.space_sm);
     let mut gal_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect).layout(egui::Layout::top_down(egui::Align::Min)));
     gal_ui.set_clip_rect(rect);
@@ -532,6 +542,7 @@ pub(super) fn render_portfolio_gallery(
             enabled,
             visible_ids: &visible_ids,
             selected_count: selected_ids_snapshot.len(),
+            hidden_selected_count,
             counts,
         },
         io,
@@ -540,7 +551,15 @@ pub(super) fn render_portfolio_gallery(
         render_gallery_batch_toolbar(
             &mut gal_ui,
             app,
-            GalleryBatchToolbarSpec { doc, inner_w: inner_rect.width(), tokens, enabled, selected_ordered: &selected_ordered },
+            GalleryBatchToolbarSpec {
+                doc,
+                inner_w: inner_rect.width(),
+                tokens,
+                enabled,
+                selected_ordered: &selected_ordered,
+                visible_ids: &visible_ids,
+                hidden_selected_count,
+            },
             io,
         );
     }
@@ -669,4 +688,32 @@ pub(super) fn render_portfolio_gallery(
     });
     render_gallery_context_menu(ui.ctx(), app, doc, tokens, enabled, io);
     scrollbar_rect_pt
+}
+
+#[cfg(test)]
+mod cb1872_tests {
+    use super::*;
+
+    #[test]
+    fn cb_1872_hidden_selected_sheets_require_delete_confirmation_without_dependents() {
+        let mut app = UiApp::new();
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 2, "cols": 1, "auto_graph": false }),
+        )
+        .expect("ds");
+        for (id, title) in [("g-a", "Alpha"), ("g-b", "Beta"), ("g-c", "Gamma")] {
+            app.execute_command("graph.create", json!({ "sheet_id": id, "data_sheet_id": "ds-1", "title": title })).expect("graph");
+        }
+        let targets = vec![SheetId::new("g-a"), SheetId::new("g-b"), SheetId::new("g-c")];
+        let mut views = EguiShellViewState::default();
+        let mut intents = PendingUiIntents::default();
+        let ctx = egui::Context::default();
+
+        // With hidden selected sheets (`force_confirm = true`), deletion must open the confirmation
+        // modal even though none of the graphs have dependents.
+        trigger_gallery_delete(&app, &targets, true, &mut views, &mut intents, &ctx);
+        assert!(views.leading_dock.delete_confirm.is_some(), "CB-1872: hidden selected sheets must prompt confirmation before deleting");
+        assert!(intents.is_empty(), "CB-1872: must not delete immediately when hidden sheets are selected");
+    }
 }

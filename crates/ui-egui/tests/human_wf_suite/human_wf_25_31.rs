@@ -527,6 +527,14 @@ fn wf28_human_canvas_preset_cvd_print_export_and_themes() -> TestRes {
     run.click("print.crop_marks")?;
     run.commit_modal_ok()?;
     ensure(run.app().canvas_dialogs.print.last_spool_bytes >= 100, "expected Print modal spool output")?;
+    if matches!(run.active_dialog(), curvebook_ui_egui::dialogs_canvas::ActiveDialog::Print { .. }) {
+        let status = run.app().canvas_dialogs.print.last_status.as_deref().unwrap_or("");
+        ensure(
+            status.contains("staged") && status.contains(".pdf"),
+            format!("expected staged PDF status when print modal stays open, got `{status}`"),
+        )?;
+        run.click("modal.cancel")?;
+    }
 
     run.open_menu_and_click("menu.file", &["menu.file.export"], "menu.ui.export.figure.open")?;
     run.click("export.fmt.svg")?;

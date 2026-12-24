@@ -252,6 +252,7 @@ pub enum UiIntent {
     HistoryForward,
     DismissDiagnosticBanner {
         sheet_id: SheetId,
+        key: String,
     },
     /// Hide the quiet project-wide reopen stale/change rollup banner for this session (`R36.10`, `DP6`).
     DismissReopenRollup,

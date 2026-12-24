@@ -222,6 +222,9 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
 pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::OpenManageVariables { sheet_id, column } => {
+            if app.egui_views.manage_vars_modal.target_sheet_id.as_ref() != Some(&sheet_id) {
+                app.egui_views.manage_vars_modal.clear_transient_drafts();
+            }
             app.egui_views.manage_vars_modal.target_sheet_id = Some(sheet_id.clone());
             if let Some(ds) = app.session.document().data_sheet(&sheet_id).cloned() {
                 let col = column.unwrap_or(0).min(ds.archetype.column_count().saturating_sub(1));
@@ -277,6 +280,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::CloseManageVariables => {
             app.grid.variables_dialog.open = false;
             app.egui_views.manage_vars_modal.target_sheet_id = None;
+            app.egui_views.manage_vars_modal.clear_transient_drafts();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CancelManageVariables { revert_steps } => {
@@ -286,6 +290,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
             app.grid.variables_dialog.recode_mappings.clear();
             app.grid.variables_dialog.open = false;
             app.egui_views.manage_vars_modal.target_sheet_id = None;
+            app.egui_views.manage_vars_modal.clear_transient_drafts();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::OpenImportWizard { origin, is_live_link, target_sheet_id } => {

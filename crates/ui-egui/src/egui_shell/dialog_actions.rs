@@ -125,9 +125,8 @@ fn commit_manage_vars_ok_action(app: &mut UiApp) -> Result<Value, EngineError> {
             Ok::<(), EngineError>(())
         })?;
     }
-    app.egui_views.manage_vars_modal.session_undo_depth = None;
-    app.egui_views.manage_vars_modal.session_mutation_seq = None;
-    app.egui_views.manage_vars_modal.staged_title_unit_drafts.clear();
+    app.egui_views.manage_vars_modal.target_sheet_id = None;
+    app.egui_views.manage_vars_modal.clear_transient_drafts();
     app.grid.variables_dialog.recode_mappings.clear();
     app.grid.variables_dialog.open = false;
     Ok(json!({ "action": "ok", "closed": true, "command_count": count }))
@@ -311,20 +310,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     let intent = app.canvas_dialogs.exclude_with_reason.commit_intent().map_err(bad_input)?;
                     commit_single_intent(app, Some(intent), true)
                 }
-                ActiveDialog::Print { .. } => {
-                    let submit = app.canvas_dialogs.print.submit_to_os;
-                    let out = app.execute_print_dialog_spool(submit).map_err(bad_input)?;
-                    app.canvas_dialogs.close_dialog();
-                    clear_modal_text_buffers(app);
-                    Ok(json!({
-                        "action": act,
-                        "printed": submit,
-                        "spooled": true,
-                        "submitted_to_os": submit,
-                        "page_count": out.page_count,
-                        "last_status": app.canvas_dialogs.print.last_status,
-                    }))
-                }
+                ActiveDialog::Print { .. } => super::app_modals::commit_print_dialog_ok_action(app, act),
                 ActiveDialog::RandomizeGroups => commit_single_intent(app, app.canvas_dialogs.randomize_groups.commit_intent(), true),
                 ActiveDialog::RandomSampleRows { .. } => commit_single_intent(app, app.canvas_dialogs.random_sample_rows.commit_intent(), true),
                 ActiveDialog::SimulateDistributions => commit_single_intent(app, app.canvas_dialogs.simulate_distributions.commit_intent(), true),

@@ -575,13 +575,18 @@ pub(super) fn format_compact_stat(val: f64, preset: &crate::i18n::LocalePreset) 
     if !val.is_finite() {
         return String::from("—");
     }
+    if val == 0.0 {
+        return String::from("0");
+    }
     let abs = val.abs();
-    let raw = if abs != 0.0 && !(1e-3..1e6).contains(&abs) {
-        format!("{val:.2e}")
-    } else if (val - val.round()).abs() < 1e-9 && abs < 1e6 {
+    let raw = if !(1e-3..1e6).contains(&abs) {
+        format!("{val:.3e}")
+    } else if (val - val.round()).abs() < 1e-9 {
         format!("{:.0}", val.round())
     } else {
-        format!("{val:.3}")
+        // Use 4 significant digits so small values like `0.00125` retain meaningful digits (`CB-1892`).
+        let s = curvebook_doc::format_significant_digits(val, 4);
+        if s.contains('.') && !s.contains('e') && !s.contains('E') { s.trim_end_matches('0').trim_end_matches('.').to_owned() } else { s }
     };
     crate::grid_view::localize_decimal_str(raw, preset)
 }
@@ -679,5 +684,14 @@ mod tests {
         let full = summary.format_telemetry_with_preset("de", &de);
         assert!(full.contains(','), "expected comma decimal in German telemetry: `{full}`");
         assert!(!full.contains("1.06"), "unexpected dot decimal in German telemetry: `{full}`");
+    }
+
+    #[test]
+    fn cb_1892_format_compact_stat_preserves_significant_digits_for_small_values() {
+        let us = crate::i18n::LocalePreset::for_locale("en");
+        assert_eq!(super::format_compact_stat(0.00125, &us), "0.00125");
+        assert_eq!(super::format_compact_stat(0.004567, &us), "0.004567");
+        assert_eq!(super::format_compact_stat(12.5, &us), "12.5");
+        assert_eq!(super::format_compact_stat(0.0, &us), "0");
     }
 }

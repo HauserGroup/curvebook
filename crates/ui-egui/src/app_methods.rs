@@ -802,6 +802,13 @@ impl UiApp {
     /// # Errors
     /// Returns [`UiError`] if no printable sheet exists, PDF generation fails, or OS spool submission fails.
     pub fn execute_print_dialog_spool(&mut self, submit_to_os: bool) -> Result<PrintSpoolOutput, UiError> {
+        self.execute_print_dialog_spool_with_status(submit_to_os).map(|(spool, _)| spool)
+    }
+
+    pub(crate) fn execute_print_dialog_spool_with_status(
+        &mut self,
+        submit_to_os: bool,
+    ) -> Result<(PrintSpoolOutput, Option<OsAdapterStatus>), UiError> {
         let spool = self.canvas_dialogs.print.job.spool_pdf(&self.session).map_err(UiError::InvalidParam)?;
         self.canvas_dialogs.print.last_spool_bytes = spool.pdf_bytes.len();
         let copies = self.canvas_dialogs.print.copies.clamp_or_lo(1, 999);
@@ -810,6 +817,7 @@ impl UiApp {
             let status = os_integration::submit_os_print_job_with_copies(&spool, printer, copies).map_err(UiError::InvalidParam)?;
             self.canvas_dialogs.print.last_status =
                 Some(format!("{} ({copies} copy/copies, {} page(s), {} bytes)", status.detail, spool.page_count, spool.pdf_bytes.len()));
+            Ok((spool, Some(status)))
         } else {
             self.canvas_dialogs.print.last_status = Some(format!(
                 "Spooled {} bytes ({} page(s), {:.0}% scale, {copies} copy/copies)",
@@ -817,8 +825,8 @@ impl UiApp {
                 spool.page_count,
                 spool.scale_percent
             ));
+            Ok((spool, None))
         }
-        Ok(spool)
     }
 
     /// Enable or disable live OS system print dialog launches for this [`UiApp`].

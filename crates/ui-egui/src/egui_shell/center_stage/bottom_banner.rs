@@ -64,6 +64,43 @@ fn interpret_shows_banner_warning(
     rs.checklist.iter().any(|c| c.status == banner.severity)
 }
 
+pub(crate) fn result_diagnostic_banner_key(banner: &AssumptionDiagnosticBanner) -> String {
+    format!("result:{:?}:{}:{}", banner.severity, banner.summary, banner.limitation_note)
+}
+
+fn graph_clipping_banner_key(notices: &[GraphBannerNotice]) -> String {
+    let mut out = String::from("clip:");
+    for (idx, n) in notices.iter().enumerate() {
+        if idx > 0 {
+            out.push('|');
+        }
+        out.push_str(&n.code);
+        out.push(':');
+        out.push_str(&n.message);
+    }
+    out
+}
+
+fn linked_region_banner_key(region_count: usize, has_external: bool, has_unauthorized_external: bool) -> String {
+    format!("linked:{region_count}:{has_external}:{has_unauthorized_external}")
+}
+
+fn banner_dismiss_key(kind: &BottomBannerKind) -> Option<String> {
+    match kind {
+        BottomBannerKind::ResultDiagnostic { banner, .. } => Some(result_diagnostic_banner_key(banner)),
+        BottomBannerKind::GraphClipping { notices, .. } => Some(graph_clipping_banner_key(notices)),
+        BottomBannerKind::DataLinkedRegion { region_count, has_external, has_unauthorized_external, .. } => {
+            Some(linked_region_banner_key(*region_count, *has_external, *has_unauthorized_external))
+        }
+        BottomBannerKind::GraphAdvisory { .. } | BottomBannerKind::ExternalFileChanged { .. } | BottomBannerKind::ProjectReopenRollup { .. } => None,
+    }
+}
+
+fn is_banner_dismissed(views: &EguiShellViewState, app: &UiApp, sheet_id: &SheetId, key: &str) -> bool {
+    views.center_stage.dismissed_banner_keys.iter().any(|(sid, k)| sid == sheet_id && k == key)
+        || app.egui_views.center_stage.dismissed_banner_keys.iter().any(|(sid, k)| sid == sheet_id && k == key)
+}
+
 pub(super) fn detect_bottom_banner(
     ctx: &egui::Context,
     app: &UiApp,
@@ -73,32 +110,29 @@ pub(super) fn detect_bottom_banner(
 ) -> Option<BottomBannerKind> {
     let sheet_id = active_sheet_id?;
     let doc = app.document();
-    let sheet_dismissed =
-        views.center_stage.dismissed_banner_sheets.contains(sheet_id) || app.egui_views.center_stage.dismissed_banner_sheets.contains(sheet_id);
 
-    if !sheet_dismissed {
-        if let Some(rs) = doc.result_sheet(sheet_id)
-            && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, app.locale.as_str())
-            && !interpret_shows_banner_warning(app, views, layout, sheet_id, rs, &banner)
-        {
-            return Some(BottomBannerKind::ResultDiagnostic { sheet_id: sheet_id.clone(), banner });
+    if let Some(rs) = doc.result_sheet(sheet_id)
+        && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, app.locale.as_str())
+        && !interpret_shows_banner_warning(app, views, layout, sheet_id, rs, &banner)
+        && !is_banner_dismissed(views, app, sheet_id, &result_diagnostic_banner_key(&banner))
+    {
+        return Some(BottomBannerKind::ResultDiagnostic { sheet_id: sheet_id.clone(), banner });
+    }
+
+    if let Some(gs) = doc.graph_sheet(sheet_id) {
+        let (count, notices, advisories, show_fit_range) = collect_graph_clipping_warnings(ctx, app, gs);
+        if count > 0 && !is_banner_dismissed(views, app, sheet_id, &graph_clipping_banner_key(&notices)) {
+            return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range });
         }
-
-        if let Some(gs) = doc.graph_sheet(sheet_id) {
-            let (count, notices, advisories, show_fit_range) = collect_graph_clipping_warnings(ctx, app, gs);
-            if count > 0 {
-                return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range });
-            }
-            if !advisories.is_empty() {
-                return Some(BottomBannerKind::GraphAdvisory { sheet_id: sheet_id.clone(), advisories });
-            }
+        if !advisories.is_empty() {
+            return Some(BottomBannerKind::GraphAdvisory { sheet_id: sheet_id.clone(), advisories });
         }
+    }
 
-        if let Some(ls) = doc.layout_sheet(sheet_id) {
-            let (count, notices) = collect_layout_clipping_warnings(ctx, app, ls);
-            if count > 0 {
-                return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range: false });
-            }
+    if let Some(ls) = doc.layout_sheet(sheet_id) {
+        let (count, notices) = collect_layout_clipping_warnings(ctx, app, ls);
+        if count > 0 && !is_banner_dismissed(views, app, sheet_id, &graph_clipping_banner_key(&notices)) {
+            return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range: false });
         }
     }
 
@@ -116,8 +150,7 @@ pub(super) fn detect_bottom_banner(
         }
     }
 
-    if !sheet_dismissed
-        && let Some(ds) = doc.data_sheet(sheet_id)
+    if let Some(ds) = doc.data_sheet(sheet_id)
         && !ds.linked_regions.is_empty()
     {
         let active_regions: Vec<_> = ds
@@ -134,13 +167,16 @@ pub(super) fn detect_bottom_banner(
             let has_unauthorized_external = active_regions.iter().any(|r| {
                 r.spec.source.is_external() && !crate::egui_shell::app_modals::external_links::is_external_link_authorized(app, &r.spec.source)
             });
-            return Some(BottomBannerKind::DataLinkedRegion {
-                sheet_id: sheet_id.clone(),
-                region_count: active_regions.len(),
-                upstream_id: upstream,
-                has_external,
-                has_unauthorized_external,
-            });
+            let key = linked_region_banner_key(active_regions.len(), has_external, has_unauthorized_external);
+            if !is_banner_dismissed(views, app, sheet_id, &key) {
+                return Some(BottomBannerKind::DataLinkedRegion {
+                    sheet_id: sheet_id.clone(),
+                    region_count: active_regions.len(),
+                    upstream_id: upstream,
+                    has_external,
+                    has_unauthorized_external,
+                });
+            }
         }
     }
 
@@ -169,7 +205,7 @@ fn cached_project_reopen_rollup(ctx: &egui::Context, app: &UiApp) -> Arc<Project
     {
         return cached.rollup;
     }
-    let rollup = Arc::new(collect_project_reopen_rollup(app.document()));
+    let rollup = Arc::new(collect_project_reopen_rollup(app));
     ctx.data_mut(|d| {
         d.insert_temp(cache_id, CachedProjectReopenRollup { mutation_seq: seq, rollup: Arc::clone(&rollup) });
     });
@@ -668,10 +704,17 @@ pub(super) fn render_bottom_banner(
                         },
                         enabled,
                     ) {
-                        intents.push_engine(
-                            "graph.setAxes",
-                            json!({ "sheet_id": sheet_id.as_str(), "x_axis": { "min": null, "max": null }, "y_axis": { "min": null, "max": null } }),
-                        );
+                        let mut params = json!({
+                            "sheet_id": sheet_id.as_str(),
+                            "x_axis": { "min": null, "max": null },
+                            "y_axis": { "min": null, "max": null }
+                        });
+                        if app.document().graph_sheet(sheet_id).is_some_and(|gs| gs.spec.y2_axis.is_some())
+                            && let Some(obj) = params.as_object_mut()
+                        {
+                            obj.insert(String::from("y2_axis"), json!({ "min": null, "max": null }));
+                        }
+                        intents.push_engine("graph.setAxes", params);
                     }
                 }
             }
@@ -846,11 +889,12 @@ fn dismiss_bottom_banner(views: &mut EguiShellViewState, kind: &BottomBannerKind
     } else if matches!(kind, BottomBannerKind::ProjectReopenRollup { .. }) {
         views.center_stage.reopen_rollup_dismissed = true;
         intents.push(UiIntent::DismissReopenRollup);
-    } else {
-        if !views.center_stage.dismissed_banner_sheets.contains(sheet_id) {
-            views.center_stage.dismissed_banner_sheets.push(sheet_id.clone());
+    } else if let Some(key) = banner_dismiss_key(kind) {
+        let entry = (sheet_id.clone(), key.clone());
+        if !views.center_stage.dismissed_banner_keys.contains(&entry) {
+            views.center_stage.dismissed_banner_keys.push(entry);
         }
-        intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: sheet_id.clone() });
+        intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: sheet_id.clone(), key });
     }
 }
 
@@ -973,5 +1017,106 @@ mod tests {
         });
         out2.textures_delta.clear();
         assert!(!Arc::ptr_eq(&r2, &r3), "mutation_seq change must invalidate CachedProjectReopenRollup");
+    }
+
+    #[test]
+    fn cb_1871_dismissing_one_banner_allows_later_different_warning_on_same_sheet() {
+        let mut app = super::UiApp::new();
+        let views = super::EguiShellViewState::default();
+        let sid = super::SheetId::new("res-1");
+        let mild = super::AssumptionDiagnosticBanner {
+            source_result_id: sid.clone(),
+            severity: curvebook_doc::ChecklistStatus::Info,
+            summary: String::from("Small sample size (n=4)"),
+            diagnostic_metric: None,
+            limitation_note: String::from("Normality check has low power."),
+            detail_tab_ids: Vec::new(),
+        };
+        let severe = super::AssumptionDiagnosticBanner {
+            source_result_id: sid.clone(),
+            severity: curvebook_doc::ChecklistStatus::Violated,
+            summary: String::from("Ambiguous nonlinear fit"),
+            diagnostic_metric: None,
+            limitation_note: String::from("Bounds did not close."),
+            detail_tab_ids: Vec::new(),
+        };
+        let mild_key = super::result_diagnostic_banner_key(&mild);
+        let severe_key = super::result_diagnostic_banner_key(&severe);
+        app.egui_views.center_stage.dismissed_banner_keys.push((sid.clone(), mild_key.clone()));
+        assert!(super::is_banner_dismissed(&views, &app, &sid, &mild_key), "dismissed message must stay hidden");
+        assert!(!super::is_banner_dismissed(&views, &app, &sid, &severe_key), "CB-1871: a different warning on the same sheet must appear");
+    }
+
+    #[test]
+    fn cb_1891_fit_range_resets_y2_axis_when_present() {
+        let mut app = super::UiApp::new();
+        app.execute_command(
+            "sheet.createData",
+            serde_json::json!({ "sheet_id": "ds-1", "title": "D", "kind": "xy", "rows": 3, "cols": 2, "auto_graph": true }),
+        )
+        .expect("create data");
+        let gid = app.document().graph_sheets[0].id.clone();
+        app.execute_command(
+            "graph.setAxes",
+            serde_json::json!({
+                "sheet_id": gid.as_str(),
+                "x_axis": { "min": 0.0, "max": 1.0 },
+                "y_axis": { "min": 0.0, "max": 1.0 },
+                "y2_axis": { "title": "Right Y", "min": 10.0, "max": 20.0 }
+            }),
+        )
+        .expect("set manual x/y/y2 bounds");
+
+        let mut views = super::EguiShellViewState::default();
+        let mut meta = super::FrameInspectMeta::default();
+        let mut intents = super::PendingUiIntents::default();
+        let tokens = super::Tokens::default();
+        let kind = super::BottomBannerKind::GraphClipping {
+            sheet_id: gid.clone(),
+            count: 1,
+            notices: vec![super::GraphBannerNotice { code: String::from("data_clipped"), message: String::from("Points outside range") }],
+            show_fit_range: true,
+        };
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 32.0));
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 200.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            super::render_bottom_banner(
+                ui,
+                &app,
+                &mut views,
+                super::BottomBannerSpec { kind: &kind, rect, tokens: &tokens, enabled: true },
+                &mut meta,
+                &mut intents,
+            );
+        });
+        out.textures_delta.clear();
+        let btn_pos = meta.find_by_widget_id("canvas.clipping_banner.fit_range").expect("fit_range btn").clipped_rect.center();
+        let mut intents2 = super::PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut input = raw.clone();
+            input.events.push(egui::Event::PointerMoved(btn_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: btn_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut o = ctx.run_ui(input, |ui| {
+                super::render_bottom_banner(
+                    ui,
+                    &app,
+                    &mut views,
+                    super::BottomBannerSpec { kind: &kind, rect, tokens: &tokens, enabled: true },
+                    &mut super::FrameInspectMeta::default(),
+                    &mut intents2,
+                );
+            });
+            o.textures_delta.clear();
+        }
+        intents2.commit_if_settled(&mut app, false).expect("commit fit range");
+        let gs = app.document().graph_sheet(&gid).unwrap();
+        let y2 = gs.spec.y2_axis.as_ref().expect("y2_axis still present");
+        assert!(y2.segments.iter().all(|s| s.min.is_none() && s.max.is_none()), "CB-1891: Fit Range must reset y2_axis bounds: {:?}", y2.segments);
     }
 }

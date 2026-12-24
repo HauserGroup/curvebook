@@ -178,11 +178,21 @@ pub(super) fn handle_navigator_row_interaction(
     }
 }
 
+fn full_section_position(doc: &ProjectDocument, section: SheetSection, sheet_id: &SheetId) -> Option<usize> {
+    match section {
+        SheetSection::Data => doc.data_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Info => doc.info_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Analyses => doc.result_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Graphs => doc.graph_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Layouts => doc.layout_sheets.iter().position(|s| &s.id == sheet_id),
+    }
+}
+
 pub(super) fn evaluate_drag_drop_outcome(
     doc: &ProjectDocument,
     drag_id: Option<&SheetId>,
     target_entry: &NavigatorEntry,
-    target_index: usize,
+    _display_index: usize,
 ) -> DragDropOutcome {
     let Some(drag_id) = drag_id else {
         return DragDropOutcome::None;
@@ -203,7 +213,20 @@ pub(super) fn evaluate_drag_drop_outcome(
         return DragDropOutcome::RetargetIncompatible;
     }
     if drag_section == target_entry.section {
-        return DragDropOutcome::ReorderCandidate { section: target_entry.section, target_index };
+        let Some(drag_full_idx) = full_section_position(doc, drag_section, drag_id) else {
+            return DragDropOutcome::None;
+        };
+        let Some(target_full_idx) = full_section_position(doc, target_entry.section, &target_entry.sheet_id) else {
+            return DragDropOutcome::None;
+        };
+        // The drop indicator line sits immediately above `target_entry`. Because `sheet.reorder`
+        // removes `drag_id` before inserting at `target_index`, downward drags subtract 1 so
+        // `drag_id` lands directly above `target_entry` even under active search filters (`CB-1890`).
+        let final_index = if drag_full_idx < target_full_idx { target_full_idx - 1 } else { target_full_idx };
+        if final_index == drag_full_idx {
+            return DragDropOutcome::None;
+        }
+        return DragDropOutcome::ReorderCandidate { section: target_entry.section, target_index: final_index };
     }
     DragDropOutcome::None
 }

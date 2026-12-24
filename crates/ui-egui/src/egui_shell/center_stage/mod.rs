@@ -43,6 +43,7 @@ pub(super) use super::portfolio_gallery::compute_gallery_fit_zoom_pt;
 pub use super::portfolio_gallery::{GalleryContextMenuState, GalleryInlineRenameState};
 
 mod bottom_banner;
+pub(crate) use bottom_banner::result_diagnostic_banner_key;
 mod progress_modal;
 pub(crate) use bottom_banner::quiet_result_note_text;
 use progress_modal::render_progress_modal_if_open;
@@ -130,8 +131,8 @@ pub struct FloatingNoteEditDraft {
 pub struct CenterStageEguiState {
     /// `true` while the user is actively dragging the Split Comparison divider bar.
     pub split_dragging: bool,
-    /// Sheets whose bottom non-blocking diagnostic/clipping/linked banner was explicitly dismissed.
-    pub dismissed_banner_sheets: Vec<SheetId>,
+    /// `(sheet_id, message_key)` pairs whose bottom non-blocking diagnostic/clipping/linked banner was explicitly dismissed.
+    pub dismissed_banner_keys: Vec<(SheetId, String)>,
     /// Armed when a project is reopened (`project.open` / `project.restoreCheckpoint`) so a quiet,
     /// dismissible stale/linked-source rollup banner appears (`R36.10`, `DP6`). Strictly session-only.
     pub reopen_rollup_armed: bool,
@@ -232,7 +233,7 @@ impl Default for CenterStageEguiState {
     fn default() -> Self {
         Self {
             split_dragging: false,
-            dismissed_banner_sheets: Vec::new(),
+            dismissed_banner_keys: Vec::new(),
             reopen_rollup_armed: false,
             reopen_rollup_dismissed: false,
             active_floating_note_drag: None,
@@ -831,6 +832,13 @@ fn render_single_pane_mode(
     let app = rcx.app;
     let meta = &mut *rcx.meta;
     let intents = &mut *rcx.intents;
+    if mode != CenterStageMode::InfoSheet {
+        let info_state = match slot {
+            SplitPaneSlot::Primary => &mut views.info_view,
+            SplitPaneSlot::Secondary => &mut views.center_stage.secondary_info_view,
+        };
+        info_state.flush_pending_edits(app.document(), &app.locale_preset, intents);
+    }
     match mode {
         CenterStageMode::Welcome => {
             report.handled_natively = true;

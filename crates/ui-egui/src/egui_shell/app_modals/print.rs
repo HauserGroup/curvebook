@@ -113,6 +113,9 @@ pub(super) fn render_print_modal(
                 crops = !crops;
                 let mut next = pd.clone();
                 next.job.crop_marks = crops;
+                if !crops {
+                    next.job.bleed_pt = 0.0;
+                }
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
             }
 
@@ -262,4 +265,133 @@ pub(super) fn render_print_modal(
     }
 
     capture
+}
+
+/// Commit `modal.ok` on `ActiveDialog::Print`: either submit to the OS spooler when `submit_to_os`
+/// is checked or open the native system print dialog, closing only when the handoff succeeds
+/// (`CB-1863`).
+pub(crate) fn commit_print_dialog_ok_action(app: &mut UiApp, act: &str) -> Result<serde_json::Value, curvebook_engine::EngineError> {
+    let bad_input = |err: crate::UiError| curvebook_engine::EngineError::with_code(curvebook_engine::ErrorCode::BadInput, err.to_string());
+    let submit = app.canvas_dialogs.print.submit_to_os;
+    if submit {
+        let (out, status) = app.execute_print_dialog_spool_with_status(true).map_err(bad_input)?;
+        let succeeded = status.as_ref().is_some_and(|s| s.available);
+        if succeeded {
+            if let Some(msg) = app.canvas_dialogs.print.last_status.clone() {
+                app.canvas_dialogs.push_status_notice(msg);
+            }
+            app.canvas_dialogs.close_dialog();
+        }
+        Ok(serde_json::json!({
+            "action": act,
+            "printed": succeeded,
+            "spooled": true,
+            "submitted_to_os": succeeded,
+            "closed": succeeded,
+            "page_count": out.page_count,
+            "last_status": app.canvas_dialogs.print.last_status,
+        }))
+    } else {
+        let status = app.open_system_print_dialog().map_err(bad_input)?;
+        let closed = status.available;
+        if closed {
+            if let Some(msg) = app.canvas_dialogs.print.last_status.clone() {
+                app.canvas_dialogs.push_status_notice(msg);
+            }
+            app.canvas_dialogs.close_dialog();
+        }
+        Ok(serde_json::json!({
+            "action": act,
+            "printed": false,
+            "opened": status.available,
+            "spooled": true,
+            "submitted_to_os": false,
+            "backend": status.backend,
+            "detail": status.detail,
+            "closed": closed,
+            "last_status": app.canvas_dialogs.print.last_status,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cb_1863_print_ok_stages_system_dialog_and_stays_open_when_gui_launch_guarded() {
+        let mut app = UiApp::new();
+        app.execute_command(
+            "sheet.createData",
+            serde_json::json!({ "sheet_id": "ds-1", "title": "D", "kind": "xy", "rows": 2, "cols": 1, "auto_graph": true }),
+        )
+        .expect("create data");
+        let gid = app.document().graph_sheets[0].id.clone();
+        app.open_print_dialog_for(Some(&gid));
+        assert!(!app.canvas_dialogs.print.submit_to_os);
+        let res = commit_print_dialog_ok_action(&mut app, "ok").expect("print ok");
+        assert_eq!(res["spooled"], serde_json::json!(true));
+        if std::env::var_os("CURVEBOOK_ALLOW_OS_GUI_DIALOG").is_none() {
+            assert_eq!(res["closed"], serde_json::json!(false), "must keep Print modal open with status when OS GUI launch is guarded");
+            assert!(matches!(app.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::Print { .. }));
+            let status = app.canvas_dialogs.print.last_status.as_deref().unwrap_or("");
+            assert!(status.contains("staged") && status.contains(".pdf"), "expected staged PDF status, got `{status}`");
+        }
+    }
+
+    #[test]
+    fn cb_1941_unchecking_crop_marks_zeroes_bleed_pt() {
+        let mut app = UiApp::new();
+        app.execute_command(
+            "sheet.createData",
+            serde_json::json!({ "sheet_id": "ds-1", "title": "D", "kind": "xy", "rows": 2, "cols": 1, "auto_graph": true }),
+        )
+        .expect("create data");
+        let gid = app.document().graph_sheets[0].id.clone();
+        app.open_print_dialog_for(Some(&gid));
+        app.canvas_dialogs.print.job.crop_marks = true;
+        app.canvas_dialogs.print.job.bleed_pt = 12.0;
+
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+        for _ in 0..3 {
+            meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                let _ = render_print_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+            });
+            out.textures_delta.clear();
+        }
+        let rect = meta.find_by_widget_id("print.crop_marks").expect("crop marks checkbox").clipped_rect;
+        let click_pos = rect.center();
+        let mut meta2 = FrameInspectMeta::default();
+        let mut intents2 = PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut input = raw.clone();
+            input.events.push(egui::Event::PointerMoved(click_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut o = ctx.run_ui(input, |ui| {
+                let _ = render_print_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta2, &mut intents2);
+            });
+            o.textures_delta.clear();
+        }
+        let updated = intents2
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::UpdatePrintDialogState(st) => Some(st),
+                _ => None,
+            })
+            .expect("expected UpdatePrintDialogState after unchecking crop marks");
+        assert!(!updated.job.crop_marks);
+        assert_eq!(updated.job.bleed_pt, 0.0, "CB-1941: unchecking crop marks must clear bleed_pt");
+    }
 }
