@@ -755,8 +755,14 @@ fn clipboard_reads_os_first_blocks_bundle_into_table_and_surfaces_os_status() ->
         (copy_err.action.as_str(), copy_err.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error"))),
         ("clipboard.copied_tsv_os_failed", Some(&json!("pbcopy exited 1")))
     );
+    // CB-1967: When a system clipboard exists (`available == true`) but reading fails, refuse to
+    // substitute an older in-process CurveBook copy and surface the OS clipboard error.
     let paste_fb = rt.dispatch(DesktopHostEvent::ClipboardPaste { window_id: wid, text_override: None })?;
-    assert!(paste_fb.handled && paste_fb.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error")) == Some(&json!("pbpaste exited 1")));
+    assert!(
+        !paste_fb.handled
+            && paste_fb.action == "clipboard.paste_os_failed"
+            && paste_fb.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error")) == Some(&json!("pbpaste exited 1"))
+    );
 
     let mut fresh_rt = DesktopHostRuntime::new(DesktopHostConfig::default());
     let fresh_wid = fresh_rt.open_window(None, vp)?;

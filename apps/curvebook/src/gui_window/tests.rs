@@ -530,6 +530,7 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir)?;
     let saved_project = tmp_dir.join("saved-assay.curvebook");
+    let second_project = tmp_dir.join("second-assay.curvebook");
     let emf_out = tmp_dir.join("figure-out.emf");
     {
         let mut seed = UiApp::new();
@@ -541,6 +542,7 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
         let _ = seed.execute_command("table.setCells", json!({ "sheet_id": "ds-saved", "rows": [[5.0], [10.0], [15.0]] }))?;
         let _ = seed.execute_command("graph.create", json!({ "sheet_id": "gs-emf", "data_sheet_id": "ds-saved", "title": "EMF Graph" }))?;
         let _ = seed.execute_command("project.save", json!({ "path": saved_project.to_string_lossy(), "unpacked": false }))?;
+        let _ = seed.execute_command("project.save", json!({ "path": second_project.to_string_lossy(), "unpacked": false }))?;
     }
 
     let adapter = Arc::new(StubNativeFileDialogAdapter::new());
@@ -556,12 +558,15 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
     assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 1);
     assert!(native.runtime().window(win_id)?.app().document().data_sheet(&SheetId::from("ds-saved")).is_some());
 
-    // 2. Dirty window preserves edit and opens target in a new window.
+    // 2. Dirty window preserves edit: reopening the same file focuses it (CB-1969), another opens a new window.
     native
         .runtime_mut()
         .window_mut(win_id)?
         .execute_and_journal("table.setCell", json!({ "sheet_id": "ds-saved", "row": 0, "col": 0, "value": 999.0 }))?;
     native.live.pending_intents.push_engine("project.open", json!({ "path": saved_project.to_string_lossy() }));
+    native.commit_pending_intents(&ctx, win_id, false);
+    assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 1);
+    native.live.pending_intents.push_engine("project.open", json!({ "path": second_project.to_string_lossy() }));
     native.commit_pending_intents(&ctx, win_id, false);
     assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 2);
     let orig = native

@@ -608,7 +608,7 @@ impl DesktopHostRuntime {
         let mut errors = Vec::new();
         for id in ids {
             self.persist_window_preferences(id);
-            if let Err(err) = self.handle_window_close_requested(id, true) {
+            if let Err(err) = self.close_window_with_journal_policy(id, true, false) {
                 errors.push(format!("window {id}: {err}"));
             }
         }
@@ -625,7 +625,7 @@ impl DesktopHostRuntime {
         let mut errors = Vec::new();
         for id in clean_ids {
             self.persist_window_preferences(id);
-            if let Err(err) = self.handle_window_close_requested(id, true) {
+            if let Err(err) = self.close_window_with_journal_policy(id, true, false) {
                 errors.push(format!("window {id}: {err}"));
             }
         }
@@ -691,6 +691,15 @@ impl DesktopHostRuntime {
     }
 
     pub(super) fn handle_window_close_requested(&mut self, window_id: DesktopWindowId, force: bool) -> Result<DesktopEventOutcome, DesktopHostError> {
+        self.close_window_with_journal_policy(window_id, force, true)
+    }
+
+    fn close_window_with_journal_policy(
+        &mut self,
+        window_id: DesktopWindowId,
+        force: bool,
+        discard_snapshot: bool,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let prompt = {
             let win = self.window(window_id)?;
             if !force && win.has_unsaved_changes() {
@@ -711,7 +720,11 @@ impl DesktopHostRuntime {
             });
         }
 
-        let close_res = if let Some(mut removed) = self.windows.remove(&window_id) { removed.close_journal_cleanly() } else { Ok(()) };
+        let close_res = if let Some(mut removed) = self.windows.remove(&window_id) {
+            if discard_snapshot { removed.discard_journal_on_window_close() } else { removed.close_journal_cleanly() }
+        } else {
+            Ok(())
+        };
         self.concurrent_lease_scan_cache = None;
         if self.focused_window == Some(window_id) {
             self.focused_window = self.windows.keys().next_back().copied();
@@ -793,6 +806,13 @@ impl DesktopHostRuntime {
             }
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
+            let _ = self.focus_window(existing_id)?;
+            return Ok(DesktopEventOutcome {
+                opened_window_id: (existing_id != window_id).then_some(existing_id),
+                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+            });
+        }
         if !is_unpacked_project_target(&resolved_path) && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some() {
             return self.handle_spreadsheet_import_request(
                 window_id,
@@ -839,6 +859,13 @@ impl DesktopHostRuntime {
             return Err(DesktopHostError::DialogBlocked(msg));
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
+            let _ = self.focus_window(existing_id)?;
+            return Ok(DesktopEventOutcome {
+                opened_window_id: (existing_id != window_id).then_some(existing_id),
+                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+            });
+        }
         if !self.config.new_instance
             && !is_unpacked_project_target(&resolved_path)
             && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some()
@@ -906,6 +933,18 @@ impl DesktopHostRuntime {
         path: PathBuf,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
+            let _ = self.focus_window(existing_id)?;
+            if let Ok(orig_win) = self.window_mut(window_id)
+                && matches!(orig_win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. })
+            {
+                orig_win.app_mut().canvas_dialogs.close_dialog();
+            }
+            return Ok(DesktopEventOutcome {
+                opened_window_id: Some(existing_id),
+                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+            });
+        }
         let viewport = self.window(window_id)?.viewport;
         let LoadedPathPayload::Project {
             doc,
@@ -1012,12 +1051,10 @@ impl DesktopHostRuntime {
             let win = self.window_mut(window_id)?;
             win.hovered_files.clear();
         }
-        if let Some(existing_id) = self.find_open_window_for_path(&path)
-            && existing_id != window_id
-        {
+        if let Some(existing_id) = self.find_open_window_for_path(&path) {
             let _ = self.focus_window(existing_id)?;
             return Ok(DesktopEventOutcome {
-                opened_window_id: Some(existing_id),
+                opened_window_id: (existing_id != window_id).then_some(existing_id),
                 ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
             });
         }

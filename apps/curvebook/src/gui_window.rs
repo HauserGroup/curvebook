@@ -410,11 +410,20 @@ impl CurveBookNativeApp {
         let mut target_window_id = self.active_window_id();
         let mut opened_project_in_batch = false;
         let mut open_errors: Vec<String> = Vec::new();
-        for path in paths {
-            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
-                open_errors.push(err);
+        let mut processed_any = false;
+        let mut iter = paths.into_iter();
+        while let Some(path) = iter.next() {
+            if self.flush_pending_studio_edit(target_window_id).is_err() {
+                // Keep the unconsumed paths in order so they open once the invalid side-panel edit
+                // is corrected or discarded (`CB-1971`). `flush_pending_studio_edit` already surfaced
+                // the studio edit error notice.
+                let mut remaining = Vec::with_capacity(iter.len().saturating_add(1));
+                remaining.push(path);
+                remaining.extend(iter);
+                self.lifecycle.pending_os_open_files.prepend_paths(remaining);
                 break;
             }
+            processed_any = true;
             let force_new_window = self.lifecycle.close_dialog_open || opened_project_in_batch;
             match self.runtime.handle_os_open_file(target_window_id, path, force_new_window) {
                 Ok(outcome) => {
@@ -440,10 +449,10 @@ impl CurveBookNativeApp {
         if !open_errors.is_empty() {
             self.set_window_status_banner(target_window_id, open_errors.join("; "));
         }
-        if let Some(ctx_ref) = ctx {
+        if processed_any && let Some(ctx_ref) = ctx {
             ctx_ref.request_repaint();
         }
-        true
+        processed_any
     }
 
     /// Borrow the underlying [`DesktopHostRuntime`].
