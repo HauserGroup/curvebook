@@ -120,6 +120,7 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
     }
 
     let count = outcomes.len();
+    let summary_results = summarize_committed_headless_entries(&outcomes);
     let envelope = json!({
         "atomic": false,
         "count": count,
@@ -130,16 +131,22 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
     }
     let err = EngineError::with_code(
         ErrorCode::ResourceLimit,
-        format!("command_batch wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+        format!(
+            "command_batch committed all {count} command(s), but the wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"
+        ),
     )
-    .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+    .with_remediation(
+        "Do not retry this batch: all commands were committed. Inspect results with `inspect_project` or write large artifacts to a guarded `path` with `return_bytes: false`.",
+    )
     .with_details(json!({
         "atomic": false,
+        "committed": true,
         "count": count,
         "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
         "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
     }));
-    Ok(errors::result_from_engine_error(&err))
+    let payload = StructuredErrorPayload::from_engine_error(&err);
+    Ok(build_committed_oversized_batch_result(&payload, false, count, summary_results, false, None))
 }
 
 fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String, Value)>) -> Result<ToolCallResult, ToolCallError> {
@@ -189,6 +196,19 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
     match exec_result {
         Ok((outcomes, dirty)) => {
             let count = outcomes.len();
+            let summary_results: Vec<Value> = outcomes
+                .iter()
+                .enumerate()
+                .map(|(idx, out)| {
+                    json!({
+                        "index": idx,
+                        "ok": true,
+                        "command_id": out.command_id,
+                        "mutated": out.mutated,
+                        "outcome_truncated": true,
+                    })
+                })
+                .collect();
             let results: Vec<Value> = outcomes
                 .iter()
                 .enumerate()
@@ -205,10 +225,12 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
             let err = EngineError::with_code(
                 ErrorCode::ResourceLimit,
                 format!(
-                    "atomic command_batch wrapped response exceeds maximum MCP budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+                    "atomic command_batch committed all {count} command(s), but the wrapped response exceeds maximum MCP budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
                 ),
             )
-            .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+            .with_remediation(
+                "Do not retry this batch: all commands were committed. Inspect results with `inspect_project` or write large artifacts to a guarded `path` with `return_bytes: false`.",
+            )
             .with_details(json!({
                 "atomic": true,
                 "committed": true,
@@ -217,7 +239,8 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
                 "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
                 "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
             }));
-            Ok(errors::result_from_engine_error(&err))
+            let payload = StructuredErrorPayload::from_engine_error(&err);
+            Ok(build_committed_oversized_batch_result(&payload, true, count, summary_results, false, Some(dirty)))
         }
         Err(failure) => {
             let dirty = state.session().is_dirty();
@@ -379,6 +402,9 @@ fn build_non_atomic_stop_result(err: &EngineError, mut outcomes: Vec<Value>, las
         }
         extra.insert(String::from("error"), json!(err.message()));
         extra.insert(String::from("atomic"), json!(false));
+        if err_payload.details.as_ref().and_then(|d| d.get("committed")).and_then(Value::as_bool) == Some(true) {
+            extra.insert(String::from("committed"), json!(true));
+        }
         extra.insert(String::from("results"), Value::Array(results));
         errors::result_from_payload_with_extra(&err_payload, extra)
     };
@@ -390,6 +416,76 @@ fn build_non_atomic_stop_result(err: &EngineError, mut outcomes: Vec<Value>, las
     // `CB-608`: Fall back to compact failure payload when accumulated outcomes would overflow
     // the MCP transport wire limit.
     make_result(vec![last_entry])
+}
+
+/// Summarize committed batch entries without their payloads (`CB-1664`).
+fn summarize_committed_headless_entries(outcomes: &[Value]) -> Vec<Value> {
+    outcomes
+        .iter()
+        .enumerate()
+        .map(|(pos, entry)| {
+            let idx = entry.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(pos);
+            let cmd_id = entry.pointer("/outcome/command_id").and_then(Value::as_str).unwrap_or("");
+            let mutated = entry.pointer("/outcome/mutated").cloned().unwrap_or(Value::Null);
+            json!({
+                "index": idx,
+                "ok": true,
+                "command_id": cmd_id,
+                "mutated": mutated,
+                "outcome_truncated": true,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn summarize_committed_live_outcomes(outcomes: &[Value], items: &[(String, Value)]) -> Vec<Value> {
+    outcomes
+        .iter()
+        .enumerate()
+        .map(|(pos, entry)| {
+            let idx = entry.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(pos);
+            let cmd_id =
+                entry.pointer("/outcome/command_id").and_then(Value::as_str).or_else(|| items.get(idx).map(|(c, _)| c.as_str())).unwrap_or("");
+            let mutated = entry.pointer("/outcome/mutated").cloned().unwrap_or(Value::Null);
+            json!({
+                "index": idx,
+                "ok": true,
+                "command_id": cmd_id,
+                "mutated": mutated,
+                "outcome_truncated": true,
+            })
+        })
+        .collect()
+}
+
+/// Build a bounded `ResourceLimit` result for a batch that committed all steps (`CB-1664`),
+/// explicitly reporting `committed: true` and the payload-free list of completed commands.
+pub(super) fn build_committed_oversized_batch_result(
+    payload: &StructuredErrorPayload,
+    atomic: bool,
+    count: usize,
+    summary_results: Vec<Value>,
+    live_attach: bool,
+    dirty: Option<bool>,
+) -> ToolCallResult {
+    let mut base = Map::new();
+    base.insert(String::from("atomic"), json!(atomic));
+    base.insert(String::from("committed"), json!(true));
+    base.insert(String::from("count"), json!(count));
+    base.insert(String::from("completed"), json!(count));
+    if live_attach {
+        base.insert(String::from("live_attach"), json!(true));
+    }
+    if let Some(is_dirty) = dirty {
+        base.insert(String::from("dirty"), json!(is_dirty));
+    }
+    let mut with_results = base.clone();
+    with_results.insert(String::from("results"), Value::Array(summary_results));
+    let full = errors::result_from_payload_with_extra(payload, with_results);
+    if serialized_json_len_bounded(&full, MAX_TOOL_RESULT_WIRE_BYTES).is_some() {
+        return full;
+    }
+    errors::result_from_payload_with_extra(payload, base)
 }
 
 pub(super) fn format_command_outcome_json(outcome: &CommandOutcome, dirty: bool) -> Value {

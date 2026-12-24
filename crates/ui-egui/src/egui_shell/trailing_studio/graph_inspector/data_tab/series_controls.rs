@@ -17,7 +17,8 @@ use super::super::super::helpers::{
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::GraphInspectorPopup;
 use super::{
-    SeriesTarget, current_series_line, current_series_marker, push_existing_error_bar_patch, push_series_field, uniform_by, uniform_eb_direction,
+    SeriesTarget, current_series_line, current_series_marker, push_existing_error_bar_patch, push_existing_series_field, push_series_field,
+    series_supports_line, uniform_by, uniform_eb_direction,
 };
 
 fn marker_fill_label(locale: &str, mode: MarkerFillMode) -> &'static str {
@@ -129,24 +130,67 @@ pub(super) fn render_regression_overlay_controls(
                     .with_border(Some(tokens.divider))
                     .with_command_id(Some("graph.setRegressionOverlay")),
                 ) {
-                    let mut payload = Map::new();
-                    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
                     if selected {
-                        payload.insert(String::from("clear"), json!(true));
+                        // `CB-1810`: clear ONLY series using this specific fit result sheet, never
+                        // wiping unrelated fits attached to other series when "All series" is active.
+                        if apply_all {
+                            let matching_cmds: Vec<(String, Value)> = gs
+                                .spec
+                                .series
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, s)| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id))
+                                .map(|(s_idx, _)| {
+                                    (
+                                        String::from("graph.setRegressionOverlay"),
+                                        json!({
+                                            "sheet_id": gs.id.as_str(),
+                                            "clear": true,
+                                            "series_index": s_idx,
+                                            "result_sheet_id": rs.id.as_str(),
+                                        }),
+                                    )
+                                })
+                                .collect();
+                            if matching_cmds.len() == 1 {
+                                if let Some((cmd, params)) = matching_cmds.into_iter().next() {
+                                    intents.push_engine(cmd, params);
+                                }
+                            } else if !matching_cmds.is_empty() {
+                                intents.push(crate::egui_shell::UiIntent::EngineCommandGroup { commands: matching_cmds });
+                            }
+                        } else {
+                            intents.push_engine(
+                                "graph.setRegressionOverlay",
+                                json!({
+                                    "sheet_id": gs.id.as_str(),
+                                    "clear": true,
+                                    "series_index": sel_idx,
+                                    "result_sheet_id": rs.id.as_str(),
+                                }),
+                            );
+                        }
                     } else {
                         let existing_ov = targets.iter().find_map(|s| s.regression_overlay.as_ref());
                         let show_ci = existing_ov.is_none_or(|o| o.show_confidence_band);
                         let show_pi = existing_ov.is_some_and(|o| o.show_prediction_band);
+                        let shaded_ribbon = existing_ov.is_some_and(|o| o.shaded_ribbon);
+                        let mut payload = Map::new();
+                        payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
                         payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
                         payload.insert(String::from("show_confidence_band"), json!(show_ci));
                         payload.insert(String::from("show_prediction_band"), json!(show_pi));
+                        payload.insert(String::from("shaded_ribbon"), json!(shaded_ribbon));
+                        if let Some(ov) = existing_ov {
+                            payload.insert(String::from("sample_segments"), json!(ov.sample_segments));
+                        }
+                        if apply_all {
+                            payload.insert(String::from("all_series"), json!(true));
+                        } else {
+                            payload.insert(String::from("series_index"), json!(sel_idx));
+                        }
+                        intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
                     }
-                    if apply_all {
-                        payload.insert(String::from("all_series"), json!(true));
-                    } else {
-                        payload.insert(String::from("series_index"), json!(sel_idx));
-                    }
-                    intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
                 }
             }
             if any_overlay
@@ -242,7 +286,15 @@ pub(super) fn render_symbol_controls(
             (Some(shape_tip), no_sym_reason),
             ctx_in.enabled && any_marker,
             |shape| {
-                push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
+                push_existing_series_field(
+                    gs,
+                    sel_idx,
+                    apply_all,
+                    "marker",
+                    json!({ "shape": shape }),
+                    |s| current_series_marker(s).is_some(),
+                    intents,
+                );
             },
         );
     });
@@ -264,7 +316,17 @@ pub(super) fn render_symbol_controls(
         },
         no_sym_reason,
         |st| &mut st.graph_inspector.symbol_size_spinner,
-        |_, size_pt, intents| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "size_pt": size_pt }), intents),
+        |_, size_pt, intents| {
+            push_existing_series_field(
+                gs,
+                sel_idx,
+                apply_all,
+                "marker",
+                json!({ "size_pt": size_pt }),
+                |s| current_series_marker(s).is_some(),
+                intents,
+            );
+        },
     );
 
     let uniform_fill = uniform_by(targets, |s| current_series_marker(s).map(|m| m.fill_mode));
@@ -305,7 +367,17 @@ pub(super) fn render_symbol_controls(
         },
         &fill_options,
         no_sym_reason,
-        |mode| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "fill_mode": mode }), intents),
+        |mode| {
+            push_existing_series_field(
+                gs,
+                sel_idx,
+                apply_all,
+                "marker",
+                json!({ "fill_mode": mode }),
+                |s| current_series_marker(s).is_some(),
+                intents,
+            )
+        },
     );
 }
 
@@ -373,7 +445,16 @@ pub(super) fn render_line_controls(
         );
     }
 
-    let cur_width = sample_line.map_or(1.5, |(_, w)| w);
+    let sample_line_series =
+        current_series_line(series).map(|(_, w)| (series, w)).or_else(|| targets.iter().find_map(|s| current_series_line(s).map(|(_, w)| (s, w))));
+    let fig_style = curvebook_chart::resolve_figure_style(app.document(), &gs.spec);
+    let cur_width = sample_line_series.map_or(fig_style.data_line_pt, |(s, stored_w)| {
+        let default_w = match &s.gdo {
+            GraphicalDataObject::KaplanMeierStep { .. } => 1.8,
+            _ => 1.5,
+        };
+        fig_style.resolve_data_line_pt(stored_w, default_w, s.style_overrides.line_stroke_width_pt)
+    });
     studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
@@ -392,7 +473,17 @@ pub(super) fn render_line_controls(
         },
         (ctx_in.enabled && sample_line.is_none()).then_some(tr(locale, "tooltip.studio.data.disabled.no_line")),
         |st| &mut st.graph_inspector.line_width_spinner,
-        |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "connecting_line", json!({ "stroke_width_pt": width_pt }), intents),
+        |_, width_pt, intents| {
+            push_existing_series_field(
+                gs,
+                sel_idx,
+                apply_all,
+                "connecting_line",
+                json!({ "stroke_width_pt": width_pt }),
+                |s| series_supports_line(s) && current_series_line(s).is_some(),
+                intents,
+            );
+        },
     );
 }
 

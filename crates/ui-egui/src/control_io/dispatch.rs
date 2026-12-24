@@ -737,28 +737,76 @@ fn handle_command_batch(
                 if step_writes_fs {
                     persisted_fs_steps.push(idx);
                 }
+                let step_mutated = val.get("mutated").cloned().unwrap_or(Value::Null);
                 if !push_bounded_batch_entry(&mut results, &mut accumulated_bytes, max_payload_bytes, idx, &cmd_id, val) {
                     let did_rollback = rollback_or_commit_partial_batch(app, rollback, outer_rollback, recorded, batch_steps, rolled_back);
-                    return Err(batch_step_failed_err(
+                    let (completed_steps, summary_results, msg) = if did_rollback {
+                        (
+                            results.len(),
+                            None,
+                            format!(
+                                "command.batch serialized payload exceeds maximum outcome budget of {max_payload_bytes} bytes (maximum control line size {MAX_CONTROL_LINE_BYTES} bytes)"
+                            ),
+                        )
+                    } else {
+                        // `CB-1664`: non-atomic step `idx` already ran and committed; return payload-free
+                        // summary entries for steps `0..=idx` instead of hiding that they ran.
+                        let mut summary: Vec<Value> = results
+                            .iter()
+                            .enumerate()
+                            .map(|(pos, entry)| {
+                                json!({
+                                    "index": entry.get("index").and_then(Value::as_u64).unwrap_or(pos as u64),
+                                    "command": entry.get("command").and_then(Value::as_str).unwrap_or(""),
+                                    "result": {
+                                        "mutated": entry.pointer("/result/mutated").cloned().unwrap_or(Value::Null),
+                                        "outcome_truncated": true,
+                                    },
+                                })
+                            })
+                            .collect();
+                        summary.push(json!({
+                            "index": idx,
+                            "command": cmd_id,
+                            "result": { "mutated": step_mutated, "outcome_truncated": true },
+                        }));
+                        (
+                            idx + 1,
+                            Some(summary),
+                            format!(
+                                "command.batch committed steps 0..={idx}, but the serialized payload exceeds maximum outcome budget of {max_payload_bytes} bytes (maximum control line size {MAX_CONTROL_LINE_BYTES} bytes)"
+                            ),
+                        )
+                    };
+                    let mut cause = json!({
+                        "code": "RESOURCE_LIMIT",
+                        "max_batch_outcome_bytes": max_payload_bytes,
+                        "max_control_line_bytes": MAX_CONTROL_LINE_BYTES,
+                    });
+                    if !did_rollback && let Some(obj) = cause.as_object_mut() {
+                        obj.insert(String::from("committed"), json!(true));
+                    }
+                    let mut err = batch_step_failed_err(
                         idx,
                         &cmd_id,
-                        &format!(
-                            "command.batch serialized payload exceeds maximum outcome budget of {max_payload_bytes} bytes (maximum control line size {MAX_CONTROL_LINE_BYTES} bytes)"
-                        ),
+                        &msg,
                         BatchFailureMeta {
-                            failed_index: Some(idx),
-                            failed_command_id: Some(&cmd_id),
-                            completed_steps: results.len(),
+                            failed_index: did_rollback.then_some(idx),
+                            failed_command_id: did_rollback.then_some(cmd_id.as_str()),
+                            completed_steps,
                             rolled_back: did_rollback,
                             persisted_fs_steps: &persisted_fs_steps,
-                            cause: Some(json!({
-                                "code": "RESOURCE_LIMIT",
-                                "max_batch_outcome_bytes": max_payload_bytes,
-                                "max_control_line_bytes": MAX_CONTROL_LINE_BYTES,
-                            })),
-                            completed_results: None,
+                            cause: Some(cause),
+                            completed_results: summary_results.as_deref(),
                         },
-                    ));
+                    );
+                    if !did_rollback && let Some(detail_obj) = err.detail.as_mut().and_then(Value::as_object_mut) {
+                        detail_obj.insert(String::from("committed"), json!(true));
+                        if let Some(inner) = detail_obj.get_mut("details").and_then(Value::as_object_mut) {
+                            inner.insert(String::from("committed"), json!(true));
+                        }
+                    }
+                    return Err(err);
                 }
             }
             Err(err) => {

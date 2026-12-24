@@ -549,6 +549,84 @@ pub(super) fn render_results_interpret_studio(
     }
 }
 
+fn multiplicity_controls_fwer(method: curvebook_doc::MultiplicityMethod) -> bool {
+    matches!(
+        method,
+        curvebook_doc::MultiplicityMethod::TukeyHsd
+            | curvebook_doc::MultiplicityMethod::Dunnett { .. }
+            | curvebook_doc::MultiplicityMethod::Sidak
+            | curvebook_doc::MultiplicityMethod::Bonferroni
+            | curvebook_doc::MultiplicityMethod::HolmSidak
+            | curvebook_doc::MultiplicityMethod::HolmBonferroni
+            | curvebook_doc::MultiplicityMethod::Hochberg
+            | curvebook_doc::MultiplicityMethod::Hommel
+            | curvebook_doc::MultiplicityMethod::DunnettT3
+            | curvebook_doc::MultiplicityMethod::GamesHowell
+            | curvebook_doc::MultiplicityMethod::TamhaneT2
+            | curvebook_doc::MultiplicityMethod::DunnRankSum
+            | curvebook_doc::MultiplicityMethod::Scheffe
+    )
+}
+
+fn result_executed_mixed_effects_reml(rs: &ResultSheet) -> bool {
+    let title_is_reml = rs.title().to_ascii_lowercase().contains("mixed-effects") || rs.title().to_ascii_lowercase().contains("reml");
+    if title_is_reml {
+        return true;
+    }
+    rs.tabs.iter().any(|tab| {
+        tab.title.to_ascii_lowercase().contains("mixed-effects")
+            || tab.title.to_ascii_lowercase().contains("reml")
+            || tab.rows.iter().any(|row| {
+                row.iter().any(|cell| {
+                    matches!(cell, curvebook_doc::ResultCell::Text(s) if {
+                        let low = s.to_ascii_lowercase();
+                        low.contains("reml") || low.contains("mixed-effects")
+                    })
+                })
+            })
+    })
+}
+
+/// Filter `default_rationales_for_kind` against what actually executed on `rs` (`CB-1723`) so the
+/// suggested reviewer text never claims REML+Kenward-Roger, FWER control, profile-likelihood CIs,
+/// or 95% confidence intervals when the executed result used a different option.
+fn rationales_for_result(rs: &ResultSheet) -> Vec<&'static curvebook_doc::StatisticalDefaultRationale> {
+    use curvebook_doc::{AnalysisKind, MixedModelDfMethod};
+
+    let base = curvebook_doc::default_rationales_for_kind(&rs.analysis.kind);
+    let is_95_ci = (rs.analysis.confidence_level.alpha() - 0.05).abs() < 1e-6;
+    let reml_kr_executed = match &rs.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => {
+            spec.df_method == MixedModelDfMethod::KenwardRoger && (spec.mixed_effects_reml || result_executed_mixed_effects_reml(rs))
+        }
+        AnalysisKind::FactorialAnova(spec) => {
+            spec.df_method == MixedModelDfMethod::KenwardRoger && (spec.mixed_effects_reml || result_executed_mixed_effects_reml(rs))
+        }
+        AnalysisKind::NestedComparison(spec) => spec.df_method == MixedModelDfMethod::KenwardRoger,
+        _ => false,
+    };
+    let fwer_executed = match &rs.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => multiplicity_controls_fwer(spec.multiplicity.method),
+        AnalysisKind::FactorialAnova(spec) => multiplicity_controls_fwer(spec.multiplicity.method),
+        AnalysisKind::NestedComparison(spec) => !spec.two_group_t_test && multiplicity_controls_fwer(spec.multiplicity.method),
+        _ => false,
+    };
+    let profile_ci_executed = match &rs.analysis.kind {
+        AnalysisKind::NonlinearRegression(spec) => spec.profile_likelihood_ci && !matches!(spec.method, curvebook_doc::FitMethod::RobustCauchy),
+        _ => false,
+    };
+
+    base.into_iter()
+        .filter(|rat| match rat.id {
+            "reml_kenward_roger" => reml_kr_executed,
+            "fwer_follow_ups" => fwer_executed,
+            "profile_likelihood_ci" => profile_ci_executed,
+            "confidence_95" => is_95_ci,
+            _ => true,
+        })
+        .collect()
+}
+
 fn render_why_default_section(
     ui: &mut egui::Ui,
     rs: &ResultSheet,
@@ -557,7 +635,7 @@ fn render_why_default_section(
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
 ) {
-    let rationales = curvebook_doc::default_rationales_for_kind(&rs.analysis.kind);
+    let rationales = rationales_for_result(rs);
     if rationales.is_empty() {
         return;
     }
@@ -915,5 +993,40 @@ mod tests {
             assert_eq!(checklist_badge(ChecklistStatus::Warn, &tokens).color, tokens.warning);
             assert_eq!(checklist_badge(ChecklistStatus::Info, &tokens).color, tokens.text_muted);
         }
+    }
+
+    #[test]
+    fn cb_1723_rationales_follow_executed_method_not_analysis_family() {
+        use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+
+        // Classical RM ANOVA + unadjusted Fisher LSD must NOT include REML+KR or FWER rationales.
+        let mut rm_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+        rm_spec.mixed_effects_reml = false;
+        rm_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() };
+        let spec = AnalysisSpec::new("res-rm", "ds-1", AnalysisKind::OneWayAnova(rm_spec)).expect("spec");
+        let rs_classical = ResultSheet::new(spec).expect("rs");
+        let ids: Vec<&str> = super::rationales_for_result(&rs_classical).into_iter().map(|r| r.id).collect();
+        assert!(!ids.contains(&"reml_kenward_roger"), "classical RM ANOVA must not cite REML+KR: {ids:?}");
+        assert!(!ids.contains(&"fwer_follow_ups"), "unadjusted Fisher LSD must not cite FWER control: {ids:?}");
+        assert!(ids.contains(&"numeric_p_values"));
+        assert!(ids.contains(&"confidence_95"));
+
+        // Mixed-effects REML + Tukey HSD DOES include both REML+KR and FWER rationales.
+        let mut reml_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+        reml_spec.mixed_effects_reml = true;
+        reml_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() };
+        let spec2 = AnalysisSpec::new("res-reml", "ds-1", AnalysisKind::OneWayAnova(reml_spec)).expect("spec");
+        let rs_reml = ResultSheet::new(spec2).expect("rs");
+        let ids2: Vec<&str> = super::rationales_for_result(&rs_reml).into_iter().map(|r| r.id).collect();
+        assert!(ids2.contains(&"reml_kenward_roger"), "REML+KR should be included: {ids2:?}");
+        assert!(ids2.contains(&"fwer_follow_ups"), "Tukey HSD should include FWER rationale: {ids2:?}");
+
+        // 99% confidence level must omit the 95% confidence rationale.
+        let mut spec99 =
+            AnalysisSpec::new("res-99", "ds-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))).expect("spec");
+        spec99.confidence_level = curvebook_doc::ConfidenceLevel::PERCENT_99;
+        let rs99 = ResultSheet::new(spec99).expect("rs");
+        let ids99: Vec<&str> = super::rationales_for_result(&rs99).into_iter().map(|r| r.id).collect();
+        assert!(!ids99.contains(&"confidence_95"), "99% CI analysis must not cite 95% CI rationale: {ids99:?}");
     }
 }

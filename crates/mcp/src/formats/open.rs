@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, SheetId, SubcolumnMode, TableKind, validate_project_cells};
+use curvebook_doc::{DataSheet, ErrorCode, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableKind, validate_project_cells};
 use curvebook_engine::services::{
     finalize_import_report, import_registered_path_with_policy, parse_csv_delimiter_opt, resolve_open_importer_with_policy,
     serialized_json_len_bounded,
@@ -616,25 +616,50 @@ fn apply_csv_import_live(
         Ok(pair) => pair,
         Err(err_res) => return Ok(err_res),
     };
-    if let Err(err) = state.send_live_control(live_method, live_payload) {
-        return Ok(live_attach_import_error(err));
-    }
-    let inspect = match state.send_live_control("doc.inspect", json!({ "sheet_id": import_opts.sheet_id.as_str() })) {
+    let send_val = match state.send_live_control(live_method, live_payload) {
         Ok(v) => v,
         Err(err) => return Ok(live_attach_import_error(err)),
     };
-    ToolCallResult::ok_json(&json!({
+    // `CB-1665`: the import has already succeeded on the desktop; a failure of the follow-up
+    // inspection must not turn a committed import into a retryable error.
+    let inspect = state.send_live_control("doc.inspect", json!({ "sheet_id": import_opts.sheet_id.as_str() })).ok();
+    let import_payload = if append {
+        send_val.get("payload").or_else(|| send_val.get("result"))
+    } else {
+        send_val.get("results").and_then(Value::as_array).and_then(|arr| arr.get(1)).and_then(|step| step.pointer("/result/payload"))
+    };
+    let mut out = json!({
         "opened": true,
         "mode": "live_attach",
         "control_port": port,
         "format": format_id,
         "path": resolved_path.display().to_string(),
         "sheet_id": import_opts.sheet_id.as_str(),
-        "title": inspect.get("title").and_then(Value::as_str).unwrap_or(&import_opts.title),
-        "table_kind": inspect.get("kind").and_then(Value::as_str).unwrap_or(import_opts.table_kind.label()),
-        "rows": inspect.get("rows").and_then(Value::as_u64).unwrap_or(0),
-        "columns": inspect.get("cols").and_then(Value::as_u64).unwrap_or(0),
-    }))
+        "title": inspect.as_ref().and_then(|v| v.get("title")).and_then(Value::as_str).unwrap_or(&import_opts.title),
+        "table_kind": inspect.as_ref().and_then(|v| v.get("kind")).and_then(Value::as_str).unwrap_or(import_opts.table_kind.label()),
+    });
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(rows) = inspect
+            .as_ref()
+            .and_then(|v| v.get("rows"))
+            .and_then(Value::as_u64)
+            .or_else(|| import_payload.and_then(|p| p.get("rows")).and_then(Value::as_u64))
+        {
+            obj.insert(String::from("rows"), json!(rows));
+        }
+        if let Some(cols) = inspect
+            .as_ref()
+            .and_then(|v| v.get("cols"))
+            .and_then(Value::as_u64)
+            .or_else(|| import_payload.and_then(|p| p.get("cols")).and_then(Value::as_u64))
+        {
+            obj.insert(String::from("columns"), json!(cols));
+        }
+        if inspect.is_none() {
+            obj.insert(String::from("inspect_unavailable"), json!(true));
+        }
+    }
+    ToolCallResult::ok_json(&out)
 }
 
 const LIVE_CSV_ENVELOPE_OVERHEAD_BYTES: usize = 4096;
@@ -740,29 +765,31 @@ fn apply_project_merge_append_via_path(state: &mut McpServerState, resolved_path
     }
     let params = Value::Object(map);
     let cancel = state.current_cancel_token();
-    state.mutate_active_session(|session| {
-        let outcome = match session.execute_with_caller("project.merge", params, curvebook_engine::Caller::Mcp, &cancel) {
-            Ok(out) => out,
-            Err(err) => return Ok(errors::result_from_engine_error(&err)),
-        };
+    match state.try_mutate_active_session(true, |session| {
+        let outcome = session.execute_with_caller("project.merge", params, curvebook_engine::Caller::Mcp, &cancel)?;
         let sheets = session.document().total_sheet_count();
         let title = session.document().title.clone();
-        let added_sheets = outcome.payload.get("added_sheets").and_then(Value::as_u64).unwrap_or(0);
-        let merged_sheet_ids = outcome.payload.get("merged_sheet_ids").cloned().unwrap_or_else(|| json!([]));
-        let source_label = outcome.payload.get("source_label").and_then(Value::as_str).unwrap_or("");
-        ToolCallResult::ok_json(&json!({
-            "opened": true,
-            "merged": true,
-            "format": format_id,
-            "path": resolved_path.display().to_string(),
-            "title": title,
-            "total_sheet_count": sheets,
-            "added_sheets": added_sheets,
-            "merged_sheet_ids": merged_sheet_ids,
-            "source_label": source_label,
-            "warnings": outcome.warnings,
-        }))
-    })
+        Ok::<_, EngineError>((outcome, sheets, title))
+    }) {
+        Ok((outcome, sheets, title)) => {
+            let added_sheets = outcome.payload.get("added_sheets").and_then(Value::as_u64).unwrap_or(0);
+            let merged_sheet_ids = outcome.payload.get("merged_sheet_ids").cloned().unwrap_or_else(|| json!([]));
+            let source_label = outcome.payload.get("source_label").and_then(Value::as_str).unwrap_or("");
+            ToolCallResult::ok_json(&json!({
+                "opened": true,
+                "merged": true,
+                "format": format_id,
+                "path": resolved_path.display().to_string(),
+                "title": title,
+                "total_sheet_count": sheets,
+                "added_sheets": added_sheets,
+                "merged_sheet_ids": merged_sheet_ids,
+                "source_label": source_label,
+                "warnings": outcome.warnings,
+            }))
+        }
+        Err(err) => Ok(errors::result_from_engine_error(&err)),
+    }
 }
 
 fn apply_report_import_append_via_path(
@@ -782,23 +809,23 @@ fn apply_report_import_append_via_path(
     }
     let params = Value::Object(map);
     let cancel = state.current_cancel_token();
-    state.mutate_active_session(|session| {
-        let outcome = match session.execute_with_caller(command_id, params, curvebook_engine::Caller::Mcp, &cancel) {
-            Ok(out) => out,
-            Err(err) => return Ok(errors::result_from_engine_error(&err)),
-        };
+    match state.try_mutate_active_session(true, |session| {
+        let outcome = session.execute_with_caller(command_id, params, curvebook_engine::Caller::Mcp, &cancel)?;
         let warnings = outcome.payload.get("warnings").cloned().unwrap_or_else(|| json!([]));
         let sheets = session.document().total_sheet_count();
         let title = session.document().title.clone();
-        ToolCallResult::ok_json(&json!({
+        Ok::<_, EngineError>((warnings, sheets, title))
+    }) {
+        Ok((warnings, sheets, title)) => ToolCallResult::ok_json(&json!({
             "opened": true,
             "format": format_id,
             "path": resolved_path.display().to_string(),
             "title": title,
             "total_sheet_count": sheets,
             "warnings": warnings,
-        }))
-    })
+        })),
+        Err(err) => Ok(errors::result_from_engine_error(&err)),
+    }
 }
 
 fn apply_csv_import(
@@ -822,9 +849,12 @@ fn apply_csv_import(
 
     let cancel = state.current_cancel_token();
     if append {
-        return state.mutate_active_session(|session| {
-            execute_csv_import_on_session(session, format_id, resolved_path, &import_opts.sheet_id, params, &cancel)
-        });
+        return match state.try_mutate_active_session(true, |session| {
+            execute_csv_import_on_session_result(session, format_id, resolved_path, &import_opts.sheet_id, params, &cancel)
+        }) {
+            Ok(res) => res,
+            Err(err_res) => Ok(err_res),
+        };
     }
 
     let doc = match ProjectDocument::new(import_opts.title.clone()) {
@@ -832,28 +862,31 @@ fn apply_csv_import(
         Err(err) => return Ok(errors::result_from_engine_error(&EngineError::from(err))),
     };
     let mut next_session = Session::from_document(doc);
-    let result = execute_csv_import_on_session(&mut next_session, format_id, resolved_path, &import_opts.sheet_id, params, &cancel)?;
+    let result = match execute_csv_import_on_session_result(&mut next_session, format_id, resolved_path, &import_opts.sheet_id, params, &cancel) {
+        Ok(res) => res?,
+        Err(err_res) => err_res,
+    };
     if !result.is_error {
         state.install_session(next_session);
     }
     Ok(result)
 }
 
-fn execute_csv_import_on_session(
+fn execute_csv_import_on_session_result(
     session: &mut Session,
     format_id: &str,
     resolved_path: &Path,
     sheet_id: &SheetId,
     params: Value,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<ToolCallResult, ToolCallError> {
+) -> Result<Result<ToolCallResult, ToolCallError>, ToolCallResult> {
     if let Err(err) = session.execute_with_caller("table.importCsv", params, curvebook_engine::Caller::Mcp, cancel) {
-        return Ok(errors::result_from_engine_error(&err));
+        return Err(errors::result_from_engine_error(&err));
     }
     let Some(ds) = session.document().data_sheet(sheet_id) else {
-        return Ok(errors::result_from_code(ErrorCode::InternalError, format!("imported sheet '{}' missing after import", sheet_id.as_str())));
+        return Err(errors::result_from_code(ErrorCode::InternalError, format!("imported sheet '{}' missing after import", sheet_id.as_str())));
     };
-    sheet_summary_json(format_id, resolved_path, ds)
+    Ok(sheet_summary_json(format_id, resolved_path, ds))
 }
 
 fn sheet_summary_json(format_id: &str, resolved_path: &Path, ds: &DataSheet) -> Result<ToolCallResult, ToolCallError> {
@@ -951,12 +984,10 @@ fn parse_table_kind(raw: &str) -> Result<TableKind, ToolCallError> {
 fn parse_subcolumn_mode(raw: &str) -> Result<SubcolumnMode, ToolCallError> {
     let normalized = raw.trim().to_ascii_lowercase();
     if let Some(rest) = normalized.strip_prefix("replicates:") {
-        let count = rest
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|&n| (1..=256).contains(&n))
-            .ok_or_else(|| ToolCallError::InvalidParams(format!("invalid replicate subcolumn count in '{raw}'")))?;
+        let count =
+            rest.trim().parse::<usize>().ok().filter(|&n| (1..=MAX_SUBCOLUMNS).contains(&n)).ok_or_else(|| {
+                ToolCallError::InvalidParams(format!("invalid replicate subcolumn count in '{raw}' (expected 1..={MAX_SUBCOLUMNS})"))
+            })?;
         return Ok(SubcolumnMode::RawReplicates(count));
     }
     match normalized.as_str() {
@@ -970,7 +1001,7 @@ fn parse_subcolumn_mode(raw: &str) -> Result<SubcolumnMode, ToolCallError> {
         "upper_lower_limits" => Ok(SubcolumnMode::UpperLowerLimits),
         "median_iqr" => Ok(SubcolumnMode::MedianIqr),
         _ => Err(ToolCallError::InvalidParams(format!(
-            "unknown subcolumn_mode '{raw}'; expected 'single' (or 'none'), 'replicates:<1..=256>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'"
+            "unknown subcolumn_mode '{raw}'; expected 'single' (or 'none'), 'replicates:<1..={MAX_SUBCOLUMNS}>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'"
         ))),
     }
 }
@@ -1032,5 +1063,19 @@ mod tests {
             assert_eq!(parse_table_kind(raw).expect("valid table kind"), expected, "raw={raw}");
         }
         assert!(parse_table_kind("unknown_kind").is_err());
+    }
+
+    #[test]
+    fn cb_1854_parse_subcolumn_mode_uses_document_max_subcolumns() {
+        use super::parse_subcolumn_mode;
+        use curvebook_doc::MAX_SUBCOLUMNS;
+
+        assert_eq!(parse_subcolumn_mode("replicates:384").expect("384 replicates"), SubcolumnMode::RawReplicates(384));
+        assert_eq!(
+            parse_subcolumn_mode(&format!("replicates:{MAX_SUBCOLUMNS}")).expect("MAX_SUBCOLUMNS replicates"),
+            SubcolumnMode::RawReplicates(MAX_SUBCOLUMNS)
+        );
+        assert!(parse_subcolumn_mode("replicates:0").is_err());
+        assert!(parse_subcolumn_mode(&format!("replicates:{}", MAX_SUBCOLUMNS + 1)).is_err());
     }
 }

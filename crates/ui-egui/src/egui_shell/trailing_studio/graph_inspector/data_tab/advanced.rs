@@ -17,7 +17,7 @@ use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{advanced_mv_heatmap, push_per_series_patches};
 use super::palette::render_cvd_preview_section;
 use super::{
-    SeriesTarget, current_series_marker, push_existing_error_bar_patch, push_series_field, restore_or_default_marker, series_supports_markers,
+    SeriesTarget, current_series_marker, push_existing_error_bar_patch, push_series_field, restore_or_default_marker_patch, series_supports_markers,
     uniform_by,
 };
 
@@ -455,11 +455,11 @@ fn render_show_symbols_switch(
                 if apply_all {
                     for (idx, s) in gs.spec.series.iter().enumerate() {
                         if let Some(m) = current_series_marker(s) {
-                            state.graph_inspector.saved_series_marker.insert((gs.id.clone(), idx), m);
+                            state.graph_inspector.saved_series_marker.insert((gs.id.clone(), idx), (m, s.style_overrides));
                         }
                     }
                 } else if let Some(m) = current_series_marker(series) {
-                    state.graph_inspector.saved_series_marker.insert((gs.id.clone(), sel_idx), m);
+                    state.graph_inspector.saved_series_marker.insert((gs.id.clone(), sel_idx), (m, series.style_overrides));
                 }
                 push_series_field(gs, sel_idx, apply_all, "marker", Value::Null, intents);
             } else if apply_all {
@@ -470,7 +470,7 @@ fn render_show_symbols_switch(
                     .enumerate()
                     .filter(|(_, s)| series_supports_markers(s) && current_series_marker(s).is_none())
                     .map(|(idx, s)| {
-                        let restored = restore_or_default_marker(&gs.id, idx, s, state);
+                        let restored = restore_or_default_marker_patch(&gs.id, idx, s, state);
                         (
                             String::from("graph.setSeries"),
                             json!({
@@ -485,8 +485,8 @@ fn render_show_symbols_switch(
                     intents.push(UiIntent::EngineCommandGroup { commands: cmds });
                 }
             } else {
-                let restored = restore_or_default_marker(&gs.id, sel_idx, series, state);
-                push_series_field(gs, sel_idx, false, "marker", json!(restored), intents);
+                let restored = restore_or_default_marker_patch(&gs.id, sel_idx, series, state);
+                push_series_field(gs, sel_idx, false, "marker", restored, intents);
             }
         },
     );

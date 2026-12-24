@@ -148,21 +148,25 @@ pub(super) fn execute_live_command_batch(
             if let Some(res) = ToolCallResult::ok_json_bounded(envelope, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
                 return Ok(res);
             }
+            let summary_results = super::batch::summarize_committed_live_outcomes(&outcomes, &items);
             let payload = StructuredErrorPayload::new(
                 ErrorCode::ResourceLimit,
                 format!(
-                    "live command_batch response exceeds maximum MCP budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+                    "live command_batch committed all {count} command(s), but the full response exceeds maximum MCP budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
                 ),
             )
-            .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+            .with_remediation(
+                "Do not retry this batch: all commands were committed on the desktop. Inspect results with `inspect_project` or write large artifacts to a guarded `path` with `return_bytes: false`.",
+            )
             .with_details(json!({
                 "atomic": atomic,
+                "committed": true,
                 "count": count,
                 "live_attach": true,
                 "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
                 "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
             }));
-            Ok(errors::result_from_payload(&payload))
+            Ok(super::batch::build_committed_oversized_batch_result(&payload, atomic, count, summary_results, true, None))
         }
         Err(err_payload) => {
             let parsed_header = parse_batch_failure_header(&err_payload.message);
@@ -174,28 +178,13 @@ pub(super) fn execute_live_command_batch(
             let detail_rb = err_payload.details.as_ref().and_then(|d| d.get("rolled_back")).and_then(Value::as_bool);
             let detail_fs_persisted = err_payload.details.as_ref().and_then(|d| d.get("filesystem_side_effects_persisted")).and_then(Value::as_bool);
             let detail_dirty = err_payload.details.as_ref().and_then(|d| d.get("dirty")).and_then(Value::as_bool);
+            let detail_outcome_unknown =
+                err_payload.details.as_ref().and_then(|d| d.get("outcome_unknown")).and_then(Value::as_bool).unwrap_or(false);
+            let detail_committed = err_payload.details.as_ref().and_then(|d| d.get("committed")).and_then(Value::as_bool).unwrap_or(false);
 
-            let is_response_overflow = err_payload.code == ErrorCode::ResourceLimit;
+            let response_oversized_after_exec =
+                err_payload.code == ErrorCode::ResourceLimit && err_payload.message.contains("exceeds maximum control line size");
             let has_step_failure_loc = detail_idx.is_some() || detail_completed.is_some() || parsed_header.is_some();
-
-            // Distinguish three live batch error shapes truthfully (`AUD-13-13`):
-            // 1. Explicit step failure (`failed_index` / `completed_steps` / parsed header): steps `0..executed` ran.
-            // 2. Post-execution response-frame overflow without step index: ALL steps may have run & written to disk.
-            // 3. Pre-execution rejection (step cap, unauthorized, malformed batch): 0 steps ran, session untouched.
-            let (failed_index, fs_scan_len, default_atomic_rolled_back) = if has_step_failure_loc {
-                let idx = detail_idx.or_else(|| parsed_header.as_ref().map(|(i, _, _)| *i)).or(detail_completed).unwrap_or(0);
-                let scan = detail_completed.unwrap_or(idx).min(items.len());
-                (idx, scan, false)
-            } else if is_response_overflow {
-                (items.len().saturating_sub(1), items.len(), false)
-            } else {
-                (0, 0, true)
-            };
-
-            let failed_command_id = detail_cmd
-                .or_else(|| parsed_header.as_ref().map(|(_, cmd, _)| cmd.clone()))
-                .or_else(|| items.get(failed_index).map(|(c, _)| c.clone()))
-                .unwrap_or_default();
             let reported_rolled_back = detail_rb.or_else(|| parsed_header.as_ref().map(|(_, _, rb)| *rb)).or_else(|| {
                 if err_payload.message.contains("(rolled_back=true)") {
                     Some(true)
@@ -205,6 +194,52 @@ pub(super) fn execute_live_command_batch(
                     None
                 }
             });
+
+            // `CB-1663`: if the connection dropped, timed out, or returned a corrupt transport
+            // frame after the batch was sent (with no explicit desktop rollback status), never
+            // fabricate `rolled_back: true` or `failed_index: 0`.
+            let transport_outcome_unknown = !has_step_failure_loc
+                && !response_oversized_after_exec
+                && reported_rolled_back.is_none()
+                && (detail_outcome_unknown
+                    || err_payload.code == ErrorCode::CorruptData
+                    || (err_payload.code == ErrorCode::IoError && !err_payload.retryable));
+            if transport_outcome_unknown {
+                let mut extra = Map::new();
+                extra.insert(String::from("atomic"), json!(atomic));
+                extra.insert(String::from("outcome"), json!("unknown"));
+                extra.insert(String::from("rolled_back"), Value::Null);
+                extra.insert(String::from("session_rolled_back"), Value::Null);
+                extra.insert(String::from("live_attach"), json!(true));
+                extra.insert(String::from("error"), json!(err_payload.message));
+                let payload = if err_payload.remediation.is_none() {
+                    err_payload.clone().with_retryable(false).with_remediation(
+                        "The desktop may have applied this batch before the connection or reply failed. Check the current state with `inspect_project` before retrying.",
+                    )
+                } else {
+                    err_payload.clone().with_retryable(false)
+                };
+                return Ok(errors::result_from_payload_with_extra(&payload, extra));
+            }
+
+            // Distinguish live batch error shapes truthfully (`AUD-13-13`, `CB-1663`, `CB-1664`):
+            // 1. Explicit step failure (`failed_index` / `completed_steps` / parsed header): steps `0..executed` ran.
+            // 2. Oversized control response line after execution: desktop ran the batch before reply exceeded transport limit.
+            // 3. Pre-execution rejection (step cap, unauthorized, malformed batch): 0 steps ran, session untouched.
+            let (failed_index, fs_scan_len, default_atomic_rolled_back) = if has_step_failure_loc {
+                let idx = detail_idx.or_else(|| parsed_header.as_ref().map(|(i, _, _)| *i)).or(detail_completed).unwrap_or(0);
+                let scan = detail_completed.unwrap_or(idx).min(items.len());
+                (idx, scan, false)
+            } else if response_oversized_after_exec {
+                (items.len().saturating_sub(1), items.len(), false)
+            } else {
+                (0, 0, true)
+            };
+
+            let failed_command_id = detail_cmd
+                .or_else(|| parsed_header.as_ref().map(|(_, cmd, _)| cmd.clone()))
+                .or_else(|| items.get(failed_index).map(|(c, _)| c.clone()))
+                .unwrap_or_default();
 
             let mut persisted_fs_steps = Vec::new();
             for (idx, (cmd_id, params)) in items.iter().take(fs_scan_len).enumerate() {
@@ -228,6 +263,45 @@ pub(super) fn execute_live_command_batch(
             }
 
             let fs_persisted = detail_fs_persisted.unwrap_or(false) || !persisted_fs_steps.is_empty();
+            // `CB-1664`: when the desktop committed steps `0..completed` before hitting the
+            // control-line payload budget (`committed: true`), return the committed payload-free
+            // command summary without appending a contradictory `ok: false` failure entry for `idx`.
+            if detail_committed {
+                let summary_results: Vec<Value> = err_payload
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("completed_results"))
+                    .and_then(Value::as_array)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .enumerate()
+                            .map(|(pos, entry)| {
+                                let idx = entry.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(pos);
+                                let cmd_id = entry
+                                    .get("command")
+                                    .or_else(|| entry.get("command_id"))
+                                    .and_then(Value::as_str)
+                                    .or_else(|| items.get(idx).map(|(c, _)| c.as_str()))
+                                    .unwrap_or("");
+                                let mutated = entry.pointer("/result/mutated").or_else(|| entry.get("mutated")).cloned().unwrap_or(Value::Null);
+                                json!({
+                                    "index": idx,
+                                    "ok": true,
+                                    "command_id": cmd_id,
+                                    "mutated": mutated,
+                                    "outcome_truncated": true,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let committed_count = summary_results.len().max(fs_scan_len);
+                let payload = err_payload.clone().with_retryable(false).with_remediation(
+                    "Do not retry these committed steps: inspect results with `inspect_project` or write large artifacts to a guarded `path` with `return_bytes: false`.",
+                );
+                return Ok(super::batch::build_committed_oversized_batch_result(&payload, false, committed_count, summary_results, true, None));
+            }
             let mut extra = Map::new();
             extra.insert(String::from("failed_index"), json!(failed_index));
             extra.insert(String::from("failed_command_id"), json!(failed_command_id));
@@ -517,9 +591,14 @@ pub(super) mod control_client {
         if is_read_only_control_method(method, params) {
             return payload.with_retryable(true);
         }
-        payload.with_retryable(false).with_remediation(
-            "The desktop may have applied this request before the connection failed. Check the current state with `inspect_project` before retrying.",
-        )
+        let mut details = payload.details.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        details.insert(String::from("outcome_unknown"), serde_json::json!(true));
+        payload
+            .with_retryable(false)
+            .with_remediation(
+                "The desktop may have applied this request before the connection failed. Check the current state with `inspect_project` before retrying.",
+            )
+            .with_details(Value::Object(details))
     }
 
     fn is_quit_control_method(method: &str, params: &Value) -> bool {

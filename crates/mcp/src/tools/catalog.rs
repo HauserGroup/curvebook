@@ -129,7 +129,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                     "path": { "type": "string", "description": "Filesystem path to open or import (confined to `--workdir` when sandboxed)." },
                     "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"], "description": "Optional format override; inferred from the file extension when omitted." },
                     "target_kind": { "type": "string", "enum": ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "multiple_variables", "nested"], "description": "Target table archetype for CSV/TSV/XLSX imports (default: 'xy' for CSV/TSV, auto-inferred for XLSX)." },
-                    "subcolumn_mode": { "type": "string", "description": "Subcolumn layout for imported tables: 'single' (default), 'replicates:<1..=256>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'." },
+                    "subcolumn_mode": { "type": "string", "description": "Subcolumn layout for imported tables: 'single' (default), 'replicates:<1..=512>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'." },
                     "delimiter": { "type": "string", "description": "Single-character delimiter override for CSV/TSV only (omit to auto-detect comma, tab, semicolon, and European decimal comma)." },
                     "sheet_id": { "type": "string", "description": "Sheet ID to assign for CSV/TSV imports only (defaults to a sanitized filename stem)." },
                     "title": { "type": "string", "description": "Title override for an imported sheet or instantiated `.cbtemplate`." },

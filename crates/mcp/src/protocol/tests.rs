@@ -1581,9 +1581,8 @@ fn async_task_opt_in_on_file_writing_command_batch_runs_synchronously() {
 }
 
 #[test]
-fn saving_through_command_tools_invalidates_pending_session_replacement() {
+fn saving_through_command_tools_preserves_file_metadata_without_discarding_finished_tasks() {
     use std::time::{Duration, Instant};
-
     let temp = curvebook_testkit::harness::TempDirGuard::new("mcp-async-save").unwrap();
     for (tool, arguments) in [
         ("command_run", json!({ "command_id": "project.save", "params": { "path": "single.curvebook" } })),
@@ -1613,11 +1612,12 @@ fn saving_through_command_tools_invalidates_pending_session_replacement() {
         assert_eq!(save["result"]["isError"], false, "{save}");
         let saved_path = state.session().file_path().expect("saved path").to_path_buf();
         let saved_fingerprint = state.session().file_fingerprint().expect("saved fingerprint").clone();
+        // CB-1667: saving must keep finished tasks committable while preserving saved path/fingerprint.
         let polled = dispatch(&mut state, "tasks/get", json!({ "taskId": task_id }));
-        assert_eq!(polled["result"]["status"], "failed", "{polled}");
-        assert_eq!(polled["result"]["error"]["code"], "conflict");
+        assert_eq!(polled["result"]["status"], "completed", "{polled}");
+        assert!(state.session().document().data_sheets.iter().any(|s| s.id.as_str() == "task-sheet"));
         assert_eq!(state.session().file_path(), Some(saved_path.as_path()));
         assert_eq!(state.session().file_fingerprint(), Some(&saved_fingerprint));
-        assert!(!state.session().is_dirty());
+        assert!(state.session().is_dirty());
     }
 }
