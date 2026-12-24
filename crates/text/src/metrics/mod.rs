@@ -13,16 +13,15 @@ mod sfnt_skrifa;
 pub use core14::core14_advance_em;
 pub(crate) use core14::is_wide_cjk;
 pub use sfnt_builder::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
-pub use sfnt_parse::{
-    ScriptMetrics, TrueTypeFont, TrueTypeFontInfo, font_ref_has_vector_outlines, parse_truetype_font_info, sfnt_face_has_vector_outlines,
-};
 pub(crate) use sfnt_parse::{SfntFaceMeta, TrueTypeFaceHeader, bundled_style_slot, inspect_sfnt_face_meta, next_font_cache_id};
+pub use sfnt_parse::{TrueTypeFont, TrueTypeFontInfo, font_ref_has_vector_outlines, parse_truetype_font_info, sfnt_face_has_vector_outlines};
 pub use sfnt_skrifa::{SfntVariationAxis, SfntVerticalMetricsEm, sfnt_variation_axes, sfnt_vertical_metrics_em};
 
 use serde::{Deserialize, Serialize};
 
 use crate::BUNDLED_FONTS;
 use crate::markup::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, shape_bidi_runs};
+use crate::shaping::ot_shape::ExportSpanStyle;
 use crate::shaping::{
     ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, TextLayoutContext, record_fallback_event, with_thread_layout_ctx,
 };
@@ -111,6 +110,10 @@ pub fn measure_text_pt_with_typography_and_ctx(
     if base_size == 0.0 || rich.is_empty() {
         return TextMetricsPt::default();
     }
+    // Reorder RTL rich text into visual order before shaping/measuring so letter forms and widths
+    // match `outline_rich_text_rotated_with_typography_and_ctx` (`CB-1793`).
+    let visual: std::borrow::Cow<'_, RichText> =
+        if rich_contains_rtl(rich) { std::borrow::Cow::Owned(reorder_rich_text_bidi(rich)) } else { std::borrow::Cow::Borrowed(rich) };
 
     let mut current_line_width = 0.0_f64;
     let mut max_line_width = 0.0_f64;
@@ -119,7 +122,7 @@ pub fn measure_text_pt_with_typography_and_ctx(
     let mut max_descent = 0.0_f64;
     let mut has_visible_chars = false;
 
-    for span in &rich.spans {
+    for span in &visual.spans {
         if span.text.is_empty() {
             continue;
         }
@@ -140,7 +143,8 @@ pub fn measure_text_pt_with_typography_and_ctx(
             if line_seg.chars().any(|ch| ch != '\r' && !is_invisible_ignorable_char(ch)) {
                 has_visible_chars = true;
             }
-            let adv_em = typography.measure_span_line_em_with_ctx(family, span.weight, span.slope, line_seg, &mut fallbacks, layout_ctx);
+            let span_style = ExportSpanStyle { requested_family: span.font_family.as_deref(), family, weight: span.weight, slope: span.slope };
+            let adv_em = typography.measure_span_line_em_with_ctx(span_style, line_seg, &mut fallbacks, layout_ctx);
             current_line_width += glyph_size * adv_em;
         }
     }
@@ -211,6 +215,14 @@ fn char_advance_em_with_typography(
 #[must_use]
 pub fn is_combining_mark(ch: char) -> bool {
     unicode_bidi::bidi_class(ch) == unicode_bidi::BidiClass::NSM
+}
+
+/// Returns `true` for Unicode Zero-Width Non-Joiner (`U+200C`) and Zero-Width Joiner (`U+200D`),
+/// which control Arabic/Persian/Indic shaping and must reach the OpenType shaper with zero advance
+/// (`CB-1794`).
+#[must_use]
+pub(crate) const fn is_shaping_join_control(ch: char) -> bool {
+    matches!(ch, '\u{200C}' | '\u{200D}')
 }
 
 /// Returns `true` if `ch` is a default-ignorable, format, or non-whitespace control character

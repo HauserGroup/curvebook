@@ -52,8 +52,8 @@ pub fn lookup_greek_escape(name: &str) -> Option<&'static str> {
         "beta" => Some("\u{03B2}"),
         "gamma" => Some("\u{03B3}"),
         "delta" => Some("\u{03B4}"),
-        "epsilon" => Some("\u{03B5}"),
-        "varepsilon" => Some("\u{03F5}"),
+        "epsilon" => Some("\u{03F5}"),
+        "varepsilon" => Some("\u{03B5}"),
         "zeta" => Some("\u{03B6}"),
         "eta" => Some("\u{03B7}"),
         "theta" => Some("\u{03B8}"),
@@ -74,8 +74,8 @@ pub fn lookup_greek_escape(name: &str) -> Option<&'static str> {
         "sigma" => Some("\u{03C3}"),
         "tau" => Some("\u{03C4}"),
         "upsilon" => Some("\u{03C5}"),
-        "phi" => Some("\u{03C6}"),
-        "varphi" => Some("\u{03D5}"),
+        "phi" => Some("\u{03D5}"),
+        "varphi" => Some("\u{03C6}"),
         "chi" => Some("\u{03C7}"),
         "psi" => Some("\u{03C8}"),
         "omega" => Some("\u{03C9}"),
@@ -205,6 +205,14 @@ fn valid_entity_char(code: u32) -> Option<char> {
 }
 
 fn lookup_html_entity(name: &str) -> Option<&'static str> {
+    // Preserve HTML5 named entity forms for epsilon and phi (distinct from TeX backslash escapes; `CB-1795`).
+    match name {
+        "epsilon" => return Some("\u{03B5}"),
+        "varepsilon" => return Some("\u{03F5}"),
+        "phi" => return Some("\u{03C6}"),
+        "varphi" => return Some("\u{03D5}"),
+        _ => {}
+    }
     if let Some(greek) = lookup_greek_escape(name) {
         return Some(greek);
     }

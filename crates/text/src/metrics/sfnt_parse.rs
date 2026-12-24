@@ -31,40 +31,6 @@ pub(crate) struct TrueTypeFaceHeader {
     num_glyphs: u16,
     cmap_subtables: CmapSubtables,
     has_glyf_outlines: bool,
-    y_subscript_x_size: i16,
-    y_subscript_y_size: i16,
-    y_subscript_y_offset: i16,
-    y_superscript_x_size: i16,
-    y_superscript_y_size: i16,
-    y_superscript_y_offset: i16,
-}
-
-/// Typographic subscript and superscript sizing and vertical offset metrics normalized to `em`
-/// fractions (`1.0` = `units_per_em`).
-///
-/// Vertical offsets use font Y-up coordinates: negative shifts below the baseline (subscripts,
-/// default `-0.2`), positive shifts above the baseline (superscripts, default `+0.5`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ScriptMetrics {
-    pub subscript_x_size_em: f64,
-    pub subscript_y_size_em: f64,
-    pub subscript_y_offset_em: f64,
-    pub superscript_x_size_em: f64,
-    pub superscript_y_size_em: f64,
-    pub superscript_y_offset_em: f64,
-}
-
-impl Default for ScriptMetrics {
-    fn default() -> Self {
-        Self {
-            subscript_x_size_em: 0.6,
-            subscript_y_size_em: 0.6,
-            subscript_y_offset_em: -0.2,
-            superscript_x_size_em: 0.6,
-            superscript_y_size_em: 0.6,
-            superscript_y_offset_em: 0.5,
-        }
-    }
 }
 
 static NEXT_FONT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
@@ -91,12 +57,6 @@ pub struct TrueTypeFont<'a> {
     num_glyphs: u16,
     cmap_subtables: CmapSubtables,
     has_glyf_outlines: bool,
-    y_subscript_x_size: i16,
-    y_subscript_y_size: i16,
-    y_subscript_y_offset: i16,
-    y_superscript_x_size: i16,
-    y_superscript_y_size: i16,
-    y_superscript_y_offset: i16,
 }
 
 impl std::fmt::Debug for TrueTypeFont<'_> {
@@ -202,16 +162,6 @@ impl<'a> TrueTypeFont<'a> {
         let cmap = font.cmap().map_err(map_read_error)?;
         let cmap_subtables = CmapSubtables::parse(&cmap)?;
         let has_glyf_outlines = font.table_data(Tag::new(b"loca")).is_some() && font.table_data(Tag::new(b"glyf")).is_some();
-        let (y_sub_x, y_sub_y, y_sub_off, y_sup_x, y_sup_y, y_sup_off) = font.os2().ok().map_or((0, 0, 0, 0, 0, 0), |os2| {
-            (
-                os2.y_subscript_x_size(),
-                os2.y_subscript_y_size(),
-                os2.y_subscript_y_offset(),
-                os2.y_superscript_x_size(),
-                os2.y_superscript_y_size(),
-                os2.y_superscript_y_offset(),
-            )
-        });
 
         Ok(Self {
             font,
@@ -229,12 +179,6 @@ impl<'a> TrueTypeFont<'a> {
             num_glyphs,
             cmap_subtables,
             has_glyf_outlines,
-            y_subscript_x_size: y_sub_x,
-            y_subscript_y_size: y_sub_y,
-            y_subscript_y_offset: y_sub_off,
-            y_superscript_x_size: y_sup_x,
-            y_superscript_y_size: y_sup_y,
-            y_superscript_y_offset: y_sup_off,
         })
     }
 
@@ -253,12 +197,6 @@ impl<'a> TrueTypeFont<'a> {
             num_glyphs: self.num_glyphs,
             cmap_subtables: self.cmap_subtables,
             has_glyf_outlines: self.has_glyf_outlines,
-            y_subscript_x_size: self.y_subscript_x_size,
-            y_subscript_y_size: self.y_subscript_y_size,
-            y_subscript_y_offset: self.y_subscript_y_offset,
-            y_superscript_x_size: self.y_superscript_x_size,
-            y_superscript_y_size: self.y_superscript_y_size,
-            y_superscript_y_offset: self.y_superscript_y_offset,
         }
     }
 
@@ -283,12 +221,6 @@ impl<'a> TrueTypeFont<'a> {
             num_glyphs: header.num_glyphs,
             cmap_subtables: header.cmap_subtables,
             has_glyf_outlines: header.has_glyf_outlines,
-            y_subscript_x_size: header.y_subscript_x_size,
-            y_subscript_y_size: header.y_subscript_y_size,
-            y_subscript_y_offset: header.y_subscript_y_offset,
-            y_superscript_x_size: header.y_superscript_x_size,
-            y_superscript_y_size: header.y_superscript_y_size,
-            y_superscript_y_offset: header.y_superscript_y_offset,
         }
     }
 
@@ -329,23 +261,6 @@ impl<'a> TrueTypeFont<'a> {
     #[must_use]
     pub const fn has_glyf_outlines(&self) -> bool {
         self.has_glyf_outlines
-    }
-
-    /// Return `OS/2` subscript and superscript sizing and vertical offset metrics normalized to
-    /// `em` fractions (`units_per_em`), falling back to `0.6em` scale and `-0.2em`/`+0.5em`
-    /// offsets whenever `OS/2` is absent or a metric value is non-positive.
-    #[must_use]
-    pub fn script_metrics(&self) -> ScriptMetrics {
-        let upem = f64::from(self.units_per_em);
-        let norm_pos = |val: i16, fallback: f64| if val > 0 { f64::from(val) / upem } else { fallback };
-        ScriptMetrics {
-            subscript_x_size_em: norm_pos(self.y_subscript_x_size, 0.6),
-            subscript_y_size_em: norm_pos(self.y_subscript_y_size, 0.6),
-            subscript_y_offset_em: if self.y_subscript_y_offset > 0 { -f64::from(self.y_subscript_y_offset) / upem } else { -0.2 },
-            superscript_x_size_em: norm_pos(self.y_superscript_x_size, 0.6),
-            superscript_y_size_em: norm_pos(self.y_superscript_y_size, 0.6),
-            superscript_y_offset_em: norm_pos(self.y_superscript_y_offset, 0.5),
-        }
     }
 
     /// Map Unicode scalar value `ch` to a non-zero TrueType glyph index via `cmap`.

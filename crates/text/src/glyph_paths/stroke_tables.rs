@@ -67,6 +67,27 @@ enum DiacriticKind {
     MacronBelow,
 }
 
+fn build_vulgar_fraction_strokes(num: char, den: char) -> Vec<StrokeItem> {
+    let scale_item = |item: StrokeItem, sx: f64, sy: f64, dx: f64, dy: f64| -> StrokeItem {
+        let map_pts = |pts: Vec<(f64, f64)>| pts.into_iter().map(|(x, y)| (x * sx + dx, y * sy + dy)).collect();
+        match item {
+            StrokeItem::Open(pts) => StrokeItem::Open(map_pts(pts)),
+            StrokeItem::Ring(pts) => StrokeItem::Ring(map_pts(pts)),
+            StrokeItem::Solid(pts) => StrokeItem::Solid(map_pts(pts)),
+            StrokeItem::Dot(x, y, r) => StrokeItem::Dot(x * sx + dx, y * sy + dy, r * sx.min(sy)),
+        }
+    };
+    let mut out = Vec::new();
+    for item in build_glyph_strokes(num) {
+        out.push(scale_item(item, 0.42, 0.46, 0.02, 0.38));
+    }
+    out.push(StrokeItem::Open(vec![(0.22, 0.04), (0.78, 0.68)]));
+    for item in build_glyph_strokes(den) {
+        out.push(scale_item(item, 0.42, 0.46, 0.56, 0.0));
+    }
+    out
+}
+
 fn diacritic_strokes(kind: DiacriticKind, y_shift: f64) -> Vec<StrokeItem> {
     use StrokeItem::{Dot, Open, Ring};
     let shift = |pts: Vec<(f64, f64)>| -> Vec<(f64, f64)> { pts.into_iter().map(|(x, y)| (x, y + y_shift)).collect() };
@@ -345,7 +366,9 @@ fn latin_extended_strokes(ch: char) -> Option<Vec<StrokeItem>> {
         '¸' => vec![Open(vec![(0.52, 0.08), (0.50, -0.02), (0.62, -0.06), (0.56, -0.14), (0.42, -0.14)])],
         'º' => vec![Ring(arc(0.50, 0.56, 0.22, 0.14, 0.0, 360.0, 10)), Open(vec![(0.22, 0.32), (0.78, 0.32)])],
         '»' => vec![Open(vec![(0.14, 0.46), (0.48, 0.26), (0.14, 0.06)]), Open(vec![(0.52, 0.46), (0.86, 0.26), (0.52, 0.06)])],
-        '¼' | '½' | '¾' => vec![Open(vec![(0.16, 0.04), (0.84, 0.68)]), Dot(0.26, 0.56, 1.25), Dot(0.74, 0.16, 1.25)],
+        '¼' => build_vulgar_fraction_strokes('1', '4'),
+        '½' => build_vulgar_fraction_strokes('1', '2'),
+        '¾' => build_vulgar_fraction_strokes('3', '4'),
         '¿' => vec![Dot(0.50, 0.56, 1.2), Open(chain(vec![(0.50, 0.38)], arc(0.52, 0.08, 0.36, 0.18, 135.0, -45.0, 8), vec![]))],
         'Æ' => vec![
             Open(vec![(0.06, 0.0), (0.44, 0.72), (0.44, 0.0)]),

@@ -10,8 +10,10 @@ mod host_fonts;
 mod layout_ctx;
 pub(crate) mod ot_shape;
 
-pub(crate) use export_typography::is_curvebook_symbol_fallback_face;
 pub use export_typography::{ExportFallbackEvent, ExportTypography, FontFallbackSource, MAX_FALLBACK_SAMPLE_CHARS, record_fallback_event};
+pub(crate) use export_typography::{
+    face_matches_requested_candidate, is_curvebook_symbol_fallback_face, is_explicit_named_font_request, requested_font_candidates,
+};
 use host_fonts::{cached_host_system_faces, load_faces_from_dir};
 pub use layout_ctx::TextLayoutContext;
 pub(crate) use layout_ctx::{BoundedFifoCache, with_thread_layout_ctx};

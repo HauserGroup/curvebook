@@ -123,7 +123,111 @@ fn cap_explicit_pixel_dims(w: u32, h: u32) -> (u32, u32) {
     (cw, ch)
 }
 
+fn scale_to_effective_dpi(scale: f64, fallback_dpi: u16) -> u16 {
+    if fallback_dpi == 0 || !scale.is_finite() || scale <= 0.0 {
+        fallback_dpi
+    } else {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let rounded = (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
+        rounded
+    }
+}
+
 impl RenderTargetSpec {
+    /// Compute the effective physical DPI for a `(width_px x height_px)` raster of `scene`
+    /// (falling back to `fallback_dpi` when aspect ratios diverge or scene bounds are invalid;
+    /// shared by strict and capped target resolution, `CB-1788`).
+    #[must_use]
+    pub fn effective_dpi_for_pixels(scene: &ChartScene, width_px: u32, height_px: u32, fallback_dpi: u16) -> u16 {
+        if fallback_dpi == 0
+            || width_px == 0
+            || height_px == 0
+            || !scene.width_pt.is_finite()
+            || !scene.height_pt.is_finite()
+            || scene.width_pt <= 0.0
+            || scene.height_pt <= 0.0
+        {
+            return fallback_dpi;
+        }
+        let sx = f64::from(width_px) / scene.width_pt;
+        let sy = f64::from(height_px) / scene.height_pt;
+        if (sx - sy).abs() <= 1e-3 * sx.max(sy) { scale_to_effective_dpi(0.5 * (sx + sy), fallback_dpi) } else { fallback_dpi }
+    }
+
+    /// Resolve strict raster dimensions from scene point size, optional pixel overrides, and
+    /// optional DPI (`CB-1788`). When pixel size is supplied without an explicit `dpi`, derives
+    /// the physical resolution via [`Self::effective_dpi_for_pixels`].
+    ///
+    /// # Errors
+    /// Returns [`RenderError::InvalidTarget`] when dimensions/DPI are invalid or exceed
+    /// [`MAX_RASTER_DIM_PX`] / [`MAX_RASTER_PIXELS`].
+    pub fn from_scene_strict(
+        scene: &ChartScene,
+        requested_width_px: Option<u32>,
+        requested_height_px: Option<u32>,
+        dpi: Option<u16>,
+        default_dpi: u16,
+    ) -> Result<Self, RenderError> {
+        if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
+            return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
+        }
+        let base_dpi = dpi.unwrap_or(default_dpi);
+        if base_dpi == 0 {
+            return Err(RenderError::InvalidTarget { message: String::from("raster DPI must be positive") });
+        }
+        let max_dim_f = f64::from(MAX_RASTER_DIM_PX);
+        let check_pair = |w_f: f64, h_f: f64| -> Result<(u32, u32), RenderError> {
+            if !w_f.is_finite() || !h_f.is_finite() {
+                return Err(RenderError::InvalidTarget { message: format!("scaled raster dimensions at {base_dpi} DPI overflow numeric bounds") });
+            }
+            if w_f < 1.0 || h_f < 1.0 {
+                return Err(RenderError::InvalidTarget {
+                    message: format!("scaled raster dimensions ({w_f}x{h_f}) at {base_dpi} DPI are smaller than 1 pixel"),
+                });
+            }
+            if w_f > max_dim_f || h_f > max_dim_f {
+                return Err(RenderError::InvalidTarget {
+                    message: format!(
+                        "uniform raster dimensions {w_f}x{h_f} at {base_dpi} DPI exceed maximum {MAX_RASTER_DIM_PX}x{MAX_RASTER_DIM_PX}"
+                    ),
+                });
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Ok((w_f as u32, h_f as u32))
+        };
+        let (width_px, height_px, resolved_dpi) = match (requested_width_px, requested_height_px) {
+            (Some(w), Some(h)) => {
+                let eff_dpi = dpi.unwrap_or_else(|| Self::effective_dpi_for_pixels(scene, w, h, base_dpi));
+                (w, h, eff_dpi)
+            }
+            (Some(w), None) => {
+                if w == 0 {
+                    return Err(RenderError::InvalidTarget { message: String::from("raster width, height, and dpi must be positive") });
+                }
+                let raw_scale = f64::from(w) / scene.width_pt;
+                let (cw, ch) = check_pair(f64::from(w), (scene.height_pt * raw_scale).round())?;
+                let eff_dpi = dpi.unwrap_or_else(|| scale_to_effective_dpi(raw_scale, base_dpi));
+                (cw, ch, eff_dpi)
+            }
+            (None, Some(h)) => {
+                if h == 0 {
+                    return Err(RenderError::InvalidTarget { message: String::from("raster width, height, and dpi must be positive") });
+                }
+                let raw_scale = f64::from(h) / scene.height_pt;
+                let (cw, ch) = check_pair((scene.width_pt * raw_scale).round(), f64::from(h))?;
+                let eff_dpi = dpi.unwrap_or_else(|| scale_to_effective_dpi(raw_scale, base_dpi));
+                (cw, ch, eff_dpi)
+            }
+            (None, None) => {
+                let scale = f64::from(base_dpi) / 72.0;
+                let (cw, ch) = check_pair((scene.width_pt * scale).round(), (scene.height_pt * scale).round())?;
+                (cw, ch, base_dpi)
+            }
+        };
+        let _ = validate_raster_target_dims(width_px, height_px, resolved_dpi, "raster")?;
+        Ok(Self { width_px, height_px, dpi: resolved_dpi })
+    }
+
     /// Resolve uniform pixel dimensions for `scene` at `dpi` without independently clamping axes.
     ///
     /// # Errors
@@ -131,35 +235,7 @@ impl RenderTargetSpec {
     /// non-finite, any scaled dimension rounds below `1` pixel, or uniform dimensions exceed
     /// [`MAX_RASTER_DIM_PX`] or [`MAX_RASTER_PIXELS`].
     pub fn from_scene_dpi(scene: &ChartScene, dpi: u16) -> Result<Self, RenderError> {
-        if dpi == 0 {
-            return Err(RenderError::InvalidTarget { message: String::from("raster DPI must be positive") });
-        }
-        if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
-            return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
-        }
-        let scale = f64::from(dpi) / 72.0;
-        let w_round = (scene.width_pt * scale).round();
-        let h_round = (scene.height_pt * scale).round();
-        if !w_round.is_finite() || !h_round.is_finite() {
-            return Err(RenderError::InvalidTarget { message: format!("scaled raster dimensions at {dpi} DPI overflow numeric bounds") });
-        }
-        if w_round < 1.0 || h_round < 1.0 {
-            return Err(RenderError::InvalidTarget {
-                message: format!("scaled raster dimensions ({w_round}x{h_round}) at {dpi} DPI are smaller than 1 pixel"),
-            });
-        }
-        let max_dim_f = f64::from(MAX_RASTER_DIM_PX);
-        if w_round > max_dim_f || h_round > max_dim_f {
-            return Err(RenderError::InvalidTarget {
-                message: format!("uniform raster dimensions {w_round}x{h_round} at {dpi} DPI exceed maximum {MAX_RASTER_DIM_PX}x{MAX_RASTER_DIM_PX}"),
-            });
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let width_px = w_round as u32;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let height_px = h_round as u32;
-        let _ = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
-        Ok(Self { width_px, height_px, dpi })
+        Self::from_scene_strict(scene, None, None, Some(dpi), dpi)
     }
 
     /// Resolve uniform aspect-preserving pixel dimensions and effective DPI for capped
@@ -192,15 +268,7 @@ impl RenderTargetSpec {
         #[allow(clippy::cast_precision_loss)]
         let max_area_scale = (MAX_RASTER_PIXELS as f64 / (w_pt * h_pt)).sqrt();
         let max_scale = (max_dim / w_pt).min(max_dim / h_pt).min(max_area_scale);
-        let to_eff_dpi = |scale: f64| -> u16 {
-            if dpi == 0 {
-                0
-            } else {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let rounded = (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
-                rounded
-            }
-        };
+        let to_eff_dpi = |scale: f64| scale_to_effective_dpi(scale, dpi);
 
         match (requested_width_px, requested_height_px) {
             (Some(w), Some(h)) => {
@@ -208,13 +276,7 @@ impl RenderTargetSpec {
                     return Self { width_px: w, height_px: h, dpi };
                 }
                 let (width_px, height_px) = cap_explicit_pixel_dims(w, h);
-                let eff_dpi = if dpi > 0 {
-                    let sx = f64::from(width_px) / w_pt;
-                    let sy = f64::from(height_px) / h_pt;
-                    if (sx - sy).abs() <= 1e-3 * sx.max(sy) { to_eff_dpi(0.5 * (sx + sy)) } else { dpi }
-                } else {
-                    0
-                };
+                let eff_dpi = Self::effective_dpi_for_pixels(scene, width_px, height_px, dpi);
                 Self { width_px, height_px, dpi: eff_dpi }
             }
             (Some(w), None) => {
@@ -422,16 +484,21 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Additional rasterization options for [`render_scene_with_options`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RenderOptions {
     /// When `true`, omit the sheet canvas background fill and initialize the RGBA target with
     /// fully transparent (`alpha = 0`) pixels while preserving all foreground/plot primitives.
     #[serde(default)]
     pub transparent_bg: bool,
-    /// When `true`, downsample raster images using box-filtered premultiplied mipmaps when drawn
-    /// at less than `0.5x` source pixel scale.
-    #[serde(default)]
+    /// When `true` (default for both screen and export, `CB-1784`), downsample raster images using
+    /// box-filtered premultiplied mipmaps when drawn at less than `0.5x` source pixel scale and
+    /// reuse cached premultiplied level-0 pixmaps across draws.
+    #[serde(default = "default_true")]
     pub image_mips: bool,
     /// When `true`, snap small horizontal text (`<= 24 px`) to whole device pixels for crisp
     /// on-screen rendering while preserving whole-pixel pan invariance.
@@ -446,6 +513,12 @@ pub struct RenderOptions {
     /// bars, histograms, heatmaps, pie wedges). Falls back cleanly to 1× if 2× exceeds budgets.
     #[serde(default)]
     pub supersample: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self { transparent_bg: false, image_mips: true, snap_small_text: false, precise: false, supersample: false }
+    }
 }
 
 /// Rasterize a [`ChartScene`] onto a deterministic RGBA buffer matching `target`.

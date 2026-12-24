@@ -1304,3 +1304,34 @@ fn render_viewport_words_and_scene_words_match_raster_image_pixels() {
         assert_eq!(vp_words.as_rgba_bytes(), expected.rgba.as_slice(), "filter {filter:?} viewport words must match filtered RasterImage");
     }
 }
+
+#[test]
+fn default_export_render_uses_mipmaps_and_from_scene_strict_computes_effective_dpi() {
+    // CB-1784: Default render_scene (export path) must enable mipmaps so a 64x64 checkerboard
+    // shrunk to 8x8 averages smoothly to mid-gray instead of aliasing to pure black or white.
+    assert!(RenderOptions::default().image_mips);
+    let (w, h) = (64u32, 64u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x + y) % 2 == 0 { 0u8 } else { 255u8 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let mut scene = ChartScene::new("export-mip", "ExportMip", 8.0, 8.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::RasterImage(make_raster_prim("checker", w, h, rgba, RectPt::new(0.0, 0.0, 8.0, 8.0))));
+    let img = render_scene(&scene, RenderTargetSpec { width_px: 8, height_px: 8, dpi: 72 }).expect("default export render");
+    for &[r, g, b, a] in img.rgba.as_chunks::<4>().0 {
+        assert_eq!(a, 255);
+        assert!(r.abs_diff(128) <= 2 && g.abs_diff(128) <= 2 && b.abs_diff(128) <= 2, "expected smooth mip gray (~128), got ({r},{g},{b},{a})");
+    }
+
+    // CB-1788 / CB-1779: 3.5-inch (252 pt) figure exported with width_px=2400 and dpi=None
+    // must report effective physical DPI = round(2400 / 3.5) = 686 (not 300).
+    let fig = ChartScene::new("fig-dpi", "FigDpi", 252.0, 180.0, None);
+    let spec = RenderTargetSpec::from_scene_strict(&fig, Some(2400), None, None, 300).expect("strict target");
+    assert_eq!(spec.width_px, 2400);
+    assert_eq!(spec.dpi, 686);
+    let explicit = RenderTargetSpec::from_scene_strict(&fig, Some(2400), None, Some(300), 300).expect("explicit dpi");
+    assert_eq!(explicit.dpi, 300);
+}

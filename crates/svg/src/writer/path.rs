@@ -425,7 +425,7 @@ fn write_path_d_into(dst: &mut String, writer: &mut CompactPathWriter, path: &Pa
             PathCmd::Close => writer.close(dst),
         }
         if dst.len().saturating_sub(start_len) > max_bytes {
-            return Err(SvgError::InvalidScene { message: format!("SVG path data exceeds remaining byte budget {max_bytes}") });
+            return Err(SvgError::ResourceLimit { message: format!("SVG path data exceeds remaining byte budget {max_bytes}") });
         }
     }
     writer.finish(dst);

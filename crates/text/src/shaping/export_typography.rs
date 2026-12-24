@@ -54,6 +54,47 @@ pub fn record_fallback_event(events: &mut Vec<ExportFallbackEvent>, source: Font
     }
 }
 
+pub(crate) fn is_explicit_named_font_request(requested: Option<&str>) -> Option<&str> {
+    let raw = requested?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if matches!(lower.as_str(), "sans-serif" | "system-ui" | "-apple-system" | "ui-sans-serif" | "tabular" | "grid") {
+        return None;
+    }
+    Some(raw)
+}
+
+pub(crate) fn requested_font_candidates(requested: &str) -> impl Iterator<Item = &str> {
+    requested.split(',').filter_map(|part| {
+        let trimmed = part.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    })
+}
+
+pub(crate) fn face_matches_requested_candidate(face: &LoadedFontFace, candidate: &str) -> bool {
+    let cand = candidate.trim().to_ascii_lowercase();
+    if cand.is_empty() {
+        return false;
+    }
+    match cand.as_str() {
+        "serif" => return face.meta.is_serif && !face.meta.is_fixed_pitch,
+        "monospace" => return face.meta.is_fixed_pitch,
+        "sans-serif" | "system-ui" | "-apple-system" | "ui-sans-serif" => return !face.meta.is_serif && !face.meta.is_fixed_pitch,
+        _ => {}
+    }
+    let matches_label = |label: &str| -> bool {
+        let low = label.trim().to_ascii_lowercase();
+        let stem = low.strip_suffix(".ttf").or_else(|| low.strip_suffix(".otf")).or_else(|| low.strip_suffix(".ttc")).unwrap_or(&low);
+        if stem == cand {
+            return true;
+        }
+        stem.strip_prefix(&cand).is_some_and(|rest| rest.starts_with([' ', '-', '_', '.']))
+    };
+    matches_label(&face.meta.family_name) || matches_label(&face.name)
+}
+
 pub(crate) fn is_curvebook_symbol_fallback_face(name: &str, family_name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let f = family_name.to_ascii_lowercase();
@@ -290,8 +331,50 @@ impl ExportTypography {
         self.primary_loaded_face(weight, slope).is_some_and(|f| f.meta.is_italic)
     }
 
+    /// Returns `true` when `requested_family` is empty/default or its primary candidate matches the
+    /// active primary export face for `(weight, slope)` (`CB-1780`).
+    #[must_use]
+    pub fn primary_face_satisfies_family(&self, requested_family: Option<&str>, weight: SpanWeight, slope: SpanSlope) -> bool {
+        let Some(req) = is_explicit_named_font_request(requested_family) else {
+            return true;
+        };
+        let Some(primary) = self.primary_loaded_face(weight, slope) else {
+            return false;
+        };
+        requested_font_candidates(req).next().is_some_and(|first| face_matches_requested_candidate(primary, first))
+    }
+
     pub(super) fn primary_loaded_face_ref(&self, weight: SpanWeight, slope: SpanSlope) -> Option<&LoadedFontFace> {
         self.primary_loaded_face(weight, slope)
+    }
+
+    pub(super) fn primary_face_by_idx(&self, idx: usize) -> Option<&LoadedFontFace> {
+        self.primary_faces.get(idx).map(Arc::as_ref)
+    }
+
+    pub(super) fn resolve_primary_named_face_idx(&self, candidate: &str, weight: SpanWeight, slope: SpanSlope, ch: char) -> Option<usize> {
+        let want_bold = weight == SpanWeight::Bold;
+        let want_italic = slope == SpanSlope::Italic;
+        let mut best: Option<(i32, usize)> = None;
+        for (idx, face) in self.primary_faces.iter().enumerate() {
+            if !face_matches_requested_candidate(face, candidate) || face.lookup_char(ch).is_none() {
+                continue;
+            }
+            let lower = face.name.to_ascii_lowercase();
+            let is_bold = face.meta.is_bold || lower.contains("bold");
+            let is_italic = face.meta.is_italic || lower.contains("italic") || lower.contains("oblique");
+            let mut score = 0i32;
+            if is_bold == want_bold {
+                score += 4;
+            }
+            if is_italic == want_italic {
+                score += 4;
+            }
+            if best.is_none_or(|(b_score, _)| score > b_score) {
+                best = Some((score, idx));
+            }
+        }
+        best.map(|(_, idx)| idx)
     }
 
     fn primary_loaded_face(&self, weight: SpanWeight, slope: SpanSlope) -> Option<&LoadedFontFace> {
@@ -305,6 +388,39 @@ impl ExportTypography {
             return (face.ascent_em.clamp_or_lo(0.5, 1.2), face.descent_em.clamp_or_lo(0.1, 0.6));
         }
         (0.80, 0.20)
+    }
+
+    /// Single fallback chain for horizontal advances: named family (if explicitly requested) ->
+    /// `primary` -> `runtime_dir_fonts` -> `host_fonts` -> core14. Returns the advance (em) and
+    /// the fallback source that supplied it (`None` when the requested or primary face covered `ch`).
+    pub(crate) fn resolve_advance_em_for_family(
+        &self,
+        requested_family: Option<&str>,
+        family: FontFamilyKind,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        ch: char,
+    ) -> (f64, Option<FontFallbackSource>) {
+        if let Some(req) = is_explicit_named_font_request(requested_family) {
+            for cand in requested_font_candidates(req) {
+                if let Some(idx) = self.resolve_primary_named_face_idx(cand, weight, slope, ch)
+                    && let Some((_, adv)) = self.primary_face_by_idx(idx).and_then(|f| f.lookup_char(ch))
+                {
+                    return (adv, None);
+                }
+                if let Some((adv, _)) = self.runtime_dir_fonts.advance_em_matching_family(cand, family, weight, slope, ch) {
+                    return (adv, None);
+                }
+                if let Some((adv, _)) = self.host_fonts.advance_em_matching_family(cand, family, weight, slope, ch) {
+                    return (adv, None);
+                }
+            }
+            if let Some((_, adv)) = self.lookup_primary_char(weight, slope, ch) {
+                let fallback_name = self.primary_face_name(weight, slope).unwrap_or("default export font");
+                return (adv, Some(FontFallbackSource::HostSystemFont { face_name: format!("{fallback_name} (requested font '{req}' not found)") }));
+            }
+        }
+        self.resolve_advance_em(family, weight, slope, ch)
     }
 
     /// Single fallback chain for horizontal advances: `primary` -> `runtime_dir_fonts` ->

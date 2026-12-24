@@ -35,6 +35,7 @@ fn aud11_11_emf_writer_enforces_budget_before_unbounded_bezier_or_text_buffering
             escapement_tenths: 0,
             color: Rgba8::BLACK,
             typography: ExportTypography::global_default(),
+            is_visual_rtl: false,
         })
         .expect_err("must reject over-budget text span pre-allocation");
     assert!(text_err.to_string().contains("exceeds maximum"));
@@ -344,4 +345,81 @@ fn emf_translucent_stroke_and_text_blend_over_filled_layer_and_narrow_non_round_
     assert_eq!(text_colors.len(), 1);
     let txt_r = (text_colors[0] & 0xFF) as u8;
     assert!((120..=136).contains(&txt_r), "translucent white text over black must blend near 128, got COLORREF {:#010X}", text_colors[0]);
+}
+
+#[test]
+fn emf_sets_halftone_stretch_miter_limit_4_rtl_ignorelanguage_and_recent_layer_blending() {
+    use super::{
+        EMR_CREATEBRUSHINDIRECT, EMR_EXTTEXTOUTW, EMR_SETMITERLIMIT, EMR_SETSTRETCHBLTMODE, MAX_EMF_CLIP_DEPTH, STRETCH_HALFTONE, encode_emf,
+    };
+    use curvebook_chart::{FillPaint, PositionedText, RectPt, ScenePrimitive, TextAnchor};
+    use curvebook_text::RichText;
+
+    // CB-1787: MAX_EMF_CLIP_DEPTH shares MAX_RASTER_CLIP_DEPTH (256).
+    assert_eq!(MAX_EMF_CLIP_DEPTH, crate::MAX_RASTER_CLIP_DEPTH);
+
+    let mut scene = ChartScene::new("emf-p3", "EMF P3", 200.0, 200.0, Some(Rgba8::WHITE));
+    // 550 white filler rects outside target region, then shape #551 = dark bar at [50..150, 50..150],
+    // then translucent white band over the dark bar (CB-1786).
+    for i in 0..550u32 {
+        let x = f64::from(i % 40);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x, 0.0, 2.0, 2.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(240, 240, 240))),
+            stroke: None,
+            clip: None,
+        });
+    }
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(50.0, 50.0, 100.0, 100.0)),
+        fill: Some(FillPaint::solid(Rgba8::BLACK)),
+        stroke: None,
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(60.0, 60.0, 80.0, 80.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgba(255, 255, 255, 128))),
+        stroke: None,
+        clip: None,
+    });
+    // RTL text must mark EMR_EXTTEXTOUTW fOptions with ETO_IGNORELANGUAGE (0x1000) (CB-1782).
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("שלום"),
+        anchor_pt: PointPt::new(20.0, 180.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let bytes = encode_emf(&scene).expect("encode emf p3");
+    let recs = collect_emf_records(&bytes);
+
+    // CB-1785: EMR_SETSTRETCHBLTMODE = STRETCH_HALFTONE (4).
+    let stretch_modes: Vec<u32> = recs
+        .iter()
+        .filter(|&&(t, _)| t == EMR_SETSTRETCHBLTMODE)
+        .map(|&(_, p)| u32::from_le_bytes(p[0..4].try_into().expect("stretch mode")))
+        .collect();
+    assert_eq!(stretch_modes, vec![STRETCH_HALFTONE]);
+
+    // CB-1783: EMR_SETMITERLIMIT = 4.0f32.
+    let miter_limits: Vec<f32> =
+        recs.iter().filter(|&&(t, _)| t == EMR_SETMITERLIMIT).map(|&(_, p)| f32::from_le_bytes(p[0..4].try_into().expect("miter limit"))).collect();
+    assert_eq!(miter_limits, vec![4.0_f32]);
+
+    // CB-1786: Last created brush must be blended gray (~128), NOT white (255).
+    let brush_colors: Vec<u32> = recs
+        .iter()
+        .filter(|&&(t, _)| t == EMR_CREATEBRUSHINDIRECT)
+        .map(|&(_, p)| u32::from_le_bytes(p[8..12].try_into().expect("brush colorref")))
+        .collect();
+    let last_r = (brush_colors.last().copied().expect("brush") & 0xFF) as u8;
+    assert!((120..=136).contains(&last_r), "shape #552 over shape #551 black must blend to ~128 gray, got {last_r}");
+
+    // CB-1782: EMR_EXTTEXTOUTW fOptions (at payload offset 28 + 16 = 44) includes ETO_IGNORELANGUAGE (0x1000).
+    let text_foptions: Vec<u32> =
+        recs.iter().filter(|&&(t, _)| t == EMR_EXTTEXTOUTW).map(|&(_, p)| u32::from_le_bytes(p[44..48].try_into().expect("fOptions"))).collect();
+    assert_eq!(text_foptions.len(), 1);
+    assert_eq!(text_foptions[0] & 0x1000, 0x1000, "RTL EMF text must set ETO_IGNORELANGUAGE, got {:#X}", text_foptions[0]);
 }
