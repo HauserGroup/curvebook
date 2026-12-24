@@ -253,7 +253,7 @@ if (file.exists(cox_path)) {
         self.assertEqual(drift.drift_tolerances({"kind": "ulp", "max_ulps": 0}, 1e-11, 1e-9), (True, 0.0, 0.0))
         is_exact, atol, rtol = drift.drift_tolerances({"kind": "ulp", "max_ulps": 4}, 1e-11, 1e-9)
         self.assertFalse(is_exact)
-        self.assertEqual(atol, 1e-11)
+        self.assertEqual(atol, 0.0)
         self.assertEqual(rtol, 1e-9)
 
         # End-to-end compare_case_files with `non_finite` and `ulp` comparators.
@@ -412,6 +412,96 @@ for (bad in bad_cases) {
             check=False,
         )
         self.assertEqual(res.returncode, 0, f"Rscript check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+
+    def test_cb1953_relative_drift_detects_sub_1e11_changes_and_zero_collapse(self) -> None:
+        # Pure relative comparators must not inherit a 1e-11 absolute floor for nonzero values.
+        for comp in [
+            {"kind": "rel", "tol": 1e-6},
+            {"kind": "lre", "min_digits": 6.0},
+            {"kind": "ulp", "max_ulps": 4},
+            {"kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-6},
+        ]:
+            is_exact, atol, _ = drift.drift_tolerances(comp, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertFalse(is_exact)
+            self.assertEqual(atol, 0.0, f"expected zero atol for {comp!r}")
+
+            base = {"crates/demo/tests/oracles/tail.json": _make_doc(expected=8.2e-25, comparator=comp)}
+            collapsed = {"crates/demo/tests/oracles/tail.json": _make_doc(expected=0.0, comparator=comp)}
+            rep_zero = drift.compare_case_files(base, collapsed, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertTrue(
+                any("numeric drift exceeded tolerance" in f for f in rep_zero.failures),
+                f"{comp!r}: 8.2e-25 -> 0.0 must fail drift check, got {rep_zero.failures}",
+            )
+
+            shifted = {"crates/demo/tests/oracles/tail.json": _make_doc(expected=8.5e-25, comparator=comp)}
+            rep_shift = drift.compare_case_files(base, shifted, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertTrue(
+                any("numeric drift exceeded tolerance" in f for f in rep_shift.failures),
+                f"{comp!r}: 8.2e-25 -> 8.5e-25 must fail drift check, got {rep_shift.failures}",
+            )
+
+            # Exact 0.0 still permits tiny zero-noise within base_atol.
+            zero_base = {"crates/demo/tests/oracles/zero.json": _make_doc(expected=0.0, comparator=comp)}
+            zero_tiny = {"crates/demo/tests/oracles/zero.json": _make_doc(expected=1e-15, comparator=comp)}
+            rep_zero_ok = drift.compare_case_files(zero_base, zero_tiny, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertEqual(rep_zero_ok.failures, [], f"{comp!r}: 0.0 -> 1e-15 should pass: {rep_zero_ok.failures}")
+
+    def test_cb1954_unwritten_case_in_inplace_generator_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cb1954-") as tmp:
+            repo = pathlib.Path(tmp)
+            oracle_dir = repo / "crates" / "demo" / "tests" / "oracles"
+            ref_dir = repo / "crates" / "demo" / "tests" / "reference"
+            oracle_dir.mkdir(parents=True)
+            ref_dir.mkdir(parents=True)
+            gen_rel = "crates/demo/tests/reference/partial.py"
+            target_rel = "crates/demo/tests/oracles/two_cases.json"
+            doc = _make_doc("written_case", expected=1.5)
+            doc["generator"] = gen_rel
+            doc["cases"].append(
+                {
+                    "id": "forgotten_case",
+                    "kind": "tool",
+                    "source": "synthetic",
+                    "inputs": {},
+                    "settings": {},
+                    "assertions": [
+                        {
+                            "name": "stale_metric",
+                            "expected": 9.25,
+                            "comparator": {"kind": "abs", "tol": 1e-12},
+                        }
+                    ],
+                }
+            )
+            (repo / target_rel).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+            # Generator rewrites the file in place, updating ONLY `written_case`.
+            (repo / gen_rel).write_text(
+                "import json, pathlib\n"
+                f"p = pathlib.Path({target_rel!r})\n"
+                "d = json.loads(p.read_text(encoding='utf-8'))\n"
+                "d['cases'][0]['assertions'][0]['expected'] = 1.5\n"
+                "p.write_text(json.dumps(d, indent=2) + '\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            fake_uv = repo / "fake_uv.sh"
+            fake_uv.write_text('#!/bin/sh\nexec python3 "$3"\n', encoding="utf-8")
+            fake_uv.chmod(0o755)
+
+            failures = drift.run_generators(
+                repo,
+                [gen_rel],
+                gen_to_files={gen_rel: [target_rel]},
+                r_cmd="Rscript",
+                uv_cmd=str(fake_uv),
+            )
+            self.assertTrue(
+                any("forgotten_case:stale_metric" in f and "was not written by generator" in f for f in failures),
+                f"expected unwritten assertion failure, got: {failures}",
+            )
+            # Original expected value must be restored cleanly (no sentinel left on disk).
+            after = json.loads((repo / target_rel).read_text(encoding="utf-8"))
+            self.assertEqual(after["cases"][1]["assertions"][0]["expected"], 9.25)
 
 
 if __name__ == "__main__":

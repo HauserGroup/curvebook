@@ -608,9 +608,8 @@
           "name": "p_treatment",
           "expected": 8.000427386516697e-12,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {

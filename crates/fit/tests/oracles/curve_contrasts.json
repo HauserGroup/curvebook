@@ -98,18 +98,16 @@
           "name": "p_value_profile",
           "expected": 2.6996180556828665e-20,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_value_wald",
           "expected": 2.4253126518141352e-20,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         }
       ]
@@ -179,9 +177,8 @@
           "name": "p_value_profile",
           "expected": 1.1157791390725862e-10,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         }
       ]
@@ -251,72 +248,64 @@
           "name": "p_holm_ba",
           "expected": 2.4932843914149425e-26,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_holm_ca",
           "expected": 1.6534051073591983e-13,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_holm_cb",
           "expected": 2.6109807068273424e-23,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_bh_ba",
           "expected": 2.4932843914149425e-26,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_bh_ca",
           "expected": 1.6534051073591983e-13,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_bh_cb",
           "expected": 1.958235530120507e-23,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_holm_ctrl_ba",
           "expected": 1.6621895942766283e-26,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
           "name": "p_holm_ctrl_ca",
           "expected": 1.6534051073591983e-13,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 0.001
+            "kind": "rel",
+            "tol": 0.001
           }
         }
       ]

@@ -83,7 +83,7 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": -0.050000000000000003,
+          "expected": -0.05,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -103,7 +103,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": 4.3429448190303468e-13,
+          "expected": 4.342944819030347e-13,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -111,7 +111,7 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": 9.9999999999999998e-13,
+          "expected": 1e-12,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -139,7 +139,7 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": -1.0000000000000001e-09,
+          "expected": -1e-09,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -187,7 +187,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": 4.0000434272768626,
+          "expected": 4.000043427276863,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -223,11 +223,12 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": 4.9406564584124654e-324,
+          "expected": 5e-324,
           "comparator": {
             "kind": "abs",
             "tol": 1e-323
-          }
+          },
+          "allow_zero_compatible_tol": true
         }
       ]
     },
@@ -243,7 +244,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": 9.6633729857685471e-309,
+          "expected": 9.663372985768547e-309,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -251,7 +252,7 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": 2.2250738585072019e-308,
+          "expected": 2.225073858507202e-308,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -370,7 +371,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": 0.88137358701954305,
+          "expected": 0.881373587019543,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -398,7 +399,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": -0.88137358701954305,
+          "expected": -0.881373587019543,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -426,7 +427,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": 4.9999999999999999e-13,
+          "expected": 5e-13,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -434,7 +435,7 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": 9.9999999999999998e-13,
+          "expected": 1e-12,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -454,7 +455,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": -6.6666666666666664e-10,
+          "expected": -6.666666666666666e-10,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -462,7 +463,7 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": -9.9999999999999986e-10,
+          "expected": -9.999999999999999e-10,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -482,7 +483,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": -5.0106797355780301,
+          "expected": -5.01067973557803,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -510,7 +511,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": 0.88137358701954305,
+          "expected": 0.881373587019543,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -518,11 +519,12 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": 4.9406564584124654e-324,
+          "expected": 5e-324,
           "comparator": {
             "kind": "abs",
             "tol": 1e-323
-          }
+          },
+          "allow_zero_compatible_tol": true
         }
       ]
     },
@@ -566,7 +568,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": 709.88935582272597,
+          "expected": 709.889355822726,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
@@ -574,7 +576,7 @@
         },
         {
           "name": "inverse_of_forward",
-          "expected": 9.9999999999998404e+307,
+          "expected": 9.99999999999984e+307,
           "comparator": {
             "kind": "rel",
             "tol": 1e-13
@@ -594,7 +596,7 @@
       "assertions": [
         {
           "name": "forward",
-          "expected": -714.49452600871416,
+          "expected": -714.4945260087142,
           "comparator": {
             "kind": "rel",
             "tol": 1e-14
