@@ -717,3 +717,56 @@ fn cli_batch_template_normalizes_legacy_specs_and_reports_load_warnings() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn convert_csv_warns_on_text_cells_and_direct_command_out_reports_dropped_content() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("cli-wave3-warnings")?;
+    let wd = dir.path_str();
+
+    // 1. CB-1965: `curvebook-cli convert` on CSV with text in numeric columns emits a warning in both `--json` and stderr.
+    let bad_csv = dir.child("text_cells.csv");
+    fs::write(&bad_csv, "X,Y\n1,2.5\n2,N/A\n3,missing\n")?;
+    let out_cbk = dir.child("from_csv.curvebook");
+    let conv_json = run_json(&["convert", bad_csv.to_str().ok_or("csv")?, out_cbk.to_str().ok_or("cbk")?, "--json"])?;
+    let conv_warnings = string_array(&conv_json, "warnings").map_err(|e| format!("{e}: {conv_json}"))?;
+    assert!(
+        conv_warnings.iter().any(|w| w.contains("2 non-numeric text cell(s)") && w.contains("N/A")),
+        "expected CSV text warning in convert --json: {conv_warnings:?}"
+    );
+    let out_cbk2 = dir.child("from_csv_human.curvebook");
+    let conv_human = CliHarness::run(&["convert", bad_csv.to_str().ok_or("csv")?, out_cbk2.to_str().ok_or("cbk2")?])?;
+    assert!(conv_human.status.success());
+    let conv_stderr = String::from_utf8_lossy(&conv_human.stderr);
+    assert!(conv_stderr.contains("2 non-numeric text cell(s)"), "expected CSV text warning on stderr: {conv_stderr}");
+
+    // 2. CB-1966: direct CLI command with `--out out.pzfx` reports dropped-content warnings in `--json` and stderr.
+    let (direct_json, direct_stderr) = run_json_checked(&[
+        "sheet.createData",
+        "--sheet-id",
+        "xy1",
+        "--kind",
+        "xy",
+        "--rows",
+        "2",
+        "--cols",
+        "1",
+        "--auto-graph",
+        "true",
+        "--workdir",
+        &wd,
+        "--out",
+        "dropped.pzfx",
+        "--json",
+    ])?;
+    let direct_warnings = string_array(&direct_json, "warnings").map_err(|e| format!("{e}: {direct_json}"))?;
+    assert!(
+        direct_warnings.iter().any(|w| w.to_ascii_lowercase().contains("graph") || w.contains("DroppedContent") || w.contains("dropped")),
+        "expected dropped-content warning in direct --out --json: {direct_warnings:?}"
+    );
+    assert!(
+        direct_stderr.to_ascii_lowercase().contains("warning:")
+            && (direct_stderr.to_ascii_lowercase().contains("graph") || direct_stderr.contains("dropped")),
+        "expected dropped-content warning on stderr: {direct_stderr}"
+    );
+    Ok(())
+}

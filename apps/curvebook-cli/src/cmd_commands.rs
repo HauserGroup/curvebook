@@ -147,19 +147,21 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
     session.set_path_policy(policy);
 
     let outcome = with_file_hook_path(resolved_in.as_deref(), || session.execute_with_caller(spec.id, parsed.params, Caller::Cli, cancelled))?;
-    let warnings: Vec<String> = input_warnings.into_iter().map(|w| format!("input: {w}")).chain(outcome.warnings).collect();
-    for w in &warnings {
-        eprintln!("warning: {w}");
-    }
+    let mut warnings: Vec<String> = input_warnings.into_iter().map(|w| format!("input: {w}")).chain(outcome.warnings).collect();
 
     let saved_out = if let Some((ref out_path, format)) = out_target {
-        run_guarded_cli("cli.direct.export_out", || {
+        let export_warnings = run_guarded_cli("cli.direct.export_out", || {
             with_file_hook_path(resolved_in.as_deref(), || persist_session_output(&session, out_path, format))
         })?;
+        warnings.extend(export_warnings);
         Some(out_path.to_string_lossy().into_owned())
     } else {
         None
     };
+
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
 
     if parsed.json {
         let mut payload = json!({
@@ -657,8 +659,8 @@ fn resolve_and_validate_out_target(resolver: &PathResolver, raw_out: &str) -> Re
     Ok((out_path, fmt))
 }
 
-fn persist_session_output(session: &Session, out_path: &Path, format: ExportFormat) -> Result<(), CliError> {
-    crate::cmd_convert::export_from_document_with_policy(
+fn persist_session_output(session: &Session, out_path: &Path, format: ExportFormat) -> Result<Vec<String>, CliError> {
+    let summary = crate::cmd_convert::export_from_document_with_policy(
         &ExportRequest {
             doc: session.document(),
             out_path,
@@ -675,7 +677,9 @@ fn persist_session_output(session: &Session, out_path: &Path, format: ExportForm
         },
         session.path_policy(),
     )?;
-    Ok(())
+    let mut out_warnings = summary.warnings;
+    out_warnings.extend(summary.export_warnings);
+    Ok(out_warnings)
 }
 
 #[cfg(test)]
