@@ -2875,3 +2875,170 @@ No finding recorded.
 - Read in full: the rest of `crates/transform-curve` (`auc.rs` from line 880, natural, Akima, point-to-point and smoothing splines, inverse solving), `crates/transform-core/src/sheet_helpers.rs`, and the end of `crates/stats-anova/src/results.rs`, which only holds type definitions.
 - Reproduced with a temporary probe in `curvebook-engine`, removed afterwards: all three findings, apart from the LOWESS part of CB-1750.
 - Read as sound: the natural-spline equations, Akima end conditions, the smoothing penalty, effective df and its search, scaling of lambda back to X units, cubic root finding, area tables and checklist, hook lookup and coordinate remapping.
+
+#### Section: `.pzfx` files and shared XML import
+
+##### Pass 1: bugs
+
+### CB-1753 — A number with a superscript or subscript is imported as a different number
+- **Severity:** `P1`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`parse_pzfx_cell_with_context`); `crates/format-pzfx/src/import/mod.rs` (`parse_info_element`); `crates/format-pzfx/src/export.rs` (`is_pzfx_numeric_looking_text`)
+- **Evidence:** The tags are dropped, the text is joined, and the joined text is read as a number. Nothing is counted or reported.
+- **Trigger / Impact:** `<d>10<SUP>3</SUP></d>` becomes 103, `<d>5.2<SUP>2</SUP></d>` (a value with a footnote mark) becomes 5.22, and `<d>7<Sub>4</Sub></d>` becomes 74, all without a warning. An info constant `10<SUP>3</SUP>` also becomes 103. CurveBook's own export does the same to its text: a text cell `10<sup>3</sup>` returns as the number 103, and the export notice is empty.
+- **Suggested Fix:** Keep a cell as text, with a warning, when a superscript or subscript holds any text. Run the export check on the text as the importer will read it.
+
+### CB-1754 — "1,234" becomes 1234 without a warning when the column shows one or two decimals
+- **Severity:** `P2`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`resolve_ambiguous_three_digit_comma`)
+- **Evidence:** If nothing else in the file shows which separator is used, a missing `Decimals` value gives 1234 with a warning, and `Decimals="3"` gives 1.234 with a warning. Every other value takes the thousands branch with the warning switched off.
+- **Trigger / Impact:** A column with `Decimals="2"` and the values `1,234` and `5` imports as 1234 and 5, with no warning. If the file uses decimal commas the value is 1000 times too large. The number of decimals shown says little about how the data were stored.
+- **Suggested Fix:** Count this branch for the existing warning when `Decimals` is 1 or more.
+
+### CB-1755 — "1,234" in an info constant or a generated X sequence is read as 1234 without a warning
+- **Severity:** `P2`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`parse_pzfx_scalar_f64`)
+- **Evidence:** The function gets the "ambiguous" flag that data cells report and discards it. It returns only the number, so callers cannot warn.
+- **Trigger / Impact:** A constant `Dose` with value `1,234` becomes 1234 with no warning. The start and step of a generated X column use the same function, so a wrong step would rescale the whole axis (by reading).
+- **Suggested Fix:** Return the flag with the value and give the data-cell warning.
+
+### CB-1756 — Upper and lower errors are swapped when their titles stand in the table instead of the column
+- **Severity:** `P2`
+- **Location:** `crates/format-pzfx/src/import/summary_format.rs` (`normalize_error_subcolumns`); `crates/format-pzfx/src/import/mod.rs` (`apply_dataset_subcolumn_titles`)
+- **Evidence:** The order "+Error, −Error" is recognised only from titles inside the column. Titles in the table's `<SubColumnTitles>` are applied afterwards, when the values are already in place.
+- **Trigger / Impact:** `YFormat="low-high"`, titles "Mean, +Error, −Error" and values 10, 4, 1. With titles in the column the import swaps them and warns: lower 1, upper 4. With the same titles in the table there is no swap and no warning: the lower error is 4 and is titled "+Error". The bar runs from 6 to 11 instead of 9 to 14.
+- **Suggested Fix:** Resolve both kinds of titles first, then decide the order and move values and titles together.
+
+### CB-1757 — CurveBook cannot reopen a large `.pzfx` file that it exported
+- **Severity:** `P2`
+- **Location:** `crates/format-core/src/xml.rs` (`charge_vec_growth_parts`, `MAX_XML_DOM_BYTES`); `crates/format-pzfx/src/import/mod.rs` (`pzfx_xml_parse_options`)
+- **Evidence:** The importer builds the whole XML tree under a 64 MiB limit and charges several hundred bytes for each value. `docs/file-formats.md` states a limit of 10,000,000 cells.
+- **Trigger / Impact:** A table of 200 columns by 1000 rows exports to a 3 MB file without a warning. Importing it fails: "parsed XML DOM heap memory 67108883 bytes exceeds budget 67108864 bytes". 150 columns by 1000 rows still works.
+- **Suggested Fix:** Stream cells into columns, or store elements with only text without a child list. Until then, warn on export and document the real limit.
+
+### CB-1758 — The export notice says nothing about several things that `.pzfx` export loses
+- **Severity:** `P3`
+- **Location:** `crates/format-pzfx/src/export.rs` (`collect_sheet_metadata_preflight_notes`, `collect_info_sheet_preflight_notes`); `crates/format-pzfx/src/richtext.rs` (`classify_curvebook_inline_tag`)
+- **Evidence:** The notice covers only part of what is dropped. The desktop shows its confirmation only when something is listed, and `convert --strict` relies on the same list.
+- **Trigger / Impact:** After export and import, an underlined, coloured title is plain text, the text constant `00451` is the number 451, and the text `2026-01-15` is a date. The notice is empty each time; the `.prism` export does warn about the constants. By reading, scientific-notation flags, alignment, section titles and the alert text of an info sheet are also dropped without a note.
+- **Suggested Fix:** Add the missing checks and list every field of the table format metadata, so that a new field cannot be forgotten.
+
+### CB-1759 — An excluded text cell such as "5*" returns as the number 5
+- **Severity:** `P3`
+- **Location:** `crates/format-pzfx/src/export.rs` (`slice_has_active_asterisk_text`, `write_d_cell`)
+- **Evidence:** The check that protects text ending in an asterisk skips excluded cells, and the importer then strips the asterisk.
+- **Trigger / Impact:** An excluded text cell `5*` comes back as an excluded number 5, with an empty notice. Results change only if the cell is included again later.
+- **Suggested Fix:** Include excluded cells in the check.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+### CB-1760 — Each value in a `.pzfx` file is converted to text and classified four times
+- **Severity:** `P3`
+- **Location:** `crates/format-pzfx/src/import/cell_parse.rs` (`collect_document_decimal_evidence`, `collect_table_decimal_evidence`, `build_column_parse_context`)
+- **Evidence:** Evidence for the decimal separator is collected for the file, again for each table and again for each column, and the cell is then parsed. By reading.
+- **Trigger / Impact:** Three unnecessary passes over all cells on each import. The time was not measured.
+- **Suggested Fix:** Collect once per column and add up for the table and the file.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: `.pzfx` files and shared XML import
+
+- One reviewer read all production code in `crates/format-pzfx` and the XML, rich text, preamble, preflight and shared import code in `crates/format-core`; `error.rs` was skimmed. Test files were not audited.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1760 and the parts marked as only read.
+- Reported sound by the reviewer, not rerun: explicit separator settings, exclusions, SD, SEM and CV layouts, XML limits, encodings, entities and escaping.
+- Not recorded: X errors without a stated type are read as SD without a warning. A test expects this.
+
+#### Section: `.prism` files
+
+##### Pass 1: bugs
+
+### CB-1761 — Exporting X replicates or summarised X values to `.prism` writes a wrong X or a wrong X error
+- **Severity:** `P1`
+- **Location:** `crates/format-archive/src/export/data.rs` (`write_xy_x_csv_row`, `write_xy_x_dataset`); `crates/format-archive/src/export/preflight.rs` (`collect_archive_archetype_preflight_notes`)
+- **Evidence:** When X has two or more subcolumns, the first two are written as "mean, SD" whatever they contain. Y columns are converted by type; X columns are not. The check only reports layouts with more than two subcolumns.
+- **Trigger / Impact:** Results after export and import:
+  - X replicates 4 and 6: CurveBook analyses X = 5; the file holds X = 4, SD = 6. No warning.
+  - X = 10, SEM = 1: becomes SD = 1. No warning.
+  - X = 10 with limits 8 and 13: becomes SD = 8, the lower limit itself. The warning says "truncated to 2 subcolumns".
+  - X = 200, CV 5%, n = 4: becomes SD = 5 instead of 10. Same warning.
+- **Suggested Fix:** Convert by type (replicates to mean and SD, CV and SEM to SD) and report every type except single values and mean with SD.
+
+### CB-1762 — Elapsed times in days, months or an unknown unit are exported as hours
+- **Severity:** `P2`
+- **Location:** `crates/format-archive/src/schema.rs` (`elapsed_unit_seconds_factor`); `crates/format-archive/src/export/data.rs` (`normalize_datetime_unit`)
+- **Evidence:** Both functions treat any unit they do not know as hours. Such units are common: the `.pzfx` importer uses the X title as the unit, and `x_mode: "time"` sets the unit "Time".
+- **Trigger / Impact:** A `.pzfx` table with elapsed X and the title "Time (days)", values 7 and 14, exported to `.prism` and opened again: the unit is now "Hours", and the values are still 7 and 14. No warning. Seven days have become seven hours, so rate constants are 24 times too high.
+- **Suggested Fix:** Return nothing for an unknown unit, use the existing plain-number fallback, and add a note.
+
+### CB-1763 — A frozen analysis in a `.prism` file is recalculated on import
+- **Severity:** `P2`
+- **Location:** `crates/format-archive/src/analyses/import.rs` (`import_external_analyses`)
+- **Evidence:** `isFrozen` is read for every sheet but used only for data tables (`external.rs:260`). `ResultSheet::frozen` is never set. By reading.
+- **Trigger / Impact:** The author froze a *t* test and then edited the data. CurveBook replaces the stored result with one from the current data. It may warn that values differ, but does not say that the result was frozen.
+- **Suggested Fix:** Import such an analysis as a read-only snapshot, with the reason "frozen in the source file".
+
+### CB-1764 — Stored pairwise comparisons can vanish without a warning
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/analyses/translate.rs` (`parse_multiplicity`); `crates/format-archive/src/analyses/crosswalk.rs` (`compare_pairwise_ref`)
+- **Evidence:** For an all-pairs design whose test is `NO_TEST`, the import makes a live ANOVA without comparisons. If the file does hold comparisons, the check against the stored results finds no matching pair and returns silently. The same setting blocks the import for "control against all", because real files held comparisons there. By reading; no example file with stored all-pairs comparisons was available.
+- **Trigger / Impact:** The project would open with the overall ANOVA only and no message about the missing comparisons.
+- **Suggested Fix:** Keep the analysis read-only when stored comparisons have no counterpart, or report them.
+
+### CB-1765 — Large stored result tables are cut off without a warning
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/analyses/import.rs` (`import_result_tabs_3hop`, `load_single_result_tab`); `crates/format-archive/src/analyses/mod.rs`
+- **Evidence:** The import keeps at most 32 tabs, 10,000 rows and a fixed number of columns, without a warning or a note on the tab. By reading.
+- **Trigger / Impact:** A read-only result with more than 10,000 rows looks complete, and the snapshot is the project's only copy.
+- **Suggested Fix:** Warn, and write "first N of M rows" in the footnote.
+
+### CB-1766 — Stored result tables lose a generated X column
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/analyses/import.rs` (`resolve_view_x_width`)
+- **Evidence:** X given as start and step takes no column in the stored data. Data tables rebuild it; result tables skip it without a warning. By reading.
+- **Trigger / Impact:** The table shows Y values without their X values.
+- **Suggested Fix:** Build the column from the start and step.
+
+### CB-1767 — Limits without a central value are lost on export, and a limit on the wrong side is changed
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/export/data.rs` (`write_dataset_cols_csv_row`, `ConvertLimitsToOffsets`)
+- **Evidence:** Limits are written as distances from the centre. Without a centre both are left empty; a negative distance is set to 0.
+- **Trigger / Impact:** A row with no centre and the limits 8 and 13 comes back empty. A row 10 with limits 11 and 13 comes back with a lower distance of 0, so its lower limit is now 10. The warning says only "converted to high/low offsets".
+- **Suggested Fix:** Count and report the affected rows.
+
+### CB-1768 — Text constants such as "00451" open as the number 451
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/import/external.rs` (`parse_info_string_value`)
+- **Evidence:** Any text that reads as a number becomes one, without a warning. The export warns that this may happen; the import does not. `.pzfx` import does the same (CB-1758).
+- **Trigger / Impact:** The lot number `00451` becomes 451. By reading, identifiers of more than about 15 digits lose digits.
+- **Suggested Fix:** Keep the text when the number would not print back the same way.
+
+### CB-1769 — One text cell turns a continuous variable into a categorical one after export
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/src/export/data.rs` (`write_multivariable_columns_json`)
+- **Evidence:** A continuous variable with any text cell is written as categorical and marked as chosen by hand. The export notice does not mention it.
+- **Trigger / Impact:** A continuous column 1.2, 3.4, "n.d.", 5.6 comes back as categorical with the choice locked, so models treat it as a factor.
+- **Suggested Fix:** Name the variable in the export notice.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded. Two texts are out of date: `analyses/registry.rs:105` and `crosswalk.rs:149` say Type-7 quantiles, but the default is type 6.
+
+#### Coverage: `.prism` files
+
+- One reviewer read all production code in `crates/format-archive` except the end of `lib.rs`, and the engine code that opens these files. Test files were searched only.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1761, CB-1762 and CB-1767 to CB-1769. CB-1763 to CB-1766 were only read; no archive with these features was built.
+- Reported sound by the reviewer, not rerun: mapping of post-tests, control columns and selected pairs, one-tailed designs, FDR levels, read-only marking, disagreement warnings, error order, and archive limits.
+- Not settled: whether blank lines in the stored data can shift row exclusions, and how files with CV values are read.
