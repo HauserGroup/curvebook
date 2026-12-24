@@ -457,30 +457,14 @@ fn skip_opaque_template_body(text: &str, body_start: usize, raw_open_name: &str)
     Some((body_start + close_end, body.len(), String::from(class)))
 }
 
+fn is_pzfx_rich_text_tag(local: &str) -> bool {
+    ["b", "i", "u", "sup", "sub", "font", "br"].iter().any(|tag| local.eq_ignore_ascii_case(tag))
+}
+
 /// Inline mixed-content rich-text parents whose child tag order reflects user prose rather than
 /// XML container schema order (for example `H<SUB>2</SUB>O <I>in vitro</I>` vs `<I>V</I><SUB>max</SUB>`).
 fn is_mixed_content_rich_text_parent(parent: &str) -> bool {
-    matches!(
-        parent,
-        "Title"
-            | "d"
-            | "FloatingNote"
-            | "Font"
-            | "Notes"
-            | "Note"
-            | "Value"
-            | "Description"
-            | "B"
-            | "I"
-            | "U"
-            | "SUP"
-            | "SUB"
-            | "b"
-            | "i"
-            | "u"
-            | "sup"
-            | "sub"
-    )
+    matches!(parent, "Title" | "d" | "FloatingNote" | "Notes" | "Note" | "Value" | "Description") || is_pzfx_rich_text_tag(parent)
 }
 
 fn attr_val<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -715,9 +699,9 @@ fn observe_table_child_start(state: &mut PzfxScanState<'_>, local: &str, attrs: 
 fn observe_rich_text_and_info_start(state: &mut PzfxScanState<'_>, local: &str, attrs: &[(String, String)], self_closing: bool) {
     if matches!(local, "Title" | "Note" | "Notes" | "Description") && !self_closing {
         state.in_title_or_note += 1;
-    } else if state.in_title_or_note > 0 && matches!(local, "b" | "i" | "u" | "sup" | "sub" | "Font" | "br" | "B" | "I" | "U" | "Sup" | "Sub") {
+    } else if state.in_title_or_note > 0 && is_pzfx_rich_text_tag(local) {
         bump_key(&mut state.obs.rich_text_tags, local);
-        if local == "Font"
+        if local.eq_ignore_ascii_case("font")
             && let Some(face) = attr_val(attrs, "Face")
             && face.trim().eq_ignore_ascii_case("symbol")
         {

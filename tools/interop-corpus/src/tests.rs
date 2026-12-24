@@ -965,3 +965,29 @@ fn archive_observation_handles_uppercase_exts_entry_order_boms_case_keys_and_doc
     assert_eq!(pzfx_obs.parse_error_class, None);
     assert_eq!(pzfx_obs.root_shape, "bare_root");
 }
+
+#[test]
+fn observes_uppercase_pzfx_rich_text_tags_and_classifies_all_doc_safety_caps() {
+    use curvebook_doc::DocError;
+    use curvebook_format::FormatError;
+
+    let xml = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<PrismFile PrismXMLVersion=\"6.00\">",
+        "<Table ID=\"T0\" TableType=\"Column\">",
+        "<Title>H<SUP>2</SUP>O<SUB>2</SUB></Title>",
+        "<Note><FONT Face=\"Symbol\">a</FONT><BR/>done</Note>",
+        "</Table></PrismFile>",
+    );
+    let obs = observe_pzfx_bytes(xml.as_bytes(), "id", "unix:0", "s", "r", "CC0-1.0").unwrap();
+    assert_eq!(obs.rich_text_tags.get("SUP").copied(), Some(1));
+    assert_eq!(obs.rich_text_tags.get("SUB").copied(), Some(1));
+    assert_eq!(obs.rich_text_tags.get("FONT").copied(), Some(1));
+    assert_eq!(obs.rich_text_tags.get("BR").copied(), Some(1));
+    assert!(obs.has_symbol_font);
+
+    assert!(is_documented_safety_cap_error(&FormatError::Doc(DocError::ImageAssetsTooLarge { total_bytes: 100, max_bytes: 50 })));
+    assert!(is_documented_safety_cap_error(&FormatError::Doc(DocError::ProjectCellTextTooLarge { total_bytes: 100, max_bytes: 50 })));
+    assert!(!is_documented_safety_cap_error(&FormatError::Doc(DocError::EmptyIdentifier)));
+    assert!(!is_documented_safety_cap_error(&FormatError::Doc(DocError::TitleTooLong { byte_len: 300, max: 256 })));
+}
