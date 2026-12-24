@@ -161,6 +161,26 @@ pub(super) fn validate_positive_rect(rect: RectPt, pointer: &str) -> Result<(), 
     Ok(())
 }
 
+/// Proportionally scale existing crop insets when an image's `bounds_pt` changes (`CB-1727`).
+pub(super) fn scale_crop_for_bounds_change(crop: CropInsetsPt, old_bounds: RectPt, new_bounds: RectPt) -> CropInsetsPt {
+    let sx = if old_bounds.width.is_finite() && old_bounds.width > 0.0 && new_bounds.width.is_finite() && new_bounds.width > 0.0 {
+        new_bounds.width / old_bounds.width
+    } else {
+        1.0
+    };
+    let sy = if old_bounds.height.is_finite() && old_bounds.height > 0.0 && new_bounds.height.is_finite() && new_bounds.height > 0.0 {
+        new_bounds.height / old_bounds.height
+    } else {
+        1.0
+    };
+    CropInsetsPt {
+        left_pt: (crop.left_pt * sx).max(0.0),
+        right_pt: (crop.right_pt * sx).max(0.0),
+        top_pt: (crop.top_pt * sy).max(0.0),
+        bottom_pt: (crop.bottom_pt * sy).max(0.0),
+    }
+}
+
 /// Apply optional `crop` patch onto `base` and verify the visible region does not collapse.
 pub(super) fn apply_crop_patch(val: Option<&Value>, bounds: RectPt, base: CropInsetsPt) -> Result<CropInsetsPt, EngineError> {
     let mut next = base;

@@ -1070,3 +1070,168 @@ fn graph_commands_presets_linked_axes_overlays_and_resize_regressions() {
         panic!("expected EmbeddedImage");
     }
 }
+
+#[test]
+fn layout_equalize_resize_spec_panel_options_and_image_crop_regressions() {
+    use curvebook_doc::{LayoutItem, PageOrientation, PhysicalUnit};
+
+    let mut s = Session::new();
+
+    // Two datasets with very different Y tick label widths -> different left plot margins.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d_small", "kind": "xy", "cols": 1, "rows": 3 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "d_small", "values": [1.0, 2.0, 3.0] }));
+    for (r, y) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d_small", "row": r, "col": 0, "value": y }));
+    }
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d_big", "kind": "xy", "cols": 1, "rows": 3 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "d_big", "values": [1.0, 2.0, 3.0] }));
+    for (r, y) in [1_000_000.0, 2_000_000.0, 3_000_000.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d_big", "row": r, "col": 0, "value": y }));
+    }
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g_small", "data_sheet_id": "d_small", "kind": "xy" }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g_big", "data_sheet_id": "d_big", "kind": "xy" }));
+
+    // CB-1721 (freeform + align_plot_origins): equalized panels actually draw at reported plot width.
+    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_eq", "width": 500.0, "height": 500.0, "unit": "pt", "align_plot_origins": true }));
+    let p_a = ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_small", "bounds_pt": [20.0, 20.0, 220.0, 180.0] }));
+    let p_b = ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_big", "bounds_pt": [20.0, 220.0, 220.0, 180.0] }));
+    // CB-1729: layout.addPanel returns panel_id.
+    assert_eq!(p_a.payload["panel_id"].as_str(), Some("panel-1"));
+    assert_eq!(p_b.payload["panel_id"].as_str(), Some("panel-2"));
+
+    let eq_out = ok_cmd(&mut s, "layout.equalizeScaling", json!({ "sheet_id": "lay_eq", "mode": "match_smallest" }));
+    let panels_arr = eq_out.payload["panels"].as_array().unwrap();
+    let rep_w0 = panels_arr[0]["rendered_plot_width_pt"].as_f64().unwrap();
+    let rep_w1 = panels_arr[1]["rendered_plot_width_pt"].as_f64().unwrap();
+    assert!((rep_w0 - rep_w1).abs() < 0.5, "CB-1721: equalized freeform panels must have equal drawn plot widths ({rep_w0} vs {rep_w1})");
+    // Verify against compiled layout scene clip rects.
+    let compiled = curvebook_chart::compile_layout(s.document().layout_sheet(&SheetId::new("lay_eq")).unwrap(), s.document()).unwrap();
+    let panel_axes_w = |scene: &curvebook_chart::ChartScene, panel_group: &str| -> f64 {
+        let mut depth = 0usize;
+        let mut panel_depth = None;
+        let mut axes_depth = None;
+        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        for prim in &scene.primitives {
+            match prim {
+                curvebook_chart::ScenePrimitive::PushGroup { id } => {
+                    depth += 1;
+                    if panel_depth.is_none() && id == panel_group {
+                        panel_depth = Some(depth);
+                    } else if panel_depth.is_some() && axes_depth.is_none() && id == "axes" {
+                        axes_depth = Some(depth);
+                    }
+                }
+                curvebook_chart::ScenePrimitive::PopGroup => {
+                    if axes_depth == Some(depth) {
+                        axes_depth = None;
+                    }
+                    if panel_depth == Some(depth) {
+                        break;
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                curvebook_chart::ScenePrimitive::Path { path, .. } if axes_depth.is_some() => {
+                    for cmd in &path.commands {
+                        if let curvebook_chart::PathCmd::MoveTo(p) | curvebook_chart::PathCmd::LineTo(p) = cmd {
+                            min_x = min_x.min(p.x);
+                            max_x = max_x.max(p.x);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(min_x.is_finite() && max_x > min_x, "no axes found in {panel_group}");
+        max_x - min_x
+    };
+    let drawn_w0 = panel_axes_w(&compiled, "panel-1");
+    let drawn_w1 = panel_axes_w(&compiled, "panel-2");
+    assert!((drawn_w0 - rep_w0).abs() < 0.5, "CB-1721: panel-1 drawn {drawn_w0} != reported {rep_w0}");
+    assert!((drawn_w1 - rep_w1).abs() < 0.5, "CB-1721: panel-2 drawn {drawn_w1} != reported {rep_w1}");
+    assert!((drawn_w0 - drawn_w1).abs() < 0.5, "CB-1721: aligned panels must draw at equal plot width ({drawn_w0} vs {drawn_w1})");
+
+    // CB-1721 (protrusion_grid enabled): reported width must match actual protrusion-grid drawn width.
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_eq", "spec": { "protrusion_grid": { "enabled": true } } }));
+    let eq_pg = ok_cmd(&mut s, "layout.equalizeScaling", json!({ "sheet_id": "lay_eq", "mode": "match_smallest" }));
+    let pg_rep_w0 = eq_pg.payload["panels"][0]["rendered_plot_width_pt"].as_f64().unwrap();
+    let compiled_pg = curvebook_chart::compile_layout(s.document().layout_sheet(&SheetId::new("lay_eq")).unwrap(), s.document()).unwrap();
+    let pg_drawn_w0 = panel_axes_w(&compiled_pg, "panel-1");
+    assert!((pg_drawn_w0 - pg_rep_w0).abs() < 0.5, "CB-1721 (protrusion_grid): drawn {pg_drawn_w0} != reported {pg_rep_w0}");
+
+    // CB-1729: layout.addPanel rejects inapplicable options per panel kind.
+    assert_eq!(
+        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "table", "source_sheet_id": "d_small", "badge_override": "X" })).unwrap_err().code,
+        ErrorCode::BadInput
+    );
+    assert_eq!(
+        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "table", "source_sheet_id": "d_small", "scale_percent": 50.0 })).unwrap_err().code,
+        ErrorCode::BadInput
+    );
+    assert_eq!(
+        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_small", "markdown": "ignored" })).unwrap_err().code,
+        ErrorCode::BadInput
+    );
+
+    // CB-1730: replacing items via layout.setSpec prunes dangling keep_own_axis_label_panel_ids and protrusion_grid.placements.
+    ok_cmd(&mut s, "layout.setSpec", json!({
+        "sheet_id": "lay_eq",
+        "spec": {
+            "keep_own_axis_label_panel_ids": ["panel-2"],
+            "protrusion_grid": { "placements": [{ "item_id": "panel-2", "row": 0, "col": 1 }] }
+        }
+    }));
+    assert_eq!(s.document().layout_sheet(&SheetId::new("lay_eq")).unwrap().spec.keep_own_axis_label_panel_ids, vec!["panel-2"]);
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_eq", "spec": { "items": [] } }));
+    let pruned_spec = &s.document().layout_sheet(&SheetId::new("lay_eq")).unwrap().spec;
+    assert!(pruned_spec.keep_own_axis_label_panel_ids.is_empty(), "CB-1730: keep_own_axis_label_panel_ids must be pruned");
+    assert!(pruned_spec.protrusion_grid.placements.is_empty(), "CB-1730: protrusion_grid.placements must be pruned");
+
+    // CB-1725: partial spec with portrait width/height on a landscape layout updates orientation and does not swap.
+    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_land", "width": 200.0, "height": 100.0, "unit": "mm", "orientation": "landscape" }));
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_land", "spec": { "width": 100.0, "height": 200.0 } }));
+    let land_spec = &s.document().layout_sheet(&SheetId::new("lay_land")).unwrap().spec;
+    assert_eq!(land_spec.orientation, PageOrientation::Portrait, "CB-1725: orientation must update from size");
+    let land_pt = land_spec.page_size_pt();
+    assert!((land_pt.width - PhysicalUnit::Millimeters.to_points(100.0)).abs() < 1e-4, "CB-1725: width must be 100mm, not swapped");
+    assert!((land_pt.height - PhysicalUnit::Millimeters.to_points(200.0)).abs() < 1e-4, "CB-1725: height must be 200mm, not swapped");
+
+    // CB-1726: changing only unit converts stored width & height so physical size stays constant.
+    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_unit", "width": 174.0, "height": 120.0, "unit": "mm" }));
+    let pt_before = s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec.page_size_pt();
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_unit", "unit": "in" }));
+    let after_top = &s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec;
+    assert_eq!(after_top.unit, PhysicalUnit::Inches);
+    assert!((after_top.page_size_pt().width - pt_before.width).abs() < 1e-4, "CB-1726: top-level unit change must preserve physical width");
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_unit", "spec": { "unit": "Centimeters" } }));
+    let after_spec = &s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec;
+    assert_eq!(after_spec.unit, PhysicalUnit::Centimeters);
+    assert!((after_spec.page_size_pt().width - pt_before.width).abs() < 1e-4, "CB-1726: partial spec unit change must preserve physical width");
+
+    // CB-1722 (layout half) & CB-1727: locked-aspect layout image stays square on page preset change; cropping scales on updateImage resize.
+    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_img", "width": 300.0, "height": 300.0, "unit": "pt" }));
+    let png_b64 = encode_base64(&crate::graph_and_layout::encode_quadrant_png(100, 100));
+    ok_cmd(&mut s, "layout.insertImage", json!({
+        "sheet_id": "lay_img",
+        "panel_id": "img1",
+        "bytes_base64": png_b64,
+        "bounds_pt": [20.0, 20.0, 200.0, 200.0],
+        "lock_aspect_ratio": true,
+        "crop": { "left_pt": 50.0, "right_pt": 0.0, "top_pt": 20.0, "bottom_pt": 0.0 }
+    }));
+    // CB-1727: halve width to 100pt -> crop.left_pt becomes 25pt; shrink to 40pt -> succeeds with left_pt == 10pt.
+    ok_cmd(&mut s, "layout.updateImage", json!({ "sheet_id": "lay_img", "panel_id": "img1", "width_pt": 100.0 }));
+    if let LayoutItem::EmbeddedImage { bounds_pt, crop, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
+        assert!((bounds_pt.width - 100.0).abs() < 1e-6 && (bounds_pt.height - 100.0).abs() < 1e-6);
+        assert!((crop.left_pt - 25.0).abs() < 1e-6 && (crop.top_pt - 10.0).abs() < 1e-6, "CB-1727: crop must scale proportionally");
+    }
+    ok_cmd(&mut s, "layout.updateImage", json!({ "sheet_id": "lay_img", "panel_id": "img1", "width_pt": 40.0 }));
+    if let LayoutItem::EmbeddedImage { bounds_pt, crop, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
+        assert!((bounds_pt.width - 40.0).abs() < 1e-6);
+        assert!((crop.left_pt - 10.0).abs() < 1e-6, "CB-1727: shrinking below original crop must scale crop and succeed");
+    }
+    // CB-1722 (layout half): non-square canvas preset keeps locked-aspect layout image square.
+    ok_cmd(&mut s, "layout.applyCanvasPreset", json!({ "sheet_id": "lay_img", "preset": "Slide16x9", "resize_mode": "ProportionalScale" }));
+    if let LayoutItem::EmbeddedImage { bounds_pt, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
+        assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4, "CB-1722: locked-aspect layout image must stay square (got {}x{})", bounds_pt.width, bounds_pt.height);
+    }
+}

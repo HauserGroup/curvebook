@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use super::analysis::{json_object_has_all_keys, merge_json_struct, parse_u64_json_value, strip_null_default_keys};
 use super::export::compile_scene_for_sheet;
-use super::graph::{parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rgba8, safe_scale_ratio, scale_finite, scale_rect_pt};
+use super::graph::{
+    parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rgba8, safe_scale_ratio, scale_finite, scale_locked_rect_pt, scale_rect_pt,
+};
 use super::helpers::{bad_input, bad_input_ptr, next_unique_sheet_id, parse_sheet_id, require_layout_sheet, require_layout_sheet_mut};
 use super::params::deserialize_strict;
 use super::{CommandSpec, Ctx};
@@ -212,6 +214,13 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
                 "shared_legend",
             ];
 
+            let old_unit = spec.unit;
+            let patch_obj = spec_val.as_object();
+            let has_width = patch_obj.is_some_and(|o| o.contains_key("width"));
+            let has_height = patch_obj.is_some_and(|o| o.contains_key("height"));
+            let has_orientation = patch_obj.is_some_and(|o| o.contains_key("orientation"));
+            let has_unit = patch_obj.is_some_and(|o| o.contains_key("unit"));
+
             let merged = if json_object_has_all_keys(spec_val, FULL_LAYOUT_SPEC_KEYS) {
                 spec_val.clone()
             } else {
@@ -239,9 +248,30 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
                 mapped.details = err.details.take().or_else(|| Some(json!({ "pointer": "/spec" })));
                 mapped
             })?;
+            // CB-1726: when only `unit` changes in a partial `spec` overlay, convert stored dimensions so physical size stays constant.
+            if has_unit && !has_width && !has_height && spec.unit != old_unit {
+                spec.width = spec.unit.from_points(old_unit.to_points(spec.width));
+                spec.height = spec.unit.from_points(old_unit.to_points(spec.height));
+            }
+            // CB-1725: mirror top-level orientation/dimension rules for partial `spec` overlays.
+            if has_orientation && !has_width && !has_height {
+                let should_swap = match spec.orientation {
+                    PageOrientation::Portrait => spec.width > spec.height,
+                    PageOrientation::Landscape => spec.height > spec.width,
+                };
+                if should_swap {
+                    std::mem::swap(&mut spec.width, &mut spec.height);
+                }
+            } else if (has_width || has_height) && !has_orientation {
+                spec.orientation = if spec.width >= spec.height { PageOrientation::Landscape } else { PageOrientation::Portrait };
+            }
         } else {
             apply_layout_spec_fields(spec, &params.fields)?;
         }
+        // CB-1730: prune dangling per-panel settings whenever items change or are replaced.
+        let valid_ids: std::collections::HashSet<&str> = spec.items.iter().map(LayoutItem::id).collect();
+        spec.keep_own_axis_label_panel_ids.retain(|pid| valid_ids.contains(pid.as_str()));
+        spec.protrusion_grid.placements.retain(|p| valid_ids.contains(p.item_id.as_str()));
         Ok((spec.page_size_pt(), spec.items.len(), collect_layout_out_of_bounds_warnings(spec)))
     })?;
     if let Some(title) = params.title {
@@ -304,12 +334,19 @@ fn resize_layout_spec(spec: &mut LayoutSpec, preset: FigureCanvasPreset, mode: C
                     *font_size_pt = scale_finite(*font_size_pt, scale_1d, "layout.text_callout.font_size_pt")?.max(0.5);
                 }
             }
-            LayoutItem::EmbeddedImage { bounds_pt, crop, border, .. } => {
-                *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
-                crop.left_pt = scale_finite(crop.left_pt, sx, "layout.image.crop.left_pt")?;
-                crop.right_pt = scale_finite(crop.right_pt, sx, "layout.image.crop.right_pt")?;
-                crop.top_pt = scale_finite(crop.top_pt, sy, "layout.image.crop.top_pt")?;
-                crop.bottom_pt = scale_finite(crop.bottom_pt, sy, "layout.image.crop.bottom_pt")?;
+            LayoutItem::EmbeddedImage { bounds_pt, lock_aspect_ratio, crop, border, .. } => {
+                let (cx, cy) = if *lock_aspect_ratio {
+                    let (scaled, u) = scale_locked_rect_pt(*bounds_pt, sx, sy)?;
+                    *bounds_pt = scaled;
+                    (u, u)
+                } else {
+                    *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+                    (sx, sy)
+                };
+                crop.left_pt = scale_finite(crop.left_pt, cx, "layout.image.crop.left_pt")?;
+                crop.right_pt = scale_finite(crop.right_pt, cx, "layout.image.crop.right_pt")?;
+                crop.top_pt = scale_finite(crop.top_pt, cy, "layout.image.crop.top_pt")?;
+                crop.bottom_pt = scale_finite(crop.bottom_pt, cy, "layout.image.crop.bottom_pt")?;
                 if mode == CanvasResizeMode::ProportionalScale
                     && let Some(b) = border
                 {
@@ -352,7 +389,14 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
         spec.orientation = fresh.orientation;
     }
     if let Some(ref unit_val) = fields.unit {
-        spec.unit = parse_physical_unit(unit_val)?;
+        let next_unit = parse_physical_unit(unit_val)?;
+        // CB-1726: when `unit` changes without explicit `width`/`height`, convert stored dimensions to preserve physical size.
+        if fields.width.is_none() && fields.height.is_none() && next_unit != spec.unit {
+            let old_unit = spec.unit;
+            spec.width = next_unit.from_points(old_unit.to_points(spec.width));
+            spec.height = next_unit.from_points(old_unit.to_points(spec.height));
+        }
+        spec.unit = next_unit;
     }
     if let Some(w) = fields.width {
         spec.width = w;

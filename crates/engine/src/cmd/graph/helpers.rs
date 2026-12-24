@@ -421,7 +421,7 @@ fn resize_gdo(gdo: &mut GraphicalDataObject, mode: CanvasResizeMode, scale_1d: f
     Ok(())
 }
 
-fn scale_locked_rect_pt(rect: RectPt, sx: f64, sy: f64) -> Result<(RectPt, f64), EngineError> {
+pub(crate) fn scale_locked_rect_pt(rect: RectPt, sx: f64, sy: f64) -> Result<(RectPt, f64), EngineError> {
     let u = sx.min(sy);
     let slot_x = scale_finite(rect.x, sx, "rect.x")?;
     let slot_y = scale_finite(rect.y, sy, "rect.y")?;
