@@ -403,11 +403,16 @@ fn build_km_from_survival_table(
     } else {
         graph.spec.series.iter().filter(|s| s.data_set_index < surv.cohorts.len()).map(|s| s.data_set_index).collect()
     };
+    let custom_coding = extract_km_status_coding(km_result);
 
     let mut out = Vec::with_capacity(indices.len());
     for (pos, &c_idx) in indices.iter().enumerate() {
         let Some(cohort_col) = surv.cohorts.get(c_idx) else { continue };
-        let raw_obs = match surv.cohort_observations(c_idx) {
+        let raw_obs_res: Result<Vec<curvebook_doc::SurvivalObservation>, String> = match custom_coding {
+            Some(coding) => cohort_observations_with_coding(surv, c_idx, coding),
+            None => surv.cohort_observations(c_idx).map_err(|err| err.to_string()),
+        };
+        let raw_obs = match raw_obs_res {
             Ok(obs) => obs,
             Err(err) => {
                 warnings.push(ChartWarning::new(
@@ -780,10 +785,12 @@ fn build_km_step_path(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &Seg
         if tail_hi < seg_lo || first_all.time > seg_hi {
             continue;
         }
+        let seg_end_t = tail_hi.min(seg_hi);
 
         let mut started = false;
         let mut prev_ya: Option<f64> = None;
         let mut prev_yseg: Option<usize> = None;
+        let mut last_x_t: Option<f64> = None;
         if first_all.time < seg_lo {
             let y0_val = transform_km_value(eval_km_at(&cohort.steps, seg_lo, cohort.staircase), cohort.display_metric, scale_pct);
             if let (Some(x0), Some((y0_seg, y0))) = (seg_x.map_strict(seg_lo), y_axis.map_value(y0_val)) {
@@ -791,17 +798,41 @@ fn build_km_step_path(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &Seg
                 started = true;
                 prev_ya = Some(y0);
                 prev_yseg = Some(y0_seg);
+                last_x_t = Some(seg_lo);
             }
         }
         for st in &cohort.steps {
             if st.time < seg_lo - 1e-12 || st.time > seg_hi + 1e-12 {
                 continue;
             }
-            let y_val = transform_km_value(st.survival, cohort.display_metric, scale_pct);
-            let (Some(xb), Some((yb_seg, yb))) = (seg_x.map_strict(st.time), y_axis.map_value(y_val)) else {
+            let clamped_t = st.time.clamp_or_lo(seg_lo, seg_hi);
+            let Some(xb) = seg_x.map_strict(clamped_t) else {
                 prev_ya = None;
                 prev_yseg = None;
                 started = false;
+                continue;
+            };
+            let y_val = transform_km_value(st.survival, cohort.display_metric, scale_pct);
+            let Some((yb_seg, yb)) = y_axis.map_value(y_val) else {
+                // Before resetting across an off-axis Y step (e.g. dropping below Y min or into a
+                // Y break gap), complete the horizontal plateau up to `xb` and exit cleanly at the
+                // current Y-segment boundary (`CB-1733`).
+                if started
+                    && cohort.staircase
+                    && let Some(ya) = prev_ya
+                {
+                    path_line(&mut step_path, PointPt::new(xb, ya));
+                    if let Some(py_seg) = prev_yseg.and_then(|i| y_axis.segments.get(i)) {
+                        let (edge_y, _) = py_seg.map_clamped(y_val);
+                        if (edge_y - ya).abs() > 1e-6 {
+                            path_line(&mut step_path, PointPt::new(xb, edge_y));
+                        }
+                    }
+                }
+                prev_ya = None;
+                prev_yseg = None;
+                started = false;
+                last_x_t = Some(clamped_t);
                 continue;
             };
             if !started {
@@ -826,15 +857,24 @@ fn build_km_step_path(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &Seg
             }
             prev_ya = Some(yb);
             prev_yseg = Some(yb_seg);
+            last_x_t = Some(clamped_t);
         }
-        if tail_hi > last_all.time && last_all.time <= seg_hi {
-            let last_val = transform_km_value(last_all.survival, cohort.display_metric, scale_pct);
-            if let (Some(xe), Some((_, yl))) = (seg_x.map_strict(tail_hi.min(seg_hi)), y_axis.map_value(last_val)) {
-                if started {
-                    path_line(&mut step_path, PointPt::new(xe, yl));
-                } else if let Some(xs) = seg_x.map_strict(seg_lo.max(last_all.time)) {
-                    path_move(&mut step_path, PointPt::new(xs, yl));
-                    path_line(&mut step_path, PointPt::new(xe, yl));
+        // Extend the curve at its current survival level to the end of this X-axis segment (or
+        // `tail_hi` if follow-up ends earlier) so shortened/broken time axes never stop early (`CB-1733`).
+        if started
+            && last_x_t.is_none_or(|lt| seg_end_t > lt + 1e-12)
+            && let Some(xe) = seg_x.map_strict(seg_end_t)
+        {
+            if cohort.staircase {
+                if let Some(ya) = prev_ya {
+                    path_line(&mut step_path, PointPt::new(xe, ya));
+                }
+            } else {
+                let end_val = transform_km_value(eval_km_at(&cohort.steps, seg_end_t, false), cohort.display_metric, scale_pct);
+                if let Some((ye_seg, ye)) = y_axis.map_value(end_val)
+                    && prev_yseg == Some(ye_seg)
+                {
+                    path_line(&mut step_path, PointPt::new(xe, ye));
                 }
             }
         }
@@ -1136,5 +1176,6 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
 mod survival_nar;
 
 use survival_nar::{
-    cohort_nar_rows, draw_number_at_risk_table, extract_censored_from_nar_rows, find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time,
+    cohort_nar_rows, cohort_observations_with_coding, draw_number_at_risk_table, extract_censored_from_nar_rows, extract_km_status_coding,
+    find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time,
 };

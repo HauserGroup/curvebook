@@ -19,6 +19,7 @@ pub mod fit_summary;
 pub mod hatching;
 pub mod histogram;
 pub mod image_decode;
+mod linked_cache;
 pub mod markers;
 pub mod raster_layer;
 pub mod scales;
@@ -397,9 +398,8 @@ where
 
     let mut effective = graph.clone();
     // Unlinked member domains are slot-independent: compile each member at most once per call
-    // and reuse the `(x, y)` domains for both the X and Y link groups.
-    let mut member_domains: std::collections::HashMap<&curvebook_doc::SheetId, Option<DomainPair>> = std::collections::HashMap::new();
-    type DomainPair = (Option<(f64, f64)>, Option<(f64, f64)>);
+    // AND reuse across repeated linked-graph exports via the fingerprint-keyed thread-local cache (CB-1702).
+    let mut member_domains: std::collections::HashMap<&curvebook_doc::SheetId, Option<linked_cache::DomainPair>> = std::collections::HashMap::new();
     for (slot, group_opt) in [(AxisSlot::X, x_group), (AxisSlot::Y, y_group)] {
         let Some(group) = group_opt else { continue };
         if !effective.spec.axis_is_linkable(slot) {
@@ -425,7 +425,11 @@ where
         for member_id in &group.members {
             let pair = *member_domains.entry(member_id).or_insert_with(|| {
                 let member_graph = doc.graph_sheet(member_id)?;
-                scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || {
+                let fp = linked_cache::linked_member_fingerprint(member_graph, doc, options);
+                if let Some(cached) = linked_cache::lookup_linked_domain(fp) {
+                    return cached;
+                }
+                let computed = scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || {
                     compile_graph_internal_with_dispatch(
                         member_graph,
                         doc,
@@ -437,7 +441,9 @@ where
                     )
                 })
                 .ok()
-                .map(|scene| (scene.resolved_x_domain, scene.resolved_y_domain))
+                .map(|scene| (scene.resolved_x_domain, scene.resolved_y_domain));
+                linked_cache::store_linked_domain(fp, computed);
+                computed
             });
             let Some((x_domain, y_domain)) = pair else { continue };
             let domain = match slot {

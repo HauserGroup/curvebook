@@ -844,8 +844,14 @@ fn build_cumming_contrasts(
                 Some(TwoGroupMethod::WilcoxonSignedRank) => wilcoxon_matched_pairs(&vals_test, &vals_ctrl, true, ctx.confidence, false)
                     .ok()
                     .map(|r| (r.hodges_lehmann_pseudomedian, r.hodges_lehmann_ci)),
-                Some(TwoGroupMethod::MannWhitneyU) => {
-                    mann_whitney_u(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.hodges_lehmann_diff, r.hodges_lehmann_ci))
+                Some(TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov) => {
+                    if is_paired {
+                        wilcoxon_matched_pairs(&vals_test, &vals_ctrl, true, ctx.confidence, false)
+                            .ok()
+                            .map(|r| (r.hodges_lehmann_pseudomedian, r.hodges_lehmann_ci))
+                    } else {
+                        mann_whitney_u(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.hodges_lehmann_diff, r.hodges_lehmann_ci))
+                    }
                 }
                 _ => None,
             };

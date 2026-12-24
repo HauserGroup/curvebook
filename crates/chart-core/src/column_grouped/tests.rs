@@ -746,3 +746,152 @@ mod brackets_cld_tests {
         }
     }
 }
+
+#[test]
+fn cb_1735_cb_1739_cb_1741_cb_1744_cb_1745_brackets_stale_spacing_whiskers_and_nested_caption() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BracketLabelMode, Cell, ColumnDesignHint, ColumnTable, DataSheet, ErrorBarMetric, ErrorBarSpec, GraphKind,
+        GraphSheet, GroupedArrangement, GroupedTable, NestedTable, PairwiseBracketSpec, PairwiseComparisonRecord, ProjectDocument, ResultSheet,
+        ResultStatus, SheetId, SubcolumnMode, TableArchetype, TickLabelFormat, WhiskerMethod,
+    };
+
+    // 1. CB-1744: Tukey whiskers never end inside [q1, q3].
+    let sorted = [0.0, 0.0, 0.0, 0.0, 0.0, 100.0];
+    let (w_lo, w_hi, outliers) = super::items::compute_box_whiskers(&sorted, 0.0, 25.0, WhiskerMethod::Tukey1_5Iqr);
+    assert!(w_lo <= 0.0, "lower whisker must be <= q1 (got {w_lo})");
+    assert!(w_hi >= 25.0, "CB-1744: upper whisker must be >= q3=25 (got {w_hi})");
+    assert_eq!(outliers, vec![5]);
+
+    // 2. CB-1745: Nested box plot caption must not report error bars.
+    let mut nested = NestedTable::new(2, 4, 3).expect("nested");
+    for g in &mut nested.groups {
+        for r in 0..3 {
+            for u in 0..4 {
+                g.cells[r][u] = Cell::number(10.0 + (r + u) as f64);
+            }
+        }
+    }
+    let ds_nest = DataSheet::new(SheetId::new("nes-1"), "Nest", TableArchetype::Nested(nested.clone())).expect("ds_nest");
+    let mut gs_nest = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nest"), &ds_nest).expect("gs_nest");
+    gs_nest.spec.kind = GraphKind::Column;
+    for s in &mut gs_nest.spec.series {
+        s.gdo = curvebook_doc::GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::Tukey1_5Iqr,
+            fill_color: curvebook_palette::Rgba8::rgb(100, 140, 200),
+            stroke_color: curvebook_palette::Rgba8::BLACK,
+            show_outliers: true,
+            show_all_points: false,
+        };
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    }
+    let caption = super::nested::nested_graph_unit_summary(&gs_nest, &nested).expect("caption");
+    assert!(!caption.contains("error bars"), "CB-1745: nested box plot caption must omit error bars: {caption}");
+
+    // 3. CB-1735 + CB-1739: Duplicate column titles ("Ctrl", "Drug", "Drug") place all 3 brackets on distinct pairs, and FrozenStale warns.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3).expect("col");
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Drug");
+    col.data_sets[2].title = String::from("Drug");
+    for (c, base) in [10.0, 12.0, 25.0].into_iter().enumerate() {
+        for r in 0..3 {
+            col.data_sets[c].cells[r][0] = Cell::number(base + r as f64);
+        }
+    }
+    let ds_dup = DataSheet::new(SheetId::new("col-dup"), "Dup", TableArchetype::Column(col)).expect("ds_dup");
+    let analysis =
+        AnalysisSpec::new(SheetId::new("res-dup"), ds_dup.id.clone(), AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec::default()))
+            .expect("analysis");
+    let mut res = ResultSheet::new(analysis).expect("res");
+    res.status = ResultStatus::FrozenStale;
+    res.pairwise_comparisons = vec![
+        PairwiseComparisonRecord {
+            group_a: 0,
+            group_b: 1,
+            label_a: String::from("Ctrl"),
+            label_b: String::from("Drug"),
+            raw_p_or_q: 0.9882,
+            is_fdr_q: false,
+            significant: false,
+            estimate_diff: Some(2.0),
+        },
+        PairwiseComparisonRecord {
+            group_a: 0,
+            group_b: 2,
+            label_a: String::from("Ctrl"),
+            label_b: String::from("Drug"),
+            raw_p_or_q: 0.00001,
+            is_fdr_q: false,
+            significant: true,
+            estimate_diff: Some(15.0),
+        },
+        PairwiseComparisonRecord {
+            group_a: 1,
+            group_b: 2,
+            label_a: String::from("Drug"),
+            label_b: String::from("Drug"),
+            raw_p_or_q: 0.0002,
+            is_fdr_q: false,
+            significant: true,
+            estimate_diff: Some(13.0),
+        },
+    ];
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds_dup.clone()).expect("add ds");
+    doc.add_result_sheet(res.clone()).expect("add res");
+    let mut gs_dup = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dup"), &ds_dup).expect("gs_dup");
+    gs_dup.spec.kind = GraphKind::Column;
+    for &(a, b) in &[(0, 1), (0, 2), (1, 2)] {
+        gs_dup.spec.comparisons.push(PairwiseBracketSpec {
+            result_sheet_id: res.id.clone(),
+            group_a: a,
+            group_b: b,
+            style: curvebook_doc::BracketStyle::default(),
+            label_mode: BracketLabelMode::NumericPOrQ,
+            hide_if_non_significant: false,
+            stroke_width_pt: 0.9,
+            font_size_pt: 8.0,
+            bracket_step_pt: None,
+        });
+    }
+    let sc_dup = crate::compile_graph(&gs_dup, &doc).expect("compile dup");
+    let p_texts: Vec<String> = sc_dup
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            crate::scene::ScenePrimitive::Text(t) if t.rich.plain_text().starts_with('P') => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(p_texts.len(), 3, "CB-1735: all 3 comparisons between Ctrl/Drug/Drug must render: {p_texts:?}");
+    assert!(
+        sc_dup.warnings.iter().any(|w| w.code == "stale_comparison_result"),
+        "CB-1739: FrozenStale comparison result must emit stale_comparison_result warning: {:?}",
+        sc_dup.warnings
+    );
+
+    // 4. CB-1741: Grouped interleaved bars at uneven numeric positions [1, 10, 100] must not overlap.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 3).expect("grp");
+    grp.row_numeric_spacing = Some(vec![Some(1.0), Some(10.0), Some(100.0)]);
+    for r in 0..3 {
+        grp.data_sets[0].cells[r][0] = Cell::number(5.0);
+        grp.data_sets[1].cells[r][0] = Cell::number(8.0);
+    }
+    let ds_grp = DataSheet::new(SheetId::new("grp-num"), "GrpNum", TableArchetype::Grouped(grp.clone())).expect("ds_grp");
+    let mut gs_grp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp"), &ds_grp).expect("gs_grp");
+    gs_grp.spec.kind = GraphKind::Grouped;
+    gs_grp.spec.grouped_arrangement = GroupedArrangement::Interleaved;
+    gs_grp.spec.x_axis.tick_format = TickLabelFormat::Decimal;
+    let mut ticks = Vec::new();
+    let mut warns = Vec::new();
+    let items = super::extract_grouped_items(&gs_grp, &ds_grp.id, &grp, &mut ticks, &mut warns);
+    assert_eq!(items.len(), 6);
+    for (i, a) in items.iter().enumerate() {
+        for b in items.iter().skip(i + 1) {
+            let a_lo = a.x_pos - 0.5 * a.slot_width_data;
+            let a_hi = a.x_pos + 0.5 * a.slot_width_data;
+            let b_lo = b.x_pos - 0.5 * b.slot_width_data;
+            let b_hi = b.x_pos + 0.5 * b.slot_width_data;
+            assert!(a_hi <= b_lo + 1e-9 || b_hi <= a_lo + 1e-9, "CB-1741: bars overlap: [{a_lo}, {a_hi}] vs [{b_lo}, {b_hi}]");
+        }
+    }
+}

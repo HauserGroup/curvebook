@@ -15,9 +15,7 @@ use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape,
 use curvebook_stats::frequency::{GAUSSIAN_OVERLAY_POINTS, compute_sheet_frequency_distribution, evaluate_gaussian_overlay};
 
 use crate::markers::emit_marker;
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
 use crate::xy::{
     ChromeAxes, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, estimate_y_preview_span, format_point_value,
     preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations, stroke_with_dash,
@@ -47,7 +45,25 @@ struct CompiledHistogramData {
     edges: Vec<f64>,
     centers: Vec<f64>,
     bin_width: f64,
+    effective_mode: FrequencyOutputMode,
     series: Vec<CompiledHistSeries>,
+}
+
+fn is_auto_frequency_y_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    const MODES: [FrequencyOutputMode; 7] = [
+        FrequencyOutputMode::Counts,
+        FrequencyOutputMode::RelativeFrequency,
+        FrequencyOutputMode::Percentages,
+        FrequencyOutputMode::Density,
+        FrequencyOutputMode::CumulativeCounts,
+        FrequencyOutputMode::CumulativeFrequency,
+        FrequencyOutputMode::CumulativePercentages,
+    ];
+    MODES.iter().any(|m| m.label().eq_ignore_ascii_case(trimmed))
 }
 
 fn cell_number(cell: Option<&ResultCell>) -> Option<f64> {
@@ -205,7 +221,7 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
         out_series.push(CompiledHistSeries { data_set_index: dsi, label, color, border_color, fill_pattern, bins, gaussian });
     }
 
-    Some(CompiledHistogramData { edges, centers, bin_width, series: out_series })
+    Some(CompiledHistogramData { edges, centers, bin_width, effective_mode, series: out_series })
 }
 
 fn extract_from_raw_data_sheet(graph: &GraphSheet, sheet: &DataSheet, warnings: &mut Vec<ChartWarning>) -> Option<CompiledHistogramData> {
@@ -254,7 +270,7 @@ fn extract_from_raw_data_sheet(graph: &GraphSheet, sheet: &DataSheet, warnings: 
         out_series.push(CompiledHistSeries { data_set_index: dsi, label, color, border_color, fill_pattern, bins, gaussian: s.gaussian_overlay });
     }
 
-    Some(CompiledHistogramData { edges: dist.edges, centers: dist.centers, bin_width: dist.bin_width, series: out_series })
+    Some(CompiledHistogramData { edges: dist.edges, centers: dist.centers, bin_width: dist.bin_width, effective_mode, series: out_series })
 }
 
 fn resolve_histogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<CompiledHistogramData> {
@@ -392,19 +408,11 @@ fn effective_bar_alpha_u8(bar_alpha: f32, series_count: usize, mode: HistogramMu
     (eff * 255.0).round().clamp_or_lo(12.0, 255.0) as u8
 }
 
-fn emit_clipped_polyline(scene: &mut ChartScene, points: &[PointPt], stroke: StrokePaint, clip: RectPt) {
-    let Some(&first) = points.first() else {
-        return;
-    };
-    if points.len() < 2 {
-        return;
+fn emit_split_polyline(scene: &mut ChartScene, points: &[(f64, f64)], x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, stroke: StrokePaint) {
+    let mut diag = crate::scales::ScaleDiagnostics::default();
+    for seg_path in crate::scales::split_polyline_across_segments(points, &x_axis.resolved, &y_axis.resolved, &mut diag) {
+        scene.primitives.push(ScenePrimitive::Path { path: seg_path.path, fill: None, stroke: Some(stroke), clip: Some(seg_path.clip_rect) });
     }
-    let mut cmds = Vec::with_capacity(points.len());
-    cmds.push(PathCmd::MoveTo(first));
-    for &pt in points.iter().skip(1) {
-        cmds.push(PathCmd::LineTo(pt));
-    }
-    scene.primitives.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: None, stroke: Some(stroke), clip: Some(clip) });
 }
 
 /// Compile a [`curvebook_doc::GraphKind::Histogram`] sheet into vector primitives inside `scene`.
@@ -537,10 +545,17 @@ pub fn compile_histogram_graph_with_typography(
     );
     let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
 
+    let effective_graph = if is_auto_frequency_y_title(&graph.spec.y_axis.title) && graph.spec.y_axis.title.trim() != data.effective_mode.label() {
+        let mut cloned = graph.clone();
+        cloned.spec.y_axis.title = data.effective_mode.label().to_owned();
+        std::borrow::Cow::Owned(cloned)
+    } else {
+        std::borrow::Cow::Borrowed(graph)
+    };
     let x_ticks = build_aligned_x_ticks(graph, &data);
     render_cartesian_chrome_full(
         scene,
-        graph,
+        effective_graph.as_ref(),
         doc,
         &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: x_ticks.as_deref(), cat_y: None },
         typography,
@@ -551,16 +566,7 @@ pub fn compile_histogram_graph_with_typography(
     let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, series_count, graph.spec.histogram.multi_series_mode);
     let source_id: SheetId = graph.spec.primary_source_sheet_id.clone();
 
-    let bin_overlaps_x = |edge_low: f64, edge_high: f64| -> bool {
-        let lo = edge_low.min(edge_high);
-        let hi = edge_low.max(edge_high);
-        x_axis.segments.iter().any(|seg| {
-            let seg_lo = seg.domain_min.min(seg.domain_max);
-            let seg_hi = seg.domain_min.max(seg.domain_max);
-            hi > seg_lo && lo < seg_hi
-        })
-    };
-
+    let mut clipped_y_bins = 0_usize;
     match graph.spec.histogram.display_style {
         HistogramDisplayStyle::Bars => {
             let bar_style =
@@ -568,60 +574,63 @@ pub fn compile_histogram_graph_with_typography(
             render_histogram_bars(scene, &data, (&x_axis, &y_axis), r, bar_style, &source_id);
         }
         HistogramDisplayStyle::XyCurve => {
-            render_histogram_xy_curve(scene, &data, (&x_axis, &y_axis), r, style.fit_curve_pt, &source_id);
+            clipped_y_bins += render_histogram_xy_curve(scene, &data, (&x_axis, &y_axis), r, style.fit_curve_pt, &source_id);
         }
         HistogramDisplayStyle::StepOutline => {
             for s in &data.series {
-                let visible_bins: Vec<_> = s.bins.iter().enumerate().filter(|(_, bin)| bin_overlaps_x(bin.edge_low, bin.edge_high)).collect();
-                let mut poly = Vec::with_capacity(visible_bins.len() * 2 + 2);
-                if let Some((_, first)) = visible_bins.first() {
-                    let (_, x0, _) = x_axis.map_clamped_to_nearest(first.edge_low);
-                    poly.push(PointPt::new(x0, y_zero_pt));
+                let mut raw_poly: Vec<(f64, f64)> = Vec::with_capacity(s.bins.len() * 2 + 2);
+                if let Some(first) = s.bins.first() {
+                    raw_poly.push((first.edge_low, 0.0));
                 }
-                for &(b_idx, bin) in &visible_bins {
-                    let (_, x0, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
-                    let (_, x1, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
-                    let (_, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
-                    poly.push(PointPt::new(x0, cy));
-                    poly.push(PointPt::new(x1, cy));
-                    scene.plotted_points.push(PlottedPointMeta {
-                        source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
-                        center_pt: PointPt::new(0.5 * (x0 + x1), cy),
-                        radius_pt: 4.0,
-                        series_label: s.label.clone(),
-                        value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
-                    });
+                for (b_idx, bin) in s.bins.iter().enumerate() {
+                    raw_poly.push((bin.edge_low, bin.value));
+                    raw_poly.push((bin.edge_high, bin.value));
+                    if y_axis.map_value(bin.value).is_none() {
+                        clipped_y_bins += 1;
+                    } else if let (Some((_, cx)), Some((_, cy))) = (x_axis.map_value(bin.center), y_axis.map_value(bin.value)) {
+                        scene.plotted_points.push(PlottedPointMeta {
+                            source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
+                            center_pt: PointPt::new(cx, cy),
+                            radius_pt: 4.0,
+                            series_label: s.label.clone(),
+                            value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
+                        });
+                    }
                 }
-                if let Some((_, last)) = visible_bins.last() {
-                    let (_, x1, _) = x_axis.map_clamped_to_nearest(last.edge_high);
-                    poly.push(PointPt::new(x1, y_zero_pt));
+                if let Some(last) = s.bins.last() {
+                    raw_poly.push((last.edge_high, 0.0));
                 }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.color.with_alpha(255), style.step_outline_pt), r);
+                let stroke = StrokePaint::solid(s.color.with_alpha(255), style.step_outline_pt);
+                emit_split_polyline(scene, &raw_poly, &x_axis, &y_axis, stroke);
             }
         }
     }
 
     // Optional Gaussian density / CDF overlay curves drawn on top of bars/curves.
+    let mut clipped_gaussian_pts = 0_usize;
     for s in &data.series {
         if let Some(pts) = &s.gaussian {
-            let mapped: Vec<PointPt> = pts
-                .iter()
-                .filter_map(|&(x, y)| {
-                    if !x.is_finite() || !y.is_finite() {
-                        return None;
-                    }
-                    let (_, px) = x_axis.map_value(x)?;
-                    let (_, py, _) = y_axis.map_clamped_to_nearest(y);
-                    Some(PointPt::new(px, py))
-                })
-                .collect();
+            let finite_pts: Vec<(f64, f64)> = pts.iter().copied().filter(|&(x, y)| x.is_finite() && y.is_finite()).collect();
+            clipped_gaussian_pts += finite_pts.iter().filter(|&&(x, y)| x_axis.map_value(x).is_some() && y_axis.map_value(y).is_none()).count();
             let dash = gaussian_overlay_dash(graph.spec.histogram.display_style);
             let stroke = stroke_with_dash(s.color.with_alpha(255), 1.7, dash);
-            emit_clipped_polyline(scene, &mapped, stroke, r);
+            emit_split_polyline(scene, &finite_pts, &x_axis, &y_axis, stroke);
         }
     }
+    if clipped_y_bins > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "histogram_values_outside_axis",
+            format!("{clipped_y_bins} histogram bin value(s) lie outside the Y-axis limits and were clipped"),
+        ));
+    } else if clipped_gaussian_pts > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "histogram_values_outside_axis",
+            format!("{clipped_gaussian_pts} Gaussian overlay point(s) lie outside the Y-axis limits and were clipped"),
+        ));
+    }
 
-    draw_histogram_excluded_marks(scene, graph, doc, &x_axis, y_zero_pt, style.marker_diameter_pt);
+    let plotted_cols: Vec<usize> = data.series.iter().map(|s| s.data_set_index).collect();
+    draw_histogram_excluded_marks(scene, graph, doc, &x_axis, y_zero_pt, style.marker_diameter_pt, &plotted_cols);
 
     let final_legend = if show_legend { legend_items.as_slice() } else { &[] };
     render_legend_and_annotations(scene, graph, doc, final_legend, typography)?;
@@ -720,12 +729,11 @@ fn render_histogram_xy_curve(
     r: RectPt,
     fit_curve_pt: f64,
     source_id: &SheetId,
-) {
+) -> usize {
     let (x_axis, y_axis) = axes;
-    let y_broken = y_axis.segments.len() > 1;
+    let is_cumulative = data.effective_mode.is_cumulative();
+    let mut clipped_y_count = 0_usize;
     for s in &data.series {
-        let mut runs: Vec<(Option<RectPt>, Vec<PointPt>)> = Vec::new();
-        let mut cur_key: Option<(usize, usize)> = None;
         let curve_color = s.color.with_alpha(255);
         let marker = MarkerStyle {
             shape: MarkerShape::Circle,
@@ -735,48 +743,42 @@ fn render_histogram_xy_curve(
             stroke_color: curve_color,
             stroke_width_pt: 0.6,
         };
+        let mut raw_pts: Vec<(f64, f64)> = Vec::with_capacity(s.bins.len() + usize::from(is_cumulative));
+        // Cumulative curves hold each cumulative count at the bin's upper edge, starting at 0 on
+        // the first lower edge (`CB-1716`).
+        if is_cumulative && let Some(first) = s.bins.first() {
+            raw_pts.push((first.edge_low, 0.0));
+        }
+        let mut visible_markers: Vec<(RectPt, PointPt)> = Vec::with_capacity(s.bins.len());
         for (b_idx, bin) in s.bins.iter().enumerate() {
-            let Some((x_seg_idx, cx)) = x_axis.map_value(bin.center) else {
-                cur_key = None;
+            let x_val = if is_cumulative { bin.edge_high } else { bin.center };
+            raw_pts.push((x_val, bin.value));
+            let Some((x_seg_idx, cx)) = x_axis.map_value(x_val) else {
                 continue;
             };
-            let mapped_y = if y_broken {
-                y_axis.map_value(bin.value)
-            } else {
-                let (ys, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
-                Some((ys, cy))
-            };
-            let Some((y_seg_idx, cy)) = mapped_y else {
-                cur_key = None;
+            let Some((y_seg_idx, cy)) = y_axis.map_value(bin.value) else {
+                clipped_y_count += 1;
                 continue;
             };
             let pt = PointPt::new(cx, cy);
-            let key = (x_seg_idx, y_seg_idx);
-            if cur_key != Some(key) || runs.is_empty() {
-                let clip = x_axis.segments.get(x_seg_idx).zip(y_axis.segments.get(y_seg_idx)).and_then(|(sx, sy)| histogram_cell_clip(sx, sy, r));
-                runs.push((clip, Vec::new()));
-                cur_key = Some(key);
-            }
-            if let Some((_, pts)) = runs.last_mut() {
-                pts.push(pt);
-            }
+            let clip =
+                x_axis.segments.get(x_seg_idx).zip(y_axis.segments.get(y_seg_idx)).and_then(|(sx, sy)| histogram_cell_clip(sx, sy, r)).unwrap_or(r);
+            visible_markers.push((clip, pt));
             scene.plotted_points.push(PlottedPointMeta {
                 source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
                 center_pt: pt,
                 radius_pt: 4.0,
                 series_label: s.label.clone(),
-                value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
+                value_summary: format!("bin {} = {}", format_point_value(x_val), format_point_value(bin.value)),
             });
         }
         let stroke = StrokePaint::solid(curve_color, fit_curve_pt);
-        for (seg_clip, pts) in runs {
-            let clip_rect = seg_clip.unwrap_or(r);
-            emit_clipped_polyline(scene, &pts, stroke, clip_rect);
-            for &pt in &pts {
-                emit_marker(&mut scene.primitives, pt, &marker, Some(clip_rect));
-            }
+        emit_split_polyline(scene, &raw_pts, x_axis, y_axis, stroke);
+        for (clip_rect, pt) in visible_markers {
+            emit_marker(&mut scene.primitives, pt, &marker, Some(clip_rect));
         }
     }
+    clipped_y_count
 }
 
 fn draw_histogram_excluded_marks(
@@ -786,20 +788,21 @@ fn draw_histogram_excluded_marks(
     x_axis: &SegmentedAxis,
     y_zero_pt: f64,
     marker_diameter_pt: f64,
+    plotted_cols: &[usize],
 ) {
     if !crate::should_draw_excluded_points(&graph.spec) {
         return;
     }
     let clip = scene.plot_rect_pt;
     let excl_marker = crate::excluded_point_marker_style(marker_diameter_pt);
-    for v in collect_histogram_excluded_values(graph, doc) {
+    for v in collect_histogram_excluded_values(graph, doc, plotted_cols) {
         if let Some((_, px)) = x_axis.map_value(v) {
             emit_marker(&mut scene.primitives, PointPt::new(px, y_zero_pt), &excl_marker, Some(clip));
         }
     }
 }
 
-fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) -> Vec<f64> {
+fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument, plotted_cols: &[usize]) -> Vec<f64> {
     let source_ds = doc.data_sheet(&graph.spec.primary_source_sheet_id).or_else(|| {
         doc.result_sheet(&graph.spec.primary_source_sheet_id)
             .and_then(|res| res.analysis.source_sheet_id.as_ref())
@@ -808,10 +811,14 @@ fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) 
     let Some(ds) = source_ds else {
         return Vec::new();
     };
+    let include_col = |col_idx: usize| plotted_cols.is_empty() || plotted_cols.contains(&col_idx);
     let mut out = Vec::new();
     match &ds.archetype {
         curvebook_doc::TableArchetype::Column(t) => {
-            for col in &t.data_sets {
+            for (c_idx, col) in t.data_sets.iter().enumerate() {
+                if !include_col(c_idx) {
+                    continue;
+                }
                 for subcells in &col.cells {
                     for cell in subcells {
                         if let Some(v) = cell.excluded_number_value() {
@@ -822,7 +829,10 @@ fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) 
             }
         }
         curvebook_doc::TableArchetype::Grouped(t) => {
-            for col in &t.data_sets {
+            for (c_idx, col) in t.data_sets.iter().enumerate() {
+                if !include_col(c_idx) {
+                    continue;
+                }
                 for subcells in &col.cells {
                     for cell in subcells {
                         if let Some(v) = cell.excluded_number_value() {
@@ -833,7 +843,10 @@ fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) 
             }
         }
         curvebook_doc::TableArchetype::Xy(t) => {
-            for col in &t.data_sets {
+            for (c_idx, col) in t.data_sets.iter().enumerate() {
+                if !include_col(c_idx) {
+                    continue;
+                }
                 for subcells in &col.cells {
                     for cell in subcells {
                         if let Some(v) = cell.excluded_number_value() {
@@ -844,7 +857,10 @@ fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) 
             }
         }
         curvebook_doc::TableArchetype::MultipleVariables(t) => {
-            for var in &t.variables {
+            for (c_idx, var) in t.variables.iter().enumerate() {
+                if !include_col(c_idx) {
+                    continue;
+                }
                 for cell in &var.cells {
                     if let Some(v) = cell.excluded_number_value() {
                         out.push(v);

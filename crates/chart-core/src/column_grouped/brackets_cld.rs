@@ -270,6 +270,19 @@ fn resolve_bracket_slot_indices<T>(
 
 fn find_ungrouped_slot_for_record<T>(slice: &[T], group_idx: usize, label: &str, meta: &impl Fn(&T) -> SlotIdentity<'_>) -> Option<usize> {
     let needle = label.trim();
+    let label_matches = |id: &SlotIdentity<'_>| {
+        needle.is_empty()
+            || id.match_label.trim() == needle
+            || id.alt_label.trim() == needle
+            || id.col_label.trim() == needle
+            || (id.match_label.trim().is_empty() && id.alt_label.trim().is_empty() && id.col_label.trim().is_empty())
+    };
+    if let Some(pos) = slice.iter().position(|item| {
+        let id = meta(item);
+        id.group_key == group_idx && label_matches(&id)
+    }) {
+        return Some(pos);
+    }
     if !needle.is_empty() {
         if let Some(pos) = slice.iter().position(|item| {
             let id = meta(item);
@@ -291,16 +304,20 @@ pub(super) fn find_matched_index<T>(
     label_hint: Option<&str>,
     meta: impl Fn(&T) -> (usize, &str, &str),
 ) -> Option<usize> {
-    if let Some(hint) = label_hint {
-        let needle = hint.trim();
-        if !needle.is_empty()
-            && let Some((pos, _)) = slice.iter().enumerate().find(|(_, item)| {
-                let (_, lbl, alt) = meta(item);
-                lbl.trim() == needle || alt.trim() == needle
-            })
-        {
-            return Some(pos);
-        }
+    let needle = label_hint.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(pos) = slice.iter().position(|item| {
+        let (key, lbl, alt) = meta(item);
+        key == group_idx && needle.is_none_or(|n| lbl.trim() == n || alt.trim() == n || (lbl.trim().is_empty() && alt.trim().is_empty()))
+    }) {
+        return Some(pos);
+    }
+    if let Some(n) = needle
+        && let Some((pos, _)) = slice.iter().enumerate().find(|(_, item)| {
+            let (_, lbl, alt) = meta(item);
+            lbl.trim() == n || alt.trim() == n
+        })
+    {
+        return Some(pos);
     }
     slice.iter().enumerate().find(|(_, item)| meta(item).0 == group_idx).map(|(pos, _)| pos)
 }
@@ -451,6 +468,12 @@ pub fn resolve_cld_overlay(
         let detail = if message.trim().is_empty() { "result sheet failed" } else { message.trim() };
         warnings.push(ChartWarning::new("failed_cld_result", format!("CLD skipped: {detail}")));
         return None;
+    }
+    if matches!(res.status, ResultStatus::Dirty | ResultStatus::FrozenStale | ResultStatus::ImportedStale) {
+        warnings.push(ChartWarning::new(
+            "stale_cld_result",
+            format!("CLD uses outdated result sheet '{}' ({:?}); data may have changed since calculation", cld_spec.result_sheet_id, res.status),
+        ));
     }
     if let Some(res_src) = res.analysis.source_sheet_id.as_ref()
         && *res_src != graph.spec.primary_source_sheet_id
@@ -1009,6 +1032,7 @@ pub(super) fn resolve_brackets(
 ) -> Vec<ResolvedBracket> {
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let mut out = Vec::with_capacity(graph.spec.comparisons.len());
+    let mut warned_stale_sheets: Vec<&str> = Vec::new();
     for spec in &graph.spec.comparisons {
         let res_opt = doc.result_sheet(&spec.result_sheet_id);
         if let Some(res) = res_opt
@@ -1019,6 +1043,20 @@ pub(super) fn resolve_brackets(
             continue;
         }
         let needs_result = !matches!(spec.label_mode, BracketLabelMode::Custom(_)) || spec.hide_if_non_significant;
+        if needs_result
+            && let Some(res) = res_opt
+            && matches!(res.status, ResultStatus::Dirty | ResultStatus::FrozenStale | ResultStatus::ImportedStale)
+            && !warned_stale_sheets.contains(&spec.result_sheet_id.as_str())
+        {
+            warned_stale_sheets.push(spec.result_sheet_id.as_str());
+            warnings.push(ChartWarning::new(
+                "stale_comparison_result",
+                format!(
+                    "comparison brackets use outdated result sheet '{}' ({:?}); data may have changed since calculation",
+                    spec.result_sheet_id, res.status
+                ),
+            ));
+        }
         if needs_result
             && let Some(res) = res_opt
             && let Some(res_src) = res.analysis.source_sheet_id.as_ref()

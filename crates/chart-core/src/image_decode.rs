@@ -50,9 +50,10 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     }
     validate_encoded_image_headers(&asset.bytes, asset.media_type, MAX_STORED_IMAGE_WORKING_BYTES)
         .map_err(|err| format!("embedded image asset `{}` failed header pre-check: {err}", asset.asset_id))?;
-    let decoder = bounded_reader(&asset.bytes, asset.media_type)
+    let mut decoder = bounded_reader(&asset.bytes, asset.media_type)
         .into_decoder()
         .map_err(|err| format!("failed to probe image asset `{}` dimensions: {err}", asset.asset_id))?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX {
         return Err(format!("embedded image `{}` dimensions {w}x{h} exceed limit {MAX_IMAGE_DIM_PX}", asset.asset_id));
@@ -69,7 +70,9 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     if rgba_bytes > MAX_IMAGE_DECODED_BYTES {
         return Err(format!("embedded image `{}` RGBA8 byte size {rgba_bytes} exceeds limit {MAX_IMAGE_DECODED_BYTES}", asset.asset_id));
     }
-    let decoded = image::DynamicImage::from_decoder(decoder).map_err(|err| format!("failed to decode embedded image `{}`: {err}", asset.asset_id))?;
+    let mut decoded =
+        image::DynamicImage::from_decoder(decoder).map_err(|err| format!("failed to decode embedded image `{}`: {err}", asset.asset_id))?;
+    decoded.apply_orientation(orientation);
     let rgba = decoded.into_rgba8();
     Ok(((rgba.width(), rgba.height()), rgba.into_raw()))
 }
@@ -449,5 +452,53 @@ mod tests {
         };
         let err = decode_asset_rgba8(&jpeg_asset).expect_err("oversized progressive JPEG must fail pre-check");
         assert!(err.contains("exceeds limit"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn cb_1718_decode_asset_rgba8_applies_jpeg_exif_orientation() {
+        use image::codecs::jpeg::JpegEncoder;
+
+        // Encode a 4x2 JPEG (width=4, height=2) then inject an APP1 EXIF segment with Orientation = 6 (90° CW).
+        let mut raw_img = RgbaImage::new(4, 2);
+        for y in 0..2 {
+            for x in 0..4 {
+                raw_img.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        let mut base_jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut base_jpeg, 100)
+            .encode(&image::DynamicImage::ImageRgba8(raw_img).into_rgb8(), 4, 2, image::ExtendedColorType::Rgb8)
+            .expect("encode jpeg");
+        assert_eq!(&base_jpeg[..2], &[0xFF, 0xD8]);
+
+        // Minimal little-endian TIFF/EXIF APP1 payload with 1 IFD entry: tag 0x0112 (Orientation) = 6 (Rotate 90 CW).
+        let mut exif_payload = Vec::new();
+        exif_payload.extend_from_slice(b"Exif\0\0");
+        exif_payload.extend_from_slice(b"II");
+        exif_payload.extend_from_slice(&42u16.to_le_bytes());
+        exif_payload.extend_from_slice(&8u32.to_le_bytes());
+        exif_payload.extend_from_slice(&1u16.to_le_bytes());
+        exif_payload.extend_from_slice(&0x0112u16.to_le_bytes());
+        exif_payload.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        exif_payload.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        exif_payload.extend_from_slice(&6u16.to_le_bytes()); // Orientation = 6 (Rotate90)
+        exif_payload.extend_from_slice(&0u16.to_le_bytes());
+        exif_payload.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+        let mut oriented_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let seg_len = (exif_payload.len() + 2) as u16;
+        oriented_jpeg.extend_from_slice(&seg_len.to_be_bytes());
+        oriented_jpeg.extend_from_slice(&exif_payload);
+        oriented_jpeg.extend_from_slice(&base_jpeg[2..]);
+
+        let asset = ProjectImageAsset {
+            asset_id: content_addressed_asset_id(&oriented_jpeg),
+            media_type: ImageMimeKind::Jpeg,
+            pixel_size: (4, 2),
+            bytes: oriented_jpeg,
+        };
+        let ((w, h), rgba) = decode_asset_rgba8(&asset).expect("decode oriented JPEG");
+        assert_eq!((w, h), (2, 4), "EXIF Orientation=6 must rotate 4x2 image to 2x4");
+        assert_eq!(rgba.len(), 2 * 4 * 4);
     }
 }

@@ -524,3 +524,95 @@ fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_nev
         }
     }
 }
+
+#[test]
+fn cb_1734_cb_1743_cb_1746_cb_1747_baseline_broken_error_bars_shaded_ranges_and_excluded_autorange() {
+    use curvebook_doc::{
+        AxisSegment, AxisSpec, AxisThreshold, Cell, DataSheet, ErrorBarMetric, ErrorBarSpec, GraphKind, GraphSheet, ProjectDocument, SheetId,
+        SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_math::AxisScale;
+    use curvebook_palette::Rgba8;
+
+    use crate::scales::AxisOrientation;
+    use crate::scene::{ChartScene, PathCmd, RectPt, ScenePrimitive};
+    use crate::xy::{AxisErrorTarget, SegmentedAxis, emit_directional_error_bar, resolve_bar_baseline};
+
+    // 1. CB-1734: Bar baseline uses 0.0 when any segment contains 0, else endpoint nearest 0.
+    let mut broken_y = AxisSpec::linear("Y");
+    broken_y.segments = vec![
+        AxisSegment { scale: AxisScale::Linear, min: Some(-100.0), max: Some(-50.0), length_share: 0.45, ..AxisSegment::default() },
+        AxisSegment { scale: AxisScale::Linear, min: Some(-10.0), max: Some(100.0), length_share: 0.55, ..AxisSegment::default() },
+    ];
+    let ax_broken = SegmentedAxis::build_exact(&broken_y, AxisOrientation::Vertical, 200.0, 20.0, (-100.0, 100.0));
+    assert_eq!(resolve_bar_baseline(&ax_broken), 0.0);
+
+    let mut neg_y = AxisSpec::linear("Y");
+    neg_y.segments = vec![AxisSegment { scale: AxisScale::Linear, min: Some(-100.0), max: Some(-50.0), ..AxisSegment::default() }];
+    let ax_neg = SegmentedAxis::build_exact(&neg_y, AxisOrientation::Vertical, 200.0, 20.0, (-100.0, -50.0));
+    assert_eq!(resolve_bar_baseline(&ax_neg), -50.0);
+
+    // 2. CB-1743: Error bar from mean=8 to hi=55 continues into upper segment [50, 100] with cap.
+    let mut err_y = AxisSpec::linear("Y");
+    err_y.segments = vec![
+        AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(10.0), length_share: 0.45, ..AxisSegment::default() },
+        AxisSegment { scale: AxisScale::Linear, min: Some(50.0), max: Some(100.0), length_share: 0.55, ..AxisSegment::default() },
+    ];
+    let ax_err = SegmentedAxis::build_exact(&err_y, AxisOrientation::Vertical, 200.0, 20.0, (0.0, 100.0));
+    let mut sc_err = ChartScene::new("e", "E", 300.0, 240.0, None);
+    let clip = RectPt::new(40.0, 20.0, 220.0, 180.0);
+    let eb_spec = ErrorBarSpec { metric: ErrorBarMetric::Sd, color: Some(Rgba8::rgb(200, 0, 0)), ..ErrorBarSpec::default() };
+    emit_directional_error_bar(
+        &mut sc_err,
+        100.0,
+        8.0,
+        6.0,
+        55.0,
+        AxisErrorTarget { axis: &ax_err, is_vertical: true, spec: &eb_spec, default_color: Rgba8::BLACK, clip, style: &crate::UNIFIED_V1_STYLE },
+    );
+    let (_, hi_pt) = ax_err.map_value(55.0).expect("55 maps in upper segment");
+    let has_upper_cap = sc_err.primitives.iter().any(|p| match p {
+        ScenePrimitive::Path { path, stroke: Some(st), .. } if st.color == Rgba8::rgb(200, 0, 0) => match path.commands.as_slice() {
+            [PathCmd::MoveTo(a), PathCmd::LineTo(b)] => (a.y - hi_pt).abs() < 0.5 && (b.y - hi_pt).abs() < 0.5 && (b.x - a.x).abs() > 1.0,
+            _ => false,
+        },
+        _ => false,
+    });
+    assert!(has_upper_cap, "CB-1743: error bar upper cap must render in upper broken-axis segment at y={hi_pt}");
+
+    // 3. CB-1746 + CB-1747: Shaded range [0, 50] on Y=[10, 60] still renders, and excluded point at X=100 expands auto X range.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+    xy.x_cells[0][0] = Cell::number(1.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(20.0);
+    xy.x_cells[1][0] = Cell::number(2.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(30.0);
+    xy.x_cells[2][0] = Cell::number(100.0);
+    xy.data_sets[0].cells[2][0] = Cell { value: curvebook_doc::CellValue::Number(40.0), excluded: true };
+    let ds = DataSheet::new(SheetId::new("d-ex"), "Ex", TableArchetype::Xy(xy)).expect("ds");
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).expect("add");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ex"), &ds).expect("gs");
+    gs.spec.kind = GraphKind::Xy;
+    gs.spec.y_axis.segments[0].min = Some(10.0);
+    gs.spec.y_axis.segments[0].max = Some(60.0);
+    let shade_color = Rgba8::rgb(40, 120, 220);
+    gs.spec.y_axis.thresholds.push(AxisThreshold {
+        value: 0.0,
+        shade_to: Some(50.0),
+        color: shade_color,
+        stroke_width_pt: 1.0,
+        dash_style: curvebook_palette::LineDashStyle::Solid,
+        label: None,
+    });
+    let sc = crate::compile_graph(&gs, &doc).expect("compile");
+    let (_, x_hi) = sc.resolved_x_domain.expect("x domain");
+    assert!(x_hi >= 100.0, "CB-1747: shown excluded point at X=100 must be included in auto X range (got x_hi={x_hi})");
+    let has_shade = sc.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ScenePrimitive::Path { fill: Some(f), stroke: None, .. }
+                if f.color.r == shade_color.r && f.color.g == shade_color.g && f.color.b == shade_color.b
+        )
+    });
+    assert!(has_shade, "CB-1746: shaded range [0, 50] must still render visible portion [10, 50] when start=0 is off-axis");
+}

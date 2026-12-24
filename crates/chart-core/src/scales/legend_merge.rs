@@ -43,6 +43,23 @@ fn has_band_layer(e: &LegendEntry) -> bool {
     e.band_color.is_some() || e.band_border_dash.is_some() || e.is_box_swatch
 }
 
+fn layers_compatible(a: &LegendEntry, b: &LegendEntry) -> bool {
+    let marker_ok = match (a.marker_shape, b.marker_shape) {
+        (Some(sa), Some(sb)) => sa == sb && a.marker_fill_mode == b.marker_fill_mode,
+        _ => true,
+    };
+    let line_ok = match (a.dash_style, b.dash_style) {
+        (Some(da), Some(db)) => da == db,
+        _ => true,
+    };
+    let box_ok = if a.is_box_swatch && b.is_box_swatch { a.fill_pattern == b.fill_pattern } else { true };
+    let band_ok = match (a.band_color, b.band_color) {
+        (Some(ca), Some(cb)) => ca == cb && a.band_border_dash == b.band_border_dash,
+        _ => true,
+    };
+    marker_ok && line_ok && box_ok && band_ok
+}
+
 fn layers_disjoint(a: &LegendEntry, b: &LegendEntry) -> bool {
     let marker_overlap = a.marker_shape.is_some() && b.marker_shape.is_some();
     let line_overlap = a.dash_style.is_some() && b.dash_style.is_some();
@@ -130,6 +147,7 @@ pub fn merge_and_dedupe_legend_entries(entries: &[LegendEntry], merge: bool, uni
         if merge
             && let Some(target) = out.iter_mut().find(|existing| {
                 existing.label == entry.label
+                    && layers_compatible(existing, &entry)
                     && ((unique && (entries_share_rgb(existing, &entry) || layers_disjoint(existing, &entry)))
                         || (!unique
                             && adds_missing_layer(existing, &entry)
@@ -294,4 +312,48 @@ pub fn render_shared_legend_in_rect(
         }
     }
     scene.primitives.push(ScenePrimitive::PopClip);
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+
+    use super::merge_and_dedupe_legend_entries;
+    use crate::scales::LegendEntry;
+
+    #[test]
+    fn cb_1717_legend_merge_keeps_distinct_marker_shapes_and_dash_styles_separate() {
+        let blue = Rgba8::rgb(0, 114, 178);
+        let circle = LegendEntry::marker(
+            String::from("Control"),
+            MarkerStyle {
+                shape: MarkerShape::Circle,
+                fill_mode: MarkerFillMode::Filled,
+                fill_color: blue,
+                stroke_color: blue,
+                ..MarkerStyle::default()
+            },
+        );
+        let square = LegendEntry::marker(
+            String::from("Control"),
+            MarkerStyle {
+                shape: MarkerShape::Square,
+                fill_mode: MarkerFillMode::Filled,
+                fill_color: blue,
+                stroke_color: blue,
+                ..MarkerStyle::default()
+            },
+        );
+        let merged = merge_and_dedupe_legend_entries(&[circle.clone(), square.clone()], true, true);
+        assert_eq!(merged.len(), 2, "distinct marker shapes with same label must not merge into one: {merged:?}");
+        assert_eq!(merged[0].marker_shape, Some(MarkerShape::Circle));
+        assert_eq!(merged[1].marker_shape, Some(MarkerShape::Square));
+
+        // Identical entries still dedupe, and disjoint marker + line still merge.
+        let line = LegendEntry::line(String::from("Control"), blue, LineDashStyle::Solid);
+        let composite = merge_and_dedupe_legend_entries(&[circle.clone(), line, circle], true, true);
+        assert_eq!(composite.len(), 1);
+        assert_eq!(composite[0].marker_shape, Some(MarkerShape::Circle));
+        assert_eq!(composite[0].dash_style, Some(LineDashStyle::Solid));
+    }
 }

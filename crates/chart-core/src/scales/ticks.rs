@@ -20,7 +20,7 @@ use super::mapping::{AxisMapping, scale_inverse, scale_transform};
 use super::segments::{AxisOrientation, ResolvedAxis, ResolvedSegment};
 use crate::scene::{ChartWarning, LineCap, LineJoin, Path2D, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
 
-const SI_PREFIXES: [&str; 17] = ["y", "z", "a", "f", "p", "n", "\u{00B5}", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y"];
+pub(super) const SI_PREFIXES: [&str; 17] = ["y", "z", "a", "f", "p", "n", "\u{00B5}", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y"];
 
 // ============================================================================
 // 3. Auto Nice-Tick Computation & Scientific Rich-Text Formatting
@@ -291,7 +291,8 @@ pub fn compute_additional_ticks(
 ) -> Vec<ResolvedAdditionalTick> {
     let segs: Vec<(usize, AxisMapping, f64, f64)> =
         axis.segments.iter().map(|s| (s.segment_index, s.mapping(), s.span_start_pt, s.span_end_pt)).collect();
-    compute_additional_ticks_for_segments(&segs, additional, tick_format, policy, None, None)
+    let ctx = AdditionalTicksFormatCtx { tick_format, policy, doc: None, primary_id: None, multiplier_exp: None };
+    compute_additional_ticks_for_segments(&segs, additional, &ctx)
 }
 
 fn additional_segment_contains_value(min: f64, max: f64, value: f64) -> bool {
@@ -305,13 +306,18 @@ fn additional_segment_contains_value(min: f64, max: f64, value: f64) -> bool {
     value >= lo - tol && value <= hi + tol
 }
 
+pub(crate) struct AdditionalTicksFormatCtx<'a> {
+    pub tick_format: TickLabelFormat,
+    pub policy: &'a LocaleNumberPolicy,
+    pub doc: Option<&'a ProjectDocument>,
+    pub primary_id: Option<&'a SheetId>,
+    pub multiplier_exp: Option<i32>,
+}
+
 pub(crate) fn compute_additional_ticks_for_segments(
     segments: &[(usize, AxisMapping, f64, f64)],
     additional: &[AdditionalTick],
-    tick_format: TickLabelFormat,
-    policy: &LocaleNumberPolicy,
-    doc: Option<&ProjectDocument>,
-    primary_id: Option<&SheetId>,
+    ctx: &AdditionalTicksFormatCtx<'_>,
 ) -> Vec<ResolvedAdditionalTick> {
     let mut out = Vec::with_capacity(additional.len().min(MAX_TICKS_PER_SEGMENT));
     for tick in additional.iter().take(MAX_TICKS_PER_SEGMENT) {
@@ -328,10 +334,17 @@ pub(crate) fn compute_additional_ticks_for_segments(
                 let coord_pt = crate::clamp_f64_safe(raw_coord, lo_pt, hi_pt);
                 let label = match &tick.label {
                     Some(raw) => {
-                        let expanded = doc.map_or_else(|| raw.clone(), |d| resolve_template_hooks(raw, d, primary_id));
+                        let expanded = ctx.doc.map_or_else(|| raw.clone(), |d| resolve_template_hooks(raw, d, ctx.primary_id));
                         if expanded.trim().is_empty() { None } else { Some(parse_markup(&expanded)) }
                     }
-                    None => Some(format_tick_rich(tick.value, mapping.scale, tick_format, policy)),
+                    None => {
+                        if let Some(exp) = ctx.multiplier_exp {
+                            let scaled = scientific_mult::scale_down_pow10(tick.value, exp);
+                            Some(format_tick_rich(scaled, AxisScale::Linear, ctx.tick_format, ctx.policy))
+                        } else {
+                            Some(format_tick_rich(tick.value, mapping.scale, ctx.tick_format, ctx.policy))
+                        }
+                    }
                 };
                 out.push(ResolvedAdditionalTick { segment_index, value: tick.value, coord_pt, label, draw_gridline: tick.draw_gridline });
                 break;
@@ -1166,16 +1179,27 @@ pub(crate) fn format_tick_markup(value: f64, scale: AxisScale, format: TickLabel
     let clean = clean_zero(value);
     match format {
         TickLabelFormat::Decimal | TickLabelFormat::Categorical(_) => curvebook_text::format_axis_tick(clean, scale, policy),
-        TickLabelFormat::PowerOfTenSuperscript => format_power_of_ten_markup(clean, policy),
-        TickLabelFormat::ScientificE => format_scientific_e(clean, policy),
+        TickLabelFormat::PowerOfTenSuperscript => {
+            format_axis_tick_series_with_options(&[clean], scale, Some(AxisTickFormat::PowerOfTenSuperscript), Some(4), policy)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| String::from("NaN"))
+        }
+        TickLabelFormat::ScientificE => format_axis_tick_series_with_options(&[clean], scale, Some(AxisTickFormat::ScientificE), Some(4), policy)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| String::from("NaN")),
         TickLabelFormat::Antilog => {
             let antilog_val = match scale {
                 AxisScale::Linear if clean.abs() <= 300.0 => 10.0_f64.powf(clean),
                 _ => clean,
             };
-            curvebook_text::format_axis_tick(antilog_val, AxisScale::Log10, policy)
+            format_axis_tick_series_with_options(&[antilog_val], AxisScale::Log10, None, Some(4), policy)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| String::from("NaN"))
         }
-        TickLabelFormat::EngineeringSi => format_engineering_si(clean, policy),
+        TickLabelFormat::EngineeringSi => scientific_mult::format_engineering_si_dp(clean, 3, policy),
         TickLabelFormat::AbsoluteDecimal => curvebook_text::format_axis_tick(clean.abs(), scale, policy),
     }
 }
@@ -1226,10 +1250,12 @@ pub fn format_tick_series_rich(values: &[f64], scale: AxisScale, format: TickLab
                 .map(|s| if s.contains("^{") { parse_markup(&s) } else { RichText::plain(s) })
                 .collect()
         }
-        TickLabelFormat::PowerOfTenSuperscript => cleaned
-            .iter()
-            .map(|&v| if v.is_finite() { parse_markup(&format_power_of_ten_markup(v, policy)) } else { RichText::plain("NaN") })
-            .collect(),
+        TickLabelFormat::PowerOfTenSuperscript => {
+            scientific_mult::format_distinct_tick_series(&cleaned, scale, Some(AxisTickFormat::PowerOfTenSuperscript), 4, policy)
+                .into_iter()
+                .map(|s| if s.contains("^{") || s.contains("<sup>") { parse_markup(&s) } else { RichText::plain(s) })
+                .collect()
+        }
         TickLabelFormat::ScientificE => format_axis_tick_series_with_options(&cleaned, scale, Some(AxisTickFormat::ScientificE), sig_cap, policy)
             .into_iter()
             .map(RichText::plain)
@@ -1242,13 +1268,13 @@ pub fn format_tick_series_rich(values: &[f64], scale: AxisScale, format: TickLab
                     _ => v,
                 })
                 .collect();
-            format_axis_tick_series_with_options(&antilog_vals, AxisScale::Log10, None, sig_cap, policy)
+            scientific_mult::format_distinct_tick_series(&antilog_vals, AxisScale::Log10, None, 4, policy)
                 .into_iter()
-                .map(|s| if s.contains("^{") { parse_markup(&s) } else { RichText::plain(s) })
+                .map(|s| if s.contains("^{") || s.contains("<sup>") { parse_markup(&s) } else { RichText::plain(s) })
                 .collect()
         }
         TickLabelFormat::EngineeringSi => {
-            cleaned.iter().map(|&v| RichText::plain(if v.is_finite() { format_engineering_si(v, policy) } else { String::from("NaN") })).collect()
+            scientific_mult::format_distinct_engineering_si_series(&cleaned, scale, policy).into_iter().map(RichText::plain).collect()
         }
     }
 }
@@ -1302,86 +1328,11 @@ pub(crate) fn format_segment_major_ticks(
     }
 }
 
-fn decompose_scientific_3dp(abs: f64) -> Option<(String, i32)> {
-    let sci = format!("{abs:.3e}");
-    let (mantissa, exp_str) = sci.split_once('e')?;
-    let exp = exp_str.parse::<i32>().ok()?;
-    Some((trim_decimal_str(mantissa.to_owned()), exp))
-}
-
-fn format_power_of_ten_markup(value: f64, policy: &LocaleNumberPolicy) -> String {
-    if value == 0.0 {
-        return String::from("0");
-    }
-    let Some((mant_trimmed, exp)) = decompose_scientific_3dp(value.abs()) else {
-        return String::from("NaN");
-    };
-    let sign = if value.is_sign_negative() { policy.minus_sign.as_str() } else { "" };
-    let exp_str = format_signed_int(exp, policy);
-    if mant_trimmed == "1" {
-        format!("{sign}10<sup>{exp_str}</sup>")
-    } else {
-        let mant_str = apply_locale_chars(&mant_trimmed, policy);
-        format!("{sign}{mant_str}\u{00D7}10<sup>{exp_str}</sup>")
-    }
-}
-
-fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
-    if value == 0.0 {
-        return String::from("0");
-    }
-    let Some((mant_trimmed, exp)) = decompose_scientific_3dp(value.abs()) else {
-        return String::from("NaN");
-    };
-    let sign = if value.is_sign_negative() { policy.minus_sign.as_str() } else { "" };
-    let mant_str = apply_locale_chars(&mant_trimmed, policy);
-    let exp_str = format_signed_int(exp, policy);
-    format!("{sign}{mant_str}e{exp_str}")
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn format_engineering_si(value: f64, policy: &LocaleNumberPolicy) -> String {
-    if value == 0.0 {
-        return String::from("0");
-    }
-    let abs = value.abs();
-    let log3 = (abs.log10() / 3.0).floor();
-    if !log3.is_finite() {
-        return format_scientific_e(value, policy);
-    }
-    let mut exp3 = log3 as i32;
-    if !(-9..=8).contains(&exp3) {
-        return format_scientific_e(value, policy);
-    }
-    let mut scaled = abs / 10.0_f64.powi(exp3 * 3);
-    while scaled >= 1000.0 && exp3 < 9 {
-        exp3 += 1;
-        scaled = abs / 10.0_f64.powi(exp3 * 3);
-    }
-    while scaled < 1.0 && exp3 > -9 {
-        exp3 -= 1;
-        scaled = abs / 10.0_f64.powi(exp3 * 3);
-    }
-    let mut rounded = format!("{scaled:.3}");
-    if rounded.split('.').next().and_then(|int_part| int_part.parse::<u64>().ok()).is_some_and(|n| n >= 1000) {
-        exp3 += 1;
-        scaled = abs / 10.0_f64.powi(exp3 * 3);
-        rounded = format!("{scaled:.3}");
-    }
-    if !(-8..=8).contains(&exp3) {
-        return format_scientific_e(value, policy);
-    }
-    let prefix = SI_PREFIXES.get((exp3 + 8) as usize).copied().unwrap_or("");
-    let sign = if value.is_sign_negative() { policy.minus_sign.as_str() } else { "" };
-    let num_str = apply_locale_chars(&trim_decimal_str(rounded), policy);
-    if prefix.is_empty() { format!("{sign}{num_str}") } else { format!("{sign}{num_str} {prefix}") }
-}
-
 fn format_signed_int(n: i32, policy: &LocaleNumberPolicy) -> String {
     if n < 0 { format!("{}{}", policy.minus_sign, n.unsigned_abs()) } else { format!("{n}") }
 }
 
-fn trim_decimal_str(mut s: String) -> String {
+pub(super) fn trim_decimal_str(mut s: String) -> String {
     if s.contains('.') {
         while s.ends_with('0') {
             s.pop();
@@ -1393,7 +1344,7 @@ fn trim_decimal_str(mut s: String) -> String {
     if s == "-0" { String::from("0") } else { s }
 }
 
-fn apply_locale_chars(raw: &str, policy: &LocaleNumberPolicy) -> String {
+pub(super) fn apply_locale_chars(raw: &str, policy: &LocaleNumberPolicy) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     for ch in raw.chars() {
         match ch {
@@ -1412,7 +1363,7 @@ mod symlog_ticks;
 #[path = "template_hooks.rs"]
 mod template_hooks;
 
-pub(crate) use scientific_mult::compute_segment_major_ticks_with_multiplier;
+pub(crate) use scientific_mult::{active_segment_scientific_multiplier_exp, compute_segment_major_ticks_with_multiplier};
 #[doc(hidden)]
 pub use template_hooks::format_scalar_clean;
 pub(super) use template_hooks::resolve_paired_info_id;

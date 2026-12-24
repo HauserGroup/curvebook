@@ -45,6 +45,15 @@ pub(super) fn resolve_fitted_overlay<'a>(
         ));
         return None;
     }
+    if matches!(res.status, ResultStatus::FrozenStale | ResultStatus::ImportedStale) {
+        let msg = format!(
+            "fitted curve uses outdated regression result sheet '{}' ({:?}); data may have changed since calculation",
+            spec.result_sheet_id, res.status
+        );
+        if !warnings.iter().any(|w| w.code == "stale_regression_result" && w.message == msg) {
+            warnings.push(ChartWarning::new("stale_regression_result", msg));
+        }
+    }
     if let Some(res_src) = res.analysis.source_sheet_id.as_ref()
         && *res_src != series.source_sheet_id
     {

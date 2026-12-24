@@ -176,13 +176,19 @@ fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &E
                 .iter()
                 .map(|r| r.iter().map(|cell| crate::cartesian::format_result_cell_with_sig_figs(cell, sig_figs, show_stars)).collect())
                 .collect();
-            return Some(crate::cartesian::SheetGrid { headers: t.column_headers.clone(), row_labels: t.row_labels.clone(), rows });
+            return Some(crate::cartesian::SheetGrid {
+                headers: t.column_headers.clone(),
+                row_labels: t.row_labels.clone(),
+                rows,
+                truncated_rows: 0,
+                rows_already_selected: false,
+            });
         }
         if !res.scalars.is_empty() {
-            return crate::cartesian::extract_sheet_grid(doc, spec.sheet_id, spec.tab_id);
+            return crate::cartesian::extract_sheet_grid_with_selection(doc, spec.sheet_id, spec.tab_id, spec.selected_rows);
         }
     }
-    if let Some(grid) = crate::cartesian::extract_sheet_grid(doc, spec.sheet_id, spec.tab_id) {
+    if let Some(grid) = crate::cartesian::extract_sheet_grid_with_selection(doc, spec.sheet_id, spec.tab_id, spec.selected_rows) {
         return Some(grid);
     }
     scene.warnings.push(ChartWarning::new(spec.missing_warning_code, format!("referenced table sheet '{}' not found", spec.sheet_id)));
@@ -200,9 +206,13 @@ struct PreparedEmbeddedGrid {
 }
 
 fn prepare_embedded_table_grid(grid: &crate::cartesian::SheetGrid, spec: &EmbeddedTableDrawSpec<'_>) -> PreparedEmbeddedGrid {
-    let row_indices: Vec<usize> = match spec.selected_rows {
-        Some(rs) => rs.iter().copied().filter(|&r| r < grid.rows.len()).collect(),
-        None => (0..grid.rows.len()).collect(),
+    let row_indices: Vec<usize> = if grid.rows_already_selected {
+        (0..grid.rows.len()).collect()
+    } else {
+        match spec.selected_rows {
+            Some(rs) => rs.iter().copied().filter(|&r| r < grid.rows.len()).collect(),
+            None => (0..grid.rows.len()).collect(),
+        }
     };
     let max_raw_cols = grid.headers.len().max(grid.rows.iter().map(Vec::len).max().unwrap_or(0));
     let col_indices: Vec<usize> = match spec.selected_cols {
@@ -292,6 +302,33 @@ fn compute_embedded_col_xs(
     (col_widths, col_xs)
 }
 
+fn resolve_embedded_row_budget(
+    rows_len: usize,
+    extra_truncated: usize,
+    fit_rows: usize,
+    sheet_id: &SheetId,
+    warnings: &mut Vec<ChartWarning>,
+) -> (usize, Option<usize>) {
+    let has_truncation = rows_len > fit_rows || extra_truncated > 0;
+    if !has_truncation {
+        return (rows_len, None);
+    }
+    let (shown, footer_opt) = if fit_rows >= 2 {
+        let shown = (fit_rows - 1).min(rows_len);
+        let omitted = rows_len.saturating_sub(shown).saturating_add(extra_truncated);
+        (shown, Some(omitted))
+    } else {
+        let shown = fit_rows.min(rows_len);
+        (shown, None)
+    };
+    let omitted = rows_len.saturating_sub(shown).saturating_add(extra_truncated);
+    if omitted > 0 {
+        warnings
+            .push(ChartWarning::new("embedded_table_truncated", format!("embedded table '{sheet_id}' omitted {omitted} row(s) that did not fit")));
+    }
+    (shown, footer_opt)
+}
+
 /// Shared multi-column embedded table renderer used by all graph annotations and layout live tables.
 #[doc(hidden)]
 pub fn render_styled_embedded_table_with_typography(
@@ -333,8 +370,13 @@ pub fn render_styled_embedded_table_with_typography(
     let prims_before = scene.primitives.len();
     let font_pt = if style.font_size_pt.is_finite() && style.font_size_pt > 0.0 { style.font_size_pt } else { 7.5 };
     let row_h = (font_pt * 1.65).max(10.5);
-    let max_data_rows = ((bounds.height / row_h).floor() as usize).saturating_sub(usize::from(show_hdr_row)).min(rows.len());
-    let est_cells = (max_data_rows.saturating_add(usize::from(show_hdr_row))).saturating_mul(total_vis_cols);
+    let fit_rows = ((bounds.height / row_h).floor() as usize).saturating_sub(usize::from(show_hdr_row));
+    let extra_truncated = if style.transpose { 0 } else { grid.truncated_rows };
+    let (max_data_rows, omitted_footer_count) =
+        resolve_embedded_row_budget(rows.len(), extra_truncated, fit_rows, spec.sheet_id, &mut scene.warnings);
+    let show_footer_row = omitted_footer_count.is_some_and(|n| n > 0);
+    let total_drawn_body_rows = max_data_rows + usize::from(show_footer_row);
+    let est_cells = (total_drawn_body_rows.saturating_add(usize::from(show_hdr_row))).saturating_mul(total_vis_cols);
     if let Some(extra_work) = extra_table_work.as_deref() {
         crate::scene::check_layout_primitive_budget(scene.primitives.len().saturating_add(*extra_work), est_cells, "layout table")?;
     }
@@ -436,8 +478,33 @@ pub fn render_styled_embedded_table_with_typography(
         }
     }
 
+    if let Some(omitted) = omitted_footer_count.filter(|&n| n > 0) {
+        let row_idx_visual = max_data_rows + usize::from(show_hdr_row);
+        let y_top = bounds.y + (row_idx_visual as f64) * row_h;
+        if let Some(gs) = grid_stroke
+            && row_idx_visual > 0
+        {
+            border_segments.push(crate::table_layout::TableBorderSegment::horizontal(
+                y_top,
+                bounds.x,
+                bounds.right(),
+                gs,
+                crate::table_layout::StrokePriority::GridStroke,
+            ));
+        }
+        let footer_text = if omitted == 1 { String::from("+1 more row") } else { format!("+{omitted} more rows") };
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: embedded_table_rich(&footer_text, false),
+            anchor_pt: PointPt::new(bounds.x + 4.0, y_top + font_pt + 2.0),
+            anchor: TextAnchor::Start,
+            font_size_pt: font_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(95, 100, 110),
+        }));
+    }
+
     if let Some(gs) = grid_stroke {
-        let vis_rows_total = max_data_rows + usize::from(show_hdr_row);
+        let vis_rows_total = total_drawn_body_rows + usize::from(show_hdr_row);
         let table_h = ((vis_rows_total as f64) * row_h).min(bounds.height);
         for &vx in col_xs.iter().skip(1).take(col_widths.len().saturating_sub(1)) {
             border_segments.push(crate::table_layout::TableBorderSegment::vertical(
@@ -503,4 +570,97 @@ fn explicit_matches_outer_frame(explicit: &[crate::table_layout::TableBorderSegm
                 && got.stroke == exp.stroke
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, EmbeddedTableStyle, ProjectDocument, SheetId, SubcolumnMode, TableArchetype,
+    };
+    use curvebook_text::ExportTypography;
+
+    use super::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typography};
+    use crate::scene::{ChartScene, RectPt, ScenePrimitive};
+
+    #[test]
+    fn cb_1711_embedded_table_selects_rows_before_limit_expands_column_subcols_and_reports_truncation() {
+        let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 30).expect("col");
+        col.data_sets[0].title = String::from("GroupA");
+        for r in 0..30 {
+            col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 10.0);
+            col.data_sets[0].cells[r][1] = Cell::number(1.5);
+            col.data_sets[0].cells[r][2] = Cell::number(4.0);
+        }
+        let ds = DataSheet::new(SheetId::new("col-30"), "Col30", TableArchetype::Column(col)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add ds");
+        let typo = ExportTypography::bundled_only();
+
+        // 1. Selecting row index 24 (25th row) of a 30-row table must render value "250" and subcols.
+        let mut sc_sel = ChartScene::new("s1", "S1", 400.0, 200.0, None);
+        let style = EmbeddedTableStyle::default();
+        render_styled_embedded_table_with_typography(
+            &mut sc_sel,
+            &doc,
+            &EmbeddedTableDrawSpec {
+                sheet_id: &SheetId::new("col-30"),
+                tab_id: None,
+                selected_rows: Some(&[24]),
+                selected_cols: None,
+                bounds: RectPt::new(10.0, 10.0, 300.0, 80.0),
+                style: &style,
+                missing_warning_code: "missing_table",
+            },
+            None,
+            typo,
+        )
+        .expect("render selected");
+        let texts_sel: Vec<String> = sc_sel
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts_sel.iter().any(|t| t == "250"), "CB-1711: row 25 value must render after row selection: {texts_sel:?}");
+        assert!(texts_sel.iter().any(|t| t == "1.5"), "CB-1711: Column table subcolumn 2 must render: {texts_sel:?}");
+        assert!(sc_sel.warnings.is_empty(), "selected single row fits without truncation warning");
+
+        // 2. Rendering all 30 rows in a short box must emit "+N more rows" footer + warning.
+        let mut sc_trunc = ChartScene::new("s2", "S2", 400.0, 200.0, None);
+        render_styled_embedded_table_with_typography(
+            &mut sc_trunc,
+            &doc,
+            &EmbeddedTableDrawSpec {
+                sheet_id: &SheetId::new("col-30"),
+                tab_id: None,
+                selected_rows: None,
+                selected_cols: None,
+                bounds: RectPt::new(10.0, 10.0, 300.0, 75.0),
+                style: &style,
+                missing_warning_code: "missing_table",
+            },
+            None,
+            typo,
+        )
+        .expect("render truncated");
+        let texts_trunc: Vec<String> = sc_trunc
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts_trunc.iter().any(|t| t.starts_with('+') && t.contains("more rows")),
+            "CB-1711: truncated table must show '+N more rows' footer: {texts_trunc:?}"
+        );
+        assert!(
+            sc_trunc.warnings.iter().any(|w| w.code == "embedded_table_truncated"),
+            "CB-1711: truncated table must emit embedded_table_truncated warning: {:?}",
+            sc_trunc.warnings
+        );
+    }
 }

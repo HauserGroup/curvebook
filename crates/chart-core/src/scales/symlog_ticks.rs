@@ -5,6 +5,20 @@ use super::super::segments::ResolvedSegment;
 use super::{clean_zero, compute_linear_minors, compute_safe_linear_ticks, warn_interval_ignored};
 use crate::scene::ChartWarning;
 
+fn value_within_symlog_bounds(v: f64, lo: f64, hi: f64) -> bool {
+    if !v.is_finite() {
+        return false;
+    }
+    let lo_tol = 1e-12 * lo.abs();
+    let hi_tol = 1e-12 * hi.abs();
+    v >= lo - lo_tol && v <= hi + hi_tol
+}
+
+fn symlog_spans_zero(lo: f64, hi: f64, thresh: f64) -> bool {
+    let zero_tol = 1e-12 * thresh.min(lo.abs().max(hi.abs()).max(1e-300));
+    lo <= zero_tol && hi >= -zero_tol
+}
+
 pub(super) fn symlog_or_asinh_major_minor(
     seg: &ResolvedSegment,
     thresh: f64,
@@ -65,7 +79,7 @@ pub(super) fn symlog_or_asinh_major_minor(
         return (Vec::new(), Vec::new(), None);
     };
     let base_decade = 10.0_f64.powi(k_base);
-    let spans_zero = lo <= eps && hi >= -eps;
+    let spans_zero = symlog_spans_zero(lo, hi, thresh);
     let k_pos_max = if hi >= base_decade - eps { k_pos_max } else { k_base - 1 };
     let k_neg_max = if lo <= -base_decade + eps { k_neg_max } else { k_base - 1 };
 
@@ -76,7 +90,7 @@ pub(super) fn symlog_or_asinh_major_minor(
     let max_desired = (target_major.max(9).clamp_or_lo(9, MAX_TICKS_PER_SEGMENT.saturating_sub(2))) as i32;
     let stride = if total_decades > max_desired { ((f64::from(total_decades) / f64::from(max_desired)).ceil() as i32).max(1) } else { 1 };
 
-    let span = SymlogSpan { lo, hi, eps, k_base, k_neg_max, k_pos_max, spans_zero };
+    let span = SymlogSpan { lo, hi, k_base, k_neg_max, k_pos_max, spans_zero };
     let mut majors = collect_symlog_decades(span, stride);
 
     if majors.len() < 3 {
@@ -112,7 +126,6 @@ pub(super) fn symlog_or_asinh_major_minor(
 struct SymlogSpan {
     lo: f64,
     hi: f64,
-    eps: f64,
     k_base: i32,
     k_neg_max: i32,
     k_pos_max: i32,
@@ -120,7 +133,7 @@ struct SymlogSpan {
 }
 
 fn collect_symlog_decades(span: SymlogSpan, stride: i32) -> Vec<f64> {
-    let SymlogSpan { lo, hi, eps, k_base, k_neg_max, k_pos_max, spans_zero } = span;
+    let SymlogSpan { lo, hi, k_base, k_neg_max, k_pos_max, spans_zero } = span;
     let mut majors = Vec::new();
     if k_neg_max >= k_base {
         let mut ks = Vec::new();
@@ -132,7 +145,7 @@ fn collect_symlog_decades(span: SymlogSpan, stride: i32) -> Vec<f64> {
         }
         for k_val in ks.into_iter().rev() {
             let v = -10.0_f64.powi(k_val);
-            if v.is_finite() && v >= lo - eps && v <= hi + eps {
+            if value_within_symlog_bounds(v, lo, hi) {
                 majors.push(v);
             }
         }
@@ -144,7 +157,7 @@ fn collect_symlog_decades(span: SymlogSpan, stride: i32) -> Vec<f64> {
         let mut k = k_base;
         while k <= k_pos_max && majors.len() < MAX_TICKS_PER_SEGMENT {
             let v = 10.0_f64.powi(k);
-            if v.is_finite() && v >= lo - eps && v <= hi + eps {
+            if value_within_symlog_bounds(v, lo, hi) {
                 majors.push(v);
             }
             let Some(next_k) = k.checked_add(stride) else { break };
@@ -155,7 +168,7 @@ fn collect_symlog_decades(span: SymlogSpan, stride: i32) -> Vec<f64> {
 }
 
 fn collect_symlog_subdecade_ticks(span: SymlogSpan) -> Vec<f64> {
-    let SymlogSpan { lo, hi, eps, k_base, k_neg_max, k_pos_max, spans_zero } = span;
+    let SymlogSpan { lo, hi, k_base, k_neg_max, k_pos_max, spans_zero } = span;
     let mut out = Vec::new();
     if spans_zero {
         out.push(0.0);
@@ -168,7 +181,7 @@ fn collect_symlog_subdecade_ticks(span: SymlogSpan) -> Vec<f64> {
         }
         for mult in [5.0, 2.0, 1.0] {
             let v = -(mult * base);
-            if v.is_finite() && v >= lo - eps && v <= hi + eps {
+            if value_within_symlog_bounds(v, lo, hi) {
                 out.push(v);
             }
         }
@@ -180,7 +193,7 @@ fn collect_symlog_subdecade_ticks(span: SymlogSpan) -> Vec<f64> {
         }
         for mult in [1.0, 2.0, 5.0] {
             let v = mult * base;
-            if v.is_finite() && v >= lo - eps && v <= hi + eps {
+            if value_within_symlog_bounds(v, lo, hi) {
                 out.push(v);
             }
         }
@@ -209,16 +222,16 @@ fn explicit_symlog_decade_ticks(lo: f64, hi: f64, thresh: f64, exp_step: f64) ->
     }
     #[allow(clippy::cast_possible_truncation)]
     let stride = (exp_step.round() as i32).max(1);
-    let Some((k_base, k_neg_max, k_pos_max, eps)) = symlog_exponent_bounds(lo, hi, thresh) else {
+    let Some((k_base, k_neg_max, k_pos_max, _eps)) = symlog_exponent_bounds(lo, hi, thresh) else {
         return Vec::new();
     };
-    let spans_zero = lo <= eps && hi >= -eps;
-    collect_symlog_decades(SymlogSpan { lo, hi, eps, k_base, k_neg_max, k_pos_max, spans_zero }, stride)
+    let spans_zero = symlog_spans_zero(lo, hi, thresh);
+    collect_symlog_decades(SymlogSpan { lo, hi, k_base, k_neg_max, k_pos_max, spans_zero }, stride)
 }
 
 fn compute_symlog_decade_minors(lo: f64, hi: f64, thresh: f64, majors: &[f64]) -> Vec<f64> {
     let mut minors = Vec::new();
-    let Some((k_base, k_neg_max, k_pos_max, eps)) = symlog_exponent_bounds(lo, hi, thresh) else {
+    let Some((k_base, k_neg_max, k_pos_max, _eps)) = symlog_exponent_bounds(lo, hi, thresh) else {
         return minors;
     };
 
@@ -231,7 +244,7 @@ fn compute_symlog_decade_minors(lo: f64, hi: f64, thresh: f64, majors: &[f64]) -
                     break;
                 }
                 let v = -f64::from(mult) * base;
-                if v.is_finite() && v >= lo - eps && v <= hi + eps && !majors.iter().any(|&m| (m - v).abs() <= m.abs() * 1e-9) {
+                if value_within_symlog_bounds(v, lo, hi) && !majors.iter().any(|&m| (m - v).abs() <= m.abs() * 1e-9) {
                     minors.push(v);
                 }
             }
@@ -249,7 +262,7 @@ fn compute_symlog_decade_minors(lo: f64, hi: f64, thresh: f64, majors: &[f64]) -
                     break;
                 }
                 let v = f64::from(mult) * base;
-                if v.is_finite() && v >= lo - eps && v <= hi + eps && !majors.iter().any(|&m| (m - v).abs() <= m.abs() * 1e-9) {
+                if value_within_symlog_bounds(v, lo, hi) && !majors.iter().any(|&m| (m - v).abs() <= m.abs() * 1e-9) {
                     minors.push(v);
                 }
             }
@@ -258,4 +271,35 @@ fn compute_symlog_decade_minors(lo: f64, hi: f64, thresh: f64, majors: &[f64]) -
         dec_p = next;
     }
     minors
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::AxisScale;
+
+    use crate::scales::{ResolvedSegment, compute_segment_tick_values};
+
+    #[test]
+    fn cb_1715_symlog_never_emits_zero_or_ticks_outside_domain_limits() {
+        let seg = ResolvedSegment {
+            segment_index: 0,
+            scale: AxisScale::Symlog10 { linthresh: 1e-4 },
+            domain_min: 2e-4,
+            domain_max: 1e6,
+            length_fraction: 1.0,
+            span_start_pt: 200.0,
+            span_end_pt: 20.0,
+            major_tick_interval: None,
+            minor_ticks_per_interval: 0,
+            auto_log_minor_ticks: true,
+            legacy_v1_axis_mode: false,
+        };
+        let mut warnings = Vec::new();
+        let (majors, minors) = compute_segment_tick_values(&seg, None, true, &mut warnings);
+        assert!(!majors.is_empty());
+        for &t in majors.iter().chain(minors.iter()) {
+            assert!((2e-4 - 1e-15..=1e6 + 1e-6).contains(&t), "symlog tick {t:e} lies outside [2e-4, 1e6]");
+            assert_ne!(t, 0.0, "symlog tick must not include 0 when domain starts at 2e-4");
+        }
+    }
 }

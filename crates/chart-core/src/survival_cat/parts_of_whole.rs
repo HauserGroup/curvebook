@@ -238,10 +238,15 @@ fn render_stacked_fraction_bar(
     let mut cursor_x = r.x;
     for (idx, slice) in slices.iter().enumerate() {
         let seg_w = slice.fraction * r.width;
+        if !seg_w.is_finite() || seg_w <= 0.0 {
+            continue;
+        }
+        let x0 = cursor_x;
+        cursor_x += seg_w;
         if seg_w <= 0.5 {
             continue;
         }
-        let rect = RectPt::new(cursor_x, bar_y, seg_w, bar_h);
+        let rect = RectPt::new(x0, bar_y, seg_w, bar_h);
         let pattern = resolve_slice_fill_pattern(spec, idx, slice_count, legacy_v1);
         crate::hatching::emit_patterned_rect(
             &mut scene.primitives,
@@ -252,7 +257,6 @@ fn render_stacked_fraction_bar(
             None,
             crate::hatching::HatchMetrics::PLOT,
         );
-        cursor_x += seg_w;
     }
 
     let axis_y = bar_y + bar_h + axis_gap;
@@ -356,5 +360,35 @@ mod tests {
                 assert!(t.anchor_pt.y <= scene.height_pt, "NAR row '{}' clipped bottom: y={}", t.rich.plain_text(), t.anchor_pt.y);
             }
         }
+    }
+
+    #[test]
+    fn cb_1742_thin_slices_still_advance_stacked_fraction_bar_position() {
+        let mut pow = PartsOfWholeTable::new(1, 51).expect("pow table");
+        pow.slice_labels = (0..50).map(|i| format!("Rare{i}")).chain(std::iter::once(String::from("Major"))).collect();
+        for r in 0..50 {
+            pow.data_sets[0].cells[r][0] = Cell::number(0.1);
+        }
+        pow.data_sets[0].cells[50][0] = Cell::number(95.0);
+        let ds = DataSheet::new(SheetId::new("pow-thin"), "PowThin", TableArchetype::PartsOfWhole(pow)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pow-thin"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::PartsOfWhole;
+        gs.spec.series[0].gdo = GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::StackedFractionBar, show_center_total: false };
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let r = scene.plot_rect_pt;
+        let major_rect = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: Some(_), stroke: Some(_), .. } => path.tight_bounds_pt(),
+                _ => None,
+            })
+            .max_by(|a, b| a.width.total_cmp(&b.width))
+            .expect("major 95% slice rect");
+        let expected_x = r.x + 0.05 * r.width;
+        assert!((major_rect.x - expected_x).abs() < 0.5, "95% slice should start at 5% ({expected_x}), got {}", major_rect.x);
+        assert!((major_rect.right() - r.right()).abs() < 0.5, "95% slice should end at 100% ({}), got {}", r.right(), major_rect.right());
     }
 }

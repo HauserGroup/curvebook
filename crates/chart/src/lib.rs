@@ -11,7 +11,7 @@ pub mod dirty_bounds;
 pub mod multivariate_layout;
 
 pub use dirty_bounds::{DirtySceneRect, scene_dirty_bounds_pt};
-pub use multivariate_layout::rotated_cropped_aabb_pt;
+pub use multivariate_layout::{ResolvedLayoutPanelMetrics, resolve_layout_panel_metrics, resolve_volcano_fc_cutoffs, rotated_cropped_aabb_pt};
 
 pub use curvebook_chart_core::{
     AnnotationPrimitiveSpan, BorderOrientation, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, CompileOptions,
