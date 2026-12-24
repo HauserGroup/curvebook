@@ -431,12 +431,18 @@ pub(super) fn reconcile_updated_nonlinear_equation_id(
     explicit_custom_dsl_patch: bool,
     path_policy: &ExternalPathPolicy,
 ) {
-    if !explicit_eq_id_patch || explicit_custom_dsl_patch {
-        return;
-    }
     let AnalysisKind::NonlinearRegression(nl) = kind else {
         return;
     };
+    if explicit_custom_dsl_patch && !explicit_eq_id_patch {
+        if nl.custom_dsl.as_deref().is_some_and(|d| !d.trim().is_empty()) && get_builtin_model(&nl.equation_id).is_some() {
+            nl.equation_id = String::from("custom_dsl");
+        }
+        return;
+    }
+    if !explicit_eq_id_patch || explicit_custom_dsl_patch {
+        return;
+    }
     if get_builtin_model(&nl.equation_id).is_some() {
         nl.custom_dsl = None;
     } else if let Some(user_eq) =

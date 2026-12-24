@@ -6,7 +6,8 @@ use curvebook_doc::{
 };
 
 use super::super::{
-    ReportBlock, TextRun, code, column_title_at, format_exact_float, multiplicity_adjustment_clause, para, plain, push_code_list, push_labeled_code,
+    ReportBlock, TextRun, code, column_title_at, format_exact_float, math_pm, multiplicity_adjustment_clause, para, plain, push_code_list,
+    push_labeled_code,
 };
 
 pub(crate) fn describe_bland_altman(s: &BlandAltmanSpec, source_ds: Option<&DataSheet>, conf_percent: f64) -> Vec<ReportBlock> {
@@ -181,6 +182,13 @@ pub(crate) fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: 
     };
     if matches!(mult.method, MultiplicityMethod::None) {
         return vec![plain(format!("Multiple comparisons used {kind_lbl}{ci_note}."))];
+    }
+    if matches!(mult.method, MultiplicityMethod::FisherLsd) {
+        return vec![
+            plain(format!("Multiple comparisons used {kind_lbl}; each comparison was tested individually without multiplicity correction at per-comparison ")),
+            math_pm(format!("alpha = {thresh}"), format!("\\alpha = {thresh}")),
+            plain(format!("{ci_note}.")),
+        ];
     }
     multiplicity_adjustment_clause(format!("Multiple comparisons used {kind_lbl} at "), is_fdr, &thresh, format!("{ci_note}.")).to_vec()
 }

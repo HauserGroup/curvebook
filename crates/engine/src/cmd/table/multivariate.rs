@@ -265,7 +265,7 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             let updated_reference_levels = recode_analysis_reference_levels(&mut doc.result_sheets, id, col_idx, &pairs);
             Ok((col_idx, recoded_count, updated_reference_levels, updated_formula_literals))
         })?;
-    Ok(CommandOutcome::mutated(
+    Ok(recalc.outcome(
         "table.recodeLevels",
         "recoded variable levels",
         json!({
@@ -274,10 +274,8 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             "recoded_count": recoded_count,
             "updated_reference_levels": updated_reference_levels,
             "updated_formula_literals": updated_formula_literals,
-            "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    )
-    .with_warnings(recalc.link_warnings))
+    ))
 }
 
 fn recode_reference_pairs(reference_levels: &mut [(usize, String)], col_idx: usize, mappings: &[(String, String)]) -> usize {

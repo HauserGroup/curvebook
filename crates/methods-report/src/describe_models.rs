@@ -121,6 +121,7 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         return para(runs);
     }
 
+    let is_2x2 = contingency_table_is_2x2(spec, source_ds, res);
     let test_desc = match s.method {
         ContingencyMethod::CohenKappa { weighting } => {
             let weight_desc = match weighting {
@@ -143,10 +144,10 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
                 "Binary successes versus total trials were compared against the null proportion p0 = {p0} using an exact one-sample binomial test (reporting Sterne and doubled-tail two-sided P values alongside one-sided lower/upper exact tail probabilities), with exact Clopper-Pearson, Wilson score, and Agresti-Coull binomial proportion confidence intervals."
             ));
         }
-        ContingencyMethod::PearsonChiSquare { yates_continuity: true } => {
+        ContingencyMethod::PearsonChiSquare { yates_continuity: true } if is_2x2 => {
             String::from("Pearson's chi-square contingency test with Yates' continuity correction for 2x2 tables")
         }
-        ContingencyMethod::PearsonChiSquare { yates_continuity: false } => String::from("Pearson's chi-square contingency test"),
+        ContingencyMethod::PearsonChiSquare { .. } => String::from("Pearson's chi-square contingency test"),
         ContingencyMethod::LikelihoodRatioG2 => String::from("Likelihood-ratio G-squared contingency test"),
         ContingencyMethod::FisherExact => match res.runtime_p_value_method() {
             Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations, seed }) => {
@@ -154,7 +155,22 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
                 format!("Fisher's exact test evaluated by deterministic Monte Carlo permutation ({evaluations} draws{seed_clause})")
             }
             Some(curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare) => {
-                String::from("asymptotic Pearson's chi-square contingency test (automatic fallback from Fisher's exact test because N > 1,000,000)")
+                let reason = if res.checklist.iter().any(|c| c.assumption == "Fisher exact large-table fallback") {
+                    "because the table exceeds 4,096 cells"
+                } else if let Some(item) = res.checklist.iter().find(|c| c.assumption == "Fisher exact large-N fallback") {
+                    if item.explanation.contains("50,000") {
+                        "because N > 50,000 for an R x C table"
+                    } else if item.explanation.contains("1,000,000") {
+                        "because N > 1,000,000"
+                    } else {
+                        "because the table exceeded exact-test size limits"
+                    }
+                } else if is_2x2 {
+                    "because N > 1,000,000"
+                } else {
+                    "because the R x C table exceeded exact-test size limits (N > 50,000 or > 4,096 cells)"
+                };
+                format!("asymptotic Pearson's chi-square contingency test (automatic fallback from Fisher's exact test {reason})")
             }
             _ => String::from("Fisher's exact conditional hypergeometric test"),
         },
@@ -166,7 +182,6 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
     };
 
     let mut runs = vec![plain(format!("Categorical counts were evaluated using {test_desc}."))];
-    let is_2x2 = contingency_table_is_2x2(spec, source_ds, res);
     if s.compute_odds_and_risk_ratios && is_2x2 {
         runs.push(plain(
             " For 2x2 tables, effect sizes included the odds ratio and reciprocal odds ratio (1/OR, Baptista-Pike exact CI), relative risk (Koopman asymptotic score CI), risk difference (Newcombe score CI), and number needed to treat (NNT).",
@@ -614,13 +629,24 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
             vec![ReportBlock::Paragraph(prose)]
         }
         MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            let corr_kind = match CorrelationMethod::resolve(*spearman_rank, *method) {
+            let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
+            let corr_kind = match resolved {
                 CorrelationMethod::Pearson => "Pearson product-moment correlation (r)",
                 CorrelationMethod::Spearman => "Spearman rank correlation (rho)",
                 CorrelationMethod::KendallTauB => "Kendall's tau-b tie-adjusted rank correlation (Kendall 1938, 1945)",
             };
+            let p_method_clause = if resolved == CorrelationMethod::Spearman {
+                match res.runtime_p_value_method() {
+                    Some(RuntimePValueMethod::ExactConditionalPermutation) => " (exact permutation P values)",
+                    Some(RuntimePValueMethod::AsymptoticStudentT) => " (asymptotic Student-t P-value approximation)",
+                    Some(RuntimePValueMethod::MixedExactAndAsymptotic) => " (exact permutation for small untied pairs and asymptotic Student-t approximation for larger or tied pairs)",
+                    _ => "",
+                }
+            } else {
+                ""
+            };
             vec![ReportBlock::Paragraph(vec![plain(format!(
-                "Pairwise associations were quantified via {corr_kind} using pairwise complete observations, with upper-triangle P values adjusted for false discovery rate via the Benjamini-Hochberg procedure."
+                "Pairwise associations were quantified via {corr_kind}{p_method_clause} using pairwise complete observations, with upper-triangle P values adjusted for false discovery rate via the Benjamini-Hochberg procedure."
             ))])]
         }
         MultivariateSpec::Clustering {

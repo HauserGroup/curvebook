@@ -54,9 +54,26 @@ fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEst
 
 pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let mut runs = match s.method {
-        OneWayMethod::OrdinaryAnova => vec![plain(
-            "Group means across three or more independent conditions were compared using ordinary one-way ANOVA assuming homogeneous variances (checked via Brown-Forsythe test).",
-        )],
+        OneWayMethod::OrdinaryAnova => {
+            let is_pre_summarized = source_ds.is_some_and(|ds| match &ds.archetype {
+                TableArchetype::Column(t) => t.subcolumn_mode.is_pre_summarized(),
+                TableArchetype::Grouped(t) => t.subcolumn_mode.is_pre_summarized(),
+                TableArchetype::Xy(t) => t.y_subcolumn_mode.is_pre_summarized(),
+                _ => false,
+            });
+            let bf_ran = if res.is_computed_readable() {
+                res.scalars.iter().any(|sc| sc.key == "Brown-Forsythe P value" && sc.value.is_finite())
+                    || res.checklist.iter().any(|c| c.assumption == "Homogeneity of variances (Brown-Forsythe)")
+            } else {
+                !is_pre_summarized
+            };
+            let text = if bf_ran {
+                "Group means across three or more independent conditions were compared using ordinary one-way ANOVA assuming homogeneous variances (checked via Brown-Forsythe test)."
+            } else {
+                "Group means across three or more independent conditions were compared using ordinary one-way ANOVA assuming homogeneous variances."
+            };
+            vec![plain(text)]
+        }
         OneWayMethod::WelchAnova => vec![plain(
             "Group means across independent conditions were compared using Welch's heteroscedastic one-way ANOVA (W; Welch 1951) without assuming equal group variances.",
         )],

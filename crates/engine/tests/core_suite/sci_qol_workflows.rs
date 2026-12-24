@@ -722,3 +722,113 @@ fn grouped_append_and_duplicate_column_remap_preselected_pairs_and_brackets() {
     let pairs_after_dup: Vec<(usize, usize)> = gr2.spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
     assert_eq!(pairs_after_dup, vec![(0, 4), (1, 5)], "duplicateColumn must remap Grouped graph brackets");
 }
+
+#[test]
+fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_reporting() {
+    // CB-1685 (P1): updating selected_data_sets on an MV Welch t-test must clear default mv_* columns
+    // and test the newly selected variable instead of the old default variable.
+    let mut s = Session::new();
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({ "sheet_id": "mv1", "kind": "multiple_variables", "cols": 3, "rows": 6 }),
+    );
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "mv1", "titles": ["Group", "Weight", "Height"] }));
+    let rows = [
+        ("A", 10.0, 49.0),
+        ("A", 11.0, 50.0),
+        ("A", 12.0, 51.0),
+        ("B", 30.0, 49.0),
+        ("B", 31.0, 50.0),
+        ("B", 32.0, 51.0),
+    ];
+    for (r, (g, w, h)) in rows.into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 0, "value": g }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 1, "value": w }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 2, "value": h }));
+    }
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-w", "source_sheet_id": "mv1", "kind": "welch_t" }));
+    let p_initial = s.document().result_sheet(&SheetId::new("res-w")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").map(|sc| sc.value).unwrap();
+    assert!((p_initial - 1.0).abs() < 1e-6, "default Height has identical means (P=1), got {p_initial}");
+
+    // Update selected_data_sets to [0, 1] (Group + Weight) -> must now test Weight (P << 0.01).
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-w", "selected_data_sets": [0, 1] }));
+    let p_updated = s.document().result_sheet(&SheetId::new("res-w")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").map(|sc| sc.value).unwrap();
+    assert!(p_updated < 0.01, "CB-1685: updated selected_data_sets=[0, 1] must test Weight (P < 0.01), got {p_updated}");
+
+    // CB-1686: updating 4PL nonlinear fit with custom_dsl replaces builtin equation_id.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy1", "kind": "xy", "cols": 1, "rows": 5 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "xy1", "values": [1.0, 2.0, 3.0, 4.0, 5.0] }));
+    for (r, y) in [3.0, 5.0, 7.0, 9.0, 11.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "xy1", "row": r, "col": 0, "value": y }));
+    }
+    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit1", "source_sheet_id": "xy1", "equation_id": "log_inhibitor_vs_response_4pl", "allow_failed": true }));
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "fit1", "custom_dsl": "Y = A*X + B" }));
+    if let AnalysisKind::NonlinearRegression(nl) = &s.document().result_sheet(&SheetId::new("fit1")).unwrap().analysis.kind {
+        assert_eq!(nl.equation_id, "custom_dsl");
+    } else {
+        panic!("expected NonlinearRegression");
+    }
+
+    // CB-1691: switching Holm <-> Dunnett by name preserves control_column = 2.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "c3", "kind": "column", "cols": 3, "rows": 3 }));
+    for (c, base) in [(0, 1.0), (1, 5.0), (2, 10.0)] {
+        for r in 0..3 {
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "c3", "row": r, "col": c, "value": base + r as f64 }));
+        }
+    }
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "aov1", "source_sheet_id": "c3", "kind": "one_way_anova", "multiplicity": "holm", "control_column": 2 }));
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "aov1", "multiplicity": "dunnett" }));
+    if let AnalysisKind::OneWayAnova(spec) = &s.document().result_sheet(&SheetId::new("aov1")).unwrap().analysis.kind {
+        assert_eq!(spec.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 2 });
+    } else {
+        panic!("expected OneWayAnova");
+    }
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "aov1", "multiplicity": "holm" }));
+    if let AnalysisKind::OneWayAnova(spec) = &s.document().result_sheet(&SheetId::new("aov1")).unwrap().analysis.kind {
+        assert_eq!(spec.multiplicity.method, MultiplicityMethod::HolmBonferroni);
+        assert_eq!(spec.multiplicity.control_column, Some(2));
+    } else {
+        panic!("expected OneWayAnova");
+    }
+
+    // CB-1692: alternative: null resets to two-sided, and contradictory two_tailed + alternative is rejected.
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "t1", "source_sheet_id": "c3", "kind": "unpaired_t", "selected_data_sets": [0, 1] }));
+    let p_two = s.document().result_sheet(&SheetId::new("t1")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").unwrap().value;
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "t1", "alternative": "less" }));
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "t1", "alternative": null }));
+    let p_reset = s.document().result_sheet(&SheetId::new("t1")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").unwrap().value;
+    assert!((p_reset - p_two).abs() < 1e-12, "alternative: null must restore two-sided P ({p_two}), got {p_reset}");
+    let bad_alt = s.execute("analysis.updateParams", json!({ "sheet_id": "t1", "two_tailed": true, "alternative": "less" })).expect_err("contradictory tail options must fail");
+    assert_eq!(bad_alt.code, ErrorCode::BadInput);
+
+    // CB-1693 & CB-1850: analyze.run and table.recodeLevels report failed analyses and warnings.
+    let recode_out = ok_cmd(&mut s, "table.recodeLevels", json!({ "sheet_id": "mv1", "col": 0, "mappings": { "B": "A" } }));
+    assert_eq!(recode_out.payload["failed_count"].as_u64(), Some(1), "CB-1850: recodeLevels must report failed Welch t-test");
+    assert!(!recode_out.warnings.is_empty());
+    let run_out = ok_cmd(&mut s, "analyze.run", json!({}));
+    assert_eq!(run_out.payload["failed_count"].as_u64(), Some(1), "CB-1693: analyze.run must report failed_count");
+    assert!(!run_out.warnings.is_empty());
+
+    // CB-1853: damaged native ZIP with unknown extension returns native project error, not prism/xlsx error.
+    let mut zw = curvebook_format::zip::ZipWriter::new();
+    zw.add_file("manifest.json", b"{not valid json".to_vec()).unwrap();
+    let bad_zip = zw.finish().unwrap();
+    let sniff_err = curvebook_engine::services::load_project_from_bytes(std::path::Path::new("study.curvebook.bak"), &bad_zip, false)
+        .expect_err("damaged native zip must fail");
+    assert!(
+        !sniff_err.message().to_ascii_lowercase().contains("prism"),
+        "CB-1853: damaged native archive must not fall through to prism error: {}",
+        sniff_err.message()
+    );
+
+    // CB-1861: publication figure example Panel B 100 nM values match Panel A (-7.0 log M) means.
+    let ex_session = curvebook_engine::examples::build_example_session(curvebook_engine::examples::ExampleProjectId::PublicationFigureLayout).unwrap();
+    let d2 = ex_session.document().data_sheet(&SheetId::new("data-2")).unwrap();
+    let mean_col = |col: usize| -> f64 {
+        let vals: Vec<f64> = (0..6).filter_map(|r| d2.cell(CellCoord::new(r, col, 0)).and_then(|c| c.active_number())).collect();
+        vals.iter().sum::<f64>() / vals.len() as f64
+    };
+    assert!((mean_col(1) - 9.4).abs() < 0.2, "CB-1861: Panel B Compound A 100 nM mean must match Panel A (~9.4%), got {}", mean_col(1));
+    assert!((mean_col(2) - 48.6).abs() < 0.2, "CB-1861: Panel B Compound B 100 nM mean must match Panel A (~48.6%), got {}", mean_col(2));
+}

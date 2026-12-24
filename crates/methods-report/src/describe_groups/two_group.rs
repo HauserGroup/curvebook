@@ -197,9 +197,16 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         TwoGroupMethod::LognormalUnpairedT => String::from(
             "An unpaired lognormal t-test was performed on natural-logarithm-transformed observations, yielding the geometric mean ratio and corresponding confidence interval.",
         ),
-        TwoGroupMethod::MannWhitneyU => String::from(
-            "A nonparametric two-sample Mann-Whitney U rank-sum test was performed with Hodges-Lehmann median difference estimation and rank-biserial / Cliff's delta effect sizes.",
-        ),
+        TwoGroupMethod::MannWhitneyU => {
+            let p_clause = match res.runtime_p_value_method() {
+                Some(RuntimePValueMethod::ExactConditionalPermutation) => " (exact conditional permutation P value)",
+                Some(RuntimePValueMethod::AsymptoticNormal) => " (tie- and continuity-corrected asymptotic normal P-value approximation)",
+                _ => "",
+            };
+            format!(
+                "A nonparametric two-sample Mann-Whitney U rank-sum test{p_clause} was performed with Hodges-Lehmann median difference estimation and rank-biserial / Cliff's delta effect sizes."
+            )
+        }
         TwoGroupMethod::BrunnerMunzel => {
             if s.permutation_p {
                 let perm_clause = match brunner_munzel_permutation_info(res) {
@@ -225,20 +232,39 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
                 )
             }
         }
-        TwoGroupMethod::WilcoxonSignedRank => String::from(
-            "A nonparametric Wilcoxon matched-pairs signed-rank test was performed on paired differences with Hodges-Lehmann pseudomedian estimation.",
-        ),
+        TwoGroupMethod::WilcoxonSignedRank => {
+            let p_clause = match res.runtime_p_value_method() {
+                Some(RuntimePValueMethod::ExactSignedRank) => " (exact signed-rank P value)",
+                Some(RuntimePValueMethod::AsymptoticNormal) => " (tie- and continuity-corrected asymptotic normal P-value approximation)",
+                _ => "",
+            };
+            format!(
+                "A nonparametric Wilcoxon matched-pairs signed-rank test{p_clause} was performed on paired differences with Hodges-Lehmann pseudomedian estimation."
+            )
+        }
         TwoGroupMethod::KolmogorovSmirnov => {
-            String::from("A two-sample Kolmogorov-Smirnov test was performed on empirical cumulative distributions (D statistic).")
+            let p_clause = match res.runtime_p_value_method() {
+                Some(RuntimePValueMethod::ExactSmirnov) => " (exact two-sample Smirnov P value)",
+                Some(RuntimePValueMethod::AsymptoticKolmogorov) => " (asymptotic Kolmogorov P-value approximation)",
+                _ => "",
+            };
+            format!("A two-sample Kolmogorov-Smirnov test{p_clause} was performed on empirical cumulative distributions (D statistic).")
         }
         TwoGroupMethod::OneSampleT { hypothetical } => format!(
             "A one-sample Student's t-test compared the observed sample mean against the hypothetical reference value {}.",
             format_exact_float(hypothetical)
         ),
-        TwoGroupMethod::OneSampleWilcoxon { hypothetical } => format!(
-            "A one-sample Wilcoxon signed-rank test compared the observed sample median against the hypothetical reference median {}.",
-            format_exact_float(hypothetical)
-        ),
+        TwoGroupMethod::OneSampleWilcoxon { hypothetical } => {
+            let p_clause = match res.runtime_p_value_method() {
+                Some(RuntimePValueMethod::ExactSignedRank) => " (exact signed-rank P value)",
+                Some(RuntimePValueMethod::AsymptoticNormal) => " (tie- and continuity-corrected asymptotic normal P-value approximation)",
+                _ => "",
+            };
+            format!(
+                "A one-sample Wilcoxon signed-rank test{p_clause} compared the observed sample median against the hypothetical reference median {}.",
+                format_exact_float(hypothetical)
+            )
+        }
         TwoGroupMethod::PairedSignTest => String::from(
             "An exact two-sample paired sign test evaluated positive versus negative within-pair differences against a binomial null proportion of 0.5 and reported the median difference with an exact order-statistic confidence interval (excluding zero-difference ties from the binomial trial count).",
         ),

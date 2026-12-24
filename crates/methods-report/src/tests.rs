@@ -169,7 +169,7 @@ fn methods_report_outputs_stay_byte_identical() {
         }
     };
     let digest = dual_fnv1a(corpus.as_bytes());
-    assert_eq!(digest, (77_362, 16_982_877_394_643_375_806, 12_527_040_766_211_463_826));
+    assert_eq!(digest, (78_196, 13_681_006_416_222_897_835, 192_740_393_741_942_209));
 }
 
 #[test]
@@ -352,7 +352,11 @@ fn methods_report_opt_in_significance_stars_controls_preamble_and_pvalue_cells()
 
     for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
         let full_default = generate_methods_report_with_scope(&doc, &SheetId::new("res-default"), fmt, ReportScope::FullReport)?;
-        assert!(full_default.contains("exact P values"), "{fmt:?} default FullReport must use continuous-evidence prose:\n{full_default}");
+        assert!(full_default.contains("confidence intervals and P values"), "{fmt:?} default FullReport must use continuous-evidence prose:\n{full_default}");
+        assert!(
+            !full_default.contains("exact P values"),
+            "{fmt:?} default FullReport must not claim all P values are exact:\n{full_default}"
+        );
         assert!(
             !full_default.contains("nominal significance threshold") && !full_default.contains("significance stars at"),
             "{fmt:?} default FullReport must omit nominal alpha and star legend:\n{full_default}"
@@ -364,7 +368,9 @@ fn methods_report_opt_in_significance_stars_controls_preamble_and_pvalue_cells()
 
         let methods_default = generate_methods_report_with_scope(&doc, &SheetId::new("res-default"), fmt, ReportScope::Methods)?;
         assert!(
-            methods_default.contains("exact P values") && !methods_default.contains("nominal significance threshold"),
+            methods_default.contains("confidence intervals and P values")
+                && !methods_default.contains("exact P values")
+                && !methods_default.contains("nominal significance threshold"),
             "{fmt:?} default Methods:\n{methods_default}"
         );
 
@@ -1221,6 +1227,121 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     doc.add_result_sheet(ResultSheet::new(spec_dc)?)?;
     let md_dc = generate_methods_report(&doc, &SheetId::new("r-dc"), ReportFormat::Markdown)?;
     assert!(!md_dc.contains("independent X column"), "must not claim X column on non-XY table: {md_dc}");
+
+    Ok(())
+}
+
+#[test]
+fn methods_report_wave2_custom_dsl_plot_only_lsd_bf_contingency_and_p_method() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        ChecklistItem, ChecklistStatus, ColumnDesignHint, ColumnTable, ContingencyMethod, ContingencySpec, ContingencyTable, DataSheet,
+        MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ProjectDocument, ResultSheet, ResultStatus,
+        RuntimePValueMethod, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec, XyTable,
+    };
+
+    let mut doc = ProjectDocument::new("Wave2 Methods")?;
+    let xy = DataSheet::new("xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4)?))?;
+    let col_presum = DataSheet::new(
+        "col-pre",
+        "PreSum",
+        TableArchetype::Column(ColumnTable::new_with_subcolumns(
+            ColumnDesignHint::UnpairedReplicates,
+            SubcolumnMode::MeanSdN,
+            3,
+            1,
+        )?),
+    )?;
+    let ct23 = DataSheet::new("ct23", "CT23", TableArchetype::Contingency(ContingencyTable::new(3, 2)?))?;
+    doc.add_data_sheet(xy)?;
+    doc.add_data_sheet(col_presum)?;
+    doc.add_data_sheet(ct23)?;
+
+    // CB-1686: custom_dsl with built-in equation_id must be named as custom, never 4PL.
+    let mut nl_custom = NonlinearFitSpec::new("log_inhibitor_vs_response_4pl");
+    nl_custom.custom_dsl = Some(String::from("Y = A*X + B"));
+    let mut rs_custom = ResultSheet::new(AnalysisSpec::new("r-custom", "xy", AnalysisKind::NonlinearRegression(Box::new(nl_custom)))?)?;
+    rs_custom.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(rs_custom)?;
+    let txt_custom = generate_methods_report(&doc, &SheetId::new("r-custom"), ReportFormat::PlainText)?;
+    assert!(txt_custom.contains("Custom equation (custom_dsl)") && txt_custom.contains("Y = A*X + B"), "{txt_custom}");
+    assert!(!txt_custom.contains("four-parameter"), "must not name replaced builtin in methods text: {txt_custom}");
+
+    // CB-1857: plot_function_only describes plotted curve without fitting.
+    let mut nl_plot = NonlinearFitSpec::new("michaelis_menten");
+    nl_plot.plot_function_only = true;
+    let rs_plot = ResultSheet::new(AnalysisSpec::new("r-plot", "xy", AnalysisKind::NonlinearRegression(Box::new(nl_plot)))?)?;
+    doc.add_result_sheet(rs_plot)?;
+    let md_plot = generate_methods_report(&doc, &SheetId::new("r-plot"), ReportFormat::Markdown)?;
+    assert!(md_plot.contains("without fitting to data") && md_plot.contains("no parameters were estimated"), "{md_plot}");
+    assert!(!md_plot.contains("Data were fitted"), "{md_plot}");
+
+    // CB-1858: Fisher's LSD must not claim familywise alpha control.
+    let spec_lsd = AnalysisSpec::new(
+        "r-lsd",
+        "col-pre",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::WelchAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_lsd)?)?;
+    let md_lsd = generate_methods_report(&doc, &SheetId::new("r-lsd"), ReportFormat::Markdown)?;
+    assert!(md_lsd.contains("without multiplicity correction") && !md_lsd.contains("familywise alpha"), "{md_lsd}");
+
+    // CB-1859: Ordinary ANOVA on pre-summarized Mean/SD/N must not claim Brown-Forsythe ran.
+    let mut rs_bf = ResultSheet::new(AnalysisSpec::new(
+        "r-bf",
+        "col-pre",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..OneWayAnovaSpec::default() }),
+    )?)?;
+    rs_bf.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(rs_bf)?;
+    let md_bf = generate_methods_report(&doc, &SheetId::new("r-bf"), ReportFormat::Markdown)?;
+    assert!(!md_bf.contains("Brown-Forsythe"), "pre-summarized ordinary ANOVA must not claim BF ran: {md_bf}");
+
+    // CB-1856: Mann-Whitney reports exact vs asymptotic P-value method.
+    let mut rs_mw = ResultSheet::new(AnalysisSpec::new(
+        "r-mw",
+        "col-pre",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..TwoGroupSpec::default() }),
+    )?)?;
+    rs_mw.status = ResultStatus::UpToDate;
+    rs_mw.p_value_method = Some(RuntimePValueMethod::AsymptoticNormal);
+    doc.add_result_sheet(rs_mw)?;
+    let md_mw = generate_methods_report(&doc, &SheetId::new("r-mw"), ReportFormat::Markdown)?;
+    assert!(md_mw.contains("asymptotic normal P-value approximation") && !md_mw.contains("exact P values"), "{md_mw}");
+
+    // CB-1860: 2x3 Fisher fallback must not claim N > 1,000,000, and 2x3 chi-square omits Yates.
+    let mut rs_f23 = ResultSheet::new(AnalysisSpec::new(
+        "r-f23",
+        "ct23",
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..ContingencySpec::default() }),
+    )?)?;
+    rs_f23.status = ResultStatus::UpToDate;
+    rs_f23.p_value_method = Some(RuntimePValueMethod::AsymptoticChiSquare);
+    rs_f23.checklist.push(ChecklistItem {
+        assumption: String::from("Fisher exact large-N fallback"),
+        status: ChecklistStatus::Info,
+        diagnostic_metric: Some(String::from("N = 60000 > 50,000")),
+        explanation: String::from("Total count N exceeds 50,000 for an R x C table; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."),
+        remediation: None,
+    });
+    doc.add_result_sheet(rs_f23)?;
+    let md_f23 = generate_methods_report(&doc, &SheetId::new("r-f23"), ReportFormat::Markdown)?;
+    assert!(md_f23.contains("N > 50,000") && !md_f23.contains("1,000,000"), "{md_f23}");
+
+    let rs_yates = ResultSheet::new(AnalysisSpec::new(
+        "r-yates",
+        "ct23",
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::PearsonChiSquare { yates_continuity: true },
+            ..ContingencySpec::default()
+        }),
+    )?)?;
+    doc.add_result_sheet(rs_yates)?;
+    let md_yates = generate_methods_report(&doc, &SheetId::new("r-yates"), ReportFormat::Markdown)?;
+    assert!(!md_yates.contains("Yates"), "2x3 chi-square must not mention Yates: {md_yates}");
 
     Ok(())
 }

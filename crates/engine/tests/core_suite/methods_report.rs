@@ -177,7 +177,7 @@ fn t_test_and_anova_reports_all_formats_and_preserve_stored_numbers() {
             tex.contains("\\section*{")
                 && tex.contains("\\subsection*{Statistical and Mathematical Methods}")
                 && tex.contains("95\\%")
-                && tex.contains("exact P values")
+                && tex.contains("confidence intervals and P values")
                 && !tex.contains("$p < \\alpha$")
                 && tex.contains("\\begin{tabular}")
         );
@@ -335,7 +335,7 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
         "$\\ge 0.1$",
         "$\\le 10$",
         "95\\%",
-        "exact P values",
+        "confidence intervals and P values",
         "IC50\\_Project \\& 100\\% \\$Test\\$",
         "Dose\\_Response\\_100\\% \\& \\$Assay\\$",
     ] {
