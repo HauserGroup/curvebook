@@ -139,7 +139,7 @@ impl AnalyzeDialogState {
             }
             AnalysisKind::Multivariate(MultivariateSpec::Pca { standardize, pcr_outcome_column, .. }) => {
                 *standardize = self.pca_standardize;
-                *pcr_outcome_column = self.mv_corr.pcr_outcome_column;
+                *pcr_outcome_column = if matches!(id, "stats.pcr" | "pcr") { self.mv_corr.pcr_outcome_column } else { None };
             }
             AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank, method }) => {
                 *method = self.corr_method;
@@ -387,5 +387,30 @@ impl AnalyzeDialogState {
                 "kind": kind,
             }),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{DataSheet, MultipleVariablesTable, TableArchetype};
+
+    #[test]
+    fn cb_1935_switching_from_pcr_to_pca_clears_pcr_outcome_column() {
+        let mv = MultipleVariablesTable::new(4, 5).expect("mv");
+        let ds = DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut dlg = AnalyzeDialogState::default();
+        dlg.open_for_data_sheet(&ds);
+        dlg.select_catalog_entry("stats.pcr");
+        dlg.toggle_pca_predictor(0);
+        dlg.toggle_pca_predictor(1);
+        dlg.select_pcr_outcome(3).expect("select outcome");
+        assert_eq!(dlg.mv_corr.pcr_outcome_column, Some(3));
+
+        // Switch to plain PCA: stale PCR outcome must be cleared and not emitted in AnalysisKind.
+        dlg.select_catalog_entry("stats.pca");
+        assert_eq!(dlg.mv_corr.pcr_outcome_column, None);
+        let kind = dlg.build_analysis_kind().expect("pca kind");
+        assert!(matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: None, .. })));
     }
 }

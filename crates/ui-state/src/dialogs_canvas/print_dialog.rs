@@ -55,6 +55,7 @@ impl PrintDialogState {
         }
 
         self.copies = self.copies.clamp_or_lo(1, 999);
+        self.job.scale_percent = 100.0;
         self.submit_to_os = false;
         self.discovered_printers = discovered_printers;
         if let Some(sel) = &self.selected_printer
@@ -63,7 +64,7 @@ impl PrintDialogState {
             self.selected_printer = self.discovered_printers.first().cloned();
         }
         self.last_status = Some(match self.discovered_printers.len() {
-            0 => String::from("Ready to spool PDF at 100% physical scale"),
+            0 => format!("Ready to spool PDF at {:.0}% physical scale", self.job.scale_percent),
             n => format!("{n} OS printer queue(s) discovered"),
         });
     }
@@ -97,5 +98,16 @@ mod tests {
         let mut st = PrintDialogState { selected_printer: Some(String::from("Old_USB_Printer")), ..PrintDialogState::default() };
         st.open_for_document(&doc, None, Vec::new());
         assert_eq!(st.selected_printer, None);
+    }
+
+    #[test]
+    fn cb_1942_open_for_document_resets_scale_percent_to_100() {
+        let doc = ProjectDocument::new("Print").expect("doc");
+        let mut st = PrintDialogState::default();
+        st.set_scale_percent(150.0);
+        assert!((st.job.scale_percent - 150.0).abs() < 1e-9);
+        st.open_for_document(&doc, None, Vec::new());
+        assert!((st.job.scale_percent - 100.0).abs() < 1e-9);
+        assert_eq!(st.last_status.as_deref(), Some("Ready to spool PDF at 100% physical scale"));
     }
 }

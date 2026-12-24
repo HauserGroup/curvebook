@@ -203,6 +203,9 @@ pub struct PowerWizardState {
     pub survival_hazard_ratio: f64,
     #[serde(default = "default_survival_event_prob")]
     pub survival_event_prob: f64,
+    /// Whether `survival_event_prob` is explicitly supplied (`false` => events-only log-rank solve, `CB-1901`).
+    #[serde(default = "default_survival_event_prob_set")]
+    pub survival_event_prob_set: bool,
     #[serde(default)]
     pub survival_event_prob_group2: Option<f64>,
     #[serde(default)]
@@ -237,6 +240,10 @@ const fn default_survival_hr() -> f64 {
 
 const fn default_survival_event_prob() -> f64 {
     0.60
+}
+
+const fn default_survival_event_prob_set() -> bool {
+    true
 }
 
 impl Default for PowerWizardState {
@@ -283,6 +290,7 @@ impl Default for PowerWizardState {
             survival_log_rank: false,
             survival_hazard_ratio: default_survival_hr(),
             survival_event_prob: default_survival_event_prob(),
+            survival_event_prob_set: true,
             survival_event_prob_group2: None,
             survival_method: SurvivalPowerMethod::Schoenfeld,
             target_events: None,
@@ -298,6 +306,12 @@ impl Default for PowerWizardState {
 }
 
 impl PowerWizardState {
+    /// Whether `family` supports pilot-study / raw means-and-SD input mode in Stage 2 (`CB-1899`).
+    #[must_use]
+    pub const fn supports_pilot_input_mode(family: PowerTestFamily) -> bool {
+        !matches!(family, PowerTestFamily::Correlation | PowerTestFamily::ChiSquare)
+    }
+
     /// Synchronize survival log-rank proportions (`p1`, `p2`, and Cohen's `h`) from hazard ratio and event probability.
     pub fn sync_survival_proportions(&mut self) {
         let p1 = self.survival_event_prob.clamp_or_lo(0.05, 0.95);
@@ -309,6 +323,7 @@ impl PowerWizardState {
         if self.family == PowerTestFamily::LogRankSurvival {
             self.effect_mode = PowerEffectInputMode::HazardRatio;
             self.survival_event_prob = p1;
+            self.survival_event_prob_set = true;
             self.survival_event_prob_group2 = Some(p2);
             self.standardized_effect = self.survival_hazard_ratio.clamp_or_lo(0.10, 5.0);
         } else {
@@ -319,8 +334,52 @@ impl PowerWizardState {
         }
     }
 
+    /// Align effect sign/direction with `one_sided_greater` when switching to a one-sided hypothesis (`CB-1902`).
+    pub fn align_effect_direction_for_tail(&mut self) {
+        if self.two_tailed || !self.family.supports_one_sided() {
+            return;
+        }
+        let want_negative = !self.one_sided_greater;
+        let align_sign = |v: &mut f64| {
+            if v.is_finite() && *v != 0.0 {
+                *v = if want_negative { -v.abs() } else { v.abs() };
+            }
+        };
+        match self.family {
+            PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => {
+                align_sign(&mut self.standardized_effect);
+                align_sign(&mut self.mean_diff);
+                if (want_negative && self.pilot_mean2 > self.pilot_mean1) || (!want_negative && self.pilot_mean2 < self.pilot_mean1) {
+                    std::mem::swap(&mut self.pilot_mean1, &mut self.pilot_mean2);
+                }
+            }
+            PowerTestFamily::Correlation => {
+                align_sign(&mut self.standardized_effect);
+            }
+            PowerTestFamily::SimpleLinearRegression => {
+                align_sign(&mut self.beta1);
+            }
+            PowerTestFamily::TwoProportions => {
+                align_sign(&mut self.standardized_effect);
+                if (want_negative && self.p1 > self.p2) || (!want_negative && self.p1 < self.p2) {
+                    std::mem::swap(&mut self.p1, &mut self.p2);
+                }
+            }
+            PowerTestFamily::LogRankSurvival => {
+                if self.survival_hazard_ratio.is_finite() && self.survival_hazard_ratio > 0.0 {
+                    let hr = self.survival_hazard_ratio;
+                    if (want_negative && hr > 1.0) || (!want_negative && hr < 1.0) {
+                        self.survival_hazard_ratio = (1.0 / hr).clamp_or_lo(0.10, 5.0);
+                    }
+                }
+            }
+            PowerTestFamily::OneWayAnova | PowerTestFamily::ChiSquare => {}
+        }
+    }
+
     /// Set the active test family and normalize incompatible tail / effect input defaults.
     pub fn set_family(&mut self, family: PowerTestFamily) {
+        let prev_family = self.family;
         self.family = family;
         if !family.supports_one_sided() {
             self.two_tailed = true;
@@ -328,6 +387,7 @@ impl PowerWizardState {
         self.effect_mode = match family {
             PowerTestFamily::TwoProportions => PowerEffectInputMode::Proportions,
             PowerTestFamily::LogRankSurvival => PowerEffectInputMode::HazardRatio,
+            PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => PowerEffectInputMode::Standardized,
             PowerTestFamily::SimpleLinearRegression => {
                 if matches!(self.effect_mode, PowerEffectInputMode::RegressionRSquared | PowerEffectInputMode::RegressionSlope) {
                     self.effect_mode
@@ -363,24 +423,44 @@ impl PowerWizardState {
                 }
             }
         };
-        self.default_effect_for_family(family);
+        self.default_effect_for_family(prev_family, family);
         let _ = self.recalculate();
     }
 
-    fn default_effect_for_family(&mut self, family: PowerTestFamily) {
-        if self.standardized_effect == 0.0 || !self.standardized_effect.is_finite() {
-            self.standardized_effect = match family {
-                PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => 0.80,
-                PowerTestFamily::OneWayAnova => 0.40,
-                PowerTestFamily::TwoProportions => 0.4115,
-                PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => 0.30,
-                PowerTestFamily::SimpleLinearRegression => 0.15,
-                PowerTestFamily::LogRankSurvival => 0.50,
-            };
+    fn effect_metric_group(family: PowerTestFamily) -> u8 {
+        match family {
+            PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => 0,
+            PowerTestFamily::OneWayAnova => 1,
+            PowerTestFamily::TwoProportions => 2,
+            PowerTestFamily::Correlation => 3,
+            PowerTestFamily::ChiSquare => 4,
+            PowerTestFamily::SimpleLinearRegression => 5,
+            PowerTestFamily::LogRankSurvival => 6,
+        }
+    }
+
+    fn canonical_default_effect(family: PowerTestFamily) -> f64 {
+        match family {
+            PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => 0.80,
+            PowerTestFamily::OneWayAnova => 0.40,
+            PowerTestFamily::TwoProportions => 0.4115,
+            PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => 0.30,
+            PowerTestFamily::SimpleLinearRegression => 0.15,
+            PowerTestFamily::LogRankSurvival => 0.50,
+        }
+    }
+
+    fn default_effect_for_family(&mut self, prev_family: PowerTestFamily, family: PowerTestFamily) {
+        if Self::effect_metric_group(prev_family) != Self::effect_metric_group(family)
+            || self.standardized_effect == 0.0
+            || !self.standardized_effect.is_finite()
+        {
+            self.standardized_effect = Self::canonical_default_effect(family);
         }
         if family == PowerTestFamily::Correlation && self.standardized_effect.abs() >= 1.0 {
             self.standardized_effect = 0.30;
         }
+        self.align_effect_direction_for_tail();
     }
 
     /// Effective tail mode derived from `family`, `two_tailed`, and `one_sided_greater`.
@@ -471,7 +551,7 @@ impl PowerWizardState {
             req = req.with_target_events(events);
         }
         if self.family == PowerTestFamily::LogRankSurvival {
-            req = req.with_survival_event_probs(Some(self.survival_event_prob), self.survival_event_prob_group2);
+            req = req.with_survival_event_probs(self.survival_event_prob_set.then_some(self.survival_event_prob), self.survival_event_prob_group2);
         }
 
         if self.solve_target != PowerSolveTarget::Power {
@@ -566,6 +646,8 @@ impl PowerWizardState {
         self.survival_log_rank = spec.family == PowerTestFamily::LogRankSurvival;
         self.survival_method = spec.survival_method;
         self.target_events = spec.target_events;
+        self.survival_event_prob_set =
+            spec.event_prob_group1.is_some() || matches!(spec.effect, PowerEffectSpec::HazardRatio { event_prob_group1: Some(_), .. });
         if let Some(p1) = spec.event_prob_group1 {
             self.survival_event_prob = p1;
         }
@@ -628,6 +710,7 @@ impl PowerWizardState {
                 self.survival_hazard_ratio = *hazard_ratio;
                 if let Some(p1) = event_prob_group1 {
                     self.survival_event_prob = *p1;
+                    self.survival_event_prob_set = true;
                 }
                 if let Some(p2) = event_prob_group2 {
                     self.survival_event_prob_group2 = Some(*p2);
@@ -655,6 +738,7 @@ impl PowerWizardState {
         }
 
         match (self.family, self.effect_mode) {
+            (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, _) => PowerEffectSpec::Standardized(self.standardized_effect),
             (_, PowerEffectInputMode::Standardized) => PowerEffectSpec::Standardized(self.standardized_effect),
             (PowerTestFamily::TwoSamplePairedT, PowerEffectInputMode::MeansAndSd) => PowerEffectSpec::MeanDiffAndSd {
                 mean_diff: self.mean_diff,
@@ -678,7 +762,7 @@ impl PowerWizardState {
             }
             (PowerTestFamily::LogRankSurvival, PowerEffectInputMode::HazardRatio) => PowerEffectSpec::HazardRatio {
                 hazard_ratio: self.survival_hazard_ratio,
-                event_prob_group1: Some(self.survival_event_prob),
+                event_prob_group1: self.survival_event_prob_set.then_some(self.survival_event_prob),
                 event_prob_group2: self.survival_event_prob_group2,
             },
             _ => PowerEffectSpec::Standardized(self.standardized_effect),

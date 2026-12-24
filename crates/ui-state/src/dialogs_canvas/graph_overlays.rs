@@ -906,33 +906,21 @@ impl InsertModelEquationDialogState {
         self.mode
     }
 
-    /// Emit `graph.addAnnotation` (`kind: "equation"`) or update existing `ModelEquation` via `graph.setSpec`.
+    /// Emit `graph.addAnnotation` (`kind: "equation"`) or update an existing `ModelEquation` for
+    /// the exact same `(result_sheet_id, data_set_index)` curve via `graph.setSpec` (`CB-1918`).
     #[must_use]
     pub fn commit_intent(&self, doc: Option<&ProjectDocument>) -> Option<ToolCommandIntent> {
         let graph_id = self.graph_sheet_id.as_ref()?;
         let res_id = self.result_sheet_id.as_ref()?;
         if self.update_existing
             && let Some(gs) = doc.and_then(|d| d.graph_sheet(graph_id))
-            && let Some(idx) = gs
-                .spec
-                .annotations
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, ann)| match ann {
-                    GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. } => {
-                        let prio = if result_sheet_id == res_id && *data_set_index == self.data_set_index {
-                            0_u8
-                        } else if result_sheet_id == res_id {
-                            1_u8
-                        } else {
-                            2_u8
-                        };
-                        Some((prio, idx))
-                    }
-                    _ => None,
-                })
-                .min()
-                .map(|(_, idx)| idx)
+            && let Some(idx) = gs.spec.annotations.iter().position(|ann| {
+                matches!(
+                    ann,
+                    GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. }
+                        if result_sheet_id == res_id && *data_set_index == self.data_set_index
+                )
+            })
         {
             let mut next_annotations = gs.spec.annotations.clone();
             if let Some(GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered }) =
@@ -1068,5 +1056,46 @@ mod tests {
         st.set_external_donors(String::from("/tmp/a.curvebook"), vec![(SheetId::new("g-1"), String::from("Graph 1"), spec)]);
         assert_ne!(st.donor_load_seq, seq1);
         assert!(st.commit_intent().is_some());
+    }
+
+    #[test]
+    fn cb_1918_insert_model_equation_never_overwrites_other_result_or_dataset() {
+        let mut doc = ProjectDocument::new("Eq Multi").unwrap();
+        let col = ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+        doc.add_data_sheet(DataSheet::new("data-1", "Raw", TableArchetype::Column(col)).unwrap()).unwrap();
+        for rid in ["res-1", "res-2"] {
+            let spec = AnalysisSpec::new(rid, "data-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+            let mut res = ResultSheet::new(spec).unwrap();
+            res.status = ResultStatus::UpToDate;
+            doc.add_result_sheet(res).unwrap();
+        }
+        let mut graph = GraphSheet::new_uninitialized_for_data("g-1", doc.data_sheet(&"data-1".into()).unwrap()).unwrap();
+        graph.initialized = true;
+        graph.spec.annotations.push(GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("res-1"),
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            bounds_pt: RectPt::new(10.0, 10.0, 180.0, 36.0),
+            font_size_pt: 10.0,
+            bordered: false,
+        });
+        doc.add_graph_sheet(graph).unwrap();
+
+        let mut dlg = InsertModelEquationDialogState::default();
+        dlg.open_for_graph(doc.graph_sheet(&"g-1".into()).unwrap(), &doc);
+        assert!(dlg.update_existing);
+
+        // Switching to a second result sheet must ADD a new annotation instead of overwriting res-1.
+        dlg.result_sheet_id = Some(SheetId::new("res-2"));
+        let intent_res2 = dlg.commit_intent(Some(&doc)).expect("intent res-2");
+        assert_eq!(intent_res2.command_id, "graph.addAnnotation");
+        assert_eq!(intent_res2.params["result_sheet_id"], "res-2");
+
+        // Switching to dataset 1 of res-1 must ALSO add a new annotation instead of overwriting dataset 0.
+        dlg.result_sheet_id = Some(SheetId::new("res-1"));
+        dlg.data_set_index = 1;
+        let intent_ds1 = dlg.commit_intent(Some(&doc)).expect("intent ds-1");
+        assert_eq!(intent_ds1.command_id, "graph.addAnnotation");
+        assert_eq!(intent_ds1.params["data_set_index"], 1);
     }
 }

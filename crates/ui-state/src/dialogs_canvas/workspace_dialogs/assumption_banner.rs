@@ -3,6 +3,30 @@
 use curvebook_doc::{ChecklistItem, ChecklistStatus, ResultSheet, ResultTabKind, SheetId};
 use serde::{Deserialize, Serialize};
 
+/// Match `needle` inside lowercase `haystack` with ASCII word boundaries on both ends when the
+/// needle starts/ends with an ASCII alphanumeric character (`CB-1939`: prevents `"ties"` matching `"probabilities"`).
+fn contains_keyword_bounded(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    if n_bytes.is_empty() || n_bytes.len() > bytes.len() {
+        return false;
+    }
+    let check_left = n_bytes.first().is_some_and(u8::is_ascii_alphanumeric);
+    let check_right = n_bytes.last().is_some_and(u8::is_ascii_alphanumeric);
+    let mut start = 0usize;
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
+        let pos = start + rel;
+        let end = pos + n_bytes.len();
+        let left_ok = !check_left || pos == 0 || !bytes.get(pos - 1).is_some_and(u8::is_ascii_alphanumeric);
+        let right_ok = !check_right || end == bytes.len() || !bytes.get(end).is_some_and(u8::is_ascii_alphanumeric);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
 /// Whether a [`ChecklistStatus::Info`] item reports an inconclusive check or small-sample/asymptotic limitation.
 #[must_use]
 pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
@@ -33,7 +57,7 @@ pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
         "normality test",
     ]
     .iter()
-    .any(|kw| combined.contains(kw))
+    .any(|kw| contains_keyword_bounded(&combined, kw))
 }
 
 /// Default canonical shortcut for `ui.editParams.open` (`Change Analysis Parameters...`).
@@ -717,5 +741,26 @@ mod tests {
         assert_eq!(de.severity, ChecklistStatus::Info);
         assert_ne!(de.limitation_note, en.limitation_note);
         assert!(de.limitation_note.contains("Kontrolle"));
+    }
+
+    #[test]
+    fn cb_1939_probabilities_word_does_not_match_ties_keyword() {
+        let binomial_info = ChecklistItem {
+            assumption: String::from("Exact binomial probabilities"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: None,
+            explanation: String::from("Exact two-sided probabilities were computed under the binomial distribution."),
+            remediation: None,
+        };
+        assert!(!is_inconclusive_info_item(&binomial_info));
+
+        let real_ties = ChecklistItem {
+            assumption: String::from("Rank ties"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: None,
+            explanation: String::from("Ties detected in ranks; asymptotic approximation applied."),
+            remediation: None,
+        };
+        assert!(is_inconclusive_info_item(&real_ties));
     }
 }

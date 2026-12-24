@@ -4,6 +4,7 @@ use curvebook_doc::{
     AnalysisKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec, OneWayMethod, PValueFormat, ProjectDocument, RepeatedMeasuresDesign,
     ResidualCovariance, StudyIntent, SurvivalAnalysisSpec, TwoGroupMethod,
 };
+use curvebook_math::SafeClamp;
 
 use crate::error::UiError;
 
@@ -33,12 +34,19 @@ impl EditAnalysisParametersState {
         true
     }
 
-    /// Update confidence percentage (`0.01..=99.99`).
+    /// Update confidence percentage (`0.01..=99.99`) and synchronize non-FDR multiplicity familywise alpha (`CB-1897`).
     pub fn set_confidence_percent(&mut self, percent: f64) -> Result<(), UiError> {
         let Some(spec) = &mut self.draft else {
             return Err(UiError::NotFound(String::from("no active analysis draft")));
         };
-        spec.set_confidence_percent(percent).map_err(|e| UiError::InvalidParam(e.to_string()))
+        spec.set_confidence_percent(percent).map_err(|e| UiError::InvalidParam(e.to_string()))?;
+        let alpha = (1.0 - spec.confidence_level.percent() / 100.0).clamp_or_lo(0.0001, 0.9999);
+        if let Some(mult) = multiplicity_mut(&mut spec.kind)
+            && !mult.method.is_fdr()
+        {
+            mult.threshold = alpha;
+        }
+        Ok(())
     }
 
     /// Set display P-value reporting format.
@@ -109,12 +117,7 @@ impl EditAnalysisParametersState {
                         this.saved_one_way_param_unpaired
                     };
                     if a.multiplicity.selected_pairs.is_none() {
-                        a.multiplicity.method = this.saved_one_way_param_posthoc;
-                        if let MultiplicityMethod::Dunnett { control_column } = this.saved_one_way_param_posthoc {
-                            a.multiplicity.control_column = Some(control_column);
-                        } else {
-                            a.multiplicity.control_column = None;
-                        }
+                        restore_one_way_parametric_posthoc(a, this.saved_one_way_param_posthoc, this.saved_one_way_param_control_column);
                     }
                 }
                 AnalysisKind::TwoGroupComparison(t) => {
@@ -188,13 +191,24 @@ impl EditAnalysisParametersState {
             let prev_threshold = a.multiplicity.threshold;
             let prev_ci = a.multiplicity.report_confidence_intervals;
             if enabled {
+                let reml_active = a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry;
                 a.multiplicity = a.method.default_vs_control_multiplicity(ctrl);
+                if reml_active && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(a.multiplicity.method) {
+                    a.multiplicity.method = MultiplicityMethod::Bonferroni;
+                    a.multiplicity.control_column = Some(ctrl);
+                }
                 a.multiplicity.threshold = prev_threshold;
                 a.multiplicity.report_confidence_intervals = prev_ci;
             } else {
                 a.multiplicity.control_column = None;
                 a.multiplicity.selected_pairs = None;
-                a.multiplicity.method = a.method.default_all_pairs_multiplicity();
+                let reml_active = a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry;
+                let next_method = a.method.default_all_pairs_multiplicity();
+                a.multiplicity.method = if reml_active && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(next_method) {
+                    MultiplicityMethod::Bonferroni
+                } else {
+                    next_method
+                };
             }
             handled = true;
             true
@@ -401,13 +415,14 @@ impl EditAnalysisParametersState {
                 a.method = method;
                 if wants_nonparam && !matches!(a.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
                     this.saved_one_way_param_posthoc = a.multiplicity.method;
+                    this.saved_one_way_param_control_column = a.multiplicity.effective_control_column();
                     a.multiplicity.method = MultiplicityMethod::DunnRankSum;
                 } else if !wants_nonparam && a.multiplicity.method == MultiplicityMethod::DunnRankSum {
-                    a.multiplicity.method = if method == OneWayMethod::TrimmedMeansAnova || a.multiplicity.selected_pairs.is_some() {
-                        MultiplicityMethod::HolmBonferroni
+                    if method == OneWayMethod::TrimmedMeansAnova || a.multiplicity.selected_pairs.is_some() {
+                        a.multiplicity.method = MultiplicityMethod::HolmBonferroni;
                     } else {
-                        this.saved_one_way_param_posthoc
-                    };
+                        restore_one_way_parametric_posthoc(a, this.saved_one_way_param_posthoc, this.saved_one_way_param_control_column);
+                    }
                 } else if !wants_nonparam && method == OneWayMethod::TrimmedMeansAnova && prev_method != OneWayMethod::TrimmedMeansAnova {
                     if a.multiplicity.method == prev_method.default_all_pairs_multiplicity() {
                         a.multiplicity.method = OneWayMethod::TrimmedMeansAnova.default_all_pairs_multiplicity();
@@ -447,7 +462,8 @@ impl EditAnalysisParametersState {
             }
         }
         if wants_paired {
-            let p = crate::modal_predicates::r1_paired_or_matched_allowed(doc, src);
+            let selected = self.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+            let p = crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(doc, src, selected);
             if !p.enabled {
                 return Err(UiError::InvalidParam(p.disabled_reason.unwrap_or_else(|| String::from("Repeated measures unavailable"))));
             }
@@ -541,7 +557,9 @@ impl EditAnalysisParametersState {
             };
             *reml = enabled;
             if enabled && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(mult.method) {
+                let preserved_ctrl = mult.effective_control_column();
                 mult.method = MultiplicityMethod::Bonferroni;
+                mult.control_column = preserved_ctrl;
             }
             true
         });
@@ -657,6 +675,28 @@ impl EditAnalysisParametersState {
     }
 }
 
+fn restore_one_way_parametric_posthoc(a: &mut curvebook_doc::OneWayAnovaSpec, saved_method: MultiplicityMethod, saved_ctrl: Option<usize>) {
+    let reml_active = a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry;
+    let ctrl = saved_ctrl.or(match saved_method {
+        MultiplicityMethod::Dunnett { control_column } => Some(control_column),
+        _ => None,
+    });
+    let mut restored = saved_method;
+    let welch_only = matches!(restored, MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3);
+    if welch_only && !a.method.uses_welch_unequal_variances() {
+        restored = if let Some(c) = ctrl { a.method.default_vs_control_multiplicity(c).method } else { a.method.default_all_pairs_multiplicity() };
+    }
+    if reml_active && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(restored) {
+        restored = MultiplicityMethod::Bonferroni;
+    }
+    a.multiplicity.method = restored;
+    a.multiplicity.control_column = match restored {
+        MultiplicityMethod::Dunnett { control_column } => Some(control_column),
+        m if curvebook_doc::MultiplicitySpec::supports_control_column(m) => ctrl,
+        _ => None,
+    };
+}
+
 fn sync_one_way_welch_multiplicity(a: &mut curvebook_doc::OneWayAnovaSpec, prev_method: OneWayMethod) {
     if let Some(ctrl) = a.multiplicity.effective_control_column() {
         if a.multiplicity.method == prev_method.default_vs_control_multiplicity(ctrl).method {
@@ -723,5 +763,61 @@ mod tests {
         };
         assert_eq!(a2.effective_sphericity_correction(), curvebook_doc::RmSphericityCorrection::None);
         assert_eq!(a2.sphericity_correction, Some(curvebook_doc::RmSphericityCorrection::None));
+    }
+
+    #[test]
+    fn cb_1898_cb_1904_cb_1936_control_column_and_welch_posthoc_restoration_and_reml() {
+        // CB-1898: Welch vs-control (HolmBonferroni + control_column = Some(2)) survives Gaussian -> Nonparam -> Gaussian.
+        let mut spec = OneWayAnovaSpec { method: OneWayMethod::WelchAnova, ..OneWayAnovaSpec::default() };
+        spec.multiplicity.method = MultiplicityMethod::HolmBonferroni;
+        spec.multiplicity.control_column = Some(2);
+        let rs = ResultSheet::new(AnalysisSpec::new("r-w", "d-1", AnalysisKind::OneWayAnova(spec)).expect("spec")).expect("rs");
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&rs);
+        ep.set_assume_gaussian(false);
+        ep.set_assume_gaussian(true);
+        let Some(AnalysisKind::OneWayAnova(restored)) = ep.draft.as_ref().map(|d| &d.kind) else {
+            panic!("expected OneWayAnova");
+        };
+        assert_eq!(restored.multiplicity.method, MultiplicityMethod::HolmBonferroni);
+        assert_eq!(restored.multiplicity.effective_control_column(), Some(2));
+
+        // CB-1904: Welch + GamesHowell -> Nonparam -> RepeatedMeasures (equal-variance / RM) must NOT restore GamesHowell.
+        let mut spec2 = OneWayAnovaSpec { method: OneWayMethod::WelchAnova, ..OneWayAnovaSpec::default() };
+        spec2.multiplicity.method = MultiplicityMethod::GamesHowell;
+        let rs2 = ResultSheet::new(AnalysisSpec::new("r-gh", "d-1", AnalysisKind::OneWayAnova(spec2)).expect("spec")).expect("rs");
+        let mut ep2 = EditAnalysisParametersState::default();
+        ep2.open_for_result(&rs2);
+        ep2.set_assume_gaussian(false);
+        ep2.set_paired_or_matched(true);
+        ep2.set_assume_gaussian(true);
+        let Some(AnalysisKind::OneWayAnova(restored2)) = ep2.draft.as_ref().map(|d| &d.kind) else {
+            panic!("expected OneWayAnova");
+        };
+        assert!(!matches!(
+            restored2.multiplicity.method,
+            MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3
+        ));
+
+        // CB-1936: Dunnett(control=1) -> REML preserves control_column = Some(1) with REML-allowed Bonferroni.
+        let mut spec3 = OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }, ..OneWayAnovaSpec::default() };
+        spec3.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 1 };
+        let rs3 = ResultSheet::new(AnalysisSpec::new("r-reml", "d-1", AnalysisKind::OneWayAnova(spec3)).expect("spec")).expect("rs");
+        let mut ep3 = EditAnalysisParametersState::default();
+        ep3.open_for_result(&rs3);
+        ep3.set_mixed_effects_reml(true);
+        let Some(AnalysisKind::OneWayAnova(reml_spec)) = ep3.draft.as_ref().map(|d| &d.kind) else {
+            panic!("expected OneWayAnova");
+        };
+        assert_eq!(reml_spec.multiplicity.method, MultiplicityMethod::Bonferroni);
+        assert_eq!(reml_spec.multiplicity.effective_control_column(), Some(1));
+        assert!(ep3.compare_against_control);
+
+        // CB-1897: set_confidence_percent synchronizes non-FDR multiplicity threshold.
+        ep3.set_confidence_percent(99.0).expect("99%");
+        let Some(AnalysisKind::OneWayAnova(conf_spec)) = ep3.draft.as_ref().map(|d| &d.kind) else {
+            panic!("expected OneWayAnova");
+        };
+        assert!((conf_spec.multiplicity.threshold - 0.01).abs() < 1e-9);
     }
 }
