@@ -2429,3 +2429,65 @@ No finding recorded.
 - Rejected: a project with an unknown file extension reporting an unrelated error. Tried with a newer file version and with damaged content; both gave the right message.
 - Not settled: the histogram setup when one graph is created per data set, and `graph.setSeries` entries that name no series.
 - Reported sound by the reviewer, not rerun: protection of frozen results, overlay source checks, point style remapping, image insertion, constants, fit diagnostics, strict export, and export size limits.
+
+#### Section: document model
+
+##### Pass 1: bugs
+
+### CB-1704 — Pasted numbers with thousands commas can be read 1,000 times too small
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/cell.rs` (`infer_number_separators`)
+- **Evidence:** If every sampled comma number also fits thousands grouping (`1,234`) and none has a decimal point, the comma is taken as the decimal separator for all delimiters except the comma. Reproduced: `table.paste` of the tab-separated rows `1,234  12,345` and `2,500  10,100` stores 1.234, 12.345, 2.5 and 10.1. Adding a third row with 999 and 800 changes nothing. The reply does not mention the choice.
+- **Trigger / Impact:** Cell counts pasted by automation with thousands commas. `1,234` is ambiguous, so either reading can be wrong; the defect is that the guess is silent. The reviewer reports that the desktop paste uses the locale instead, and that `table.importCsv` shares the guess. Neither was run.
+- **Suggested Fix:** Detect that both readings fit. Keep the point as the decimal separator, or return a warning that names the assumption.
+
+### CB-1705 — Copying a graph's style replaces a custom bubble or summary colour
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/graph/style.rs` (`GraphSpec::apply_style_from_with_reset`)
+- **Evidence:** The colour of a multiple-variables graph is set to the first palette colour without checking whether it was custom. Ordinary series and `recolor_palette_bound_series` do check. Reproduced: colour `#0C2238`, then `graph.applyStyleFrom` without a reset, gives `#0072B2`.
+- **Trigger / Impact:** The function promises to keep custom settings unless a reset is requested. The colour is lost even when both graphs use the same palette.
+- **Suggested Fix:** Use the checks from `recolor_palette_bound_series`, and count a custom colour as a kept setting.
+
+### CB-1706 — Resetting custom styles reports a line width as reset but keeps it
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/graph/style.rs` (`GraphSpec::reset_element_overrides`); `crates/chart-core/src/figure_style.rs` (`resolve_data_line_pt`)
+- **Evidence:** The reset clears the flag that marks the width as custom, but not the width. The renderer treats any width other than 1.5 pt as custom. Reproduced: after `graph.applyStyleFrom` with `reset_target_overrides: true`, the reply counts one reset and the stored width is still 3 pt. That it is drawn at 3 pt was only read.
+- **Trigger / Impact:** The line keeps its width after a reset. Later style copies no longer see it as custom, because the flag is gone.
+- **Suggested Fix:** Reset the width with the flag, or let the renderer use only the flag.
+
+### CB-1707 — A data column titled "Se" changes the rounding of other columns
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/result/rounding.rs` (`is_se_header`, `is_se_paired_column_header`, `ResultTabSeContext::from_tab`)
+- **Evidence:** Columns are recognised as standard errors by their title, also in tables whose columns carry the user's own titles. Columns whose title contains `ci`, `mean`, `diff` and similar are then rounded to match. "Calcium" contains `ci`. Reproduced on the descriptive statistics of columns "Se" (mean 118.36) and "Calcium" (mean 2.354): the calcium mean, median, minimum and maximum get 0 decimals. With the first column renamed "Sx", the mean gets 3 decimals and the others keep the default.
+- **Trigger / Impact:** Selenium next to calcium in a trace element table. A calcium mean of 2.354 is shown as 2. Stored values are correct, and so are the single values listed in the generated report.
+- **Suggested Fix:** Match columns by title only in tables whose headers CurveBook writes itself.
+
+### CB-1708 — Changing the palette makes see-through points and lines opaque
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/graph/series.rs` (`recolor_gdo`)
+- **Evidence:** Bars, boxes and violins keep their transparency. Points, connecting lines, dot plots, before-after lines and survival steps do not. Reproduced on an XY graph: `graph.setSeries` with `alpha: 0.4`, then a new palette, changes the alpha of marker and line from 102 to 255. By reading, a filled area under a line also keeps the old palette's colour.
+- **Trigger / Impact:** Overlapping points merge again after a palette change.
+- **Suggested Fix:** Keep the alpha in every branch, and recolour the filled area.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+### CB-1709 — Graph styles are copied by two separate code paths that already differ
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/graph/style.rs`; `crates/doc/src/graph_style_patch.rs`; `crates/doc/src/delimited.rs` (`format_linked_paste_tsv_cell`); `crates/doc/src/cell.rs` (`infer_number_separators`)
+- **Evidence:** By reading. `graph.applyStyle` copies the aspect mode and `graph.applyStyleFrom` does not. Several helpers are duplicated word for word. `format_linked_paste_tsv_cell` is used only by its own test, and the last branch of `infer_number_separators` cannot be reached.
+- **Trigger / Impact:** The same donor graph gives different results by route, and style fixes such as CB-1705 must be made twice. See also CB-1465.
+- **Suggested Fix:** Share one copier, and delete the unused function and branch.
+
+#### Coverage: document model
+
+- One reviewer read `crates/doc/src` without the analysis specifications, plus the file migrations in `format-core`. `schema.rs` was read up to line 480, and `error.rs`, `error_code.rs` and `lib.rs` in part. Test files were not audited.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1704 to CB-1708, apart from the parts marked as only read. CB-1709 was only read.
+- Reported sound by the reviewer, not rerun: migrations, axis links, row and column remapping, number scanning, survival and contingency checks, analysed column lists, physical units, image header checks, column profiles, copy-on-write buffers and citations.
