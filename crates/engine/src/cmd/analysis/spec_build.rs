@@ -148,7 +148,9 @@ pub(super) fn build_analysis_spec(
                 study_intent: parsed.study_intent.as_ref(),
             },
         )?;
-        sync_multiplicity_and_confidence(&mut spec, parsed.confidence_percent.is_some(), has_explicit_alpha_param(combined))?;
+        let explicit_conf = parsed.confidence_percent.is_some();
+        let explicit_alpha = has_explicit_alpha_param(combined) || (!explicit_conf && kind_object_has_multiplicity_threshold(combined));
+        sync_multiplicity_and_confidence(&mut spec, explicit_conf, explicit_alpha)?;
         spec
     };
 
@@ -189,6 +191,38 @@ pub(super) fn finalize_built_analysis_spec(
 pub(super) fn has_explicit_alpha_param(val: &Value) -> bool {
     val.get("alpha").is_some_and(|v| !v.is_null())
         || val.get("multiplicity").and_then(Value::as_object).is_some_and(|m| m.get("threshold").is_some_and(|t| !t.is_null()))
+}
+
+pub(super) fn kind_object_has_multiplicity_threshold(val: &Value) -> bool {
+    let Some(kind_obj) = val.get("kind").and_then(Value::as_object) else {
+        return false;
+    };
+    kind_obj.values().any(|inner| {
+        let Some(obj) = inner.as_object() else {
+            return false;
+        };
+        if obj.get("multiplicity").and_then(Value::as_object).is_some_and(|m| m.get("threshold").is_some_and(|t| !t.is_null())) {
+            return true;
+        }
+        obj.values().any(|sub| {
+            sub.as_object()
+                .and_then(|s| s.get("multiplicity"))
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.get("threshold").is_some_and(|t| !t.is_null()))
+        })
+    })
+}
+
+pub(super) fn kind_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
+    match kind {
+        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
+        _ => None,
+    }
 }
 
 fn kind_multiplicity_mut(kind: &mut AnalysisKind) -> Option<&mut curvebook_doc::MultiplicitySpec> {

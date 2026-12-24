@@ -257,3 +257,37 @@ fn graph_apply_style_transfers_snapshot_with_single_undo_redo_and_preserves_data
     let bad = session.execute("graph.applyStyle", json!({ "sheet_id": "g2", "style": { "x_axis": { "stroke_width_pt": -2.0 } } })).unwrap_err();
     assert_eq!(bad.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn add_comparison_brackets_clear_existing_preserves_other_result_sheets() {
+    let mut session = Session::new();
+    session.execute("sheet.createData", json!({ "sheet_id": "col1", "title": "Groups", "kind": "column", "cols": 3, "rows": 4 })).unwrap();
+    let mut edits = Vec::new();
+    for (c, vals) in [[10.0, 10.5, 9.8, 10.2], [20.0, 20.4, 19.7, 20.1], [30.0, 30.6, 29.5, 30.2]].iter().enumerate() {
+        for (r, &v) in vals.iter().enumerate() {
+            edits.push(json!({ "row": r, "col": c, "value": v }));
+        }
+    }
+    session.execute("table.setCells", json!({ "sheet_id": "col1", "edits": edits })).unwrap();
+    session.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "col1", "kind": "column" })).unwrap();
+    session.execute("stats.run", json!({ "sheet_id": "res1", "source_sheet_id": "col1", "kind": "ordinary_one_way_anova" })).unwrap();
+    session.execute("stats.run", json!({ "sheet_id": "res2", "source_sheet_id": "col1", "kind": "one_way_anova" })).unwrap();
+
+    // Add one bracket from `res2` and one from `res1`.
+    session.execute("graph.addComparisonBrackets", json!({ "sheet_id": "g1", "result_sheet_id": "res2", "group_a": 0, "group_b": 2 })).unwrap();
+    session.execute("graph.addComparisonBrackets", json!({ "sheet_id": "g1", "result_sheet_id": "res1", "group_a": 0, "group_b": 1 })).unwrap();
+    assert_eq!(session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.comparisons.len(), 2);
+
+    // Re-running `clear_existing: true` for `res1` replaces `res1`'s bracket but preserves `res2`'s bracket (`CB-1926`).
+    session
+        .execute(
+            "graph.addComparisonBrackets",
+            json!({ "sheet_id": "g1", "result_sheet_id": "res1", "clear_existing": true, "group_a": 1, "group_b": 2 }),
+        )
+        .unwrap();
+    let brackets = &session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.comparisons;
+    assert_eq!(brackets.len(), 2, "brackets: {brackets:?}");
+    assert!(brackets.iter().any(|b| b.result_sheet_id == SheetId::new("res2") && b.group_a == 0 && b.group_b == 2));
+    assert!(brackets.iter().any(|b| b.result_sheet_id == SheetId::new("res1") && b.group_a == 1 && b.group_b == 2));
+    assert!(!brackets.iter().any(|b| b.result_sheet_id == SheetId::new("res1") && b.group_a == 0 && b.group_b == 1));
+}
