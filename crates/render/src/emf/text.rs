@@ -1,11 +1,9 @@
-use std::borrow::Cow;
-
 use curvebook_chart::{PointPt, PositionedText, RectPt};
 use curvebook_palette::Rgba8;
 use curvebook_text::{
-    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, SpanScript, effective_span_scale,
+    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, SpanScript, contains_rtl_script, effective_span_scale,
     measure_text_pt_with_typography,
-    metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines},
+    metrics::{reorder_rich_text_bidi_with_logical, rich_contains_rtl, split_rich_text_lines},
     script_baseline_offset_pt,
 };
 
@@ -17,6 +15,10 @@ use super::{
     point_to_logical, pt_to_dev_px, push_rect_bytes, scale_logical,
 };
 
+/// `[MS-EMF]` §2.1.11 `ETO_IGNORELANGUAGE` (`0x1000`): string is already in visual display order,
+/// preventing Windows GDI / Uniscribe from reversing RTL spans a second time (`CB-1782`).
+const ETO_IGNORELANGUAGE: u32 = 0x0000_1000;
+
 pub(super) struct EmfTextSpanSpec<'a> {
     pub(super) span: &'a RichSpan,
     pub(super) origin_pt: PointPt,
@@ -25,6 +27,7 @@ pub(super) struct EmfTextSpanSpec<'a> {
     pub(super) escapement_tenths: i32,
     pub(super) color: Rgba8,
     pub(super) typography: &'a ExportTypography,
+    pub(super) is_visual_rtl: bool,
 }
 
 impl EmfWriter {
@@ -51,18 +54,27 @@ impl EmfWriter {
             if line.spans.is_empty() {
                 continue;
             }
-            let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
-            let total_w = measure_text_pt_with_typography(&visual_line, text.font_size_pt, typography, fallbacks.as_deref_mut()).width_pt;
+            let total_w = measure_text_pt_with_typography(line, text.font_size_pt, typography, fallbacks.as_deref_mut()).width_pt;
             let anchor_dx = text.anchor.horizontal_offset_pt(total_w);
             let line_y = (line_idx as f64) * line_step;
             let mut cursor_x = anchor_dx;
-            for span in &visual_line.spans {
+
+            let visual_spans;
+            let span_entries: Vec<(&RichSpan, &str, bool)> = if rich_contains_rtl(line) {
+                visual_spans = reorder_rich_text_bidi_with_logical(line);
+                visual_spans.iter().map(|vs| (&vs.span, vs.logical_text.as_str(), vs.is_rtl)).collect()
+            } else {
+                line.spans.iter().map(|s| (s, s.text.as_str(), false)).collect()
+            };
+
+            for (span, logical_text, is_rtl) in span_entries {
                 if span.text.is_empty() {
                     continue;
                 }
                 let span_size_pt = text.font_size_pt * effective_span_scale(span);
                 let baseline_dy = line_y + script_baseline_offset_pt(span.script, text.font_size_pt);
-                let span_w = measure_text_pt_with_typography(&RichText::new(vec![span.clone()]), text.font_size_pt, typography, None).width_pt;
+                let measure_span = RichSpan { text: logical_text.to_owned(), ..span.clone() };
+                let span_w = measure_text_pt_with_typography(&RichText::new(vec![measure_span]), text.font_size_pt, typography, None).width_pt;
                 let raw_color = span.color.unwrap_or(text.color);
                 if raw_color.a > 0 && span_size_pt > 0.0 {
                     let x_pt = text.anchor_pt.x + cursor_x * cos_a - baseline_dy * sin_a;
@@ -83,6 +95,7 @@ impl EmfWriter {
                         escapement_tenths,
                         color,
                         typography,
+                        is_visual_rtl: is_rtl || contains_rtl_script(&span.text),
                     })?;
                 }
                 cursor_x += span_w;
@@ -92,7 +105,7 @@ impl EmfWriter {
     }
 
     pub(super) fn emit_text_span(&mut self, spec: EmfTextSpanSpec<'_>) -> Result<(), RenderError> {
-        let EmfTextSpanSpec { span, origin_pt, size_pt, rad, escapement_tenths, color, typography } = spec;
+        let EmfTextSpanSpec { span, origin_pt, size_pt, rad, escapement_tenths, color, typography, is_visual_rtl } = spec;
         let remaining = self.max_output_bytes.saturating_sub(self.buf.len());
         let max_units = remaining.saturating_sub(84) / 6;
         let mut needed_units = 0usize;
@@ -202,8 +215,9 @@ impl EmfWriter {
         payload.extend_from_slice(&ly.to_le_bytes());
         payload.extend_from_slice(&n_chars.to_le_bytes());
         payload.extend_from_slice(&off_string.to_le_bytes());
-        payload.extend_from_slice(&0u32.to_le_bytes()); // fOptions
-        push_rect_bytes(&mut payload, [0, 0, -1, -1]); // rcl (unused when fOptions == 0)
+        let f_options = if is_visual_rtl { ETO_IGNORELANGUAGE } else { 0u32 };
+        payload.extend_from_slice(&f_options.to_le_bytes()); // fOptions
+        push_rect_bytes(&mut payload, [0, 0, -1, -1]); // rcl (unused without ETO_OPAQUE/ETO_CLIPPED)
         payload.extend_from_slice(&off_dx.to_le_bytes());
         for unit in &utf16_units {
             payload.extend_from_slice(&unit.to_le_bytes());

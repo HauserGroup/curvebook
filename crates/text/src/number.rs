@@ -432,7 +432,7 @@ pub fn format_engineering_si_with_options(value: f64, options: EngineeringSiOpti
     let shift = exp - exp3;
     let (int_digits, frac_digits) = place_decimal_digits(&digits, shift);
     let mut out = assemble_decimal(is_neg, &int_digits, &frac_digits, policy);
-    append_si_prefix(&mut out, exp3, options);
+    append_si_prefix(&mut out, exp3, options, policy);
     out
 }
 
@@ -760,11 +760,11 @@ fn format_engineering_si_fixed_dp(
     let (int_digits, frac_digits) = rounded.split_once('.').unwrap_or((rounded.as_str(), ""));
     let is_neg = value.is_sign_negative();
     let mut out = assemble_decimal(is_neg, int_digits, frac_digits, policy);
-    append_si_prefix(&mut out, exp3, options);
+    append_si_prefix(&mut out, exp3, options, policy);
     out
 }
 
-fn append_si_prefix(out: &mut String, exp3: i32, options: EngineeringSiOptions) {
+fn append_si_prefix(out: &mut String, exp3: i32, options: EngineeringSiOptions, policy: &LocaleNumberPolicy) {
     if exp3 == -6 {
         if options.space_before_prefix {
             out.push(' ');
@@ -779,7 +779,8 @@ fn append_si_prefix(out: &mut String, exp3: i32, options: EngineeringSiOptions) 
         }
     } else if exp3 < 0 {
         out.push('e');
-        out.push_str(&exp3.to_string());
+        out.push_str(&policy.minus_sign);
+        out.push_str(&exp3.unsigned_abs().to_string());
     } else {
         out.push('e');
         out.push_str(&exp3.to_string());

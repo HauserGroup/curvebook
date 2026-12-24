@@ -203,6 +203,23 @@ fn svg_output_budget_enforced_incrementally_before_later_primitives() {
     ctx.check_output_budget(4).expect("exact budget boundary must succeed");
     assert!(matches!(ctx.check_output_budget(5), Err(SvgError::ResourceLimit { .. })));
     assert!(matches!(ctx.check_output_budget(usize::MAX), Err(SvgError::ResourceLimit { .. })));
+
+    // CB-1787: A single huge path overflowing remaining byte budget inside `write_path_d_into`
+    // must return `SvgError::ResourceLimit` (never `InvalidScene`).
+    let mut big_path = Path2D::new();
+    big_path.commands.push(curvebook_chart::PathCmd::MoveTo(PointPt::new(0.0, 0.0)));
+    for i in 1..200u32 {
+        big_path.commands.push(curvebook_chart::PathCmd::LineTo(PointPt::new(f64::from(i) * 1.25, f64::from(i) * 0.75)));
+    }
+    let mut single_path_scene = ChartScene::new("svg-big-path", "Big Path", 200.0, 200.0, None);
+    single_path_scene.primitives.push(ScenePrimitive::Path {
+        path: big_path,
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let err = render_svg_with_limits(&single_path_scene, &SvgExportOptions::default(), &[], 600).expect_err("big path must hit budget");
+    assert!(matches!(err, SvgError::ResourceLimit { .. }), "oversized SVG path must return ResourceLimit, got {err:?}");
 }
 
 #[test]
