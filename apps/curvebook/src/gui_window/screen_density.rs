@@ -121,15 +121,30 @@ pub fn parse_xrandr_primary_ppi(stdout: &str, scale_factor: f64) -> Option<f64> 
 }
 
 fn parse_xrandr_output_line(line: &str, scale_factor: f64) -> Option<f64> {
+    let mut tokens = line.split_whitespace();
     let mut geom: Option<(f64, f64)> = None;
-    for token in line.split_whitespace() {
+    for token in tokens.by_ref() {
         if let Some(dims) = parse_xrandr_geometry_token(token) {
             geom = Some(dims);
             break;
         }
     }
     let (phys_w, phys_h) = geom?;
-    let (mm_w, mm_h) = parse_xrandr_mm_pair(line)?;
+    // In `xrandr --query`, pixel geometry reflects the active rotation while physical `Wmm x Hmm`
+    // stays in the panel's native orientation. Any active rotation token (`left`/`right`/`inverted`)
+    // appears between the geometry token and the parenthesized list of supported rotations (`CB-1988`).
+    let mut quarter_turn_rotated = false;
+    for token in tokens {
+        if token.starts_with('(') || token.ends_with("mm") {
+            break;
+        }
+        if matches!(token, "left" | "right") {
+            quarter_turn_rotated = true;
+            break;
+        }
+    }
+    let (raw_mm_w, raw_mm_h) = parse_xrandr_mm_pair(line)?;
+    let (mm_w, mm_h) = if quarter_turn_rotated { (raw_mm_h, raw_mm_w) } else { (raw_mm_w, raw_mm_h) };
     compute_physical_ppi(phys_w / scale_factor, phys_h / scale_factor, mm_w, mm_h)
 }
 
@@ -332,5 +347,31 @@ DP-1 connected primary 2560x1440+0+0 (normal left inverted right x axis y axis) 
         let mut tracker = ScreenDensityTracker::default();
         tracker.maybe_refresh_for_ui_scale(1.0, 1.5, Some(120.0));
         assert!((tracker.effective_ppi() - 80.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn parse_xrandr_primary_ppi_swaps_physical_mm_for_left_and_right_rotations() {
+        // 27" 2560x1440 panel (597mm x 336mm -> ~108.9 PPI) rotated 90° left or right (`CB-1988`).
+        let rotated_left = "\
+Screen 0: minimum 320 x 200, current 1440 x 2560, maximum 16384 x 16384
+DP-1 connected primary 1440x2560+0+0 left (normal left inverted right x axis y axis) 597mm x 336mm
+";
+        let ppi_left = parse_xrandr_primary_ppi(rotated_left, 1.0).expect("parse left-rotated xrandr output");
+        assert!((ppi_left - 108.9).abs() < 0.5, "left-rotated PPI mismatch: {ppi_left}");
+
+        let rotated_right_reflected = "\
+Screen 0: minimum 320 x 200, current 1440 x 2560, maximum 16384 x 16384
+DP-1 connected primary 1440x2560+0+0 right X axis (normal left inverted right x axis y axis) 597mm x 336mm
+";
+        let ppi_right = parse_xrandr_primary_ppi(rotated_right_reflected, 1.0).expect("parse right-rotated xrandr output");
+        assert!((ppi_right - 108.9).abs() < 0.5, "right-rotated PPI mismatch: {ppi_right}");
+
+        // 180° inverted keeps landscape pixel dimensions paired with landscape mm dimensions.
+        let inverted = "\
+Screen 0: minimum 320 x 200, current 2560 x 1440, maximum 16384 x 16384
+DP-1 connected primary 2560x1440+0+0 inverted (normal left inverted right x axis y axis) 597mm x 336mm
+";
+        let ppi_inv = parse_xrandr_primary_ppi(inverted, 1.0).expect("parse inverted xrandr output");
+        assert!((ppi_inv - 108.9).abs() < 0.5, "inverted PPI mismatch: {ppi_inv}");
     }
 }

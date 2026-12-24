@@ -248,6 +248,23 @@ fn linux_os_font_directories_with_env(env_get: &impl Fn(&str) -> Option<std::ffi
     dirs
 }
 
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_CURATED_OS_FONT_CANDIDATES: &[&str] = &[
+    r"C:\Windows\Fonts\SegUIVar.ttf",
+    r"C:\Windows\Fonts\segoeui.ttf",
+    r"C:\Windows\Fonts\segoeuib.ttf",
+    r"C:\Windows\Fonts\arial.ttf",
+    r"C:\Windows\Fonts\arialbd.ttf",
+    r"C:\Windows\Fonts\tahoma.ttf",
+    r"C:\Windows\Fonts\consola.ttf",
+    r"C:\Windows\Fonts\cour.ttf",
+    r"C:\Windows\Fonts\seguisym.ttf",
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\msjh.ttc",
+    r"C:\Windows\Fonts\msgothic.ttc",
+    r"C:\Windows\Fonts\malgun.ttf",
+];
+
 fn curated_os_font_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
@@ -273,20 +290,7 @@ fn curated_os_font_candidates() -> &'static [&'static str] {
     }
     #[cfg(target_os = "windows")]
     {
-        &[
-            r"C:\Windows\Fonts\SegUIVar.ttf",
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            r"C:\Windows\Fonts\arial.ttf",
-            r"C:\Windows\Fonts\arialbd.ttf",
-            r"C:\Windows\Fonts\tahoma.ttf",
-            r"C:\Windows\Fonts\consola.ttf",
-            r"C:\Windows\Fonts\cour.ttf",
-            r"C:\Windows\Fonts\seguisym.ttf",
-            r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\msgothic.ttc",
-            r"C:\Windows\Fonts\malgun.ttf",
-        ]
+        WINDOWS_CURATED_OS_FONT_CANDIDATES
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -356,6 +360,8 @@ fn is_relevant_host_font_filename(path: &Path) -> bool {
         "malgun",
         "msyh",
         "yahei",
+        "msjh",
+        "jhenghei",
         "simhei",
         "simsun",
         "geeza",
@@ -423,6 +429,17 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{collect_sfnt_files_bounded, is_relevant_host_font_filename};
+
+    #[test]
+    fn windows_traditional_chinese_jhenghei_is_curated_and_matched_by_filename_filter() {
+        assert!(
+            super::WINDOWS_CURATED_OS_FONT_CANDIDATES.contains(&r"C:\Windows\Fonts\msjh.ttc"),
+            "Windows curated host fonts must include Microsoft JhengHei (msjh.ttc) for zh-TW (CB-1989)"
+        );
+        for candidate in [r"C:\Windows\Fonts\msjh.ttc", r"D:\Windows\Fonts\MSJH.TTC", "msjhbd.ttc", "MicrosoftJhengHei.ttf"] {
+            assert!(is_relevant_host_font_filename(Path::new(candidate)), "relevant host font filter must accept `{candidate}` (CB-1989)");
+        }
+    }
 
     #[test]
     fn cb_605_collect_sfnt_files_filters_before_hitting_cap() {
