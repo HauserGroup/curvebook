@@ -99,10 +99,12 @@ fn r63_engine_select_and_transform_derived_columns_update_params_and_dag() {
         (out_mv.variables[3].title.as_str(), out_mv.variables[4].title.as_str(), out_mv.variables[5].title.as_str()),
         ("CtrlMean", "RollSum", "GroupSdTrt")
     );
-    assert!((out_mv.variables[3].cells[0].active_number().unwrap() - 20.0).abs() < 1e-12);
-    assert!((out_mv.variables[3].cells[1].active_number().unwrap() - 20.0).abs() < 1e-12);
-    assert!(out_mv.variables[3].cells[2].is_empty());
-    for (idx, exp) in [(0, 20.0), (1, 65.0), (2, 150.0), (3, 400.0)] {
+    // CB-1673: derived columns evaluate over the full source table before `Time >= 2` filters rows,
+    // so G1 CtrlMean is mean(10, 20) = 15.0, G2 CtrlMean is 100.0, and RollSum carries Time=1 rows.
+    assert!((out_mv.variables[3].cells[0].active_number().unwrap() - 15.0).abs() < 1e-12);
+    assert!((out_mv.variables[3].cells[1].active_number().unwrap() - 15.0).abs() < 1e-12);
+    assert!((out_mv.variables[3].cells[2].active_number().unwrap() - 100.0).abs() < 1e-12);
+    for (idx, exp) in [(0, 30.0), (1, 65.0), (2, 250.0), (3, 400.0)] {
         assert!((out_mv.variables[4].cells[idx].active_number().unwrap() - exp).abs() < 1e-12);
     }
     assert!(out_mv.variables[5].cells[0].is_empty());

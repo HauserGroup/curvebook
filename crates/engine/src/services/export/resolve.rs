@@ -8,7 +8,6 @@ use curvebook_chart::{
     compile_layout_with_typography,
 };
 use curvebook_doc::{ErrorCode, ProjectDocument, ResultSheet, ResultStatus, SheetId};
-use curvebook_math::SafeClamp;
 use curvebook_render::{MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderTargetSpec};
 use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
 
@@ -425,26 +424,6 @@ pub(super) fn check_raster_dim_bounds(w_f: f64, h_f: f64, dpi_val: u16, max_dim:
     Ok((w_f as u32, h_f as u32))
 }
 
-/// Compute effective DPI from pixel size and scene point size when caller omitted `dpi` (`CB-1779`, `CB-1788`).
-///
-/// NOTE(@integrator): delegate to `RenderTargetSpec::from_scene_strict` / `effective_dpi_for_pixels`
-/// once `fix/wave2-text-export` merges.
-fn effective_dpi_for_pixels(scene: &ChartScene, width_px: u32, height_px: u32, fallback_dpi: u16) -> u16 {
-    let sx = f64::from(width_px) / scene.width_pt;
-    let sy = f64::from(height_px) / scene.height_pt;
-    let scale = if (sx - sy).abs() <= 1e-3 * sx.max(sy) {
-        0.5 * (sx + sy)
-    } else if sx.is_finite() && sx > 0.0 && sy.is_finite() && sy > 0.0 {
-        // Non-uniform explicit pixel override keeps fallback DPI, matching `RenderTargetSpec::from_scene_capped`.
-        return fallback_dpi;
-    } else {
-        return fallback_dpi;
-    };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let rounded = (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
-    rounded
-}
-
 /// Resolve strict raster dimensions from scene point size, explicit pixel overrides, or DPI.
 ///
 /// # Errors
@@ -516,7 +495,7 @@ pub fn resolve_strict_raster_target(
     }
     let resolved_dpi = match (dpi, width_px, height_px) {
         (Some(explicit), _, _) => explicit,
-        (None, Some(_), None) | (None, None, Some(_)) | (None, Some(_), Some(_)) => effective_dpi_for_pixels(scene, w, h, dpi_val),
+        (None, Some(_), None) | (None, None, Some(_)) | (None, Some(_), Some(_)) => RenderTargetSpec::effective_dpi_for_pixels(scene, w, h, dpi_val),
         (None, None, None) => dpi_val,
     };
     Ok(RenderTargetSpec { width_px: w, height_px: h, dpi: resolved_dpi })

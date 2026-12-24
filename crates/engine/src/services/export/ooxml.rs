@@ -253,8 +253,6 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars
 }
 
 /// Convert a [`ResultSheet`] into ordered [`DocxItem`]s including per-tab footnotes below each table (`CB-1688`).
-///
-/// NOTE(@integrator): populate `DocxTable.footnotes` directly once `fix/wave2-formats` merges.
 fn result_sheet_to_docx_items(sheet: &ResultSheet) -> Vec<DocxItem> {
     let p_format = sheet.analysis.p_value_format;
     let show_stars = sheet.analysis.show_significance_stars

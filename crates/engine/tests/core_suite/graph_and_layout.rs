@@ -2692,6 +2692,9 @@ fn axis_link_groups_f5_3_advisories_direct_label_offset_and_pointer_guards() {
     let (sc1e, sc2e) = (compile_graph(gs(&s, "g-set_1"), s.document()).unwrap(), compile_graph(gs(&s, "g-set_2"), s.document()).unwrap());
     assert!(sc1e.resolved_y_domain == sc2e.resolved_y_domain && sc1e.resolved_y_domain.unwrap().1 >= 45.0);
     ok_cmd(&mut s, "table.excludeCells", json!({ "sheet_id": "d-xy", "cells": [{ "row": 3, "col": 1, "subcol": 0 }], "excluded": true }));
+    // CB-1747: shown excluded points on linked member `g-set_2` (col 1 = S2) remain inside auto-range until hidden.
+    assert!(compile_graph(gs(&s, "g-set_1"), s.document()).unwrap().resolved_y_domain.unwrap().1 >= 45.0);
+    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g-set_2", "spec": { "hide_excluded_points": true } }));
     assert!(compile_graph(gs(&s, "g-set_1"), s.document()).unwrap().resolved_y_domain.unwrap().1 < 20.0);
 
     assert_bad_input(&mut s, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "scale": "log10" } }));
