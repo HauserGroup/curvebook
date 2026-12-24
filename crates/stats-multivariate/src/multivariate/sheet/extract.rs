@@ -342,6 +342,7 @@ pub(super) struct ExtractedOptionalColumns {
     pub(super) labels: Vec<String>,
     pub(super) cols: Vec<Vec<Option<f64>>>,
     pub(super) row_labels: Vec<String>,
+    pub(super) row_source_indices: Vec<usize>,
     pub(super) row_has_excluded: Vec<bool>,
     pub(super) row_has_non_numeric: Vec<bool>,
     pub(super) row_has_any_entry: Vec<bool>,
@@ -352,6 +353,7 @@ pub(super) struct ExtractedOptionalColumns {
 pub(super) struct ExtractedCompleteMatrix {
     pub(super) labels: Vec<String>,
     pub(super) obs_labels: Vec<String>,
+    pub(super) source_rows: Vec<usize>,
     pub(super) rows: Vec<Vec<f64>>,
     pub(super) accounting: ObservationAccounting,
     pub(super) ignored_non_numeric: Vec<(String, usize)>,
@@ -388,6 +390,7 @@ fn extract_xy_optional_columns(xy: &curvebook_doc::XyTable, selected: &[usize]) 
     let mut cols = vec![Vec::new(); indices.len()];
     let mut col_nn = vec![0_usize; indices.len()];
     let mut row_labels = Vec::new();
+    let mut row_source_indices = Vec::new();
     let mut row_has_excluded = Vec::new();
     let mut row_has_non_numeric = Vec::new();
     let mut row_has_any_entry = Vec::new();
@@ -435,6 +438,7 @@ fn extract_xy_optional_columns(xy: &curvebook_doc::XyTable, selected: &[usize]) 
             row_has_non_numeric.push(r_nn);
             row_has_any_entry.push(r_any);
             row_labels.push(if n_subs > 1 { format!("{base_lbl} (rep {})", sub + 1) } else { base_lbl.clone() });
+            row_source_indices.push(r);
         }
     }
     let ignored_non_numeric: Vec<(String, usize)> =
@@ -443,6 +447,7 @@ fn extract_xy_optional_columns(xy: &curvebook_doc::XyTable, selected: &[usize]) 
         labels,
         cols,
         row_labels,
+        row_source_indices,
         row_has_excluded,
         row_has_non_numeric,
         row_has_any_entry,
@@ -499,6 +504,7 @@ pub(super) fn extract_optional_columns_with_accounting(sheet: &DataSheet, select
                 labels,
                 cols,
                 row_labels,
+                row_source_indices: (0..n_rows).collect(),
                 row_has_excluded,
                 row_has_non_numeric,
                 row_has_any_entry,
@@ -554,6 +560,7 @@ pub(super) fn extract_optional_columns_with_accounting(sheet: &DataSheet, select
                 labels,
                 cols,
                 row_labels,
+                row_source_indices: (0..n_rows).collect(),
                 row_has_excluded,
                 row_has_non_numeric,
                 row_has_any_entry,
@@ -574,6 +581,7 @@ pub(super) fn extract_complete_matrix_rows_with_accounting(sheet: &DataSheet, se
     let n_rows = opt.cols[0].len();
     let active_end = (0..n_rows).rfind(|&r| opt.row_has_any_entry.get(r).copied().unwrap_or(false)).map_or(0, |r| r + 1);
     let mut obs_labels = Vec::new();
+    let mut source_rows = Vec::new();
     let mut rows = Vec::new();
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
     accounting.excluded_cells = opt.excluded_cells;
@@ -595,6 +603,7 @@ pub(super) fn extract_complete_matrix_rows_with_accounting(sheet: &DataSheet, se
         if ok {
             let r_label = opt.row_labels.get(r).cloned().unwrap_or_else(|| format!("Obs {}", r + 1));
             obs_labels.push(r_label);
+            source_rows.push(opt.row_source_indices.get(r).copied().unwrap_or(r));
             rows.push(row);
         } else if opt.row_has_any_entry.get(r).copied().unwrap_or(false) {
             record_omitted_row_reason(
@@ -609,7 +618,7 @@ pub(super) fn extract_complete_matrix_rows_with_accounting(sheet: &DataSheet, se
         return Err(StatsError::InsufficientSampleSize { context: "multivariate complete rows", required: 3, actual: rows.len() });
     }
     accounting.analyzed = rows.len();
-    Ok(ExtractedCompleteMatrix { labels: opt.labels, obs_labels, rows, accounting, ignored_non_numeric: opt.ignored_non_numeric })
+    Ok(ExtractedCompleteMatrix { labels: opt.labels, obs_labels, source_rows, rows, accounting, ignored_non_numeric: opt.ignored_non_numeric })
 }
 
 #[cfg(test)]
