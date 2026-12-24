@@ -731,12 +731,13 @@ fn load_delimited_with_importer(
         .import_bytes(bytes, &opts)?
         .into_data_sheet()
         .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("delimited importer `{format_tag}` did not return a DataSheet")))?;
+    let warnings = super::inspect_delimited_import_warnings(&ds);
     let mut doc = ProjectDocument::new(stem)?;
     let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph_1"), &ds)?;
     graph.initialized = true;
     doc.add_data_sheet(ds)?;
     doc.add_graph_sheet(graph)?;
-    Ok(LoadedProject { doc, format_tag, warnings: Vec::new() })
+    Ok(LoadedProject { doc, format_tag, warnings })
 }
 
 fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {

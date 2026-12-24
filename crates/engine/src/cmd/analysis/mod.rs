@@ -40,8 +40,8 @@ use spec_build::{
 };
 use spec_build::{
     apply_kind_patch_and_overrides, apply_metadata_updates, build_analysis_spec, extract_clean_patch_map, has_explicit_alpha_param,
-    reject_extra_keys_without_creation, resolve_kind_shorthand, sync_multiplicity_and_confidence, validate_confidence_percent,
-    validate_map_keys_for_kind,
+    kind_multiplicity_threshold, kind_object_has_multiplicity_threshold, reject_extra_keys_without_creation, resolve_kind_shorthand,
+    sync_multiplicity_and_confidence, validate_confidence_percent, validate_map_keys_for_kind,
 };
 #[cfg(test)]
 use spec_build::{domain_prefix, validate_domain_and_compat};
@@ -708,6 +708,8 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
     }
     let mut updated = existing_rs.analysis.clone();
+    let prev_conf_pct = updated.confidence_level.percent();
+    let prev_mult_threshold = kind_multiplicity_threshold(&updated.kind);
     let prev_create_summary_graph = matches!(&updated.kind, AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph);
     let prev_fd = match &updated.kind {
         AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
@@ -740,7 +742,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         parsed.extra.contains_key("custom_dsl") || cleaned_patch_map.as_ref().is_some_and(|m| m.contains_key("custom_dsl"));
     let explicit_conf = parsed.confidence_percent.is_some()
         || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("confidence_percent"));
-    let explicit_alpha = has_explicit_alpha_param(&combined) || cleaned_patch_val.as_ref().is_some_and(has_explicit_alpha_param);
+    let top_explicit_alpha = has_explicit_alpha_param(&combined) || cleaned_patch_val.as_ref().is_some_and(has_explicit_alpha_param);
     let explicit_sel = parsed.selected_data_sets.is_some()
         || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("selected_data_sets"));
     let explicit_col = combined.get("column").is_some_and(|v| !v.is_null())
@@ -776,7 +778,22 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             updated.selected_data_sets.clear();
         }
     }
-    sync_multiplicity_and_confidence(&mut updated, explicit_conf, explicit_alpha)?;
+    let kind_has_threshold = kind_object_has_multiplicity_threshold(&combined);
+    let kind_threshold_changed = kind_has_threshold
+        && kind_multiplicity_threshold(&updated.kind).is_some_and(|next| prev_mult_threshold.is_none_or(|prev| (next - prev).abs() > 1e-12));
+    let conf_changed = explicit_conf && (updated.confidence_level.percent() - prev_conf_pct).abs() > 1e-12;
+    let (eff_explicit_conf, eff_explicit_alpha) = if top_explicit_alpha {
+        (explicit_conf, true)
+    } else if !explicit_conf {
+        (false, kind_has_threshold)
+    } else if kind_threshold_changed && !conf_changed {
+        (false, true)
+    } else if kind_threshold_changed && conf_changed {
+        (true, true)
+    } else {
+        (true, false)
+    };
+    sync_multiplicity_and_confidence(&mut updated, eff_explicit_conf, eff_explicit_alpha)?;
 
     validate_map_keys_for_kind(&updated.kind, &parsed.extra, KeyValidationMode::UpdateParamsTopLevel, "parameter")?;
     if let Some(ref patch_map) = cleaned_patch_map {

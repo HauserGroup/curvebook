@@ -273,7 +273,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
 
     let (added, updated, total, skipped_marginal) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
         if params.clear_existing.unwrap_or(false) {
-            spec.comparisons.clear();
+            spec.comparisons.retain(|b| b.result_sheet_id != res_id);
         }
         let grouped_table_opt = doc.data_sheet(&spec.primary_source_sheet_id).and_then(|ds| match &ds.archetype {
             curvebook_doc::TableArchetype::Grouped(g) => Some(g),

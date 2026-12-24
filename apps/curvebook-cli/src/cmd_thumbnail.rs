@@ -11,6 +11,7 @@ use curvebook_doc::ProjectDocument;
 use curvebook_engine::services::{
     LoadedProject, compile_visual_scene_for_sheet, load_project_from_bytes_with_xlsx_options, resolve_visual_sheet_by_name_or_id, with_file_hook_path,
 };
+use curvebook_engine::{ExternalPathPolicy, WriteGuardContext, WriteTargetKind};
 use curvebook_format::registry::FormatRegistry;
 use curvebook_format::thumbnail::{DEFAULT_THUMBNAIL_SIZE, MAX_THUMBNAIL_ARCHIVE_BYTES, clamp_thumbnail_size, extract_embedded_preview_png_file};
 use curvebook_render::{RenderTargetSpec, encode_png, render_scene};
@@ -149,7 +150,13 @@ pub fn run_thumbnail(args: &[String]) -> Result<(), CliError> {
             with_file_hook_path(Some(in_path), || render_project_thumbnail_png(&loaded.doc, parsed.size))?
         };
 
-        curvebook_platform::fs::write_atomic(out_path, &png_bytes)?;
+        let out_str = out_path.to_string_lossy();
+        let _ = ExternalPathPolicy::Unconstrained.write_guarded_bytes(
+            &out_str,
+            &png_bytes,
+            WriteTargetKind::Export("png"),
+            &WriteGuardContext::default(),
+        )?;
         Ok(())
     })
 }
@@ -253,6 +260,12 @@ mod tests {
         let extracted = extract_embedded_preview_png_file(&converted_cbk, 128).unwrap().expect("convert embeds preview.png");
         let (cw, ch) = png_dimensions(&extracted);
         assert!(cw <= 128 && ch <= 128 && cw.max(ch) == 128, "unexpected converted preview dims {cw}x{ch}");
+
+        // 4b. `curvebook-cli thumbnail` refuses to overwrite a `.curvebook` project with a PNG (`CB-1974`).
+        let cbk_before = std::fs::read(&converted_cbk).unwrap();
+        let overwrite_err = run_thumbnail(&[converted_cbk.display().to_string(), converted_cbk.display().to_string()]).unwrap_err();
+        assert_ne!(overwrite_err.exit_code(), 0);
+        assert_eq!(std::fs::read(&converted_cbk).unwrap(), cbk_before, "refused thumbnail must leave .curvebook intact");
 
         // 5. Reject symlink input cleanly on both fast path and fallback path (`CB-1269`, `CB-1362`).
         #[cfg(unix)]

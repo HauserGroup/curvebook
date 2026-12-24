@@ -107,8 +107,9 @@ pub struct EmbeddedTableStylePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border_color: Option<Value>,
     /// Optional background fill color (`#RRGGBB` / `#RRGGBBAA`, `[r, g, b, a]`, or `null`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill_color: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Value>")]
+    pub fill_color: Option<Option<Value>>,
 }
 
 fn parse_embedded_table_style(
@@ -150,8 +151,12 @@ fn parse_embedded_table_style(
         if let Some(ref v) = patch.border_color {
             style.border_color = parse_rgba8(v)?;
         }
-        if let Some(ref v) = patch.fill_color {
-            style.fill_color = if v.is_null() { None } else { Some(parse_rgba8(v)?) };
+        if let Some(ref opt_v) = patch.fill_color {
+            style.fill_color = match opt_v {
+                None => None,
+                Some(v) if v.is_null() => None,
+                Some(v) => Some(parse_rgba8(v)?),
+            };
         }
     }
     if let Some(t) = transpose_shorthand {
@@ -447,5 +452,43 @@ mod tests {
         assert_eq!(bad_err.code, ErrorCode::BadInput);
         let extra_err = run_spec(&mut session, redo_spec, Caller::Mcp, json!({ "unexpected": 1 })).unwrap_err();
         assert_eq!(extra_err.code, ErrorCode::BadInput);
+    }
+
+    #[test]
+    fn paste_result_table_honors_explicit_null_fill_color() {
+        let mut session = new_session("Paste Table Fill Color");
+        session.execute("sheet.createData", json!({ "sheet_id": "col1", "kind": "column", "cols": 1, "rows": 3 })).unwrap();
+        session
+            .execute(
+                "table.setCells",
+                json!({ "sheet_id": "col1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }] }),
+            )
+            .unwrap();
+        session.execute("stats.run", json!({ "sheet_id": "res1", "source_sheet_id": "col1", "kind": "descriptive" })).unwrap();
+        session.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "col1", "kind": "column" })).unwrap();
+
+        // 1. Omitted `fill_color` retains default opaque background fill.
+        session.execute("edit.pasteResultTable", json!({ "source_sheet_id": "res1", "target_sheet_id": "g1", "style": {} })).unwrap();
+        // 2. Explicit `"fill_color": null` clears the background fill (`None`) (`CB-1932`).
+        session
+            .execute("edit.pasteResultTable", json!({ "source_sheet_id": "res1", "target_sheet_id": "g1", "style": { "fill_color": null } }))
+            .unwrap();
+        // 3. Explicit color string sets the fill color.
+        session
+            .execute("edit.pasteResultTable", json!({ "source_sheet_id": "res1", "target_sheet_id": "g1", "style": { "fill_color": "#11223344" } }))
+            .unwrap();
+
+        let anns = &session.document().graph_sheet(&curvebook_doc::SheetId::new("g1")).unwrap().spec.annotations;
+        assert_eq!(anns.len(), 3);
+        let fills: Vec<Option<curvebook_palette::Rgba8>> = anns
+            .iter()
+            .map(|ann| match ann {
+                GraphAnnotation::EmbeddedResultTable { style, .. } => style.fill_color,
+                other => panic!("expected EmbeddedResultTable, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(fills[0], EmbeddedTableStyle::default().fill_color);
+        assert_eq!(fills[1], None);
+        assert_eq!(fills[2], Some(curvebook_palette::Rgba8::rgba(0x11, 0x22, 0x33, 0x44)));
     }
 }

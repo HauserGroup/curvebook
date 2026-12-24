@@ -578,3 +578,66 @@ fn sp8_4_engine_one_way_anova_defaults_follow_variance_model_and_question() {
                 && a.multiplicity.method == MultiplicityMethod::Dunnett { control_column: 0 }
     ));
 }
+
+#[test]
+fn anova_kind_multiplicity_threshold_honored_on_run_and_update_params() {
+    let mut doc = ProjectDocument::new("ANOVA Alpha Sync").expect("doc");
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).expect("column table");
+    for (c, vals) in [[10.0, 10.4, 9.8, 10.1, 10.2], [12.0, 12.6, 11.7, 12.1, 12.5], [16.0, 17.5, 15.2, 16.8, 17.1]].iter().enumerate() {
+        for (r, &v) in vals.iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    doc.data_sheets.push(DataSheet::new("col3", "Three Groups", TableArchetype::Column(col)).expect("sheet"));
+    let mut session = Session::from_document(doc);
+
+    // 1. `analysis.run` with explicit `kind.OneWayAnova.multiplicity.threshold = 0.01` and no `confidence_percent`.
+    let mut spec_run = curvebook_doc::OneWayAnovaSpec::default();
+    spec_run.multiplicity.threshold = 0.01;
+    session
+        .execute("analysis.run", json!({ "source_sheet_id": "col3", "sheet_id": "anova_run", "kind": AnalysisKind::OneWayAnova(spec_run) }))
+        .expect("analysis.run with kind threshold");
+    let run_rs = session.document().result_sheet(&SheetId::new("anova_run")).expect("anova_run");
+    let AnalysisKind::OneWayAnova(ref run_a) = run_rs.analysis.kind else {
+        panic!("expected OneWayAnova");
+    };
+    assert!((run_a.multiplicity.threshold - 0.01).abs() < 1e-12, "threshold={}", run_a.multiplicity.threshold);
+    assert!((run_rs.analysis.confidence_level.percent() - 99.0).abs() < 1e-9, "conf={}", run_rs.analysis.confidence_level.percent());
+
+    // 2. `analysis.updateParams` changing `kind.multiplicity.threshold` while sending unchanged `confidence_percent: 95.0`
+    //    (exact payload emitted by ANOVA modal before modal-side sync).
+    session
+        .execute("stats.run", json!({ "source_sheet_id": "col3", "sheet_id": "anova_upd", "kind": "ordinary_one_way_anova" }))
+        .expect("seed anova");
+    let mut edited_kind = session.document().result_sheet(&SheetId::new("anova_upd")).expect("anova_upd").analysis.kind.clone();
+    if let AnalysisKind::OneWayAnova(ref mut a) = edited_kind {
+        a.multiplicity.threshold = 0.01;
+    }
+    session
+        .execute("analysis.updateParams", json!({ "sheet_id": "anova_upd", "kind": edited_kind, "confidence_percent": 95.0 }))
+        .expect("updateParams with changed kind threshold");
+    let upd_rs = session.document().result_sheet(&SheetId::new("anova_upd")).expect("anova_upd");
+    let AnalysisKind::OneWayAnova(ref upd_a) = upd_rs.analysis.kind else {
+        panic!("expected OneWayAnova");
+    };
+    assert!((upd_a.multiplicity.threshold - 0.01).abs() < 1e-12, "updated threshold={}", upd_a.multiplicity.threshold);
+    assert!((upd_rs.analysis.confidence_level.percent() - 99.0).abs() < 1e-9, "updated conf={}", upd_rs.analysis.confidence_level.percent());
+
+    // 3. Changing `confidence_percent` while leaving `kind.multiplicity.threshold` unchanged updates threshold too.
+    let same_kind = upd_rs.analysis.kind.clone();
+    session
+        .execute("analysis.updateParams", json!({ "sheet_id": "anova_upd", "kind": same_kind, "confidence_percent": 90.0 }))
+        .expect("updateParams with changed confidence_percent");
+    let upd2_rs = session.document().result_sheet(&SheetId::new("anova_upd")).expect("anova_upd");
+    let AnalysisKind::OneWayAnova(ref upd2_a) = upd2_rs.analysis.kind else {
+        panic!("expected OneWayAnova");
+    };
+    assert!((upd2_a.multiplicity.threshold - 0.10).abs() < 1e-12, "synced threshold={}", upd2_a.multiplicity.threshold);
+    assert!((upd2_rs.analysis.confidence_level.percent() - 90.0).abs() < 1e-9, "synced conf={}", upd2_rs.analysis.confidence_level.percent());
+
+    // 4. Explicit conflicting top-level `alpha` and `confidence_percent` still fail with BadInput.
+    let err = session
+        .execute("analysis.updateParams", json!({ "sheet_id": "anova_upd", "alpha": 0.01, "confidence_percent": 95.0 }))
+        .expect_err("conflicting explicit alpha + confidence_percent must error");
+    assert_eq!(err.code, ErrorCode::BadInput);
+}

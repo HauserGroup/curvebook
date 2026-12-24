@@ -1242,7 +1242,7 @@ fn power_analysis_effective_info_values_and_spec_description() {
                 && rep.contains("target power = 0.95")
                 && !rep.contains("alpha = 0.05")
                 && !rep.contains("target power = 0.8")
-                && !rep.contains("confidence intervals and exact P values"),
+                && !rep.contains("confidence intervals and P values"),
             "unexpected power report ({fmt:?}):\n{rep}"
         );
     }
@@ -2286,7 +2286,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     res_tr.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_tr);
     let rep_tr = generate_methods_report(&doc, &SheetId::new("res-tr"), ReportFormat::PlainText).unwrap();
-    assert!(!rep_tr.contains("confidence intervals and exact P values"), "Transform FullReport must omit CIs/P values:\n{rep_tr}");
+    assert!(!rep_tr.contains("confidence intervals and P values"), "Transform FullReport must omit CIs/P values:\n{rep_tr}");
 
     let mut robust_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     robust_spec.method = FitMethod::RobustCauchy;
@@ -2295,7 +2295,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     res_rob.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_rob);
     let rep_rob = generate_methods_report(&doc, &SheetId::new("res-rob"), ReportFormat::PlainText).unwrap();
-    assert!(!rep_rob.contains("confidence intervals and exact P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
+    assert!(!rep_rob.contains("confidence intervals and P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
 
     // 5. CB-430: Scalars & column headers capped with truncation footnotes, plus excess row cells note.
     let mut res_wide = ResultSheet::new(AnalysisSpec::new("res-wide", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();

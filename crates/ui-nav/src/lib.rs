@@ -10,4 +10,4 @@
 pub mod search_match;
 pub mod workspace_nav;
 
-pub use workspace_nav::{NavigatorEntry, WorkspaceNavState};
+pub use workspace_nav::{NavigatorEntry, WorkspaceNavState, full_section_reorder_index};

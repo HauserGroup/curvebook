@@ -413,6 +413,68 @@ impl Session {
         self.dirty = false;
         Ok(backend)
     }
+
+    /// Discard the active recovery journal cleanly without writing a final snapshot: verifies lease
+    /// ownership, clears `ops.journal` and snapshot-covered sequence metadata, releases the lease,
+    /// resets WAL depth counters, and returns the underlying backend (`CB-1964`).
+    ///
+    /// Callers using a directory backend that may already have a persisted `snapshot.curvebook`
+    /// should use [`Self::discard_dir_journal_cleanly`] or remove any persisted snapshot before
+    /// releasing the lease so discarded edits are never resurrected on next launch.
+    pub fn discard_journal_cleanly<B: JournalBackend>(&mut self, journal: CrashRecoveryJournal<B>) -> Result<B, EngineError> {
+        let owner_id = journal.lease().owner_id.clone();
+        let mut backend = journal.abandon();
+        verify_backend_lease_owner(&backend, &owner_id, "discard journal cleanly")?;
+        backend.clear_journal()?;
+        backend.clear_snapshot_covered_seq()?;
+        backend.release_lease(&owner_id)?;
+        self.wal_undo_depth.store(0);
+        self.wal_redo_depth.store(0);
+        self.dirty = false;
+        Ok(backend)
+    }
+
+    /// Native-only helper discarding a directory-backed crash-recovery journal cleanly (`CB-1964`):
+    /// verifies lease ownership, deletes any persisted `snapshot.curvebook` inside `dir`, clears
+    /// `ops.journal` and covered-sequence metadata, and releases the lease without saving unsaved edits.
+    pub fn discard_dir_journal_cleanly(
+        &mut self,
+        journal: CrashRecoveryJournal<DirectoryJournalBackend>,
+        dir: &Path,
+    ) -> Result<DirectoryJournalBackend, EngineError> {
+        let owner_id = journal.lease().owner_id.clone();
+        let mut backend = journal.abandon();
+        verify_backend_lease_owner(&backend, &owner_id, "discard directory journal cleanly")?;
+        let snapshot_path = dir.join(curvebook_format::recovery::SNAPSHOT_FILE_NAME);
+        match std::fs::remove_file(&snapshot_path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(EngineError::with_code(
+                    ErrorCode::IoError,
+                    format!("failed to remove recovery snapshot `{}`: {err}", snapshot_path.display()),
+                ));
+            }
+        }
+        backend.clear_journal()?;
+        backend.clear_snapshot_covered_seq()?;
+        backend.release_lease(&owner_id)?;
+        self.wal_undo_depth.store(0);
+        self.wal_redo_depth.store(0);
+        self.dirty = false;
+        Ok(backend)
+    }
+}
+
+fn verify_backend_lease_owner<B: JournalBackend>(backend: &B, owner_id: &str, action: &str) -> Result<(), EngineError> {
+    match backend.read_lease()? {
+        Some(existing) if existing.owner_id == owner_id => Ok(()),
+        Some(existing) => Err(EngineError::with_code(
+            ErrorCode::Conflict,
+            format!("cannot {action}: journal lock is owned by `{}` instead of `{owner_id}`", existing.owner_id),
+        )),
+        None => Err(EngineError::with_code(ErrorCode::Conflict, format!("cannot {action}: journal lock for `{owner_id}` is missing"))),
+    }
 }
 
 fn attach_replay_failure_context(mut err: EngineError, seq: u64, replay_index: usize, command_id: &str) -> EngineError {
@@ -492,4 +554,72 @@ fn replay_recovered_commands(
         }
     }
     Ok(skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::path::PathBuf;
+
+    use curvebook_doc::ErrorCode;
+    use curvebook_format::recovery::{MemoryJournalBackend, SNAPSHOT_FILE_NAME};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn discard_journal_cleanly_clears_wal_without_writing_snapshot() {
+        let backend = MemoryJournalBackend::default();
+        let (mut session, mut journal, _) = Session::open_with_recovery(backend, "win-1", 60_000, 1_000).unwrap();
+        session
+            .execute_and_record(
+                &mut journal,
+                "sheet.createData",
+                json!({ "sheet_id": "d1", "title": "Draft", "kind": "column", "cols": 1, "rows": 2 }),
+            )
+            .unwrap();
+        assert!(session.is_dirty());
+
+        let backend = session.discard_journal_cleanly(journal).unwrap();
+        assert!(!session.is_dirty());
+        let (reopened, _j2, report) = Session::open_with_recovery(backend, "win-2", 60_000, 2_000).unwrap();
+        assert!(report.snapshot.is_none());
+        assert!(report.recovered_commands.is_empty());
+        assert!(reopened.document().data_sheets.is_empty());
+    }
+
+    #[test]
+    fn discard_dir_journal_cleanly_removes_snapshot_so_discarded_edits_never_return() {
+        let dir: PathBuf = std::env::temp_dir().join(format!("cb_discard_dir_journal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (mut session, mut journal, _) = Session::open_dir_with_recovery(&dir, "win-1", 60_000, 1_000).unwrap();
+        session
+            .execute_and_record(
+                &mut journal,
+                "sheet.createData",
+                json!({ "sheet_id": "discarded", "title": "Unsaved", "kind": "column", "cols": 1, "rows": 2 }),
+            )
+            .unwrap();
+        session.checkpoint_journal(&mut journal).unwrap();
+        assert!(dir.join(SNAPSHOT_FILE_NAME).exists());
+
+        let _backend = session.discard_dir_journal_cleanly(journal, &dir).unwrap();
+        assert!(!dir.join(SNAPSHOT_FILE_NAME).exists(), "discarded snapshot must be removed");
+
+        let (reopened, mut j2, report) = Session::open_dir_with_recovery(&dir, "win-2", 60_000, 2_000).unwrap();
+        assert!(report.snapshot.is_none());
+        assert!(report.recovered_commands.is_empty());
+        assert!(reopened.document().data_sheets.is_empty());
+
+        // Losing lease ownership causes discard to fail closed with Conflict.
+        j2.release_lease().unwrap();
+        let mut s2 = reopened;
+        let err = s2.discard_dir_journal_cleanly(j2, &dir).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -264,57 +264,38 @@ fn workdir_policy_blocks_symlinked_user_equation_library_reads_and_writes() {
     let outside_existing = ws.outside.join("outside_eqs.json");
     let secret_store = json!({
         "schema_version": 1,
-        "equations": [{
-            "id": "leaked_outside_eq",
-            "name": "Leaked Outside",
-            "category": "User Equations",
-            "description": "",
-            "dsl_source": "Y = A * X + B",
-            "param_names": ["A", "B"]
-        }]
+        "equations": [{ "id": "leaked_outside_eq", "name": "Leaked Outside", "category": "User Equations", "description": "", "dsl_source": "Y = A * X + B", "param_names": ["A", "B"] }]
     })
     .to_string();
     fs::write(&outside_existing, &secret_store).expect("write outside store");
 
-    // 1. Existing outside symlink at <workdir>/user_equations.json.
-    let root_link = ws.workdir.join("user_equations.json");
-    symlink(&outside_existing, &root_link).expect("symlink root store");
-
     let policy = ExternalPathPolicy::workdir(&ws.workdir).expect("workdir policy");
     let mut session = Session::from_document(ProjectDocument::new("EqLib Sym").expect("doc")).with_path_policy(policy);
-    session.execute("sheet.createData", json!({ "sheet_id": "xy-1", "kind": "xy", "cols": 1, "rows": 3 })).expect("xy sheet");
-    session
-        .execute(
-            "table.setCells",
-            json!({ "sheet_id": "xy-1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }] }),
-        )
-        .expect("seed xy");
+    let x_seq = json!({ "GeneratedSequence": { "start": 1.0, "step": 1.0, "progression": "Arithmetic" } });
+    session.execute("sheet.createData", json!({ "sheet_id": "xy-1", "kind": "xy", "cols": 1, "rows": 3, "x_mode": x_seq })).expect("xy sheet");
+    let y_edits = json!([{ "row": 0, "col": 0, "value": 2.0 }, { "row": 1, "col": 0, "value": 4.0 }, { "row": 2, "col": 0, "value": 6.0 }]);
+    session.execute("table.setCells", json!({ "sheet_id": "xy-1", "edits": y_edits })).expect("seed xy");
 
-    assert_eq!(session.execute("fit.listUserEquations", json!({})).expect_err("list must reject symlink").code, ErrorCode::PathEscape);
-    assert_eq!(
-        session.execute("fit.getUserEquation", json!({ "id": "leaked_outside_eq" })).expect_err("get must reject symlink").code,
-        ErrorCode::PathEscape
-    );
-    assert_eq!(
-        session
-            .execute("fit.saveUserEquation", json!({ "id": "pwn_eq", "name": "Pwn", "dsl_source": "Y = A * X + B", "overwrite": true }),)
-            .expect_err("save must reject symlink")
-            .code,
-        ErrorCode::PathEscape
-    );
-    assert_eq!(
-        session.execute("fit.deleteUserEquation", json!({ "id": "leaked_outside_eq" })).expect_err("delete must reject symlink").code,
-        ErrorCode::PathEscape
-    );
-    assert_eq!(
-        session
-            .execute("fit.cloneBuiltinEquation", json!({ "builtin_id": "straight_line", "new_id": "cl_esc", "save": true }))
-            .expect_err("cloneBuiltinEquation must reject symlink")
-            .code,
-        ErrorCode::PathEscape
-    );
-    // `fit.run` must not resolve or leak an equation from the outside symlinked store.
-    assert!(session.execute("fit.run", json!({ "source_sheet_id": "xy-1", "kind": "leaked_outside_eq" })).is_err());
+    // Control check (`CB-1955`): prove `fit.run` succeeds when the store is a regular file inside `workdir`.
+    let root_link = ws.workdir.join("user_equations.json");
+    fs::write(&root_link, &secret_store).expect("write valid inside store");
+    session.execute("fit.run", json!({ "sheet_id": "fit-inside-ok", "source_sheet_id": "xy-1", "kind": "leaked_outside_eq" })).expect("inside eq");
+    fs::remove_file(&root_link).expect("remove inside store");
+
+    // 1. Existing outside symlink at <workdir>/user_equations.json.
+    symlink(&outside_existing, &root_link).expect("symlink root store");
+    for (cmd_id, params) in [
+        ("fit.listUserEquations", json!({})),
+        ("fit.getUserEquation", json!({ "id": "leaked_outside_eq" })),
+        ("fit.saveUserEquation", json!({ "id": "pwn_eq", "name": "Pwn", "dsl_source": "Y = A * X + B", "overwrite": true })),
+        ("fit.deleteUserEquation", json!({ "id": "leaked_outside_eq" })),
+        ("fit.cloneBuiltinEquation", json!({ "builtin_id": "straight_line", "new_id": "cl_esc", "save": true })),
+    ] {
+        assert_eq!(session.execute(cmd_id, params).expect_err(cmd_id).code, ErrorCode::PathEscape, "{cmd_id} must reject symlink");
+    }
+    let fit_err = session.execute("fit.run", json!({ "source_sheet_id": "xy-1", "kind": "leaked_outside_eq" })).expect_err("fit.run symlink");
+    assert_eq!(fit_err.code, ErrorCode::BadInput, "unexpected error: {fit_err:?}");
+    assert!(fit_err.message().contains("unknown analysis kind or equation"), "unexpected message: {fit_err:?}");
     assert_eq!(fs::read_to_string(&outside_existing).expect("read outside"), secret_store, "outside file must remain untouched");
 
     // 2. Dangling outside symlink inside an explicit `dir` subdirectory inside workdir.
@@ -322,17 +303,8 @@ fn workdir_policy_blocks_symlinked_user_equation_library_reads_and_writes() {
     fs::create_dir_all(&sub).expect("mkdir sub");
     let outside_dangling = ws.outside.join("created_outside.json");
     symlink(&outside_dangling, sub.join("user_equations.json")).expect("symlink dangling");
-
-    assert_eq!(
-        session
-            .execute(
-                "fit.saveUserEquation",
-                json!({ "id": "pwn_dangling", "name": "Pwn Dangling", "dsl_source": "Y = A * X + B", "dir": "custom_dir" }),
-            )
-            .expect_err("save via dir override must reject dangling symlink")
-            .code,
-        ErrorCode::PathEscape
-    );
+    let dang_params = json!({ "id": "pwn_dangling", "name": "Pwn Dangling", "dsl_source": "Y = A * X + B", "dir": "custom_dir" });
+    assert_eq!(session.execute("fit.saveUserEquation", dang_params).expect_err("dangling symlink").code, ErrorCode::PathEscape);
     assert!(!outside_dangling.exists(), "dangling symlink target outside workdir must never be created");
 }
 

@@ -24,12 +24,12 @@ use curvebook_testkit::metamorphic::{
 /// ledger entry is removed as soon as the tracked bug is fixed.
 static XFAIL_ENTRIES: &[XfailEntry] = &[
     XfailEntry {
-        id: "CB-R28-17-03",
+        id: "CB-1956",
         case_key: "one_way/ordinary_anova/scale_y/stress/8e270",
         reason: "ordinary_anova SS overflows to Inf/NaN at 2^900 without max-abs pre-scaling",
     },
     XfailEntry {
-        id: "CB-R28-17-05",
+        id: "CB-1956",
         case_key: "one_way/repeated_measures/scale_y/stress/8e270",
         reason: "repeated_measures covariance matrix overflows at 2^900 without max-abs pre-scaling",
     },

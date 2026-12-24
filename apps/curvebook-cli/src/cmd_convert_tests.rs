@@ -279,7 +279,7 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
     doc.graph_sheet_mut(&SheetId::new("graph-1")).unwrap().spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
         result_sheet_id: SheetId::new("res-desc"),
         tab_id: None,
-        bounds_pt: DocRectPt::new(180.0, 20.0, 120.0, 50.0),
+        bounds_pt: DocRectPt::new(180.0, 20.0, 140.0, 220.0),
         selected_rows: None,
         selected_cols: None,
         style: EmbeddedTableStyle::default(),
@@ -333,8 +333,19 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
     let converted_svg = dir.join("recalculated.svg");
     run_convert(&[src_archive.display().to_string(), converted_svg.display().to_string(), String::from("--sheet"), String::from("graph-1")]).unwrap();
     let converted_svg_text = std::fs::read_to_string(&converted_svg).unwrap();
+    assert!(
+        !direct_svg_text.contains("Number of values") && !direct_svg_text.contains("Mean"),
+        "direct dirty SVG must omit pending embedded stats table"
+    );
     assert!(!converted_svg_text.contains("STALECACHED999"), "recalculated convert SVG must not contain stale cached text");
-    assert!(converted_svg_text.contains("Mean") || converted_svg_text.contains("5"), "recalculated convert SVG should render fresh stats");
+    assert!(
+        converted_svg_text.contains("Number of values")
+            && converted_svg_text.contains("Minimum")
+            && converted_svg_text.contains("Mean")
+            && converted_svg_text.contains("2.5")
+            && converted_svg_text.contains("7.5"),
+        "recalculated convert SVG must render fresh DescriptiveStats rows (N=3, Min=2.5, Mean=5, Max=7.5)"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -703,5 +714,33 @@ fn strict_refuses_interchange_files_that_would_lose_content() {
             }
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_rejects_inapplicable_xlsx_and_sheet_flags() {
+    let dir = unique_temp_dir("inapplicable-flags");
+    let doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let archive = dir.join("study.curvebook");
+    save_project_file(&archive, &doc).unwrap();
+    let csv = dir.join("input.csv");
+    std::fs::write(&csv, "X,Y\n1,2\n3,4\n").unwrap();
+
+    // 1. `--xlsx-*` on non-XLSX input returns Usage error (`CB-1975`).
+    let out_cbk = dir.join("from_csv.curvebook");
+    let err_xlsx = run_convert(&[csv.display().to_string(), out_cbk.display().to_string(), String::from("--xlsx-no-header")])
+        .expect_err("--xlsx-* on CSV must fail with Usage");
+    assert!(matches!(err_xlsx, CliError::Usage(_)), "got {err_xlsx:?}");
+    assert!(!out_cbk.exists());
+
+    // 2. `--sheet` on whole-project output formats returns Usage error (`CB-1975`).
+    for out_name in ["whole.curvebook", "whole.pzfx", "whole.prism", "whole.cbtemplate", "whole.curvebook.d"] {
+        let out = dir.join(out_name);
+        let err_sheet = run_convert(&[archive.display().to_string(), out.display().to_string(), String::from("--sheet"), String::from("data-1")])
+            .expect_err("--sheet on whole-project output must fail with Usage");
+        assert!(matches!(err_sheet, CliError::Usage(_)), "{out_name}: got {err_sheet:?}");
+        assert!(!out.exists(), "{out_name} must not be created");
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

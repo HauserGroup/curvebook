@@ -4,8 +4,8 @@ use std::path::Path;
 
 use curvebook_doc::{DataSheet, ErrorCode, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableKind, validate_project_cells};
 use curvebook_engine::services::{
-    finalize_import_report, import_registered_path_with_policy, parse_csv_delimiter_opt, resolve_open_importer_with_policy,
-    serialized_json_len_bounded,
+    finalize_import_report, import_registered_path_with_policy, inspect_delimited_import_warnings, parse_csv_delimiter_opt,
+    resolve_open_importer_with_policy, serialized_json_len_bounded,
 };
 use curvebook_engine::{EngineError, Session};
 use curvebook_format::list_xlsx_sheets;
@@ -69,6 +69,20 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
 
     if list_sheets_only && format_id != "xlsx" {
         return Err(ToolCallError::InvalidParams(format!("`list_sheets` is only supported for `.xlsx` workbooks (got `{format_id}`)")));
+    }
+    if title_override.is_some() {
+        let title_supported = if list_sheets_only {
+            false
+        } else if append {
+            matches!(format_id, "csv" | "tsv")
+        } else {
+            matches!(format_id, "csv" | "tsv" | "cbtemplate" | "xlsx" | "pzfx" | "prism")
+        };
+        if !title_supported {
+            return Err(ToolCallError::InvalidParams(format!(
+                "`title` is not supported when opening `{format_id}` with append={append}, list_sheets={list_sheets_only}; `title` overrides the imported sheet title for CSV/TSV or the new project title for `.cbtemplate`, `.xlsx`, `.pzfx`, and `.prism` when `append` is false"
+            )));
+        }
     }
     if format_id == "xlsx" && list_sheets_only {
         let raw_bytes = match policy.read_binary_file(&resolved_str, "file", importer.max_input_bytes()) {
@@ -275,8 +289,6 @@ fn build_csv_import_params(
         Ok(text) => text,
         Err(err) => return Err(errors::result_from_engine_error(&EngineError::from(err))),
     };
-    let csv_opts =
-        import_opts.csv.clone().unwrap_or_else(|| if format_id == "tsv" { CsvOptions::detect_tsv(&csv_text) } else { CsvOptions::detect(&csv_text) });
     let subcolumn_mode = match serde_json::to_value(import_opts.subcolumn_mode) {
         Ok(v) => v,
         Err(err) => {
@@ -293,8 +305,16 @@ fn build_csv_import_params(
     map.insert(String::from("title"), json!(import_opts.title));
     map.insert(String::from("archetype"), json!(import_opts.table_kind.label()));
     map.insert(String::from("subcolumn_mode"), subcolumn_mode);
-    map.insert(String::from("delimiter"), json!(csv_opts.delimiter.to_string()));
-    map.insert(String::from("decimal_separator"), json!(csv_opts.decimal_separator.to_string()));
+    if let Some(ref explicit_csv) = import_opts.csv {
+        // Explicit `delimiter` override (`CB-1931`): forward only `delimiter` and omit
+        // `decimal_separator` so `table.importCsv` infers decimal and thousands separators
+        // against the overridden delimiter instead of forcing `'.'`.
+        map.insert(String::from("delimiter"), json!(explicit_csv.delimiter.to_string()));
+    } else {
+        let csv_opts = if format_id == "tsv" { CsvOptions::detect_tsv(&csv_text) } else { CsvOptions::detect(&csv_text) };
+        map.insert(String::from("delimiter"), json!(csv_opts.delimiter.to_string()));
+        map.insert(String::from("decimal_separator"), json!(csv_opts.decimal_separator.to_string()));
+    }
     Ok(Value::Object(map))
 }
 
@@ -441,10 +461,16 @@ fn apply_imported_payload(state: &mut McpServerState, ctx: ImportedPayloadApplyC
             ToolCallResult::ok_json(&out)
         }
         ("prism" | "pzfx" | "xlsx", ImportPayload::Report(report)) => {
-            let (doc, finalized_warnings) = match finalize_import_report(report) {
+            let (mut doc, finalized_warnings) = match finalize_import_report(report) {
                 Ok(pair) => pair,
                 Err(err) => return Ok(errors::result_from_engine_error(&err)),
             };
+            if let Some(new_title) = title_override {
+                if let Err(err) = ProjectDocument::new(new_title.to_owned()) {
+                    return Ok(errors::result_from_engine_error(&EngineError::from(err)));
+                }
+                doc.title = new_title.to_owned();
+            }
             let warnings = match serde_json::to_value(&finalized_warnings) {
                 Ok(v) => v,
                 Err(err) => {
@@ -558,8 +584,8 @@ fn apply_report_import_live(
     append: bool,
 ) -> Result<ToolCallResult, ToolCallError> {
     let cmd_id = report_import_command_id(format_id);
-    let preserve_xlsx_title = !append && format_id == "xlsx" && title_override.is_some();
-    let effective_merge = append || preserve_xlsx_title;
+    let preserve_title_override = !append && title_override.is_some();
+    let effective_merge = append || preserve_title_override;
     let import_params = match build_live_report_import_params(Some(resolved_path), None, format_id, import_opts, effective_merge) {
         Ok(p) => p,
         Err(err) => return Ok(live_attach_import_error(err)),
@@ -567,11 +593,7 @@ fn apply_report_import_live(
     let send_res = if append {
         state.send_live_control("engine.execute", json!({ "command_id": cmd_id, "params": import_params }))
     } else {
-        let file_new_params = if preserve_xlsx_title && let Some(explicit_title) = import_opts.xlsx.as_ref().and_then(|x| x.title.as_deref()) {
-            json!({ "title": explicit_title })
-        } else {
-            json!({})
-        };
+        let file_new_params = if let Some(explicit_title) = title_override { json!({ "title": explicit_title }) } else { json!({}) };
         state.send_live_control(
             "command.batch",
             json!({
@@ -628,6 +650,14 @@ fn apply_csv_import_live(
     } else {
         send_val.get("results").and_then(Value::as_array).and_then(|arr| arr.get(1)).and_then(|step| step.pointer("/result/payload"))
     };
+    let live_warnings = if append {
+        send_val.get("warnings")
+    } else {
+        send_val.pointer("/results/1/result/warnings").or_else(|| send_val.pointer("/results/1/warnings"))
+    }
+    .and_then(Value::as_array)
+    .filter(|arr| !arr.is_empty())
+    .cloned();
     let mut out = json!({
         "opened": true,
         "mode": "live_attach",
@@ -654,6 +684,9 @@ fn apply_csv_import_live(
             .or_else(|| import_payload.and_then(|p| p.get("cols")).and_then(Value::as_u64))
         {
             obj.insert(String::from("columns"), json!(cols));
+        }
+        if let Some(warnings) = live_warnings {
+            obj.insert(String::from("warnings"), Value::Array(warnings));
         }
         if inspect.is_none() {
             obj.insert(String::from("inspect_unavailable"), json!(true));
@@ -880,16 +913,17 @@ fn execute_csv_import_on_session_result(
     params: Value,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Result<ToolCallResult, ToolCallError>, ToolCallResult> {
-    if let Err(err) = session.execute_with_caller("table.importCsv", params, curvebook_engine::Caller::Mcp, cancel) {
-        return Err(errors::result_from_engine_error(&err));
-    }
+    let outcome = match session.execute_with_caller("table.importCsv", params, curvebook_engine::Caller::Mcp, cancel) {
+        Ok(out) => out,
+        Err(err) => return Err(errors::result_from_engine_error(&err)),
+    };
     let Some(ds) = session.document().data_sheet(sheet_id) else {
         return Err(errors::result_from_code(ErrorCode::InternalError, format!("imported sheet '{}' missing after import", sheet_id.as_str())));
     };
-    Ok(sheet_summary_json(format_id, resolved_path, ds))
+    Ok(sheet_summary_json(format_id, resolved_path, ds, &outcome.warnings))
 }
 
-fn sheet_summary_json(format_id: &str, resolved_path: &Path, ds: &DataSheet) -> Result<ToolCallResult, ToolCallError> {
+fn sheet_summary_json(format_id: &str, resolved_path: &Path, ds: &DataSheet, command_warnings: &[String]) -> Result<ToolCallResult, ToolCallError> {
     let mut payload = json!({
         "opened": true,
         "format": format_id,
@@ -901,70 +935,27 @@ fn sheet_summary_json(format_id: &str, resolved_path: &Path, ds: &DataSheet) -> 
         "columns": ds.archetype.column_count(),
     });
     let text_warnings = inspect_delimited_import_warnings(ds);
-    if !text_warnings.is_empty()
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert(String::from("warnings"), json!(text_warnings));
-        obj.insert(
-            String::from("next_step_hint"),
-            json!(format!(
-                "Inspect cells with `inspect_project({{\"sheet_id\":\"{}\",\"include_cells\":true,\"max_rows\":20}})` and clean placeholders/preamble rows via `table.clearCells`, `table.setCells`, or `table.excludeCells`.",
-                ds.id.as_str()
-            )),
-        );
+    let mut all_warnings = command_warnings.to_vec();
+    for warning in &text_warnings {
+        if !all_warnings.iter().any(|existing| existing == warning) {
+            all_warnings.push(warning.clone());
+        }
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        if !all_warnings.is_empty() {
+            obj.insert(String::from("warnings"), json!(all_warnings));
+        }
+        if !text_warnings.is_empty() {
+            obj.insert(
+                String::from("next_step_hint"),
+                json!(format!(
+                    "Inspect cells with `inspect_project({{\"sheet_id\":\"{}\",\"include_cells\":true,\"max_rows\":20}})` and clean placeholders/preamble rows via `table.clearCells`, `table.setCells`, or `table.excludeCells`.",
+                    ds.id.as_str()
+                )),
+            );
+        }
     }
     ToolCallResult::ok_json(&payload)
-}
-
-fn inspect_delimited_import_warnings(ds: &DataSheet) -> Vec<String> {
-    use curvebook_doc::{CellValue, DataSetColumn, TableArchetype, XColumnMode};
-    let mut non_numeric_text = 0_usize;
-    let mut samples: Vec<String> = Vec::new();
-    let mut record_text = |text: &str| {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            non_numeric_text += 1;
-            if samples.len() < 3 && !samples.iter().any(|s| s == trimmed) {
-                samples.push(trimmed.chars().take(32).collect());
-            }
-        }
-    };
-    let scan_data_sets = |cols: &[DataSetColumn], record: &mut dyn FnMut(&str)| {
-        for col in cols {
-            for row in &col.cells {
-                for cell in row {
-                    if !cell.excluded
-                        && let CellValue::Text(s) = &cell.value
-                    {
-                        record(s);
-                    }
-                }
-            }
-        }
-    };
-    match &ds.archetype {
-        TableArchetype::Xy(xy) => {
-            if matches!(xy.x_mode, XColumnMode::Numbers { .. }) {
-                for row in &xy.x_cells {
-                    for cell in row {
-                        if !cell.excluded
-                            && let CellValue::Text(s) = &cell.value
-                        {
-                            record_text(s);
-                        }
-                    }
-                }
-            }
-            scan_data_sets(&xy.data_sets, &mut record_text);
-        }
-        TableArchetype::Column(col_t) => scan_data_sets(&col_t.data_sets, &mut record_text),
-        TableArchetype::Grouped(grp) => scan_data_sets(&grp.data_sets, &mut record_text),
-        _ => {}
-    }
-    if non_numeric_text == 0 {
-        return Vec::new();
-    }
-    vec![format!("Found {non_numeric_text} non-numeric text cell(s) in numeric data columns (samples: {}).", samples.join(", "))]
 }
 
 fn parse_table_kind(raw: &str) -> Result<TableKind, ToolCallError> {

@@ -24,7 +24,7 @@ pub use fixtures::{SAMPLE_FIXTURES, SampleFixtureDescriptor, instantiate_sample_
 pub use tree_builder::compute_sheet_disambiguation;
 #[cfg(test)]
 use tree_builder::graph_is_warning_or_stale;
-pub use tree_builder::{collect_downstream_dependents, graph_kind_label};
+pub use tree_builder::{collect_downstream_dependents, full_section_reorder_index, graph_kind_label};
 pub use welcome::{ClonePipelineDraft, TableCreationDraft, WelcomeMode, WelcomeWizardState};
 
 use tree_builder::{
