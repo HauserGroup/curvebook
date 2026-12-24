@@ -771,12 +771,17 @@ pub(super) fn split_span_into_pdf_segments(
     span: &RichSpan,
     base_font_size_pt: f64,
     embedded_face: Option<&EmbeddedTrueTypeFace<'_>>,
-    has_primary_face: bool,
+    typography: &ExportTypography,
 ) -> Vec<SpanPdfSegment> {
+    let has_primary_face = typography.has_primary_face();
     let size_pt = effective_span_font_size(base_font_size_pt, span);
     let core14_font = PdfFontId::from_style(span.weight, span.slope);
     let family_kind = span.font_family.as_deref().map(FontFamilyKind::from_family_name);
-    let force_outlined_family = matches!(family_kind, Some(FontFamilyKind::ScientificSerif | FontFamilyKind::UiMono));
+    // Any explicit non-default font family not satisfied by the embedded primary face must flow
+    // through ExportTypography so named fonts (e.g. Georgia, Courier New, Verdana) are resolved or
+    // warned about instead of silently drawing in the primary export font (`CB-1780`).
+    let force_outlined_family = matches!(family_kind, Some(FontFamilyKind::ScientificSerif | FontFamilyKind::UiMono))
+        || !typography.primary_face_satisfies_family(span.font_family.as_deref(), span.weight, span.slope);
     let tabular_nums = matches!(family_kind, Some(FontFamilyKind::GridTabular));
     let mut segments: Vec<SpanPdfSegment> = Vec::new();
     let mut embedded_run = String::new();
@@ -942,7 +947,7 @@ pub(super) fn prepare_selectable_span<'a>(
         return PreparedSpan { span, color, width_pt: 0.0, segments: Vec::new() };
     }
     let embedded_face = embedded_fonts.face_for_style(span.weight, span.slope);
-    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_face, typography.has_primary_face());
+    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_face, typography);
     let mut width_pt = 0.0_f64;
     let mut segments = Vec::with_capacity(if color.a == 0 { 0 } else { raw_segs.len() });
     for seg in raw_segs {

@@ -443,3 +443,49 @@ fn textbox_directives_and_style_patch_cap_nesting_and_sanitize_font_family() {
     let (cleared, _) = apply_text_box_style_patch(&replaced, 12.0, &TextBoxStylePatch { font_family: Some(String::new()), ..Default::default() });
     assert_eq!(cleared, "Label", "truncated font tag must strip cleanly on subsequent patch");
 }
+
+#[test]
+fn significance_and_footnote_stars_before_punctuation_do_not_open_italics() {
+    for sample in ["Drug A*, Drug B*", "IC50*, EC50*", "Control**, Treated**", "Group A*), Group B*"] {
+        let rich = parse_markup(sample);
+        assert_eq!(rich.plain_text(), sample, "stars must be preserved literally in `{sample}`");
+        assert!(
+            rich.spans.iter().all(|s| s.slope == SpanSlope::Upright && s.weight == SpanWeight::Regular),
+            "unexpected emphasis in `{sample}`: {rich:?}"
+        );
+    }
+    // Real emphasis starting at string start, after whitespace, or after punctuation still works.
+    let emph = parse_markup("*p* < 0.05, *(n = 5)*, (*italic*)");
+    assert_eq!(emph.plain_text(), "p < 0.05, (n = 5), (italic)");
+    let italic_texts: Vec<&str> = emph.spans.iter().filter(|s| s.slope == SpanSlope::Italic).map(|s| s.text.as_str()).collect();
+    assert_eq!(italic_texts, vec!["p", "(n = 5)", "italic"]);
+}
+
+#[test]
+fn unbraced_numeric_script_tokens_include_decimal_fractional_part() {
+    let half_log = parse_markup("10^-6.5 M");
+    assert_eq!(half_log.spans.len(), 3, "got {:?}", half_log.spans);
+    assert_eq!(half_log.spans[0].text, "10");
+    assert_eq!(half_log.spans[0].script, SpanScript::Baseline);
+    assert_eq!(half_log.spans[1].text, "-6.5");
+    assert_eq!(half_log.spans[1].script, SpanScript::Superscript);
+    assert_eq!(half_log.spans[2].text, " M");
+    assert_eq!(half_log.spans[2].script, SpanScript::Baseline);
+
+    let unicode_minus = parse_markup("10^\u{2212}6.5 M");
+    assert_eq!(unicode_minus.spans[1].text, "\u{2212}6.5");
+    assert_eq!(unicode_minus.spans[1].script, SpanScript::Superscript);
+
+    // Trailing sentence period not followed by a digit remains baseline.
+    let sentence = parse_markup("R^2. Next");
+    assert_eq!(sentence.spans.len(), 3, "got {:?}", sentence.spans);
+    assert_eq!(sentence.spans[1].text, "2");
+    assert_eq!(sentence.spans[1].script, SpanScript::Superscript);
+    assert_eq!(sentence.spans[2].text, ". Next");
+    assert_eq!(sentence.spans[2].script, SpanScript::Baseline);
+
+    // At most one decimal point per numeric token.
+    let multi_dot = parse_markup("10^1.2.3");
+    assert_eq!(multi_dot.spans[1].text, "1.2");
+    assert_eq!(multi_dot.spans[2].text, ".3");
+}

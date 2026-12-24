@@ -572,6 +572,12 @@ fn handle_asterisk_run(
     if run_len >= 4 || next_char.is_whitespace() || next_char == '*' {
         return None;
     }
+    // A star run immediately before punctuation (e.g. `Drug A*, Drug B*` or `IC50*, EC50*`)
+    // may open emphasis only at the start of text or after whitespace/punctuation, never after
+    // a word character (`CB-1789`).
+    if !next_char.is_alphanumeric() && prev_char.is_some_and(char::is_alphanumeric) {
+        return None;
+    }
 
     if no_more_closing.get(run_len).copied().unwrap_or(false) {
         return None;
@@ -754,9 +760,13 @@ fn scan_script_token(after: &str, marker: char) -> Option<usize> {
     };
 
     if numeric_token {
-        for (_, ch) in chars {
+        let mut seen_decimal = false;
+        for (idx, ch) in chars {
             if ch.is_ascii_digit() {
-                end += ch.len_utf8();
+                end = idx + ch.len_utf8();
+            } else if ch == '.' && !seen_decimal && after.get(idx + 1..).and_then(|s| s.chars().next()).is_some_and(|c| c.is_ascii_digit()) {
+                seen_decimal = true;
+                end = idx + 1;
             } else {
                 break;
             }

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::BUNDLED_FONTS;
 use crate::markup::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, shape_bidi_runs};
+use crate::shaping::ot_shape::ExportSpanStyle;
 use crate::shaping::{
     ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, TextLayoutContext, record_fallback_event, with_thread_layout_ctx,
 };
@@ -140,7 +141,8 @@ pub fn measure_text_pt_with_typography_and_ctx(
             if line_seg.chars().any(|ch| ch != '\r' && !is_invisible_ignorable_char(ch)) {
                 has_visible_chars = true;
             }
-            let adv_em = typography.measure_span_line_em_with_ctx(family, span.weight, span.slope, line_seg, &mut fallbacks, layout_ctx);
+            let span_style = ExportSpanStyle { requested_family: span.font_family.as_deref(), family, weight: span.weight, slope: span.slope };
+            let adv_em = typography.measure_span_line_em_with_ctx(span_style, line_seg, &mut fallbacks, layout_ctx);
             current_line_width += glyph_size * adv_em;
         }
     }
