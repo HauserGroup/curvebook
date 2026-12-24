@@ -1,12 +1,15 @@
 use curvebook_doc::TickLabelFormat;
 use curvebook_math::{AxisScale, SafeClamp};
 use curvebook_text::number::AxisTickFormat;
-use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, format_axis_tick_series_with_options, parse_markup};
+use curvebook_text::{
+    EngineeringSiOptions, ExportTypography, LocaleNumberPolicy, RichText, format_axis_tick_series_with_options, format_engineering_si_with_options,
+    parse_markup,
+};
 
 use super::super::segments::ResolvedSegment;
 use super::{
-    SI_PREFIXES, SegmentTickLabelSpec, apply_locale_chars, clean_tick_residual, clean_zero, compute_segment_tick_values_with_step,
-    format_segment_major_ticks, format_signed_int, thin_overlapping_major_ticks, trim_decimal_str,
+    SegmentTickLabelSpec, clean_tick_residual, clean_zero, compute_segment_tick_values_with_step, format_segment_major_ticks, format_signed_int,
+    thin_overlapping_major_ticks,
 };
 use crate::scene::ChartWarning;
 
@@ -166,49 +169,11 @@ pub(super) fn format_distinct_engineering_si_series(values: &[f64], scale: AxisS
     }
 }
 
-// CB-1802: swap to `curvebook_text::format_engineering_si_with_options` when `fix/wave2-text-export` merges.
-#[allow(clippy::cast_possible_truncation)]
 pub(super) fn format_engineering_si_dp(value: f64, max_decimals: usize, policy: &LocaleNumberPolicy) -> String {
-    if value == 0.0 {
-        return String::from("0");
-    }
-    let abs = value.abs();
-    let log3 = (abs.log10() / 3.0).floor();
-    let fallback_sci = || {
-        format_axis_tick_series_with_options(&[value], AxisScale::Linear, Some(AxisTickFormat::ScientificE), Some(max_decimals + 1), policy)
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| String::from("NaN"))
-    };
-    if !log3.is_finite() {
-        return fallback_sci();
-    }
-    let mut exp3 = log3 as i32;
-    if !(-9..=8).contains(&exp3) {
-        return fallback_sci();
-    }
-    let mut scaled = abs / 10.0_f64.powi(exp3 * 3);
-    while scaled >= 1000.0 && exp3 < 9 {
-        exp3 += 1;
-        scaled = abs / 10.0_f64.powi(exp3 * 3);
-    }
-    while scaled < 1.0 && exp3 > -9 {
-        exp3 -= 1;
-        scaled = abs / 10.0_f64.powi(exp3 * 3);
-    }
-    let mut rounded = format!("{scaled:.max_decimals$}");
-    if rounded.split('.').next().and_then(|int_part| int_part.parse::<u64>().ok()).is_some_and(|n| n >= 1000) {
-        exp3 += 1;
-        scaled = abs / 10.0_f64.powi(exp3 * 3);
-        rounded = format!("{scaled:.max_decimals$}");
-    }
-    if !(-8..=8).contains(&exp3) {
-        return fallback_sci();
-    }
-    let prefix = SI_PREFIXES.get((exp3 + 8) as usize).copied().unwrap_or("");
-    let sign = if value.is_sign_negative() { policy.minus_sign.as_str() } else { "" };
-    let num_str = apply_locale_chars(&trim_decimal_str(rounded), policy);
-    if prefix.is_empty() { format!("{sign}{num_str}") } else { format!("{sign}{num_str} {prefix}") }
+    let mut opts = EngineeringSiOptions::chart_ticks();
+    opts.max_decimals = Some(max_decimals);
+    opts.max_sig_digits = Some(max_decimals.saturating_add(1));
+    format_engineering_si_with_options(value, opts, policy)
 }
 
 #[cfg(test)]

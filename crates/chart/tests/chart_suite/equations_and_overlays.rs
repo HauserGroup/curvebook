@@ -790,7 +790,7 @@ fn greek_parameters_builtins_polynomials_dsl_and_determinism() {
     assert_scene_backend_ready(&s1);
 
     let joined: String = text_boxes(&s1).into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
-    for expected in ['α', 'β', 'γ', 'Δ', 'θ', 'κ', 'λ', 'μ', 'σ', 'τ', 'φ', 'ψ', 'Ω'] {
+    for expected in ['α', 'β', 'γ', 'Δ', 'θ', 'κ', 'λ', 'μ', 'σ', 'τ', 'ϕ', 'ψ', 'Ω'] {
         assert!(joined.contains(expected), "missing Greek character `{expected}` in `{joined}`");
     }
 

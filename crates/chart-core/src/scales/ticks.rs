@@ -20,8 +20,6 @@ use super::mapping::{AxisMapping, scale_inverse, scale_transform};
 use super::segments::{AxisOrientation, ResolvedAxis, ResolvedSegment};
 use crate::scene::{ChartWarning, LineCap, LineJoin, Path2D, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
 
-pub(super) const SI_PREFIXES: [&str; 17] = ["y", "z", "a", "f", "p", "n", "\u{00B5}", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y"];
-
 // ============================================================================
 // 3. Auto Nice-Tick Computation & Scientific Rich-Text Formatting
 // ============================================================================
@@ -1342,18 +1340,6 @@ pub(super) fn trim_decimal_str(mut s: String) -> String {
         }
     }
     if s == "-0" { String::from("0") } else { s }
-}
-
-pub(super) fn apply_locale_chars(raw: &str, policy: &LocaleNumberPolicy) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    for ch in raw.chars() {
-        match ch {
-            '-' => out.push_str(&policy.minus_sign),
-            '.' => out.push(policy.decimal_separator),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 #[path = "scientific_mult.rs"]
