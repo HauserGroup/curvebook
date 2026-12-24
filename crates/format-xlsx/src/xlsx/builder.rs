@@ -1,7 +1,7 @@
 //! Worksheet-to-[`DataSheet`] assembly, header extraction, table-kind inference, and title/ID helpers.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
@@ -12,9 +12,10 @@ use curvebook_format_core::csv::{MAX_IMPORT_CELLS, collapse_merged_header_rows, 
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_core::import_common::{
     TabularGridSource, TabularMatchFilterSpec, TabularSplitSpec, assemble_tabular_datasheet, build_preamble_info_if_present,
-    filter_tabular_rows_by_match, split_tabular_rows_by_column,
+    filter_tabular_rows_by_match, split_tabular_rows_by_column, strip_known_subcolumn_suffix,
 };
 
+use super::styles::XlsxDateFormatKind;
 use super::worksheet::{DateTimeWarningWindow, emit_date_time_column_warning, emit_stray_far_cell_warning, reserve_text_bytes};
 use super::{MergeRange, ParsedWorksheet, XlsxImportOptions, XlsxSheetInfo};
 
@@ -106,6 +107,7 @@ pub(super) fn build_datasheets_from_worksheet(
         ws,
         DateTimeWarningWindow {
             date_1904,
+            header_row_lo: row_lo.saturating_add(skipped),
             data_row_lo: row_lo.saturating_add(skipped).saturating_add(header_count),
             data_row_hi: row_lo.saturating_add(total_rows),
             col_lo,
@@ -121,7 +123,22 @@ pub(super) fn build_datasheets_from_worksheet(
     let data_row_count = total_rows.saturating_sub(data_start_rel);
     validate_rows(data_row_count)?;
 
-    let data_rows = ws.cells.take_dense_window(row_lo.saturating_add(data_start_rel), data_row_count, col_lo, total_cols);
+    let data_row_abs_lo = row_lo.saturating_add(data_start_rel);
+    let raw_data_rows = ws.cells.take_dense_window(data_row_abs_lo, data_row_count, col_lo, total_cols);
+    let has_errors = !ws.error_cell_coords.is_empty();
+    let data_rows: Vec<XlsxDataRow> = raw_data_rows
+        .into_iter()
+        .enumerate()
+        .map(|(r_rel, cells)| {
+            let error_cols = if has_errors {
+                let r_abs = data_row_abs_lo.saturating_add(r_rel);
+                (0..cells.len()).map(|c_rel| ws.error_cell_coords.contains(&(r_abs, col_lo.saturating_add(c_rel)))).collect()
+            } else {
+                Vec::new()
+            };
+            XlsxDataRow { cells, error_cols }
+        })
+        .collect();
 
     let ws_context = format!("worksheet `{}`", sheet_info.name);
     if let Some(disc_col) = opts.split_by_column {
@@ -130,13 +147,9 @@ pub(super) fn build_datasheets_from_worksheet(
             data_rows,
             &TabularSplitSpec { disc_col, raw_disc_col: disc_col, total_cols, step: 1, source_label: &sheet_info.name, context_desc: &ws_context },
             warnings,
-            |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
-            |row| row.iter().all(|c| cell_as_label(c).is_empty()),
-            |row, col| {
-                if col < row.len() {
-                    row.remove(col);
-                }
-            },
+            |row, col| row.cells.get(col).map(cell_as_label).unwrap_or_default(),
+            |row| row.cells.iter().all(|c| cell_as_label(c).is_empty()),
+            |row, col| row.remove_col(col),
         )?;
         let eff_cols = total_cols.saturating_sub(1);
         let base_slug = sheet_base_slug(&sheet_info.name, sheet_info.index);
@@ -155,12 +168,8 @@ pub(super) fn build_datasheets_from_worksheet(
             headers,
             data_rows,
             &TabularMatchFilterSpec { filter: rm, rel_col: rm.column, total_cols, step: 1, context_desc: &ws_context },
-            |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
-            |row, col| {
-                if col < row.len() {
-                    row.remove(col);
-                }
-            },
+            |row, col| row.cells.get(col).map(cell_as_label).unwrap_or_default(),
+            |row, col| row.remove_col(col),
         )?
     } else {
         (headers, data_rows, total_cols)
@@ -171,11 +180,31 @@ pub(super) fn build_datasheets_from_worksheet(
     Ok(WorksheetBuildOutput { sheets: vec![ds], info_sheet })
 }
 
+struct XlsxDataRow {
+    cells: Vec<Cell>,
+    error_cols: Vec<bool>,
+}
+
+impl XlsxDataRow {
+    fn is_error_col(&self, col: usize) -> bool {
+        self.error_cols.get(col).copied().unwrap_or(false)
+    }
+
+    fn remove_col(&mut self, col: usize) {
+        if col < self.cells.len() {
+            self.cells.remove(col);
+        }
+        if col < self.error_cols.len() {
+            self.error_cols.remove(col);
+        }
+    }
+}
+
 fn finalize_xlsx_datasheet(
     sheet_id: SheetId,
     title: String,
     headers: &[String],
-    data_rows: Vec<Vec<Cell>>,
+    data_rows: Vec<XlsxDataRow>,
     total_cols: usize,
     opts: &XlsxImportOptions,
 ) -> Result<DataSheet, FormatError> {
@@ -185,12 +214,13 @@ fn finalize_xlsx_datasheet(
     if !target_kind.allows_subcolumn_mode(subcolumn_mode) {
         return Err(FormatError::Doc(DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: subcolumn_mode }));
     }
+    let plain_rows: Vec<Vec<Cell>> = data_rows.into_iter().map(|r| r.cells).collect();
     assemble_datasheet(
         sheet_id,
         title,
         AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: opts.has_row_titles, raw_col_count: total_cols },
         headers,
-        data_rows,
+        plain_rows,
     )
 }
 
@@ -223,6 +253,12 @@ pub(super) fn extract_xlsx_headers_window(
     }
     let row_hi = row_lo.saturating_add(header_count);
     let col_hi = col_lo.saturating_add(total_cols);
+    let header_date_kinds: HashMap<(usize, usize), XlsxDateFormatKind> = ws
+        .date_time_cells
+        .iter()
+        .filter(|&&(r, c, _)| r >= row_lo && r < row_hi && c >= col_lo && c < col_hi)
+        .map(|&(r, c, dk)| ((r, c), dk))
+        .collect();
     let mut raw_rows = vec![vec![String::new(); total_cols]; header_count];
     for r_rel in 0..header_count {
         let r_abs = row_lo + r_rel;
@@ -232,7 +268,7 @@ pub(super) fn extract_xlsx_headers_window(
                 && let Some(row_vec) = raw_rows.get_mut(r_rel)
                 && let Some(slot) = row_vec.get_mut(c_rel)
             {
-                let text = bounded_header_text(cell);
+                let text = format_xlsx_header_cell_text(cell, header_date_kinds.get(&(r_abs, c_abs)).copied());
                 reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook headers")?;
                 *slot = text;
             }
@@ -253,7 +289,11 @@ pub(super) fn extract_xlsx_headers_window(
         if merge_cells_visited > max_header_merge_cells {
             return Err(FormatError::ZipBomb { reason: String::from("overlapping worksheet header mergeCell ranges exceed grid area") });
         }
-        let anchor_val = ws.cells.get(&(merge.r1, merge.c1)).map(bounded_header_text).unwrap_or_default();
+        let anchor_val = ws
+            .cells
+            .get(&(merge.r1, merge.c1))
+            .map(|c| format_xlsx_header_cell_text(c, header_date_kinds.get(&(merge.r1, merge.c1)).copied()))
+            .unwrap_or_default();
         if anchor_val.trim().is_empty() {
             continue;
         }
@@ -272,6 +312,29 @@ pub(super) fn extract_xlsx_headers_window(
         }
     }
     Ok(collapse_merged_header_rows(&raw_rows))
+}
+
+/// Format an Excel `TimeOnly` header cell (`0.0 <= v < 1.0` or elapsed clock hours) as `HH:MM`
+/// or `HH:MM:SS` using pure 86,400-seconds/day clock arithmetic (zero calendar/leap-year math; `CB-1773`).
+fn format_xlsx_header_cell_text(cell: &Cell, date_kind: Option<XlsxDateFormatKind>) -> String {
+    if matches!(date_kind, Some(XlsxDateFormatKind::TimeOnly))
+        && let CellValue::Number(v) = cell.value
+        && v.is_finite()
+        && v.abs() < 1e9
+    {
+        let neg = v < 0.0;
+        let total_secs_f = (v.abs() * 86_400.0).round();
+        if total_secs_f.is_finite() && total_secs_f < u64::MAX as f64 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let total_secs = total_secs_f as u64;
+            let sign = if neg && total_secs != 0 { "-" } else { "" };
+            let h = total_secs / 3_600;
+            let m = (total_secs % 3_600) / 60;
+            let s = total_secs % 60;
+            return if s == 0 { format!("{sign}{h:02}:{m:02}") } else { format!("{sign}{h:02}:{m:02}:{s:02}") };
+        }
+    }
+    bounded_header_text(cell)
 }
 
 fn bounded_header_text(cell: &Cell) -> String {
@@ -299,16 +362,17 @@ pub(super) fn cell_as_label(cell: &Cell) -> String {
     }
 }
 
-fn infer_xlsx_table_kind(data_rows: &[Vec<Cell>], total_cols: usize, opts: &XlsxImportOptions) -> TableKind {
+fn infer_xlsx_table_kind(data_rows: &[XlsxDataRow], total_cols: usize, opts: &XlsxImportOptions) -> TableKind {
     let col_offset = usize::from(opts.has_row_titles && total_cols > 0);
     let active_cols = total_cols.saturating_sub(col_offset);
     if active_cols <= 1 || opts.subcolumn_mode != SubcolumnMode::Single {
         return TableKind::Column;
     }
 
-    let has_text_col0 = data_rows.iter().any(|row| row.get(col_offset).is_some_and(|cell| cell.active_text().is_some()));
-    let has_text_later =
-        data_rows.iter().any(|row| (col_offset + 1..total_cols).any(|c| row.get(c).is_some_and(|cell| cell.active_text().is_some())));
+    let is_non_error_text =
+        |row: &XlsxDataRow, col: usize| -> bool { !row.is_error_col(col) && row.cells.get(col).is_some_and(|cell| cell.active_text().is_some()) };
+    let has_text_col0 = data_rows.iter().any(|row| is_non_error_text(row, col_offset));
+    let has_text_later = data_rows.iter().any(|row| (col_offset + 1..total_cols).any(|c| is_non_error_text(row, c)));
 
     if has_text_col0 || has_text_later {
         return TableKind::MultipleVariables;
@@ -356,7 +420,7 @@ impl TabularGridSource for XlsxGridSource<'_> {
         let Some(raw) = self.headers.get(col).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
             return Ok(None);
         };
-        let base = if strip_subcol_suffix { raw.rsplit_once(':').map_or(raw, |(lhs, _)| lhs) } else { raw };
+        let base = if strip_subcol_suffix { strip_known_subcolumn_suffix(raw) } else { raw };
         clamp_header_title(base).map(Some)
     }
 

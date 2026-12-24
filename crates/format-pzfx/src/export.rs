@@ -20,8 +20,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use curvebook_doc::{
-    Cell, CellValue, ColumnDesignHint, ConstantValue, DataSetColumn, DataSheet, FloatingNote, InfoSheet, LevelOrderKind, MAX_DISPLAY_DECIMALS,
-    ProjectDocument, ReplicateStacking, SheetId, SubcolumnMode, TableArchetype, VariableRole, VariableSource, XColumnMode,
+    Cell, CellValue, ConstantValue, DataSetColumn, DataSheet, FloatingNote, InfoSheet, MAX_DISPLAY_DECIMALS, ProjectDocument, SheetId, SubcolumnMode,
+    TableArchetype, VariableRole, XColumnMode,
 };
 
 use super::richtext::{
@@ -29,6 +29,8 @@ use super::richtext::{
     write_pzfx_markup_element_with_breaks,
 };
 use curvebook_format_core::{archive::validate_project_document, error::FormatError, export_preflight as preflight_core, xml::XmlWriter};
+
+pub use super::export_preflight::preflight_pzfx_export;
 
 /// Bare `.pzfx` root XML element name observed in the corpus (`AGENTS.md` §1, decided 2026-11-26).
 ///
@@ -453,203 +455,6 @@ pub struct PzfxExportReport {
     pub warnings: Vec<PzfxExportWarning>,
 }
 
-const PZFX_PREFLIGHT_MESSAGES: preflight_core::ExportPreflightMessages = preflight_core::ExportPreflightMessages {
-    analyses_detail: "`.pzfx` stores data tables and info sheets only",
-    graphs_detail: "`.pzfx` export is data-only",
-    layouts_detail: "`.pzfx` export is data-only",
-    unrepresentable_detail: "have no exact `.pzfx` equivalent and were materialized or omitted",
-};
-
-/// Pure preflight audit computing every item dropped or flattened when exporting `doc` to `.pzfx`.
-///
-/// Shared verbatim by GUI confirmation modals and [`export_pzfx_bytes`] so preview counts and
-/// sheet names never diverge from the final [`PzfxExportReport`].
-#[must_use]
-pub fn preflight_pzfx_export(doc: &ProjectDocument) -> PzfxExportPreflight {
-    let mut formula_count = 0_usize;
-    let mut formula_items = Vec::new();
-    let mut unrep_items = Vec::new();
-
-    let (embedded_by_table, _) = plan_per_table_embedded_infos(doc);
-    let primary_info_id = doc.info_sheets.first().map(|s| &s.id);
-    for ds in &doc.data_sheets {
-        collect_data_sheet_preflight_notes(ds, doc, primary_info_id, &embedded_by_table, &mut formula_count, &mut formula_items, &mut unrep_items);
-    }
-    for info in &doc.info_sheets {
-        collect_info_sheet_preflight_notes(info, &mut unrep_items);
-    }
-
-    preflight_core::build_data_only_export_preflight(doc, &PZFX_PREFLIGHT_MESSAGES, formula_count, formula_items, unrep_items)
-}
-
-fn collect_data_sheet_preflight_notes(
-    ds: &DataSheet,
-    doc: &ProjectDocument,
-    primary_info_id: Option<&SheetId>,
-    embedded_by_table: &HashMap<SheetId, SheetId>,
-    formula_count: &mut usize,
-    formula_items: &mut Vec<String>,
-    unrep_items: &mut Vec<String>,
-) {
-    collect_sheet_metadata_preflight_notes(ds, doc, primary_info_id, embedded_by_table, unrep_items);
-    collect_archetype_preflight_notes(&ds.title, &ds.archetype, formula_count, formula_items, unrep_items);
-}
-
-fn collect_sheet_metadata_preflight_notes(
-    ds: &DataSheet,
-    doc: &ProjectDocument,
-    primary_info_id: Option<&SheetId>,
-    embedded_by_table: &HashMap<SheetId, SheetId>,
-    unrep_items: &mut Vec<String>,
-) {
-    let label = &ds.title;
-    if let Some(info_id) = &ds.info_sheet_id
-        && doc.info_sheet(info_id).is_some()
-        && primary_info_id != Some(info_id)
-        && embedded_by_table.get(&ds.id) != Some(info_id)
-    {
-        unrep_items.push(format!("{label}: link to non-primary info sheet `{info_id}`"));
-    }
-    if ds.frozen {
-        unrep_items.push(format!("{label}: sheet freeze state"));
-    }
-    if !ds.exclusion_notes.is_empty() {
-        unrep_items.push(format!("{label}: {} exclusion audit note(s)", ds.exclusion_notes.len()));
-    }
-    if !ds.plate_well_origins.is_empty() {
-        unrep_items.push(format!("{label}: {} microplate well origin(s)", ds.plate_well_origins.len()));
-    }
-    if ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
-        unrep_items.push(format!("{label}: imported X error values"));
-    }
-    if ds.origin.is_some() {
-        unrep_items.push(format!("{label}: navigator origin badge metadata"));
-    }
-    if ds.floating_notes.iter().any(|n| n.minimized) {
-        unrep_items.push(format!("{label}: minimized floating-note state"));
-    }
-    if let Some(tag) = ds.color_tag {
-        let (_, _, tag_name) = table_element_dimensions(&ds.archetype);
-        if tag_name == "Table1024" {
-            unrep_items.push(format!("{label}: colour tag on Table1024"));
-        } else if !color_to_pzfx_highlighted(tag).1 {
-            unrep_items.push(format!("{label}: colour tag mapped to nearest 1..7 highlight index"));
-        }
-    }
-}
-
-fn collect_archetype_preflight_notes(
-    label: &str,
-    arch: &TableArchetype,
-    formula_count: &mut usize,
-    formula_items: &mut Vec<String>,
-    unrep_items: &mut Vec<String>,
-) {
-    match arch {
-        TableArchetype::Xy(xy) => {
-            if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
-                unrep_items.push(format!("{label}: generated X sequence materialized as explicit numeric X values"));
-            }
-            if let XColumnMode::DateOrElapsedTime { unit_label } = &xy.x_mode
-                && unit_label != &xy.x_title
-            {
-                unrep_items.push(format!("{label}: distinct X unit label `{unit_label}` folded into X column title"));
-            }
-            if !xy.x_subcolumn_titles.is_empty() {
-                unrep_items.push(format!("{label}: X-column subcolumn titles"));
-            }
-        }
-        TableArchetype::Column(col) => {
-            if matches!(col.design_hint, ColumnDesignHint::PairedRepeatedMeasures) {
-                unrep_items.push(format!("{label}: paired/repeated-measures column design hint"));
-            }
-        }
-        TableArchetype::Grouped(grp) => {
-            if matches!(grp.replicate_stacking, ReplicateStacking::Stacked) {
-                unrep_items.push(format!("{label}: stacked replicate layout"));
-            }
-            if grp.row_numeric_spacing.is_some() {
-                unrep_items.push(format!("{label}: numeric row spacing"));
-            }
-            if grp.three_way_grouping.is_some() {
-                unrep_items.push(format!("{label}: three-way column grouping metadata"));
-            }
-            if !grp.row_factor_title.is_empty() && grp.row_factor_title != "Row Factor" {
-                unrep_items.push(format!("{label}: row factor title `{}`", grp.row_factor_title));
-            }
-            if !grp.column_factor_title.is_empty() && grp.column_factor_title != "Column Factor" {
-                unrep_items.push(format!("{label}: column factor title `{}`", grp.column_factor_title));
-            }
-        }
-        TableArchetype::Contingency(cont) => {
-            if !cont.row_factor_title.is_empty() && cont.row_factor_title != "Outcome / Exposure" {
-                unrep_items.push(format!("{label}: row factor title `{}`", cont.row_factor_title));
-            }
-            if !cont.column_factor_title.is_empty() && cont.column_factor_title != "Group" {
-                unrep_items.push(format!("{label}: column factor title `{}`", cont.column_factor_title));
-            }
-        }
-        TableArchetype::Survival(surv) => {
-            if surv.event_code != 1 || surv.censored_code != 0 {
-                unrep_items.push(format!("{label}: custom survival codes (event={}, censored={})", surv.event_code, surv.censored_code));
-            }
-        }
-        TableArchetype::PartsOfWhole(_) | TableArchetype::Nested(_) => {}
-        TableArchetype::MultipleVariables(mv) => {
-            for var in &mv.variables {
-                if matches!(var.source, VariableSource::Calculated { .. }) {
-                    *formula_count = formula_count.saturating_add(1);
-                    formula_items.push(format!("{label}: {}", var.title));
-                }
-                if matches!(var.role, VariableRole::Label) {
-                    unrep_items.push(format!("{label}: `{}` Label variable role", var.title));
-                }
-                if var.level_order.order != LevelOrderKind::EntryOrder || var.level_order.reversed {
-                    unrep_items.push(format!("{label}: `{}` custom categorical level order", var.title));
-                }
-            }
-        }
-    }
-    let (numeric_text_count, samples) = collect_numeric_looking_text_cells(arch);
-    if numeric_text_count > 0 {
-        let sample_list = samples.into_iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ");
-        unrep_items.push(format!(
-            "{label}: {numeric_text_count} numeric-looking text cell(s) (e.g. {sample_list}) have no string-type marker in `.pzfx` and will re-import as numbers"
-        ));
-    }
-}
-
-fn is_pzfx_numeric_looking_text(s: &str) -> bool {
-    matches!(
-        super::import::classify_pzfx_numeric_token(s),
-        super::import::PzfxTokenClass::NeutralNumber(_)
-            | super::import::PzfxTokenClass::DotNumber(_)
-            | super::import::PzfxTokenClass::CommaNumber(_)
-            | super::import::PzfxTokenClass::AmbiguousThreeDigitComma { .. }
-    )
-}
-
-fn collect_numeric_looking_text_cells(arch: &TableArchetype) -> (usize, Vec<String>) {
-    preflight_core::collect_numeric_looking_text_cells(arch, true, is_pzfx_numeric_looking_text)
-}
-
-fn collect_info_sheet_preflight_notes(info: &InfoSheet, unrep_items: &mut Vec<String>) {
-    let label = &info.title;
-    let units_count = info.constants.iter().filter(|c| c.units.is_some()).count();
-    if units_count > 0 {
-        unrep_items.push(format!("{label}: {units_count} info constant unit label(s)"));
-    }
-    if !info.floating_notes.is_empty() {
-        unrep_items.push(format!("{label}: {} floating note(s) on info sheet", info.floating_notes.len()));
-    }
-    if info.color_tag.is_some() {
-        unrep_items.push(format!("{label}: info sheet colour tag"));
-    }
-    if info.origin.is_some() {
-        unrep_items.push(format!("{label}: navigator origin badge metadata"));
-    }
-}
-
 // ---------------------------------------------------------------------------
 // §4.2 Deterministic Data-Only `.pzfx` Writer
 // ---------------------------------------------------------------------------
@@ -736,7 +541,7 @@ pub fn export_pzfx_file(path: &Path, doc: &ProjectDocument) -> Result<PzfxExport
     Ok(report)
 }
 
-fn plan_per_table_embedded_infos(doc: &ProjectDocument) -> (HashMap<SheetId, SheetId>, HashSet<SheetId>) {
+pub(crate) fn plan_per_table_embedded_infos(doc: &ProjectDocument) -> (HashMap<SheetId, SheetId>, HashSet<SheetId>) {
     let mut embedded_by_table = HashMap::new();
     let mut embedded_infos = HashSet::new();
     if doc.info_sheets.len() <= 1 {
@@ -802,7 +607,7 @@ fn write_info_element(w: &mut XmlWriter, info: &InfoSheet) -> Result<(), FormatE
     w.end_element_named("Info")
 }
 
-fn table_element_dimensions(arch: &TableArchetype) -> (usize, usize, &'static str) {
+pub(crate) fn table_element_dimensions(arch: &TableArchetype) -> (usize, usize, &'static str) {
     let (y_cols, max_subs) = match arch {
         TableArchetype::Xy(t) => (t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count()),
         TableArchetype::Column(t) => (t.data_sets.len(), t.subcolumn_mode.subcolumn_count()),
@@ -1475,7 +1280,7 @@ fn is_ev_ambiguous_asterisk_text(s: &str) -> bool {
 }
 
 fn slice_has_active_asterisk_text(cells: &[Cell]) -> bool {
-    cells.iter().any(|c| !c.excluded && matches!(&c.value, CellValue::Text(s) if is_ev_ambiguous_asterisk_text(s)))
+    cells.iter().any(|c| matches!(&c.value, CellValue::Text(s) if is_ev_ambiguous_asterisk_text(s)))
 }
 
 fn cols_have_active_asterisk_text(cols: &[DataSetColumn]) -> bool {
@@ -1495,11 +1300,11 @@ fn table_has_active_asterisk_text(ds: &DataSheet) -> bool {
     }
 }
 
-const fn is_unexcluded_empty_cell(cell: &Cell) -> bool {
+pub(crate) const fn is_unexcluded_empty_cell(cell: &Cell) -> bool {
     !cell.excluded && matches!(cell.value, CellValue::Empty)
 }
 
-fn trimmed_cell_slice_len(cells: &[Cell]) -> usize {
+pub(crate) fn trimmed_cell_slice_len(cells: &[Cell]) -> usize {
     cells.iter().rposition(|c| !is_unexcluded_empty_cell(c)).map_or(0, |idx| idx + 1)
 }
 

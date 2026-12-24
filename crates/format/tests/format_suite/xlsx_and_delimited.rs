@@ -759,3 +759,23 @@ fn quoted_and_unquoted_csv_numeric_fields_import_identically() {
         ]
     );
 }
+
+#[test]
+fn multivar_categorical_excluded_text_round_trips_as_excluded_through_csv() {
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[1].title = String::from("Value");
+    mv.variables[0].cells = vec![Cell::text("ctrl"), Cell::text("drug"), Cell::excluded_text("ctrl")].into();
+    mv.variables[1].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0)].into();
+    mv.variables[0].refresh_inferred_role();
+    mv.variables[1].refresh_inferred_role();
+    let sheet = DataSheet::new("mv_ex", "MV Excluded", TableArchetype::MultipleVariables(mv)).unwrap();
+
+    let opts = CsvOptions::csv();
+    let exported = export_datasheet_to_csv(&sheet, &opts).unwrap();
+    let re = import_csv_to_datasheet("mv_re", "MV Re", &exported, TableKind::MultipleVariables, SubcolumnMode::Single, &opts).unwrap();
+    let TableArchetype::MultipleVariables(re_mv) = &re.archetype else { panic!("expected MultipleVariables") };
+    assert_eq!(re_mv.variables[0].cells[0], Cell::text("ctrl"));
+    assert_eq!(re_mv.variables[0].cells[1], Cell::text("drug"));
+    assert_eq!(re_mv.variables[0].cells[2], Cell::excluded_text("ctrl"));
+}

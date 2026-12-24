@@ -1,11 +1,13 @@
-use curvebook_doc::{Cell, CellValue, SequenceProgression, SubcolumnMode, TableKind, XColumnMode, validate_subcolumns};
+use curvebook_doc::{
+    Cell, CellValue, DataSetColumn, NestedTable, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_subcolumns,
+};
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::XmlElement;
 
 use crate::richtext::{pzfx_element_to_markup, pzfx_element_to_plain_text};
 
 use super::cell_parse::{NumericParseScope, parse_pzfx_scalar_f64};
-use super::sheet_id::clamp_title;
+use super::sheet_id::{clamp_title, is_truthy_attr};
 use super::{ParsedXColumn, ParsedYColumn};
 
 pub(super) fn parse_subcolumns_attr(
@@ -471,7 +473,16 @@ fn parse_sequence_param(
         return default;
     };
     match parse_pzfx_scalar_f64(text, scope.table_ev, scope.doc_ev, scope.explicit_decimal_comma) {
-        Some(val) => val,
+        Some(parsed) => {
+            if parsed.warned_ambiguous_thousands {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::CoercedValue,
+                    table_id,
+                    format!("table `{table_id}` sequence attribute {label}=\"{text}\" interpreted ambiguous `ddd,ddd` value as a thousands-grouped integer"),
+                ));
+            }
+            parsed.value
+        }
         None => {
             warnings.push(ImportWarning::new(
                 ImportWarningKind::CoercedValue,
@@ -970,6 +981,119 @@ pub(super) fn warn_ignored_sections(root: &XmlElement, warnings: &mut Vec<Import
                     format!("section `<{tag}>` ({desc}) is not imported automatically; data tables and info constants were preserved"),
                 ));
                 break;
+            }
+        }
+    }
+}
+
+pub(super) struct ParsedSubColumnTitles {
+    own_set: bool,
+    flat: Vec<String>,
+}
+
+pub(super) fn parse_subcolumn_titles_element(
+    table_el: &XmlElement,
+    table_id: &str,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<ParsedSubColumnTitles> {
+    let sct_el = table_el.first_child("SubColumnTitles")?;
+    let own_set = is_truthy_attr(sct_el.attr("OwnSet"));
+    let mut flat = Vec::new();
+    for sub_el in sct_el.children_named("Subcolumn") {
+        let mut saw_d = false;
+        for d_el in sub_el.children_named("d") {
+            saw_d = true;
+            let raw = pzfx_element_to_markup(d_el);
+            flat.push(clamp_title(raw.trim(), table_id, warnings));
+        }
+        if !saw_d {
+            flat.push(String::new());
+        }
+    }
+    Some(ParsedSubColumnTitles { own_set, flat })
+}
+
+pub(super) fn merge_table_subcolumn_titles_into_parsed_y(
+    parsed_y: &mut [ParsedYColumn],
+    expected_subcols: usize,
+    sct: Option<&ParsedSubColumnTitles>,
+) {
+    let Some(spec) = sct else {
+        return;
+    };
+    for (c_idx, col) in parsed_y.iter_mut().enumerate() {
+        if col.sub_titles.len() < expected_subcols {
+            col.sub_titles.resize(expected_subcols, None);
+        }
+        let offset = if spec.own_set { c_idx.saturating_mul(expected_subcols) } else { 0 };
+        for s_idx in 0..expected_subcols {
+            if let Some(title) = spec.flat.get(offset + s_idx)
+                && !title.is_empty()
+                && let Some(slot) = col.sub_titles.get_mut(s_idx)
+            {
+                *slot = Some(title.clone());
+            }
+        }
+    }
+}
+
+pub(super) fn apply_table_subcolumn_titles(arch: &mut TableArchetype, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
+    match arch {
+        TableArchetype::Xy(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.y_subcolumn_mode.subcolumn_count(), parsed_y),
+        TableArchetype::Column(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), parsed_y),
+        TableArchetype::Grouped(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), parsed_y),
+        TableArchetype::Contingency(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, 1, parsed_y),
+        TableArchetype::Survival(t) => apply_dataset_subcolumn_titles(&mut t.cohorts, 1, parsed_y),
+        TableArchetype::PartsOfWhole(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, 1, parsed_y),
+        TableArchetype::MultipleVariables(_) => {}
+        TableArchetype::Nested(nested) => apply_nested_subcolumn_titles(nested, parsed_y, sct),
+    }
+}
+
+fn apply_dataset_subcolumn_titles(data_sets: &mut [DataSetColumn], expected_subcols: usize, parsed_y: &[ParsedYColumn]) {
+    if expected_subcols == 0 {
+        return;
+    }
+    for (c_idx, ds) in data_sets.iter_mut().enumerate() {
+        let mut resolved = vec![String::new(); expected_subcols];
+        if let Some(col) = parsed_y.get(c_idx) {
+            for (s_idx, slot) in resolved.iter_mut().enumerate() {
+                if let Some(Some(sub_title)) = col.sub_titles.get(s_idx)
+                    && !sub_title.is_empty()
+                {
+                    *slot = sub_title.clone();
+                }
+            }
+        }
+        if resolved.iter().any(|t| !t.is_empty()) {
+            ds.subcolumn_titles = resolved;
+        }
+    }
+}
+
+fn apply_nested_subcolumn_titles(nested: &mut NestedTable, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
+    let mut flat_cursor = 0_usize;
+    for (g_idx, grp) in nested.groups.iter_mut().enumerate() {
+        let units = grp.subcolumn_titles.len();
+        if let Some(spec) = sct {
+            let offset = if spec.own_set { flat_cursor } else { 0 };
+            for (s_idx, slot) in grp.subcolumn_titles.iter_mut().enumerate() {
+                if let Some(title) = spec.flat.get(offset + s_idx)
+                    && !title.is_empty()
+                {
+                    *slot = title.clone();
+                }
+            }
+            flat_cursor = flat_cursor.saturating_add(units);
+        }
+        if let Some(col) = parsed_y.get(g_idx) {
+            for (s_idx, maybe_title) in col.sub_titles.iter().enumerate() {
+                if let Some(sub_title) = maybe_title
+                    && !sub_title.is_empty()
+                    && let Some(slot) = grp.subcolumn_titles.get_mut(s_idx)
+                {
+                    *slot = sub_title.clone();
+                }
             }
         }
     }

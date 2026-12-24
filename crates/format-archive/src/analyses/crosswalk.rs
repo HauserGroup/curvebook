@@ -669,6 +669,20 @@ pub fn compare_recomputed_against_reference(
     for pw in &reference.pairwise {
         compare_pairwise_ref(recomputed, pw, abs_t, rel_t, &mut diag);
     }
+    if recomputed.pairwise_comparisons.is_empty() && !reference.pairwise.is_empty() {
+        diag.pairwise_disagreements = diag.pairwise_disagreements.saturating_add(reference.pairwise.len());
+        diag.disagreements.push(CachedScalarDiff {
+            key: String::from("Pairwise comparisons"),
+            symbol: String::from("k"),
+            quantity_label: String::from("pairwise comparison count"),
+            data_set_index: None,
+            recomputed: 0.0,
+            cached: reference.pairwise.len() as f64,
+            bound: CachedBound::Equal,
+            abs_diff: reference.pairwise.len() as f64,
+            rel_diff: 1.0,
+        });
+    }
     diag
 }
 

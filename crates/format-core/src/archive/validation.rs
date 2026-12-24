@@ -66,6 +66,9 @@ pub(super) fn validate_post_parse_document(
         return Err(FormatError::NonFiniteFloat { location });
     }
     warnings.extend(doc.clear_dangling_selection_ids());
+    if mode == ValidationMode::Normalize {
+        prune_dangling_layout_panel_settings(doc, warnings);
+    }
 
     if !sheets_already_validated {
         if mode == ValidationMode::Normalize {
@@ -139,6 +142,24 @@ pub(super) fn validate_post_parse_document(
         validate_checkpoints_structural(&doc.checkpoints)?;
     }
     detect_dependency_cycles(doc)
+}
+
+fn prune_dangling_layout_panel_settings(doc: &mut ProjectDocument, warnings: &mut Vec<String>) {
+    for layout in &mut doc.layout_sheets {
+        let live_ids: HashSet<&str> = layout.spec.items.iter().map(LayoutItem::id).collect();
+        let before_keep = layout.spec.keep_own_axis_label_panel_ids.len();
+        layout.spec.keep_own_axis_label_panel_ids.retain(|pid| live_ids.contains(pid.as_str()));
+        let dropped_keep = before_keep.saturating_sub(layout.spec.keep_own_axis_label_panel_ids.len());
+        let before_place = layout.spec.protrusion_grid.placements.len();
+        layout.spec.protrusion_grid.placements.retain(|p| live_ids.contains(p.item_id.as_str()));
+        let dropped_place = before_place.saturating_sub(layout.spec.protrusion_grid.placements.len());
+        if dropped_keep > 0 || dropped_place > 0 {
+            warnings.push(format!(
+                "layout `{}`: pruned {dropped_keep} stale axis-label override(s) and {dropped_place} stale grid placement(s) referencing removed panel(s)",
+                layout.id
+            ));
+        }
+    }
 }
 
 pub(super) fn validate_project_document_inner(

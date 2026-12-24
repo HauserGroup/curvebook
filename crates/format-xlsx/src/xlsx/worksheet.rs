@@ -31,6 +31,7 @@ pub(super) struct WorksheetParser<'a> {
     cfg: &'a WorksheetParseConfig<'a>,
     merge_anchors: HashSet<(usize, usize)>,
     current_row_idx: Option<usize>,
+    current_row_hidden: bool,
     next_row_guess: usize,
     next_col_in_row: usize,
     active_cell: Option<ActiveCellState>,
@@ -50,6 +51,7 @@ impl<'a> WorksheetParser<'a> {
             cfg,
             merge_anchors,
             current_row_idx: None,
+            current_row_hidden: false,
             next_row_guess: 0,
             next_col_in_row: 0,
             active_cell: None,
@@ -102,6 +104,7 @@ impl<'a> WorksheetParser<'a> {
                         }
                         "row" => {
                             parser.current_row_idx = None;
+                            parser.current_row_hidden = false;
                             parser.next_col_in_row = 0;
                         }
                         _ => {}
@@ -155,9 +158,10 @@ impl<'a> WorksheetParser<'a> {
     fn handle_ws_start(&mut self, start: &BytesStart<'_>, depth: usize, offset: usize) -> Result<(), FormatError> {
         match start.local_name().as_ref() {
             "row" => {
-                let row_idx = parse_row_attr(start, self.next_row_guess, offset)?;
-                self.current_row_idx = Some(row_idx);
-                self.next_row_guess = row_idx.saturating_add(1);
+                let row = parse_row_attr(start, self.next_row_guess, offset)?;
+                self.current_row_idx = Some(row.row_idx);
+                self.current_row_hidden = row.hidden;
+                self.next_row_guess = row.row_idx.saturating_add(1);
                 self.next_col_in_row = 0;
             }
             "c" => {
@@ -198,8 +202,8 @@ impl<'a> WorksheetParser<'a> {
     fn handle_ws_empty(&mut self, start: &BytesStart<'_>, offset: usize) -> Result<(), FormatError> {
         match start.local_name().as_ref() {
             "row" => {
-                let row_idx = parse_row_attr(start, self.next_row_guess, offset)?;
-                self.next_row_guess = row_idx.saturating_add(1);
+                let row = parse_row_attr(start, self.next_row_guess, offset)?;
+                self.next_row_guess = row.row_idx.saturating_add(1);
             }
             "c" => {
                 let row_fallback = self.current_row_idx.unwrap_or(self.next_row_guess);
@@ -313,6 +317,7 @@ impl<'a> WorksheetParser<'a> {
                     } else {
                         if in_range {
                             ws.error_cells.record(cumulative_text_bytes, || format!("{}={err_txt}", state.coord_label()))?;
+                            ws.error_cell_coords.insert((state.row, state.col));
                         }
                         (Cell::text(err_txt.to_owned()), true)
                     }
@@ -412,6 +417,9 @@ impl<'a> WorksheetParser<'a> {
         if in_range {
             ws.max_row = Some(ws.max_row.map_or(state.row, |cur| cur.max(state.row)));
             ws.max_col = Some(ws.max_col.map_or(state.col, |cur| cur.max(state.col)));
+            if self.current_row_hidden {
+                ws.hidden_data_rows.insert(state.row);
+            }
         }
         Ok(())
     }
@@ -454,26 +462,46 @@ fn decode_attr_cow<'a>(raw: &'a str, offset: usize) -> Result<Cow<'a, str>, Form
     decode_xml_entities(raw, offset).map(Cow::Owned)
 }
 
-fn parse_row_attr(start: &BytesStart<'_>, guess: usize, offset: usize) -> Result<usize, FormatError> {
+struct ParsedRowAttr {
+    row_idx: usize,
+    hidden: bool,
+}
+
+fn parse_row_attr(start: &BytesStart<'_>, guess: usize, offset: usize) -> Result<ParsedRowAttr, FormatError> {
+    let mut explicit_row: Option<usize> = None;
+    let mut hidden = false;
     for attr_res in start.attributes().with_checks(false) {
         let attr = attr_res.map_err(|err| FormatError::XmlParse { offset, reason: format!("malformed XML attribute: {err}") })?;
-        if attr.key.local_name().as_ref() == "r" {
-            let raw_r = decode_attr_cow(attr.value.as_ref(), offset)?;
-            let r_one_based: usize =
-                raw_r.trim().parse().map_err(|_| FormatError::XmlParse { offset, reason: format!("invalid worksheet `<row r=\"{raw_r}\">`") })?;
-            if r_one_based == 0 {
-                return Err(FormatError::XmlParse { offset, reason: String::from("worksheet `<row r=\"0\">` must be >= 1") });
+        match attr.key.local_name().as_ref() {
+            "r" if explicit_row.is_none() => {
+                let raw_r = decode_attr_cow(attr.value.as_ref(), offset)?;
+                let r_one_based: usize =
+                    raw_r.trim().parse().map_err(|_| FormatError::XmlParse { offset, reason: format!("invalid worksheet `<row r=\"{raw_r}\">`") })?;
+                if r_one_based == 0 {
+                    return Err(FormatError::XmlParse { offset, reason: String::from("worksheet `<row r=\"0\">` must be >= 1") });
+                }
+                if r_one_based > MAX_XLSX_SPARSE_ROW {
+                    return Err(FormatError::Doc(DocError::TooManyRows { count: r_one_based, max: MAX_ROWS }));
+                }
+                explicit_row = Some(r_one_based - 1);
             }
-            if r_one_based > MAX_XLSX_SPARSE_ROW {
-                return Err(FormatError::Doc(DocError::TooManyRows { count: r_one_based, max: MAX_ROWS }));
+            "hidden" => {
+                let raw_h = decode_attr_cow(attr.value.as_ref(), offset)?;
+                hidden = matches!(raw_h.trim(), "1" | "true" | "TRUE");
             }
-            return Ok(r_one_based - 1);
+            _ => {}
         }
     }
-    if guess >= MAX_XLSX_SPARSE_ROW {
-        return Err(FormatError::Doc(DocError::TooManyRows { count: guess.saturating_add(1), max: MAX_ROWS }));
-    }
-    Ok(guess)
+    let row_idx = match explicit_row {
+        Some(r) => r,
+        None => {
+            if guess >= MAX_XLSX_SPARSE_ROW {
+                return Err(FormatError::Doc(DocError::TooManyRows { count: guess.saturating_add(1), max: MAX_ROWS }));
+            }
+            guess
+        }
+    };
+    Ok(ParsedRowAttr { row_idx, hidden })
 }
 
 impl ActiveCellState {
@@ -849,6 +877,17 @@ pub(super) fn emit_worksheet_warnings(
             in_range && m.r2 >= body_lo
         })
         .count();
+    let hidden_lo = parsed_range.map_or(skip_rows, |mr| mr.r1.saturating_add(skip_rows));
+    let hidden_count = ws.hidden_data_rows.iter().filter(|&&r| r >= hidden_lo && parsed_range.is_none_or(|mr| r <= mr.r2)).count();
+    if hidden_count > 0 {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            sheet_name,
+            format!(
+                "worksheet `{sheet_name}` contained {hidden_count} hidden row(s) that were imported as active rows (hidden Excel/AutoFilter rows are not skipped)"
+            ),
+        ));
+    }
     if body_merges > 0 {
         if fill_merged_cells {
             warnings.push(ImportWarning::new(
@@ -884,6 +923,7 @@ pub(super) fn format_a1_coord(row: usize, col: usize) -> String {
 #[derive(Clone, Copy)]
 pub(super) struct DateTimeWarningWindow {
     pub(super) date_1904: bool,
+    pub(super) header_row_lo: usize,
     pub(super) data_row_lo: usize,
     pub(super) data_row_hi: usize,
     pub(super) col_lo: usize,
@@ -897,14 +937,22 @@ pub(super) fn emit_date_time_column_warning(
     headers: &[String],
     warnings: &mut Vec<ImportWarning>,
 ) {
-    let DateTimeWarningWindow { date_1904, data_row_lo, data_row_hi, col_lo, total_cols } = window;
+    let DateTimeWarningWindow { date_1904, header_row_lo, data_row_lo, data_row_hi, col_lo, total_cols } = window;
     if ws.date_time_cells.is_empty() {
         return;
     }
+    let mut header_serial_cols: BTreeSet<usize> = BTreeSet::new();
     let mut serial_cols: BTreeSet<usize> = BTreeSet::new();
     let mut iso_cols: BTreeSet<usize> = BTreeSet::new();
     for &(r, c, kind) in &ws.date_time_cells {
-        if r >= data_row_lo && r < data_row_hi && c >= col_lo && c < col_lo.saturating_add(total_cols) {
+        if c < col_lo || c >= col_lo.saturating_add(total_cols) {
+            continue;
+        }
+        if r >= header_row_lo && r < data_row_lo {
+            if matches!(kind, XlsxDateFormatKind::DateOrDateTime | XlsxDateFormatKind::LocaleDateOrTime) {
+                header_serial_cols.insert(c - col_lo);
+            }
+        } else if r >= data_row_lo && r < data_row_hi {
             match kind {
                 XlsxDateFormatKind::IsoText => {
                     iso_cols.insert(c - col_lo);
@@ -927,12 +975,23 @@ pub(super) fn emit_date_time_column_warning(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let epoch_note = if date_1904 {
+        "1904 date system (date serials normalized by +1462 days to the 1900 serial epoch)"
+    } else {
+        "1900 date system (numeric day/fraction serials)"
+    };
+    if !header_serial_cols.is_empty() {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            &sheet_info.name,
+            format!(
+                "worksheet `{}` has Excel date-formatted header cell(s) ({}) imported as numeric date serials using the {epoch_note}",
+                sheet_info.name,
+                format_cols(header_serial_cols)
+            ),
+        ));
+    }
     if !serial_cols.is_empty() {
-        let epoch_note = if date_1904 {
-            "1904 date system (date serials normalized by +1462 days to the 1900 serial epoch)"
-        } else {
-            "1900 date system (numeric day/fraction serials)"
-        };
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             &sheet_info.name,

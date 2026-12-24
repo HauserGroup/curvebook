@@ -1109,6 +1109,25 @@ pub(super) fn import_external_info_sheets(
     Ok(())
 }
 
+fn is_lossless_info_number_text(trimmed: &str, num: f64) -> bool {
+    if !num.is_finite() || trimmed.starts_with('+') {
+        return false;
+    }
+    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
+    let int_part = mantissa.split('.').next().unwrap_or(mantissa);
+    // Preserve leading-zero identifiers such as `"00451"` or `"-007"` as text (`CB-1768`).
+    if int_part.len() > 1 && int_part.starts_with('0') {
+        return false;
+    }
+    // Preserve long digit identifiers (> 15 significant digits) where `f64` rounds away digits.
+    let sig_digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|&b| b == b'0').count();
+    if sig_digits > 15 {
+        return false;
+    }
+    true
+}
+
 fn parse_info_string_value(raw: &str) -> ConstantValue {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1118,7 +1137,7 @@ fn parse_info_string_value(raw: &str) -> ConstantValue {
         return ConstantValue::Date(iso);
     }
     if let Ok(num) = trimmed.parse::<f64>()
-        && num.is_finite()
+        && is_lossless_info_number_text(trimmed, num)
     {
         return ConstantValue::Number(num);
     }

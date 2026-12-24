@@ -551,3 +551,27 @@ fn docx_export_emits_br_and_tab_for_newlines_and_tabs_in_runs_and_cells() {
         "document.xml: {doc_xml}"
     );
 }
+
+#[test]
+fn docx_export_splits_tables_wider_than_63_columns_into_word_valid_chunks() {
+    let headers: Vec<String> = (0..80).map(|i| if i == 0 { String::from("Var") } else { format!("C{i}") }).collect();
+    let row: Vec<String> = (0..80).map(|i| if i == 0 { String::from("Row1") } else { format!("{i}") }).collect();
+    let doc_input = DocxDocumentInput {
+        title: Some(String::from("Wide Matrix")),
+        items: vec![DocxItem::ResultTable { title: String::from("Correlation"), tabs: vec![DocxTable { subtitle: None, headers, rows: vec![row] }] }],
+    };
+    let bytes = export_docx_bytes(&doc_input, &DocxExportOptions::default()).unwrap();
+    let entries = verify_opc_package(&bytes);
+    let doc_xml = std::str::from_utf8(entries.get("word/document.xml").expect("word/document.xml")).unwrap();
+    let tbl_grids: Vec<&str> = doc_xml.split("<w:tblGrid>").skip(1).collect();
+    assert_eq!(tbl_grids.len(), 2, "80-column table must split into 2 <=63-column tables");
+    for (idx, part) in tbl_grids.iter().enumerate() {
+        let (grid_xml, _) = part.split_once("</w:tblGrid>").expect("closing tblGrid");
+        let grid_cols = grid_xml.matches("<w:gridCol ").count();
+        assert!(grid_cols <= 63, "chunk {idx} has {grid_cols} columns > Word's 63-column limit");
+    }
+    assert!(doc_xml.contains("Columns 1–63 of 80"));
+    assert!(doc_xml.contains("Columns 64–80 of 80"));
+    // Row label column 0 ("Row1") must repeat on the second chunk.
+    assert_eq!(doc_xml.matches(">Row1<").count(), 2);
+}

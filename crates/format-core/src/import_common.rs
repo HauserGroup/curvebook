@@ -425,6 +425,69 @@ pub trait TabularGridSource {
     fn label_at(&self, row: usize, col: usize) -> Option<String>;
     fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError>;
     fn overflow_error(&self) -> FormatError;
+    /// Record a non-fatal import warning emitted while assembling the table (optional; default no-op).
+    fn record_warning(&self, _warning: ImportWarning) {}
+}
+
+/// Strip a trailing `:suffix` from a column header only when `suffix` matches a known
+/// CurveBook / scientific subcolumn label (e.g. `Control:Y1` -> `Control`, `Dose:Mean` -> `Dose`),
+/// preserving domain titles containing colons such as `Dilution 1:10` or `Ratio 1:100` (`CB-1772`).
+#[must_use]
+pub fn strip_known_subcolumn_suffix(raw: &str) -> &str {
+    let Some((lhs, rhs)) = raw.rsplit_once(':') else {
+        return raw;
+    };
+    if lhs.trim().is_empty() {
+        return raw;
+    }
+    if is_known_subcolumn_suffix(rhs.trim()) { lhs } else { raw }
+}
+
+fn is_known_subcolumn_suffix(suffix: &str) -> bool {
+    if suffix.is_empty() {
+        return false;
+    }
+    let lower = suffix.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "y" | "x"
+            | "mean"
+            | "sd"
+            | "sem"
+            | "se"
+            | "n"
+            | "%cv"
+            | "cv"
+            | "-error"
+            | "+error"
+            | "lower"
+            | "upper"
+            | "lower limit"
+            | "upper limit"
+            | "lowerlimit"
+            | "upperlimit"
+            | "median"
+            | "q1"
+            | "q3"
+            | "min"
+            | "max"
+            | "error"
+            | "-sd"
+            | "+sd"
+            | "-sem"
+            | "+sem"
+    ) {
+        return true;
+    }
+    for prefix in ["y", "x", "rep", "rep ", "r"] {
+        if let Some(rest) = lower.strip_prefix(prefix)
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Assemble any of the 8 [`TableKind`] archetypes into a [`DataSheet`] from a [`TabularGridSource`].
@@ -571,12 +634,26 @@ pub fn assemble_tabular_datasheet<S: TabularGridSource>(
                 }
                 var.refresh_inferred_role();
                 if src.supports_literal_text_reparse() && matches!(var.role, VariableRole::Categorical | VariableRole::Label) {
+                    let mut dropped_asterisk_exclusions = 0_usize;
                     for r in 0..row_count {
                         if let Some(cell) = src.cell_at_literal_text(r, c)
                             && let Some(slot) = var.cells.get_mut(r)
                         {
+                            if slot.excluded && !cell.excluded {
+                                dropped_asterisk_exclusions = dropped_asterisk_exclusions.saturating_add(1);
+                            }
                             *slot = cell;
                         }
+                    }
+                    if dropped_asterisk_exclusions > 0 {
+                        src.record_warning(ImportWarning::new(
+                            ImportWarningKind::CoercedValue,
+                            title.as_str(),
+                            format!(
+                                "column `{}` was inferred as {:?}, so {dropped_asterisk_exclusions} trailing-asterisk cell(s) were imported as active literal text (use quoted `[excluded]:value` syntax to exclude text cells)",
+                                var.title, var.role
+                            ),
+                        ));
                     }
                 }
             }
