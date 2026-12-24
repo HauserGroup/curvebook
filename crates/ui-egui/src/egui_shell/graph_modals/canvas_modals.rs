@@ -41,18 +41,29 @@ struct LocalizedNumericStepper<'a> {
     commit_on_blur: bool,
 }
 
-impl egui::Widget for LocalizedNumericStepper<'_> {
-    fn ui(self, ui: &mut Ui) -> egui::Response {
+struct StepperOutput {
+    response: egui::Response,
+    committed: bool,
+}
+
+impl LocalizedNumericStepper<'_> {
+    fn show(self, ui: &mut Ui) -> StepperOutput {
         let lo = *self.range.start();
         let hi = *self.range.end();
         let step = if self.step.is_finite() && self.step > 0.0 { self.step } else { 1.0 };
         let id = ui.next_auto_id().with("localized_stepper");
         let text_id = id.with("text");
+        let focus_flag_id = id.with("was_focused");
         let formatted = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
         let has_focus = ui.ctx().memory(|m| m.has_focus(text_id));
-        let mut draft = if has_focus { ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| formatted.clone()) } else { formatted.clone() };
+        let was_focused = ui.ctx().data(|d| d.get_temp::<bool>(focus_flag_id)).unwrap_or(false);
+        let mut draft = if has_focus || was_focused {
+            ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| formatted.clone())
+        } else {
+            formatted.clone()
+        };
 
-        let mut changed = false;
+        let mut committed = false;
         let inner = ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = 2.0;
             let btn_sz = egui::vec2(STEPPER_BTN_PT, STEPPER_BTN_PT);
@@ -64,7 +75,7 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
                 if (next - *self.val).abs() > f64::EPSILON {
                     *self.val = next;
                     draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
-                    changed = true;
+                    committed = true;
                 }
             }
 
@@ -75,12 +86,25 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
                 egui::vec2(text_w, STEPPER_BTN_PT),
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true),
             );
-            let should_commit_text = if self.commit_on_blur { te_resp.lost_focus() } else { te_resp.changed() };
-            if should_commit_text && let Some(parsed) = parse_drag_value_localized(&draft, self.suffix, &self.preset) {
-                let clamped = parsed.clamp_or_lo(lo, hi);
-                if (clamped - *self.val).abs() > f64::EPSILON {
-                    *self.val = clamped;
-                    changed = true;
+            let escaped = self.commit_on_blur && (te_resp.lost_focus() || was_focused) && row.input(|i| i.key_pressed(egui::Key::Escape));
+            let blur_or_enter = te_resp.lost_focus()
+                || (was_focused && !te_resp.has_focus())
+                || (te_resp.has_focus() && row.input(|i| i.key_pressed(egui::Key::Enter)));
+            let should_commit_text = if self.commit_on_blur { !escaped && blur_or_enter } else { te_resp.changed() };
+            if escaped {
+                draft = formatted.clone();
+            } else if should_commit_text {
+                if let Some(parsed) = parse_drag_value_localized(&draft, self.suffix, &self.preset) {
+                    let clamped = parsed.clamp_or_lo(lo, hi);
+                    if (clamped - *self.val).abs() > f64::EPSILON {
+                        *self.val = clamped;
+                        committed = true;
+                    }
+                    if self.commit_on_blur {
+                        draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
+                    }
+                } else if self.commit_on_blur {
+                    draft = formatted.clone();
                 }
             }
 
@@ -92,18 +116,26 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
                 if (next - *self.val).abs() > f64::EPSILON {
                     *self.val = next;
                     draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
-                    changed = true;
+                    committed = true;
                 }
             }
 
             te_resp
         });
+        let te_resp = inner.inner;
         crate::egui_shell::insert_temp_gc(ui.ctx(), id, draft);
-        let mut resp = inner.inner;
-        if changed {
-            resp.mark_changed();
+        crate::egui_shell::insert_temp_gc(ui.ctx(), focus_flag_id, te_resp.has_focus());
+        StepperOutput { response: te_resp, committed }
+    }
+}
+
+impl egui::Widget for LocalizedNumericStepper<'_> {
+    fn ui(self, ui: &mut Ui) -> egui::Response {
+        let mut out = self.show(ui);
+        if out.committed {
+            out.response.mark_changed();
         }
-        resp
+        out.response
     }
 }
 
@@ -812,30 +844,30 @@ fn render_format_image_geometry(
         ui.set_max_width(gctx.body_w);
         ui.label("W:");
         let mut w_val = signed_points_to_unit(draft.bounds_pt.width, active_unit);
-        let w_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(
-                egui::vec2(136.0, 24.0),
-                localized_drag_value_on_blur(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset),
-            )
+        let w_out = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
+            ui.allocate_ui_with_layout(egui::vec2(136.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |slot| {
+                localized_drag_value_on_blur(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset).show(slot)
+            })
+            .inner
         });
         let w_rec = format!("{}{suffix}", format_drag_value_localized(w_val, &gctx.app.locale_preset));
-        gctx.form(ui).record_input(&w_dv, "format_image.width_pt", "Width", &w_rec, true);
-        if w_dv.changed() {
+        gctx.form(ui).record_input(&w_out.response, "format_image.width_pt", "Width", &w_rec, true);
+        if w_out.committed {
             apply_format_image_width(draft, signed_unit_to_points(w_val, active_unit));
             *dirty = true;
         }
 
         ui.label("H:");
         let mut h_val = signed_points_to_unit(draft.bounds_pt.height, active_unit);
-        let h_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(
-                egui::vec2(136.0, 24.0),
-                localized_drag_value_on_blur(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset),
-            )
+        let h_out = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
+            ui.allocate_ui_with_layout(egui::vec2(136.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |slot| {
+                localized_drag_value_on_blur(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset).show(slot)
+            })
+            .inner
         });
         let h_rec = format!("{}{suffix}", format_drag_value_localized(h_val, &gctx.app.locale_preset));
-        gctx.form(ui).record_input(&h_dv, "format_image.height_pt", "Height", &h_rec, true);
-        if h_dv.changed() {
+        gctx.form(ui).record_input(&h_out.response, "format_image.height_pt", "Height", &h_rec, true);
+        if h_out.committed {
             apply_format_image_height(draft, signed_unit_to_points(h_val, active_unit));
             *dirty = true;
         }

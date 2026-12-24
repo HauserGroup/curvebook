@@ -307,3 +307,87 @@ fn large_polygon_ear_clip_caps_vertices_and_preview_caches_triangulated_meshes()
     out.textures_delta.clear();
     assert_eq!(state.mesh_rebuild_count, 1, "triangulated preview mesh must build once per compiled preview + paper size");
 }
+
+#[test]
+fn cb_1920_typing_image_width_defers_commit_until_blur_and_preserves_crop() {
+    use super::render_graph_modal;
+    use crate::dialogs_canvas::{ActiveDialog, FormatImageDialogState};
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use curvebook_doc::{CropInsetsPt, RectPt};
+
+    let (mut app, _, g_id) = build_xy_app();
+    app.canvas_dialogs.active_dialog = ActiveDialog::FormatImage { sheet_id: g_id.clone(), target_index: 0, is_layout: false };
+    app.canvas_dialogs.format_image = FormatImageDialogState {
+        sheet_id: Some(g_id),
+        target_index: 0,
+        is_layout: false,
+        asset_id: String::from("img-1"),
+        bounds_pt: RectPt::new(10.0, 10.0, 200.0, 120.0),
+        crop: CropInsetsPt { left_pt: 40.0, right_pt: 40.0, top_pt: 0.0, bottom_pt: 0.0 },
+        lock_aspect_ratio: false,
+        ..FormatImageDialogState::default()
+    };
+
+    let ctx = Context::default();
+    let tokens = Tokens::default();
+    let mut state = GraphModalEguiState::default();
+    let run_frame = |app: &mut crate::UiApp, state: &mut GraphModalEguiState, events: Vec<egui::Event>| {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1024.0, 820.0))), events, ..Default::default() };
+        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+        let mut out = ctx.run_ui(raw, |ui| {
+            render_graph_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        for intent in intents.intents() {
+            if let UiIntent::UpdateFormatImageState(next) = intent {
+                app.canvas_dialogs.format_image = (**next).clone();
+            }
+        }
+        meta
+    };
+
+    let _ = run_frame(&mut app, &mut state, Vec::new());
+    let meta = run_frame(&mut app, &mut state, Vec::new());
+    let w_rect = meta.find_by_widget_id("format_image.width_pt").expect("width_pt").clipped_rect;
+    let w_pos = w_rect.center();
+    let click = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    // Focus width input, select all, and type "2" -> "25" -> "250" on separate frames.
+    let _ = run_frame(&mut app, &mut state, vec![egui::Event::PointerMoved(w_pos), click(w_pos, true)]);
+    let _ = run_frame(&mut app, &mut state, vec![click(w_pos, false)]);
+    let _ = run_frame(
+        &mut app,
+        &mut state,
+        vec![
+            egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+            egui::Event::Text(String::from("2")),
+        ],
+    );
+    assert!((app.canvas_dialogs.format_image.bounds_pt.width - 200.0).abs() < 1e-9, "intermediate '2' must not commit width early");
+    assert!((app.canvas_dialogs.format_image.crop.left_pt - 40.0).abs() < 1e-9, "intermediate '2' must not shrink 40 pt crop");
+
+    let _ = run_frame(&mut app, &mut state, vec![egui::Event::Text(String::from("5"))]);
+    assert!((app.canvas_dialogs.format_image.crop.left_pt - 40.0).abs() < 1e-9);
+    let _ = run_frame(&mut app, &mut state, vec![egui::Event::Text(String::from("0"))]);
+    assert!((app.canvas_dialogs.format_image.crop.left_pt - 40.0).abs() < 1e-9);
+
+    // Click outside the input to blur -> commits 250 pt while keeping the 40 pt crop intact.
+    let outside = Pos2::new(w_rect.left() - 24.0, w_rect.top() - 24.0);
+    let _ = run_frame(&mut app, &mut state, vec![egui::Event::PointerMoved(outside), click(outside, true)]);
+    let _ = run_frame(&mut app, &mut state, vec![click(outside, false)]);
+    assert!(
+        (app.canvas_dialogs.format_image.bounds_pt.width - 250.0).abs() < 1e-9,
+        "blur must commit typed width 250 pt, got {}",
+        app.canvas_dialogs.format_image.bounds_pt.width
+    );
+    assert!(
+        (app.canvas_dialogs.format_image.crop.left_pt - 40.0).abs() < 1e-9,
+        "40 pt crop must stay intact after typing 250 pt, got {}",
+        app.canvas_dialogs.format_image.crop.left_pt
+    );
+}

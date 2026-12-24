@@ -355,3 +355,93 @@ pub(super) fn render_fit_weight_tab(
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::render_fit_range_tab;
+    use crate::egui_shell::fit_modal::helpers::{FitSyncCtx, sync_fit_modal_state};
+    use crate::egui_shell::fit_modal::{FitModalEguiState, FitTabCtx};
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use crate::i18n::LocalePreset;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId};
+
+    #[test]
+    fn cb_1908_editing_x_min_preserves_exact_f64_x_max_without_draft_rounding() {
+        let doc = ProjectDocument::new("CB-1908").expect("doc");
+        let res_id = SheetId::try_new("res-fit").expect("res id");
+        let exact_x_max = (3e-5_f64).log10(); // -4.522878745280337...
+        let mut nl = NonlinearFitSpec::new("four_pl");
+        nl.x_range_filter = Some((Some(-9.0), Some(exact_x_max)));
+        let spec =
+            AnalysisSpec::new(res_id.clone(), SheetId::try_new("xy-1").expect("xy id"), AnalysisKind::NonlinearRegression(Box::new(nl.clone())))
+                .expect("spec");
+        let ep = crate::dialogs_canvas::EditAnalysisParametersState::default();
+        let preset = LocalePreset::for_locale("en");
+        let mut state = FitModalEguiState::default();
+        let mut sync_intents = PendingUiIntents::default();
+        sync_fit_modal_state(
+            FitSyncCtx { result_sheet_id: &res_id, doc: &doc, ep: &ep, spec: &spec, nl: &nl, preset: &preset },
+            &mut state,
+            &mut sync_intents,
+        );
+        // Confirm x_max_draft was rounded for display (the pre-fix corruption source).
+        assert_ne!(state.x_max_draft.parse::<f64>().expect("display draft").to_bits(), exact_x_max.to_bits());
+
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let params = vec![String::from("Bottom"), String::from("Top"), String::from("LogEC50"), String::from("HillSlope")];
+        let run_frame = |state: &mut FitModalEguiState, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 520.0))),
+                events,
+                ..Default::default()
+            };
+            let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+            let tab_ctx = FitTabCtx {
+                result_sheet_id: &res_id,
+                doc: &doc,
+                spec: &spec,
+                nl: &nl,
+                param_names: &params,
+                locale_preset: &preset,
+                mutation_seq: 0,
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                render_fit_range_tab(ui, &tab_ctx, state, &tokens, &mut meta, &mut intents);
+            });
+            out.textures_delta.clear();
+            (meta, intents)
+        };
+
+        let _ = run_frame(&mut state, Vec::new());
+        let (meta, _) = run_frame(&mut state, Vec::new());
+        let pos = meta.find_by_widget_id("fit.wr.x_min").expect("x_min").clipped_rect.center();
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let _ = run_frame(&mut state, vec![egui::Event::PointerMoved(pos), click(true)]);
+        let _ = run_frame(&mut state, vec![click(false)]);
+        let (_, intents) = run_frame(
+            &mut state,
+            vec![
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+                egui::Event::Text(String::from("-8")),
+            ],
+        );
+        let updated_filter = intents
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::SetEditParamsDraft { spec } => match &spec.kind {
+                    AnalysisKind::NonlinearRegression(fit) => fit.x_range_filter,
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("expected SetEditParamsDraft intent updating x_range_filter");
+        assert_eq!(updated_filter.0, Some(-8.0));
+        assert_eq!(
+            updated_filter.1.map(f64::to_bits),
+            Some(exact_x_max.to_bits()),
+            "editing x_min must preserve exact f64 x_max bits without rounding"
+        );
+    }
+}
