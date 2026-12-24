@@ -85,7 +85,8 @@ pub use analysis::{
     ALL_ANALYSIS_DESCRIPTORS, ALL_STATISTICAL_DEFAULT_RATIONALES, AnalysisDomainKind, AnalysisKind, AnalysisKindDescriptor, AnalysisKindId,
     AnalysisRecomputeStrategy, AnalysisSpec, AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline,
     BaselineKind, BaselineOperation, BayesFactorSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, ClusterDirection, ClusterDistance,
-    ClusterLinkage, CmhSpec, ColumnSimulationSpec, ColumnTitleHookError, CompetingRisksSpec, ContingencyMethod, ContingencySimDesign,
+    ClusterLinkage, CmhSpec, ColumnSimulationSpec, ColumnTitleHookError, ColumnTitleNumericHook, CompetingRisksSpec, ContingencyMethod,
+    ContingencySimDesign,
     ContingencySimulationSpec, ContingencySpec, ConvergenceStrictness, CorrelationMethod, CorrelationPowerMethod, CovariateProfile, CoxTieMethod,
     CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DEFAULT_TRIM_PROPORTION,
     DemingErrorSpec, DerivedColumnFormula, DescriptiveMetricVisibility, DescriptiveSpec, DiagnosticCiMethod, DistributionTailShade,
@@ -106,7 +107,8 @@ pub use analysis::{
     SurvivalOtherValuePolicy, SurvivalPowerMethod, TestAssumptionsSpec, TheoreticalDistributionFamily, TheoreticalDistributionSpec,
     TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod, WeightingScheme, WeightingSource, all_analysis_descriptors,
     default_analysis_kind_id_for_table, default_rationales_for_kind, descriptor_by_serde_variant, descriptor_by_shorthand, descriptor_by_slug,
-    descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind, parse_column_title_numeric_hook, resolve_analysis_descriptor,
+    descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind, parse_column_title_numeric_hook, parse_column_title_numeric_hook_with_unit,
+    resolve_analysis_descriptor, resolve_column_title_hooks,
     statistical_default_rationale, summary_mode_matrix_rows, summary_mode_row_for_spec, summary_mode_support, test_assumptions_for_kind,
 };
 pub use archetypes::{

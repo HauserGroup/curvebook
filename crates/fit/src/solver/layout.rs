@@ -9,7 +9,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp, parse_column_title_numeric_hook};
+use curvebook_doc::{
+    ColumnTitleNumericHook, ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp, parse_column_title_numeric_hook_with_unit,
+    resolve_column_title_hooks,
+};
 use curvebook_math::linalg::DenseMatrix;
 
 use curvebook_fit_models::dsl::MAX_DSL_PARAMETERS;
@@ -310,13 +313,16 @@ impl ParameterLayout {
                     bind_per_dataset_constants(&init_ctx, pairs, &mut bindings, &mut free_slots, &mut fixed_constants)?;
                 }
                 Some(ParameterScope::ColumnTitleConstant) => {
-                    for (ds_row, ds) in bindings.iter_mut().zip(datasets.iter()) {
-                        let val =
-                            ds.column_title_value.or_else(|| parse_column_title_numeric_hook(&ds.label).ok()).filter(|v| v.is_finite()).ok_or_else(
-                                || FitError::HookResolutionError {
-                                    message: format!("Column title `{}` for `{pname}` has no finite numeric constant", ds.label),
-                                },
-                            )?;
+                    let resolved_vals = if let Some(overrides) = override_column_titles
+                        && datasets.len() == 1
+                        && let Some(&v) = overrides.get(ds_ordinal_offset)
+                        && v.is_finite()
+                    {
+                        vec![v]
+                    } else {
+                        resolve_dataset_column_title_constants(datasets, pname)?
+                    };
+                    for ((ds_row, ds), val) in bindings.iter_mut().zip(datasets.iter()).zip(resolved_vals) {
                         set_binding(ds_row, p_idx, ParamBinding::Fixed(val));
                         let label = if n_datasets > 1 { per_dataset_parameter_key(pname, ds.data_set_index) } else { pname.clone() };
                         fixed_constants.push((label, val, vec![ParameterNote::Hooked]));
@@ -1210,12 +1216,42 @@ pub(in crate::solver) fn model_dataset_index(model: &dyn ParametricModel, ds_loc
     if model.uses_sheet_dataset_index() { data_set_index } else { ds_local_idx }
 }
 
+fn parse_dataset_title_hook(ds: &DatasetSeries) -> Option<ColumnTitleNumericHook> {
+    if let Ok(hook) = parse_column_title_numeric_hook_with_unit(&ds.label) {
+        if let Some(override_val) = ds.column_title_value
+            && override_val.is_finite()
+            && (override_val - hook.value).abs() > 1e-12 * hook.value.abs().max(1.0)
+        {
+            return Some(ColumnTitleNumericHook { value: override_val, unit: None });
+        }
+        return Some(hook);
+    }
+    ds.column_title_value.filter(|v| v.is_finite()).map(|value| ColumnTitleNumericHook { value, unit: None })
+}
+
+fn resolve_dataset_column_title_constants(datasets: &[DatasetSeries], pname: &str) -> Result<Vec<f64>, FitError> {
+    let mut parsed: Vec<(&str, ColumnTitleNumericHook)> = Vec::with_capacity(datasets.len());
+    for ds in datasets {
+        let Some(hook) = parse_dataset_title_hook(ds) else {
+            return Err(FitError::HookResolutionError {
+                message: format!("Column title `{}` for `{pname}` has no finite numeric constant", ds.label),
+            });
+        };
+        parsed.push((ds.label.as_str(), hook));
+    }
+    resolve_column_title_hooks(&parsed)
+        .map(|(vals, _)| vals)
+        .map_err(|err| FitError::HookResolutionError { message: format!("Column title units for `{pname}`: {err}") })
+}
+
 pub(in crate::solver) fn collect_column_title_values(datasets: &[DatasetSeries]) -> Vec<f64> {
-    datasets
-        .iter()
-        .filter_map(|d| d.column_title_value.or_else(|| parse_column_title_numeric_hook(&d.label).ok()))
-        .filter(|v| v.is_finite())
-        .collect()
+    let parsed: Vec<(&str, ColumnTitleNumericHook)> =
+        datasets.iter().filter_map(|ds| parse_dataset_title_hook(ds).map(|h| (ds.label.as_str(), h))).collect();
+    if let Ok((vals, _)) = resolve_column_title_hooks(&parsed) {
+        vals
+    } else {
+        parsed.into_iter().map(|(_, h)| h.value).collect()
+    }
 }
 
 pub(in crate::solver) fn uses_shared_global(rules: &[ParameterRule]) -> bool {

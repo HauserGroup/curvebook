@@ -508,7 +508,7 @@ fn populate_nonlinear_result_sheet(
         result.scalars.push(ResultScalarEntry { key: "RSDR".to_owned(), data_set_index: None, value: rsdr, units: None });
     }
 
-    append_nonlinear_checklist(result, fit, is_robust);
+    append_nonlinear_checklist(result, fit, nl_spec, is_robust);
     if let Some(flags) = flag_outcome {
         if flags.flagged {
             result.checklist.push(ChecklistItem {
