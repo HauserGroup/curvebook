@@ -798,31 +798,85 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let allow_overwrite = parsed.overwrite.unwrap_or(false);
 
-    if let Some(ref path) = parsed.path
+    let prev_relative_paths: Option<Vec<(usize, usize, Option<String>)>> = if let Some(ref path) = parsed.path
         && let Ok(resolved_save_path) = ctx.session.path_policy.resolve_write_path(path, "project file")
-        && let Some(project_dir) = resolved_save_path.parent()
     {
-        crate::cmd::table::import::provenance::refresh_external_link_relative_paths(&mut ctx.session.doc, project_dir);
-    }
-    let pre_serialized = if return_bytes || parsed.path.is_none() {
-        let bytes = save_project_bytes(&ctx.session.doc)?;
-        check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes.len())?;
-        Some(bytes)
+        let abs_save_path = if resolved_save_path.is_absolute() {
+            Some(resolved_save_path)
+        } else {
+            std::path::absolute(&resolved_save_path).ok()
+        };
+        if let Some(project_dir) = abs_save_path.as_deref().and_then(std::path::Path::parent) {
+            let snapshot: Vec<(usize, usize, Option<String>)> = ctx
+                .session
+                .doc
+                .data_sheets
+                .iter()
+                .enumerate()
+                .flat_map(|(di, ds)| {
+                    ds.linked_regions
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(ri, reg)| reg.spec.source.external_relative_path().map(|p| (di, ri, Some(p.to_owned()))).or_else(|| {
+                            reg.spec.source.is_external().then_some((di, ri, None))
+                        }))
+                })
+                .collect();
+            crate::cmd::table::import::provenance::refresh_external_link_relative_paths(&mut ctx.session.doc, project_dir);
+            Some(snapshot)
+        } else {
+            None
+        }
     } else {
         None
     };
 
-    let (used_unpacked, archive_bytes, bytes_len, saved_path, saved_fingerprint) = if let Some(ref path) = parsed.path {
-        let guard = ctx.session.write_guard_context(allow_overwrite);
-        let saved = ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, pre_serialized, &guard)?;
-        (saved.used_unpacked, saved.archive_bytes, saved.bytes_len, Some(saved.saved_path), saved.saved_fingerprint)
-    } else {
-        let bytes = match pre_serialized {
-            Some(bytes) => bytes,
-            None => save_project_bytes(&ctx.session.doc)?,
-        };
-        let bytes_len = bytes.len();
-        (false, bytes, bytes_len, None, None)
+    let save_result: Result<(bool, Vec<u8>, usize, Option<std::path::PathBuf>, Option<curvebook_platform::FileFingerprint>, Vec<String>), EngineError> =
+        (|| {
+            let pre_serialized = if return_bytes || parsed.path.is_none() {
+                let bytes = save_project_bytes(&ctx.session.doc)?;
+                check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes.len())?;
+                Some(bytes)
+            } else {
+                None
+            };
+
+            if let Some(ref path) = parsed.path {
+                let guard = ctx.session.write_guard_context(allow_overwrite);
+                let saved = ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, pre_serialized, &guard)?;
+                Ok((
+                    saved.used_unpacked,
+                    saved.archive_bytes,
+                    saved.bytes_len,
+                    Some(saved.saved_path),
+                    saved.saved_fingerprint,
+                    saved.durability_warnings,
+                ))
+            } else {
+                let bytes = match pre_serialized {
+                    Some(bytes) => bytes,
+                    None => save_project_bytes(&ctx.session.doc)?,
+                };
+                let bytes_len = bytes.len();
+                Ok((false, bytes, bytes_len, None, None, Vec::new()))
+            }
+        })();
+
+    let (used_unpacked, archive_bytes, bytes_len, saved_path, saved_fingerprint, durability_warnings) = match save_result {
+        Ok(res) => res,
+        Err(err) => {
+            if let Some(snapshot) = prev_relative_paths {
+                for (di, ri, prev_rel) in snapshot {
+                    if let Some(ds) = ctx.session.doc.data_sheets.get_mut(di)
+                        && let Some(reg) = ds.linked_regions.get_mut(ri)
+                        && let Some(slot) = reg.spec.source.external_relative_path_mut()
+                    {
+                        *slot = prev_rel;
+                    }
+                }
+            }
+            return Err(err);
+        }
     };
 
     let reported_path = saved_path.as_ref().map(|p| p.to_string_lossy().into_owned()).or(parsed.path);
@@ -841,7 +895,8 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
             "bytes_len": bytes_len,
             "bytes_base64": encoded,
         }),
-    ))
+    )
+    .with_warnings(durability_warnings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

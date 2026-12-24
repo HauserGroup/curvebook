@@ -101,15 +101,39 @@ pub struct RelinkSourceParams {
     pub record_source_constants: Option<bool>,
 }
 
-fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams) -> Result<Option<XlsxLinkTarget>, EngineError> {
+fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams, existing_target: Option<&XlsxLinkTarget>) -> Result<Option<XlsxLinkTarget>, EngineError> {
+    let has_ws_shorthand = p.xlsx_sheet.is_some() || p.xlsx_cell_range.is_some();
+    let has_any_shorthand = p.xlsx_table_name.is_some()
+        || p.xlsx_defined_name.is_some()
+        || has_ws_shorthand
+        || p.xlsx_defined_name_scope.is_some()
+        || p.xlsx_include_totals_row.is_some();
+    if p.xlsx_target.is_some() && has_any_shorthand {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "cannot combine `xlsx_target` with shorthand `xlsx_*` target parameters",
+        ));
+    }
     if let Some(ref target) = p.xlsx_target {
         return Ok(Some(target.clone().into_doc()));
     }
-    let count = usize::from(p.xlsx_table_name.is_some()) + usize::from(p.xlsx_defined_name.is_some()) + usize::from(p.xlsx_sheet.is_some());
+    let count = usize::from(p.xlsx_table_name.is_some()) + usize::from(p.xlsx_defined_name.is_some()) + usize::from(has_ws_shorthand);
     if count > 1 {
         return Err(EngineError::with_code(
             ErrorCode::BadInput,
-            "specify at most one of `xlsx_target`, `xlsx_table_name`, `xlsx_defined_name`, or `xlsx_sheet`",
+            "specify at most one of `xlsx_target`, `xlsx_table_name`, `xlsx_defined_name`, or `xlsx_sheet`/`xlsx_cell_range`",
+        ));
+    }
+    if p.xlsx_defined_name_scope.is_some() && p.xlsx_defined_name.is_none() {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "`xlsx_defined_name_scope` requires `xlsx_defined_name`",
+        ));
+    }
+    if p.xlsx_include_totals_row.is_some() && p.xlsx_table_name.is_none() {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "`xlsx_include_totals_row` requires `xlsx_table_name`",
         ));
     }
     if let Some(ref table_name) = p.xlsx_table_name {
@@ -126,6 +150,17 @@ fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams) -> Result<Option<XlsxLi
             sheet_name: sheet_name.trim().to_owned(),
             cell_range: p.xlsx_cell_range.as_ref().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
         }));
+    }
+    if let Some(ref raw_range) = p.xlsx_cell_range {
+        let trimmed = raw_range.trim();
+        let cell_range = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        if let Some(XlsxLinkTarget::WorksheetRange { sheet_name, .. }) = existing_target {
+            return Ok(Some(XlsxLinkTarget::WorksheetRange { sheet_name: sheet_name.clone(), cell_range }));
+        }
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "`xlsx_cell_range` requires `xlsx_sheet` unless the existing link already targets a worksheet range",
+        ));
     }
     Ok(None)
 }
@@ -165,7 +200,11 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
     let before_active = snapshot_active_series_lengths(doc, &sheet_id);
 
     let mut new_spec = old_region.spec.clone();
-    let replacement_target = resolve_shorthand_xlsx_target(&p)?;
+    let existing_xlsx_target = match &old_region.spec.source {
+        LinkSource::ExternalXlsx { target, .. } => Some(target),
+        _ => None,
+    };
+    let replacement_target = resolve_shorthand_xlsx_target(&p, existing_xlsx_target)?;
     match &mut new_spec.source {
         LinkSource::ExternalXlsx { path, target, .. } => {
             if let Some(ref next_path) = p.path {

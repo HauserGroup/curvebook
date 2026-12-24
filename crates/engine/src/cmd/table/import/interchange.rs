@@ -570,6 +570,46 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         linked_target_info = Some((source, extracted.resolved_range, digest));
     }
 
+    let per_sheet_ws_names: Vec<String> = if !keep_link && record_source_constants && p.table_name.is_none() && p.defined_name.is_none() {
+        let all_sheets = list_xlsx_sheets(&bytes)?;
+        let is_visible = |state: Option<&str>| !state.is_some_and(|st| st.eq_ignore_ascii_case("hidden") || st.eq_ignore_ascii_case("veryHidden"));
+        let selected_names: Vec<String> = if let Some(ref names) = p.sheets {
+            names
+                .iter()
+                .map(|n| all_sheets.iter().find(|s| s.name.eq_ignore_ascii_case(n)).map_or_else(|| n.clone(), |s| s.name.clone()))
+                .collect()
+        } else if let Some(ref idxs) = p.sheet_indices {
+            idxs.iter().filter_map(|&idx| all_sheets.get(idx).map(|s| s.name.clone())).collect()
+        } else {
+            all_sheets.iter().filter(|s| opts.include_hidden || is_visible(s.state.as_deref())).map(|s| s.name.clone()).collect()
+        };
+        let fallback_name = selected_names.first().cloned().or_else(|| all_sheets.first().map(|s| s.name.clone())).unwrap_or_default();
+        report
+            .document
+            .data_sheets
+            .iter()
+            .enumerate()
+            .map(|(i, ds)| {
+                let title = ds.title.trim();
+                all_sheets
+                    .iter()
+                    .find(|s| s.name.trim() == title)
+                    .or_else(|| all_sheets.iter().find(|s| s.name.trim().eq_ignore_ascii_case(title)))
+                    .or_else(|| {
+                        all_sheets.iter().find(|s| {
+                            let ws = s.name.trim();
+                            !ws.is_empty() && (title.starts_with(&format!("{ws} — ")) || title.starts_with(&format!("{ws} - ")))
+                        })
+                    })
+                    .map(|s| s.name.clone())
+                    .or_else(|| selected_names.get(i).cloned())
+                    .unwrap_or_else(|| fallback_name.clone())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let (imported_ids, mut info_sheet_id): (Vec<String>, Option<String>) = if p.merge.unwrap_or(false) {
         let doc = &mut ctx.session.doc;
         let origin = SheetOrigin::new(extract_source_label(source_path.as_deref(), "inline.xlsx"), "xlsx", merged_at)?;
@@ -616,23 +656,38 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
                 }
             }
         } else if let Some(ref raw_p) = source_path {
-            let fallback_target = if let Some(ref table_name) = p.table_name {
-                XlsxLinkTarget::Table { table_name: table_name.clone(), include_totals_row: p.include_totals_row.unwrap_or(false) }
-            } else if let Some(ref name) = p.defined_name {
-                XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: p.defined_name_scope.clone() }
+            let shared_target = if let Some(ref table_name) = p.table_name {
+                Some(XlsxLinkTarget::Table { table_name: table_name.clone(), include_totals_row: p.include_totals_row.unwrap_or(false) })
             } else {
-                XlsxLinkTarget::WorksheetRange { sheet_name: first_imported_sheet_name()?, cell_range: p.cell_range.clone() }
+                p.defined_name
+                    .as_ref()
+                    .map(|name| XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: p.defined_name_scope.clone() })
             };
-            let temp_src = LinkSource::ExternalXlsx {
-                path: raw_p.clone(),
-                relative_path: None,
-                target: fallback_target,
-                skip_rows: opts.skip_rows,
-                header_rows: opts.header_rows,
-                has_row_titles: opts.has_row_titles,
-                fill_merged_cells: opts.fill_merged_cells,
+            let default_sheet_name = if shared_target.is_none() && per_sheet_ws_names.len() < imported_ids.len() {
+                Some(first_imported_sheet_name()?)
+            } else {
+                None
             };
-            for sid_str in &imported_ids {
+            for (idx, sid_str) in imported_ids.iter().enumerate() {
+                let target = if let Some(ref t) = shared_target {
+                    t.clone()
+                } else {
+                    let sheet_name = per_sheet_ws_names
+                        .get(idx)
+                        .cloned()
+                        .or_else(|| default_sheet_name.clone())
+                        .unwrap_or_default();
+                    XlsxLinkTarget::WorksheetRange { sheet_name, cell_range: p.cell_range.clone() }
+                };
+                let temp_src = LinkSource::ExternalXlsx {
+                    path: raw_p.clone(),
+                    relative_path: None,
+                    target,
+                    skip_rows: opts.skip_rows,
+                    header_rows: opts.header_rows,
+                    has_row_titles: opts.has_row_titles,
+                    fill_merged_cells: opts.fill_merged_cells,
+                };
                 let sid = SheetId::new(sid_str.as_str());
                 let iid = ensure_paired_info(doc, &sid)?;
                 if info_sheet_id.is_none() {
