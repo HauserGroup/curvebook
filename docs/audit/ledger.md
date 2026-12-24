@@ -5042,3 +5042,5 @@ No finding recorded.
 #### Coverage: tests of the statistics, fitting and interface crates
 
 About 4,030 test functions and the reference files were scanned for weak patterns, and those with a hit were read in context; whole files were not read. No unused reference values and no test that is always true by construction were found in these crates. The loose tolerances for small *P* values that this review also found are recorded with the tooling findings.
+
+_Remediation: every finding in this wave (`CB-1863`–`CB-1984`: 122 findings — 8 `P1`, 58 `P2`, 56 `P3`; combined across Waves 1–3 completing all 483/483 findings `CB-1502`–`CB-1984`: 29 `P1`, 208 `P2`, 246 `P3`) is fixed and verified on branch `fix/post-66bcaf8d-wave` (descended from ledger-only `audit/post-66bcaf8d-wave`). Note on prior-wave overlap: `CB-1957` was already resolved by Wave 2 `CB-1856` (Wave 3 tightened 3 stale CB-411 negative `methods_report` guards), and `CB-1980` was already resolved across Wave 1 `CB-1612` / Wave 2 `CB-1820` & `CB-1855` (Wave 3 aligned navigator drag-reorder assertions with `CB-1890`)._
