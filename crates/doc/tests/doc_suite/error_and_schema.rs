@@ -259,22 +259,17 @@ fn r1_s05_01_datasheet_and_serde_enforce_rectangular_and_subcolumn_invariants() 
     nested.groups[0].cells[1].pop();
     assert!(DataSheet::new("nest-rag", "Ragged Nested", TableArchetype::Nested(nested)).is_err());
 
-    // 5. DataSheet JSON payload with ragged dataset rejects cleanly during serde::Deserialize.
-    let forged_sheet = json!({
-        "id": "forged",
-        "title": "Forged",
-        "archetype": {
-            "MultipleVariables": {
-                "row_titles": ["r1", "r2"],
-                "row_titles_expanded": false,
-                "variables": [
-                    { "title": "A", "role": "Continuous", "source": "Entered", "cells": [{"value":"Empty","excluded":false}, {"value":"Empty","excluded":false}], "category_order": null },
-                    { "title": "B", "role": "Continuous", "source": "Entered", "cells": [], "category_order": null }
-                ]
-            }
-        }
-    });
-    assert!(serde_json::from_value::<DataSheet>(forged_sheet).is_err());
+    // 5. DataSheet JSON payload with ragged dataset rejects cleanly during serde::Deserialize
+    //    (start from a valid serialized sheet and mutate only one column length; CB-1955).
+    let base_mv = MultipleVariablesTable::new(2, 2).expect("valid mv");
+    let valid_sheet = DataSheet::new("forged", "Forged", TableArchetype::MultipleVariables(base_mv)).expect("valid sheet");
+    let valid_json = serde_json::to_value(&valid_sheet).expect("serialize valid sheet");
+    assert!(serde_json::from_value::<DataSheet>(valid_json.clone()).is_ok(), "baseline serialized sheet must deserialize cleanly");
+    let mut forged_sheet = valid_json;
+    forged_sheet["archetype"]["MultipleVariables"]["variables"][1]["cells"] = json!([]);
+    let err = serde_json::from_value::<DataSheet>(forged_sheet).expect_err("ragged variable column must fail deserialization");
+    let msg = err.to_string();
+    assert!(msg.contains("cells.len()") || msg.contains("row") || msg.contains("length"), "unexpected error for ragged MV column: {msg}");
     let _ = (DataSetColumn::new("T", 0, 1).expect("empty col"), VariableColumn::new("V", 0).expect("empty var"));
 }
 
