@@ -242,11 +242,29 @@ impl PlatformFileDialogAdapter for StubPlatformFileDialogAdapter {
 struct OsCommandCandidate {
     program: String,
     args: Vec<String>,
+    env: Vec<(String, String)>,
+    env_remove: Vec<String>,
 }
 
 impl OsCommandCandidate {
     fn new(program: impl Into<String>, args: &[&str]) -> Self {
-        Self { program: program.into(), args: args.iter().map(|&s| s.to_owned()).collect() }
+        Self::from_args(program, args.iter().map(|&s| s.to_owned()).collect())
+    }
+
+    fn from_args(program: impl Into<String>, args: Vec<String>) -> Self {
+        Self { program: program.into(), args, env: Vec::new(), env_remove: Vec::new() }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn without_env(mut self, key: impl Into<String>) -> Self {
+        self.env_remove.push(key.into());
+        self
     }
 }
 
@@ -501,6 +519,12 @@ fn run_candidate_with_stdio(
         .wall_timeout(bounds.wall_timeout)
         .idle_timeout(bounds.idle_timeout)
         .max_output_bytes(bounds.max_output_bytes);
+    for key in &candidate.env_remove {
+        cmd = cmd.env_remove(key);
+    }
+    for (key, value) in &candidate.env {
+        cmd = cmd.env(key, value);
+    }
     if !capture_output {
         cmd = cmd.discard_output();
     }
