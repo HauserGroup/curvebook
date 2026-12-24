@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::markup::{RichSpan, RichText, SpanSlope, SpanWeight, TextDirection};
 use crate::metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, measure_text_pt_with_typography_and_ctx,
-    reorder_rich_text_bidi, rich_contains_rtl, script_baseline_offset_pt,
+    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, is_invisible_ignorable_char, is_shaping_join_control,
+    measure_text_pt_with_typography_and_ctx, reorder_rich_text_bidi, rich_contains_rtl, script_baseline_offset_pt,
 };
 use crate::shaping::ot_shape::{ExportFaceTier, ExportSpanStyle, GidOutlineRequest, OtRunOptions, cluster_char, shape_sfnt_run_into};
 use crate::shaping::{
@@ -266,9 +266,12 @@ fn outline_visual_rich_text_rotated_inner(
             }
             let glyph_origin_y = line_y + y_offset;
             let stripped;
-            let clean_seg = if line_seg.chars().any(|ch| ch == '\r' || crate::metrics::is_invisible_ignorable_char(ch)) {
+            // Preserve ZWNJ/ZWJ (`is_shaping_join_control`) through OpenType shaping so Persian/Arabic
+            // letter joining matches the screen path (`CB-1794`).
+            let strip_before_shape = |ch: char| ch == '\r' || (is_invisible_ignorable_char(ch) && !is_shaping_join_control(ch));
+            let clean_seg = if line_seg.chars().any(strip_before_shape) {
                 let (gx, gy) = rotate_point(pen_x, glyph_origin_y, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
-                for ch in line_seg.chars().filter(|&ch| ch == '\r' || crate::metrics::is_invisible_ignorable_char(ch)) {
+                for ch in line_seg.chars().filter(|&ch| strip_before_shape(ch)) {
                     out.push(PositionedGlyphOutline {
                         codepoint: ch,
                         origin_x_pt: gx,
@@ -283,7 +286,7 @@ fn outline_visual_rich_text_rotated_inner(
                         underlined: false,
                     });
                 }
-                stripped = line_seg.chars().filter(|&ch| ch != '\r' && !crate::metrics::is_invisible_ignorable_char(ch)).collect::<String>();
+                stripped = line_seg.chars().filter(|&ch| !strip_before_shape(ch)).collect::<String>();
                 stripped.as_str()
             } else {
                 line_seg
@@ -418,6 +421,25 @@ impl ExportTypographyResolver<'_, '_, '_> {
             let glyph_x = *state.pen_x + ot.x_offset_em * state.glyph_size;
             let glyph_y = state.glyph_origin_y - ot.y_offset_em * state.glyph_size;
 
+            if is_shaping_join_control(ch) {
+                let (rot_x, rot_y) =
+                    rotate_point(*state.pen_x, state.glyph_origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+                state.out.push(PositionedGlyphOutline {
+                    codepoint: ch,
+                    origin_x_pt: rot_x,
+                    origin_y_pt: rot_y,
+                    advance_x_pt: 0.0,
+                    color: state.span.color,
+                    commands: Vec::new(),
+                    font_cache_id: 0,
+                    glyph_id: 0,
+                    font_size_pt: state.glyph_size,
+                    synthetic_slant: false,
+                    underlined: false,
+                });
+                continue;
+            }
+
             if ch.is_whitespace() {
                 *state.last_base = None;
                 let advance = state.glyph_size * ot.x_advance_em;
@@ -514,6 +536,24 @@ impl ExportTypographyResolver<'_, '_, '_> {
         last_base: &mut Option<BaseGlyphPlacement>,
         out: &mut Vec<PositionedGlyphOutline>,
     ) -> f64 {
+        if is_shaping_join_control(ch) {
+            let (rot_x, rot_y) =
+                rotate_point(placement.pen_x, placement.origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+            out.push(PositionedGlyphOutline {
+                codepoint: ch,
+                origin_x_pt: rot_x,
+                origin_y_pt: rot_y,
+                advance_x_pt: 0.0,
+                color: span.color,
+                commands: Vec::new(),
+                font_cache_id: 0,
+                glyph_id: 0,
+                font_size_pt: placement.size_pt,
+                synthetic_slant: false,
+                underlined: false,
+            });
+            return 0.0;
+        }
         if is_combining_mark(ch) {
             let mut resolved = self.resolve_combining_mark(ch, placement, span, last_base.as_mut());
             if rot.active && !resolved.commands.is_empty() {

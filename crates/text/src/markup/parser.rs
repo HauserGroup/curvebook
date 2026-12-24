@@ -2,7 +2,8 @@
 
 use curvebook_palette::Rgba8;
 
-use super::entities::{lookup_latex_escape, lookup_roman_operator, parse_html_entity};
+use super::entities::{lookup_greek_escape, lookup_latex_escape, lookup_roman_operator, parse_html_entity};
+use super::textbox::is_valid_font_family_attr;
 use super::{MAX_MARKUP_DEPTH, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, clamp_finite};
 
 #[derive(Debug, Clone)]
@@ -136,7 +137,7 @@ pub(super) fn parse_segment(input: &str, state: &mut StyleState, spans: &mut Vec
         };
 
         if ch == '\\'
-            && let Some((consumed, next_prev)) = handle_backslash(rest, state, spans, depth)
+            && let Some((consumed, next_prev)) = handle_backslash(rest, prev_char, state, spans, depth)
         {
             idx += consumed;
             prev_char = next_prev;
@@ -254,8 +255,9 @@ fn strip_tag_quotes(s: &str) -> &str {
 
 fn parse_html_tag(rest: &str) -> Option<(HtmlTag, usize)> {
     let after = rest.strip_prefix('<')?;
-    // Bound scan to 65 bytes so unclosed `<` runs stay O(1) (`CB-536`).
-    let close_pos = after.as_bytes().iter().take(65).position(|&b| b == b'>')?;
+    // Bound scan to 74 bytes so unclosed `<` runs stay O(1) (`CB-536`) while allowing up to
+    // `MAX_FONT_ATTR_BYTES` (64 bytes) inside `<font="...">` (`CB-1797`).
+    let close_pos = after.as_bytes().iter().take(74).position(|&b| b == b'>')?;
     let inner = after.get(..close_pos)?;
     if inner.is_empty() {
         return None;
@@ -294,7 +296,7 @@ fn parse_html_tag(rest: &str) -> Option<(HtmlTag, usize)> {
             HtmlTag::ColorOpen(parse_hex_rgba8(strip_tag_quotes(val))?)
         } else if key.eq_ignore_ascii_case("font") {
             let clean = strip_tag_quotes(val);
-            if clean.is_empty() || clean.len() > 48 || !clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_')) {
+            if !is_valid_font_family_attr(clean) {
                 return None;
             }
             HtmlTag::FontOpen(clean.to_owned())
@@ -383,7 +385,13 @@ fn pop_script_tag(state: &mut StyleState, target: SpanScript) {
     }
 }
 
-fn handle_backslash(rest: &str, state: &StyleState, spans: &mut Vec<RichSpan>, depth: usize) -> Option<(usize, Option<char>)> {
+fn handle_backslash(
+    rest: &str,
+    prev_char: Option<char>,
+    state: &StyleState,
+    spans: &mut Vec<RichSpan>,
+    depth: usize,
+) -> Option<(usize, Option<char>)> {
     let after = rest.get(1..)?;
     let first = after.chars().next()?;
 
@@ -394,7 +402,10 @@ fn handle_backslash(rest: &str, state: &StyleState, spans: &mut Vec<RichSpan>, d
         if matches!(name, "frac" | "dfrac" | "tfrac")
             && let Some((num, den, args_consumed)) = extract_frac_args(tail)
         {
-            return emit_parsed_fraction(num, den, state, spans, depth, 1 + name_len + args_consumed);
+            let total_consumed = 1 + name_len + args_consumed;
+            let after_frac = rest.get(total_consumed..).unwrap_or("");
+            let touches_neighbor = prev_char.is_some_and(char::is_alphanumeric) || starts_with_alphanumeric_token(after_frac);
+            return emit_parsed_fraction(num, den, state, spans, depth, total_consumed, touches_neighbor);
         }
 
         if name == "sqrt"
@@ -521,8 +532,35 @@ pub fn match_balanced_math_delimiters(rest: &str, delim_len: usize) -> Option<(&
     None
 }
 
+fn has_balanced_parens(s: &str) -> bool {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+        }
+    }
+    depth == 0
+}
+
 fn is_math_mode_content(inner: &str, after_close: &str) -> bool {
     if inner.trim().is_empty() {
+        return false;
+    }
+    if !has_balanced_parens(inner) {
         return false;
     }
     if after_close.chars().next().is_some_and(|c| c.is_ascii_digit()) {
@@ -724,7 +762,7 @@ fn handle_script_marker(
         let after_bs = after.get(1..)?;
         if after_bs.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
             let script_state = state.with_script(target_script);
-            let (consumed, next_prev) = handle_backslash(after, &script_state, spans, depth + 1)?;
+            let (consumed, next_prev) = handle_backslash(after, None, &script_state, spans, depth + 1)?;
             return Some((1 + consumed, next_prev));
         }
         return None;
@@ -888,6 +926,65 @@ fn needs_fraction_parens(spans: &[RichSpan]) -> bool {
     !(plain.chars().all(is_simple_fraction_char) && plain.chars().any(char::is_alphanumeric))
 }
 
+fn starts_with_alphanumeric_token(after: &str) -> bool {
+    let Some(first) = after.chars().next() else {
+        return false;
+    };
+    if first.is_alphanumeric() {
+        return true;
+    }
+    if first == '\\'
+        && let Some(tail) = after.get(1..)
+    {
+        let name_len = tail.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if let Some(name) = tail.get(..name_len) {
+            return lookup_greek_escape(name).is_some();
+        }
+    }
+    false
+}
+
+fn is_pure_number_token(s: &str) -> bool {
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            saw_digit = true;
+        } else if ch == '.' && !saw_dot {
+            saw_dot = true;
+        } else {
+            return false;
+        }
+    }
+    saw_digit
+}
+
+fn needs_denominator_parens(spans: &[RichSpan], base_script: SpanScript) -> bool {
+    if needs_fraction_parens(spans) {
+        return true;
+    }
+    let plain = spans_plain_text(spans);
+    if is_enclosed_in_parens(&plain) {
+        return false;
+    }
+    let mut base_chars = String::new();
+    for span in spans {
+        if span.script == base_script {
+            for ch in span.text.chars() {
+                if !matches!(ch, '\u{2032}' | '\u{2033}') {
+                    base_chars.push(ch);
+                }
+            }
+        }
+    }
+    if base_chars.is_empty() || is_pure_number_token(&base_chars) || base_chars.chars().count() == 1 {
+        return false;
+    }
+    // Multiple adjacent factors in the denominator (e.g. `2x`, `2π`, `ab`) require parentheses
+    // so `\frac{1}{2x}` renders as `1/(2x)` rather than `1/2x` (`CB-1791`).
+    true
+}
+
 fn emit_parsed_fraction(
     num: &str,
     den: &str,
@@ -895,6 +992,7 @@ fn emit_parsed_fraction(
     spans: &mut Vec<RichSpan>,
     depth: usize,
     total_consumed: usize,
+    touches_neighbor: bool,
 ) -> Option<(usize, Option<char>)> {
     let mut num_state = state.with_math();
     let mut num_spans = Vec::new();
@@ -904,8 +1002,11 @@ fn emit_parsed_fraction(
     parse_segment(trim_horiz_ws_nonempty(den), &mut den_state, &mut den_spans, depth + 1);
 
     let wrap_num = needs_fraction_parens(&num_spans);
-    let wrap_den = needs_fraction_parens(&den_spans);
+    let wrap_den = needs_denominator_parens(&den_spans, state.current_script());
 
+    if touches_neighbor {
+        push_styled(spans, "(", state);
+    }
     if wrap_num {
         push_styled(spans, "(", state);
     }
@@ -923,6 +1024,9 @@ fn emit_parsed_fraction(
         push_rich_span(spans, span);
     }
     if wrap_den {
+        push_styled(spans, ")", state);
+    }
+    if touches_neighbor {
         push_styled(spans, ")", state);
     }
 

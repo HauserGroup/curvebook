@@ -249,3 +249,52 @@ fn named_span_font_family_resolves_before_primary_and_warns_when_missing() {
         "measuring missing requested font must record fallback warning, got: {missing_measure_fb:?}"
     );
 }
+
+#[test]
+fn rtl_measurement_matches_outlined_width_and_preserves_zwnj_zero_width() {
+    use crate::glyph_paths::outline_rich_text_with_typography;
+    use crate::markup::RichText;
+    use crate::metrics::measure_text_pt_with_typography;
+    use crate::shaping::ExportTypography;
+
+    let typo = ExportTypography::global_default();
+    let arabic = RichText::plain("مرحبا بالعالم");
+    let measured = measure_text_pt_with_typography(&arabic, 12.0, typo, None);
+    let outlined = outline_rich_text_with_typography(&arabic, 0.0, 0.0, 12.0, typo, None);
+    let outlined_w: f64 = outlined.iter().map(|g| g.advance_x_pt).sum();
+    assert!((measured.width_pt - outlined_w).abs() < 1e-6, "RTL measured width {} must match outlined width {outlined_w}", measured.width_pt);
+
+    // ZWNJ (U+200C) and ZWJ (U+200D) stay in the shaped run with zero advance and zero visible contours (`CB-1794`).
+    let persian = RichText::plain("می\u{200C}خواهم");
+    let mut persian_fb = Vec::new();
+    let p_outlines = outline_rich_text_with_typography(&persian, 0.0, 0.0, 12.0, typo, Some(&mut persian_fb));
+    let p_measured = measure_text_pt_with_typography(&persian, 12.0, typo, None);
+    let p_outlined_w: f64 = p_outlines.iter().map(|g| g.advance_x_pt).sum();
+    assert!((p_measured.width_pt - p_outlined_w).abs() < 1e-6);
+    for g in p_outlines.iter().filter(|g| matches!(g.codepoint, '\u{200C}' | '\u{200D}')) {
+        assert_eq!(g.advance_x_pt, 0.0);
+        assert!(g.commands.is_empty());
+    }
+    assert!(
+        !persian_fb.iter().any(|ev| ev.sample_chars.contains(&'\u{200C}') || ev.sample_chars.contains(&'\u{200D}')),
+        "ZWNJ/ZWJ must not trigger fallback warnings: {persian_fb:?}"
+    );
+}
+
+#[test]
+fn cleanroom_vulgar_fractions_have_distinct_outlines() {
+    use crate::glyph_paths::{has_cleanroom_vector_outline, outline_rich_text_with_typography};
+    use crate::markup::RichText;
+    use crate::shaping::ExportTypography;
+
+    let cleanroom = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    for ch in ['¼', '½', '¾'] {
+        assert!(has_cleanroom_vector_outline(ch));
+    }
+    let q1 = outline_rich_text_with_typography(&RichText::plain("¼"), 0.0, 0.0, 12.0, &cleanroom, None);
+    let q2 = outline_rich_text_with_typography(&RichText::plain("½"), 0.0, 0.0, 12.0, &cleanroom, None);
+    let q3 = outline_rich_text_with_typography(&RichText::plain("¾"), 0.0, 0.0, 12.0, &cleanroom, None);
+    assert_ne!(q1[0].commands, q2[0].commands, "¼ and ½ must not share identical cleanroom outlines");
+    assert_ne!(q1[0].commands, q3[0].commands, "¼ and ¾ must not share identical cleanroom outlines");
+    assert_ne!(q2[0].commands, q3[0].commands, "½ and ¾ must not share identical cleanroom outlines");
+}

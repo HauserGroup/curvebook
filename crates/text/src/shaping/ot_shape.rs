@@ -10,7 +10,7 @@ use harfrust::{ClusterLevel, Direction, Feature, Font as HarfFont, Script, Shape
 
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline};
 use crate::markup::{SpanSlope, SpanWeight, TextDirection, shape_bidi_runs};
-use crate::metrics::{is_combining_mark, is_invisible_ignorable_char, is_wide_cjk};
+use crate::metrics::{is_combining_mark, is_invisible_ignorable_char, is_shaping_join_control, is_wide_cjk};
 
 use super::layout_ctx::{BoundedFifoCache, ShapePlanCacheKey, TextLayoutContext, with_thread_layout_ctx};
 use super::{
@@ -202,7 +202,7 @@ fn resolve_face_idx_in_order(faces: &[Arc<LoadedFontFace>], order: &[usize], ch:
 }
 
 fn is_run_breaking_char(ch: char) -> bool {
-    ch == '\t' || ch.is_control() || is_invisible_ignorable_char(ch)
+    ch == '\t' || ch.is_control() || (is_invisible_ignorable_char(ch) && !is_shaping_join_control(ch))
 }
 
 /// Split `segment` into contiguous `(byte_start, byte_end, Option<face_idx>)` sub-runs inside `out`.
@@ -212,7 +212,9 @@ fn itemize_sfnt_runs_into(faces: &[Arc<LoadedFontFace>], order: &[usize], segmen
 
     for (byte_idx, ch) in segment.char_indices() {
         let char_end = byte_idx + ch.len_utf8();
-        let face_idx = if is_run_breaking_char(ch) {
+        let face_idx = if is_shaping_join_control(ch) {
+            prev_face
+        } else if is_run_breaking_char(ch) {
             prev_face = None;
             None
         } else {
@@ -362,7 +364,7 @@ impl SystemFontSet {
                 break;
             };
             let ch = cluster_char(slice, ot.cluster);
-            let adv_em = if is_combining_mark(ch) {
+            let adv_em = if is_combining_mark(ch) || is_shaping_join_control(ch) {
                 0.0
             } else if is_mono {
                 if is_wide_cjk(ch) { ot.x_advance_em.max(ctx.em.mono_cell_em) } else { ctx.em.mono_cell_em }
@@ -375,8 +377,8 @@ impl SystemFontSet {
             let x_px = *sink.pen_x + ot.x_offset_em * ctx.glyph_px;
             let y_px = sink.y_line - ot.y_offset_em * ctx.glyph_px;
             let advance_px = adv_em * ctx.glyph_px;
-            let glyph_id = (ot.gid != 0).then_some(ot.gid);
-            let (used_vector_fallback, missing_glyph) = if glyph_id.is_some() || ch.is_whitespace() {
+            let glyph_id = if is_shaping_join_control(ch) { None } else { (ot.gid != 0).then_some(ot.gid) };
+            let (used_vector_fallback, missing_glyph) = if glyph_id.is_some() || ch.is_whitespace() || is_shaping_join_control(ch) {
                 (false, false)
             } else if has_cleanroom_vector_outline(ch) {
                 (true, false)
@@ -500,8 +502,9 @@ impl ExportTypography {
         layout_ctx: &mut TextLayoutContext,
     ) -> f64 {
         let stripped;
-        let clean_slice = if line_slice.chars().any(|ch| ch == '\r' || is_invisible_ignorable_char(ch)) {
-            stripped = line_slice.chars().filter(|&ch| ch != '\r' && !is_invisible_ignorable_char(ch)).collect::<String>();
+        let strip_char = |ch: char| ch == '\r' || (is_invisible_ignorable_char(ch) && !is_shaping_join_control(ch));
+        let clean_slice = if line_slice.chars().any(strip_char) {
+            stripped = line_slice.chars().filter(|&ch| !strip_char(ch)).collect::<String>();
             stripped.as_str()
         } else {
             line_slice
@@ -523,7 +526,7 @@ impl ExportTypography {
                 self.record_tier_fallback_for_slice(tier, face, style.requested_family, slice, fallbacks);
                 for &ot in &layout_ctx.ot_glyph_scratch {
                     let ch = cluster_char(slice, ot.cluster);
-                    if !is_combining_mark(ch) {
+                    if !is_combining_mark(ch) && !is_shaping_join_control(ch) {
                         total_em += ot.x_advance_em;
                     }
                 }
@@ -541,7 +544,9 @@ impl ExportTypography {
         let mut prev_tier: Option<ExportFaceTier> = None;
         for (byte_idx, ch) in text.char_indices() {
             let char_end = byte_idx + ch.len_utf8();
-            let tier = if ch == '\n' || ch == '\r' || ch == '\t' || is_invisible_ignorable_char(ch) {
+            let tier = if is_shaping_join_control(ch) {
+                prev_tier
+            } else if ch == '\n' || ch == '\r' || ch == '\t' || is_invisible_ignorable_char(ch) {
                 prev_tier = None;
                 None
             } else {

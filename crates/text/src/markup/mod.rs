@@ -14,7 +14,10 @@ pub use equation::{EquationSegment, parse_equation_segments, unwrap_outer_math_d
 pub use parser::{
     TexDelimiter, extract_braced, extract_braced_opt_ws, match_balanced_math_delimiters, parse_hex_rgba8, parse_markup, parse_tex_delimiter_token,
 };
-pub use textbox::{TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, parse_explicit_text_align, parse_text_box_directives};
+pub use textbox::{
+    MAX_FONT_ATTR_BYTES, TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, is_valid_font_family_attr, parse_explicit_text_align,
+    parse_text_box_directives, sanitize_font_family_attr,
+};
 
 use curvebook_palette::Rgba8;
 use serde::{Deserialize, Serialize};

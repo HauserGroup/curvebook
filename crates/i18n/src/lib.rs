@@ -236,8 +236,21 @@ pub fn normalize_locale(locale: &str) -> &'static str {
         return "pt-BR";
     }
     if primary == "zh" {
-        let is_traditional = normalized.split('-').skip(1).any(|sub| matches!(sub, "tw" | "hk" | "mo" | "hant"));
-        return if is_traditional { "zh-TW" } else { "zh-CN" };
+        // Explicit script (`hans`/`hant`) takes precedence over region (`tw`/`hk`/`mo`) (`CB-1862`).
+        let mut subtags = normalized.split('-').skip(1);
+        let mut has_traditional_region = false;
+        for sub in &mut subtags {
+            if sub == "hans" {
+                return "zh-CN";
+            }
+            if sub == "hant" {
+                return "zh-TW";
+            }
+            if matches!(sub, "tw" | "hk" | "mo") {
+                has_traditional_region = true;
+            }
+        }
+        return if has_traditional_region { "zh-TW" } else { "zh-CN" };
     }
     if primary == "he" || primary == "iw" {
         return "he";
@@ -1017,3 +1030,19 @@ pub fn verify_untranslated_report_for_commands(commands: &[(&str, &str)]) -> Res
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod zh_script_tests {
+    use super::normalize_locale;
+
+    #[test]
+    fn zh_hans_script_takes_precedence_over_hk_mo_tw_regions() {
+        assert_eq!(normalize_locale("zh-Hans-HK"), "zh-CN");
+        assert_eq!(normalize_locale("zh-Hans-MO"), "zh-CN");
+        assert_eq!(normalize_locale("zh-Hans-TW"), "zh-CN");
+        assert_eq!(normalize_locale("zh-Hant-CN"), "zh-TW");
+        assert_eq!(normalize_locale("zh-HK"), "zh-TW");
+        assert_eq!(normalize_locale("zh-MO"), "zh-TW");
+        assert_eq!(normalize_locale("zh-TW"), "zh-TW");
+    }
+}

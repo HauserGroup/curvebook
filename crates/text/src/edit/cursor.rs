@@ -27,10 +27,24 @@ pub struct ClusterCursor {
 }
 
 /// Returns `true` when `ch` extends the preceding base character as part of one grapheme cluster
-/// (combining marks, variation selectors, or zero-width joiner).
+/// (combining marks, variation selectors, zero-width joiner, emoji skin-tone modifiers, or tag chars).
 #[must_use]
 fn is_cluster_extender(ch: char) -> bool {
-    is_combining_mark(ch) || ch == '\u{200D}' || matches!(ch as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+    is_combining_mark(ch) || ch == '\u{200D}' || matches!(ch as u32, 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
+}
+
+#[must_use]
+const fn is_regional_indicator(ch: char) -> bool {
+    matches!(ch as u32, 0x1F1E6..=0x1F1FF)
+}
+
+/// Count consecutive Regional Indicator codepoints immediately preceding `pos` in `s` (UAX #29 GB12/GB13).
+#[must_use]
+fn preceding_ri_count(s: &str, pos: usize) -> usize {
+    let Some(prefix) = s.get(..pos) else {
+        return 0;
+    };
+    prefix.chars().rev().take_while(|&ch| is_regional_indicator(ch)).count()
 }
 
 /// Snap `byte` backward to the start of its enclosing grapheme cluster in `s`.
@@ -49,19 +63,23 @@ pub fn floor_cluster(s: &str, byte: usize) -> usize {
             break;
         }
         let preceded_by_zwj = prefix.ends_with('\u{200D}');
-        if !is_cluster_extender(ch) && !preceded_by_zwj {
+        let second_of_flag_pair = is_regional_indicator(ch) && !preceding_ri_count(s, pos).is_multiple_of(2);
+        if !is_cluster_extender(ch) && !preceded_by_zwj && !second_of_flag_pair {
             break;
         }
         let Some((prev_idx, _)) = prefix.char_indices().next_back() else {
             break;
         };
         pos = prev_idx;
+        if second_of_flag_pair {
+            break;
+        }
     }
     pos
 }
 
-/// Step backward by one grapheme cluster from `byte` in `s` without splitting combining marks
-/// or `\r\n` pairs.
+/// Step backward by one grapheme cluster from `byte` in `s` without splitting combining marks,
+/// emoji skin-tone modifiers, Regional Indicator flag pairs, or `\r\n` pairs.
 #[must_use]
 pub fn prev_cluster(s: &str, byte: usize) -> usize {
     let mut pos = floor_cluster(s, byte);
@@ -78,6 +96,14 @@ pub fn prev_cluster(s: &str, byte: usize) -> usize {
         if ch == '\n' && pos > 0 && s.get(..pos).is_some_and(|prefix| prefix.ends_with('\r')) {
             return pos - 1;
         }
+        if is_regional_indicator(ch) {
+            if !preceding_ri_count(s, pos).is_multiple_of(2)
+                && let Some((pair_start, _)) = s.get(..pos).and_then(|prefix| prefix.char_indices().next_back())
+            {
+                return pair_start;
+            }
+            return pos;
+        }
         if !is_cluster_extender(ch) {
             // If preceded by ZWJ, keep walking back across the joined cluster.
             if pos > 0 && s.get(..pos).is_some_and(|prefix| prefix.ends_with('\u{200D}')) {
@@ -89,8 +115,8 @@ pub fn prev_cluster(s: &str, byte: usize) -> usize {
     pos
 }
 
-/// Step forward by one grapheme cluster from `byte` in `s` without splitting combining marks
-/// or `\r\n` pairs.
+/// Step forward by one grapheme cluster from `byte` in `s` without splitting combining marks,
+/// emoji skin-tone modifiers, Regional Indicator flag pairs, or `\r\n` pairs.
 #[must_use]
 pub fn next_cluster(s: &str, byte: usize) -> usize {
     let start = floor_char(s, byte);
@@ -105,8 +131,15 @@ pub fn next_cluster(s: &str, byte: usize) -> usize {
     if first == '\r' && s.get(end..).is_some_and(|tail| tail.starts_with('\n')) {
         return end + 1;
     }
+    let mut pair_ri = is_regional_indicator(first) && preceding_ri_count(s, start).is_multiple_of(2);
     let mut after_zwj = first == '\u{200D}';
     for (rel_idx, ch) in chars {
+        if pair_ri && is_regional_indicator(ch) {
+            end = start + rel_idx + ch.len_utf8();
+            pair_ri = false;
+            continue;
+        }
+        pair_ri = false;
         if after_zwj {
             end = start + rel_idx + ch.len_utf8();
             after_zwj = ch == '\u{200D}';
@@ -158,10 +191,13 @@ impl ClusterCursor {
         Self { byte_offset: target, affinity: TextAffinity::Downstream }
     }
 
-    /// Move one word forward, snapped to a cluster boundary.
+    /// Move one word forward, snapped to a cluster boundary (advancing past any enclosing
+    /// cluster rather than snapping backward into a stall; `CB-1792`).
     #[must_use]
     pub fn move_word_right(self, text: &str) -> Self {
-        let target = floor_cluster(text, next_word(text, self.byte_offset));
+        let raw = next_word(text, self.byte_offset);
+        let floored = floor_cluster(text, raw);
+        let target = if floored < raw { next_cluster(text, floored) } else { floored };
         Self { byte_offset: target, affinity: TextAffinity::Upstream }
     }
 

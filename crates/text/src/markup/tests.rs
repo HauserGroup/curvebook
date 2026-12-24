@@ -64,7 +64,7 @@ fn parse_markup_handles_sqrt_roman_operators_math_symbols_and_nested_braces() {
     assert_eq!(parse_markup(r"\sqrt").plain_text(), "√");
 
     let ops = parse_markup(r"<i>\log x + \ln y + \exp z + \sin\theta + \cos\phi + \tan\psi + \max(a) + \min(b)</i>");
-    assert_eq!(ops.plain_text(), "log x + ln y + exp z + sinθ + cosφ + tanψ + max(a) + min(b)");
+    assert_eq!(ops.plain_text(), "log x + ln y + exp z + sinθ + cos\u{03D5} + tanψ + max(a) + min(b)");
     for op in ["log", "ln", "exp", "sin", "cos", "tan", "max", "min"] {
         assert!(ops.spans.iter().any(|s| s.text.contains(op) && s.slope == SpanSlope::Upright), "missing upright op {op}");
     }
@@ -488,4 +488,45 @@ fn unbraced_numeric_script_tokens_include_decimal_fractional_part() {
     let multi_dot = parse_markup("10^1.2.3");
     assert_eq!(multi_dot.spans[1].text, "1.2");
     assert_eq!(multi_dot.spans[2].text, ".3");
+}
+
+#[test]
+fn inline_fractions_parenthesize_adjacent_tokens_and_compound_denominators() {
+    assert_eq!(parse_markup(r"3\frac{1}{2}").plain_text(), "3(1/2)");
+    assert_eq!(parse_markup(r"\frac{1}{2}x").plain_text(), "(1/2)x");
+    assert_eq!(parse_markup(r"\frac{1}{2x}").plain_text(), "1/(2x)");
+    assert_eq!(parse_markup(r"\frac{1}{2\pi}").plain_text(), "1/(2\u{03C0})");
+    assert_eq!(parse_markup(r"\frac{1}{2}\pi").plain_text(), "(1/2)\u{03C0}");
+    assert_eq!(parse_markup(r"\frac{1}{2}").plain_text(), "1/2");
+    assert_eq!(parse_markup(r"\frac{V}{K_m}").plain_text(), "V/Km");
+}
+
+#[test]
+fn tex_varepsilon_varphi_follow_tex_forms_while_html_entities_stay_unchanged() {
+    assert_eq!(parse_markup(r"\varepsilon").plain_text(), "\u{03B5}");
+    assert_eq!(parse_markup(r"\epsilon").plain_text(), "\u{03F5}");
+    assert_eq!(parse_markup(r"\varphi").plain_text(), "\u{03C6}");
+    assert_eq!(parse_markup(r"\phi").plain_text(), "\u{03D5}");
+    assert_eq!(parse_markup("&epsilon;").plain_text(), "\u{03B5}");
+    assert_eq!(parse_markup("&phi;").plain_text(), "\u{03C6}");
+}
+
+#[test]
+fn currency_pairs_with_unbalanced_parentheses_preserve_dollar_signs() {
+    assert_eq!(parse_markup("Cost ($/kg) and Price ($/L)").plain_text(), "Cost ($/kg) and Price ($/L)");
+    assert_eq!(parse_markup("($10/hr) vs ($20/hr)").plain_text(), "($10/hr) vs ($20/hr)");
+    // Balanced math expressions still enter math mode.
+    assert_eq!(parse_markup("$f(x) = a/b$").plain_text(), "f(x) = a/b");
+}
+
+#[test]
+fn font_family_attr_rule_is_shared_between_textbox_writer_and_markup_parser() {
+    use super::{TextBoxStylePatch, apply_text_box_style_patch};
+
+    for fam in ["Foo, Bar", "Georgia, serif", "游ゴシック", &"a".repeat(60)] {
+        let (patched, _) = apply_text_box_style_patch("Label", 12.0, &TextBoxStylePatch { font_family: Some(fam.to_owned()), ..Default::default() });
+        let parsed = parse_markup(&patched);
+        assert_eq!(parsed.plain_text(), "Label", "parser must accept writer output `{patched}` for font `{fam}`");
+        assert_eq!(parsed.spans.first().and_then(|s| s.font_family.as_deref()), Some(fam));
+    }
 }

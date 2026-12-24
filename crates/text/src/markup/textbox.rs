@@ -102,9 +102,22 @@ fn strip_all_attr_tags(input: &str, open_prefix: &str, close_tag: &str) -> Strin
 
 /// Maximum byte length of a `<font="...">` attribute value so it always fits within
 /// [`find_bounded_attr_tag_end`]'s 66-byte scan window (64 value bytes + `">`).
-const MAX_FONT_ATTR_BYTES: usize = 64;
+pub const MAX_FONT_ATTR_BYTES: usize = 64;
 
-fn sanitize_font_family_attr(raw: &str) -> Option<String> {
+/// Canonical validator shared by `<font="...">` markup parsing, serialization, and text-box
+/// patching (`CB-1797`).
+#[must_use]
+pub fn is_valid_font_family_attr(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_FONT_ATTR_BYTES
+        && name == name.trim()
+        && name.chars().all(|c| !c.is_control() && !matches!(c, '"' | '<' | '>'))
+}
+
+/// Sanitize a raw font family string to the canonical `<font="...">` attribute format, returning
+/// `None` if no valid characters remain (`CB-1797`).
+#[must_use]
+pub fn sanitize_font_family_attr(raw: &str) -> Option<String> {
     let cleaned: String = raw.chars().filter(|&c| !c.is_control() && !matches!(c, '"' | '<' | '>')).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
@@ -115,7 +128,7 @@ fn sanitize_font_family_attr(raw: &str) -> Option<String> {
         end -= 1;
     }
     let bounded = trimmed.get(..end).unwrap_or("").trim();
-    (!bounded.is_empty()).then(|| bounded.to_owned())
+    is_valid_font_family_attr(bounded).then(|| bounded.to_owned())
 }
 
 fn parse_text_box_directives_raw(input: &str) -> (Option<TextBoxAlign>, Option<f64>, &str) {

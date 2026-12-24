@@ -454,7 +454,7 @@ pub fn next_char(s: &str, byte: usize) -> usize {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '\'' | '\u{2019}')
+    c.is_alphanumeric() || matches!(c, '_' | '\'' | '\u{2019}') || crate::metrics::is_combining_mark(c)
 }
 
 /// Byte offset of the start of the previous word from `byte`.
@@ -619,7 +619,7 @@ fn byte_at_line_col(s: &str, start: usize, end: usize, goal_col: usize) -> usize
 // ---------- lossless markup serialization ----------
 
 fn is_valid_font_tag_name(fam: &str) -> bool {
-    !fam.is_empty() && fam.len() <= 48 && fam.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+    crate::markup::is_valid_font_family_attr(fam)
 }
 
 fn escape_markup_literal(text: &str, out: &mut String) {
@@ -818,5 +818,39 @@ mod tests {
         let gamma_off = multi.find('γ').expect("gamma");
         assert_eq!(prev_word(multi, multi.len()), gamma_off);
         assert_eq!(prev_word(multi, gamma_off), 0);
+    }
+
+    #[test]
+    fn word_navigation_and_selection_include_combining_marks() {
+        let s = "x\u{0304} value";
+        let xbar_end = "x\u{0304}".len();
+        assert_eq!(next_word(s, 0), xbar_end);
+        assert_eq!(word_at(s, 0), 0..xbar_end);
+        assert_eq!(word_at(s, 1), 0..xbar_end);
+        let c1 = ClusterCursor::downstream(0).move_word_right(s);
+        assert_eq!(c1.byte_offset, xbar_end, "move_word_right must advance past combining mark cluster");
+        let c2 = c1.move_word_right(s);
+        assert_eq!(c2.byte_offset, s.len());
+        let back = c1.move_word_left(s);
+        assert_eq!(back.byte_offset, 0);
+    }
+
+    #[test]
+    fn cluster_navigation_keeps_skin_tones_and_regional_indicator_flags_intact() {
+        let tone = "\u{1F44D}\u{1F3FD}a";
+        let tone_len = "\u{1F44D}\u{1F3FD}".len();
+        assert_eq!(next_cluster(tone, 0), tone_len);
+        assert_eq!(prev_cluster(tone, tone_len), 0);
+        assert_eq!(floor_cluster(tone, 4), 0);
+
+        let flags = "\u{1F1FA}\u{1F1F8}\u{1F1EC}\u{1F1E7}x";
+        let us_len = "\u{1F1FA}\u{1F1F8}".len();
+        let both_len = "\u{1F1FA}\u{1F1F8}\u{1F1EC}\u{1F1E7}".len();
+        assert_eq!(next_cluster(flags, 0), us_len);
+        assert_eq!(next_cluster(flags, us_len), both_len);
+        assert_eq!(prev_cluster(flags, both_len), us_len);
+        assert_eq!(prev_cluster(flags, us_len), 0);
+        assert_eq!(floor_cluster(flags, 4), 0);
+        assert_eq!(floor_cluster(flags, us_len + 4), us_len);
     }
 }
