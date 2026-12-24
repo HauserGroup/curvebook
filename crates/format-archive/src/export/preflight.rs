@@ -1,8 +1,8 @@
 //! Preflight audit and warning generation for data-only `.prism` export (`CB-518`, `CB-811`).
 
 use curvebook_doc::{
-    ColumnDesignHint, LevelOrderKind, ProjectDocument, ReplicateStacking, SequenceProgression, SubcolumnMode, TableArchetype, VariableSource,
-    XColumnMode,
+    CellValue, ColumnDesignHint, LevelOrderKind, ProjectDocument, ReplicateStacking, SequenceProgression, SubcolumnMode, TableArchetype,
+    VariableRole, VariableSource, XColumnMode,
 };
 
 use curvebook_format_core::error::{ImportWarning, ImportWarningKind};
@@ -10,7 +10,7 @@ use curvebook_format_core::export_preflight::{
     ExportDroppedKind, ExportPreflight, ExportPreflightMessages, build_data_only_export_preflight, collect_numeric_looking_text_cells,
 };
 
-use super::data::requires_numeric_elapsed_x;
+use super::data::{normalize_datetime_unit, requires_numeric_elapsed_x};
 
 const ARCHIVE_PREFLIGHT_MESSAGES: ExportPreflightMessages = ExportPreflightMessages {
     analyses_detail: "`.prism` export stores data tables, info sheets, and data-sheet floating notes only",
@@ -37,13 +37,37 @@ fn collect_archive_archetype_preflight_notes(
                 XColumnMode::GeneratedSequence { progression: SequenceProgression::Geometric, .. } => {
                     unrep_items.push(format!("{title}: geometric X sequence materialized as explicit numeric X values"));
                 }
-                XColumnMode::Numbers { subcolumn_mode } if subcolumn_mode.subcolumn_count() > 2 => {
-                    unrep_items.push(format!("{title}: X subcolumn mode {subcolumn_mode:?} truncated to 2 subcolumns"));
-                }
+                XColumnMode::Numbers { subcolumn_mode } => match subcolumn_mode {
+                    SubcolumnMode::Single | SubcolumnMode::MeanSd => {}
+                    SubcolumnMode::RawReplicates(n) if *n <= 1 => {}
+                    SubcolumnMode::RawReplicates(n) => {
+                        unrep_items.push(format!("{title}: X replicates ({n} subcolumns) summarized to Mean and SD for `.prism` export"));
+                    }
+                    SubcolumnMode::MeanSdN => {
+                        unrep_items.push(format!("{title}: X subcolumn mode {subcolumn_mode:?} truncated to 2 subcolumns (Mean and SD; N omitted)"));
+                    }
+                    SubcolumnMode::MeanSemN => {
+                        unrep_items.push(format!("{title}: X subcolumn mode {subcolumn_mode:?} converted from SEM and N to Mean and SD"));
+                    }
+                    SubcolumnMode::MeanCvN => {
+                        unrep_items.push(format!("{title}: X subcolumn mode {subcolumn_mode:?} converted from %CV to Mean and SD (N omitted)"));
+                    }
+                    SubcolumnMode::MeanSem | SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
+                        unrep_items.push(format!(
+                            "{title}: X subcolumn mode {subcolumn_mode:?} cannot be converted to symmetric X SD; exported X central values only"
+                        ));
+                    }
+                },
                 XColumnMode::DateOrElapsedTime { unit_label } if requires_numeric_elapsed_x(xy, unit_label) => {
-                    unrep_items.push(format!(
-                        "{title} (elapsed X values exported as numbers because coordinates cannot be represented at millisecond precision)"
-                    ));
+                    if normalize_datetime_unit(unit_label).is_none() {
+                        unrep_items.push(format!(
+                            "{title} (elapsed X unit `{unit_label}` is not a standard `.prism` timeSpan unit; exported as numeric X values)"
+                        ));
+                    } else {
+                        unrep_items.push(format!(
+                            "{title} (elapsed X values exported as numbers because coordinates cannot be represented at millisecond precision)"
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -101,6 +125,12 @@ fn collect_archive_archetype_preflight_notes(
                 }
                 if col.level_order.order != LevelOrderKind::EntryOrder || col.level_order.reversed {
                     unrep_items.push(format!("{title}: {} (custom categorical level_order)", col.title));
+                }
+                if matches!(col.role, VariableRole::Continuous | VariableRole::Calculated)
+                    && col.cells.iter().any(|c| matches!(c.value, CellValue::Text(_)))
+                {
+                    unrep_items
+                        .push(format!("{title}: `{}` (continuous variable containing text cells exported as categorical in `.prism`)", col.title));
                 }
             }
         }

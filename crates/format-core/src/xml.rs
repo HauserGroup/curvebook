@@ -484,6 +484,35 @@ impl<'opts> XmlTreeBuilder<'opts> {
         Ok(())
     }
 
+    fn flush_pending_text_exact_leaf(&mut self, offset: usize) -> Result<(), FormatError> {
+        if self.pending_text.is_empty() {
+            return Ok(());
+        }
+        let text = std::mem::take(&mut self.pending_text);
+        if !self.stack.is_empty() {
+            if !is_xml_whitespace_only(&text) {
+                self.bump_node_count(offset, "text node")?;
+            }
+            if self.stack.last().is_some_and(|parent| parent.children.is_empty() && parent.children.capacity() == 0) {
+                self.charge_dom_heap_bytes(std::mem::size_of::<XmlNode>(), offset)?;
+                self.charge_dom_heap_bytes(string_heap_cost(text.len()), offset)?;
+                if let Some(parent) = self.stack.last_mut() {
+                    parent.children.reserve_exact(1);
+                    parent.children.push(XmlNode::Text(text));
+                }
+                return Ok(());
+            }
+            if let Some((old_len, old_cap)) = self.stack.last().map(|parent| (parent.children.len(), parent.children.capacity())) {
+                self.charge_vec_growth_parts::<XmlNode>(old_len, old_cap, offset)?;
+                self.charge_dom_heap_bytes(string_heap_cost(text.len()), offset)?;
+                if let Some(parent) = self.stack.last_mut() {
+                    parent.children.push(XmlNode::Text(text));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn flush_pending_text(&mut self, offset: usize) -> Result<(), FormatError> {
         if self.pending_text.is_empty() {
             return Ok(());
@@ -702,7 +731,11 @@ impl<'opts> XmlTreeBuilder<'opts> {
                 self.attach_completed_element(el, diag_offset)
             }
             Event::End(end) => {
-                self.flush_pending_text(diag_offset)?;
+                if self.stack.last().is_some_and(|el| el.children.is_empty()) && !self.pending_text.is_empty() {
+                    self.flush_pending_text_exact_leaf(diag_offset)?;
+                } else {
+                    self.flush_pending_text(diag_offset)?;
+                }
                 let close_qname = end.name();
                 let close_name: &str = close_qname.as_ref();
                 let Some(el) = self.stack.pop() else {

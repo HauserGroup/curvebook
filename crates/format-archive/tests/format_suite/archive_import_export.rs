@@ -376,3 +376,328 @@ fn prism_survival_and_posttest_translation_and_transform_cache_width_alignment()
     assert!(view_json.len() < 4096, "ArchiveDocumentRef must omit raw image bytes, got {} bytes", view_json.len());
     let _ = ZipArchive::from_bytes(&bytes).unwrap();
 }
+
+#[test]
+fn prism_xy_x_subcolumns_elapsed_units_limits_and_mv_export_fidelity() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
+
+    // CB-1761: XY X subcolumn modes never mislabel replicates/SEM/limits as SD.
+    let mut doc = ProjectDocument::new("XY X Subcolumns").unwrap();
+
+    // 1. RawReplicates(3) X -> mean & sample SD in y_errorBar.
+    let mut xy_reps =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(3) }, SubcolumnMode::Single, 1, 1).unwrap();
+    xy_reps.x_cells[0] = vec![Cell::number(10.0), Cell::number(12.0), Cell::number(14.0)];
+    xy_reps.data_sets[0].cells[0] = vec![Cell::number(1.0)];
+    doc.add_data_sheet(DataSheet::new("xy-reps", "XY Reps", TableArchetype::Xy(xy_reps)).unwrap()).unwrap();
+
+    // 2. MeanSemN X -> SD = SEM * sqrt(N).
+    let mut xy_semn =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSemN }, SubcolumnMode::Single, 1, 1).unwrap();
+    xy_semn.x_cells[0] = vec![Cell::number(10.0), Cell::number(2.0), Cell::number(4.0)];
+    xy_semn.data_sets[0].cells[0] = vec![Cell::number(2.0)];
+    doc.add_data_sheet(DataSheet::new("xy-semn", "XY SemN", TableArchetype::Xy(xy_semn)).unwrap()).unwrap();
+
+    // 3. MeanSem X -> y_single central value only (SEM never written as SD).
+    let mut xy_sem = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem }, SubcolumnMode::Single, 1, 1).unwrap();
+    xy_sem.x_cells[0] = vec![Cell::number(10.0), Cell::number(2.0)];
+    xy_sem.data_sets[0].cells[0] = vec![Cell::number(3.0)];
+    doc.add_data_sheet(DataSheet::new("xy-sem", "XY Sem", TableArchetype::Xy(xy_sem)).unwrap()).unwrap();
+
+    // CB-1762: Unknown elapsed-time unit ("months") stays numeric y_single rather than Minutes.
+    let mut xy_months =
+        XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("months") }, SubcolumnMode::Single, 1, 2).unwrap();
+    xy_months.x_title = String::from("Follow-up");
+    xy_months.x_cells[0] = vec![Cell::number(1.0)];
+    xy_months.x_cells[1] = vec![Cell::number(3.0)];
+    xy_months.data_sets[0].cells[0] = vec![Cell::number(10.0)];
+    xy_months.data_sets[0].cells[1] = vec![Cell::number(20.0)];
+    doc.add_data_sheet(DataSheet::new("xy-months", "XY Months", TableArchetype::Xy(xy_months)).unwrap()).unwrap();
+
+    // CB-1767: UpperLowerLimits with missing center and inverted limits emit explicit warnings.
+    let mut col_lim = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::UpperLowerLimits, 1, 2).unwrap();
+    col_lim.data_sets[0].title = String::from("CI");
+    col_lim.data_sets[0].cells[0] = vec![Cell::empty(), Cell::number(5.0), Cell::number(15.0)];
+    col_lim.data_sets[0].cells[1] = vec![Cell::number(10.0), Cell::number(12.0), Cell::number(8.0)];
+    doc.add_data_sheet(DataSheet::new("col-lim", "Limits", TableArchetype::Column(col_lim)).unwrap()).unwrap();
+
+    // CB-1769: Continuous MultipleVariables column with text cell warns when coerced to categorical.
+    let mut mv = MultipleVariablesTable::new(1, 2).unwrap();
+    mv.variables[0].title = String::from("Dose");
+    mv.variables[0].lock_role(VariableRole::Continuous);
+    mv.variables[0].cells[0] = Cell::number(1.0);
+    mv.variables[0].cells[1] = Cell::text("ND");
+    doc.add_data_sheet(DataSheet::new("mv-mixed", "MV Mixed", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let exported = export_prism_bytes(&doc).unwrap();
+    let dropped_has =
+        |needle: &str| exported.preflight.dropped.iter().any(|d| d.summary.contains(needle) || d.items.iter().any(|it| it.contains(needle)));
+    assert!(dropped_has("X replicates (3 subcolumns)"), "preflight={:?}", exported.preflight.dropped);
+    assert!(dropped_has("MeanSemN"), "preflight={:?}", exported.preflight.dropped);
+    assert!(dropped_has("MeanSem"), "preflight={:?}", exported.preflight.dropped);
+    assert!(dropped_has("months"), "preflight={:?}", exported.preflight.dropped);
+    assert!(
+        exported.preflight.dropped.iter().any(|d| d.items.iter().any(|it| it.contains("Dose") && it.contains("categorical"))),
+        "preflight={:?}",
+        exported.preflight.dropped
+    );
+    assert!(exported.warnings.iter().any(|w| w.message.contains("no central value")), "warnings={:?}", exported.warnings);
+    assert!(exported.warnings.iter().any(|w| w.message.contains("clamped to 0")), "warnings={:?}", exported.warnings);
+
+    let re = import_prism_bytes(&exported.bytes).unwrap();
+    let TableArchetype::Xy(re_reps) = &re.document.data_sheets[0].archetype else { panic!("expected XY") };
+    assert_eq!(re_reps.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd });
+    assert_eq!(re_reps.x_cells[0][0].active_number(), Some(12.0));
+    assert!((re_reps.x_cells[0][1].active_number().unwrap() - 2.0).abs() < 1e-12);
+
+    let TableArchetype::Xy(re_semn) = &re.document.data_sheets[1].archetype else { panic!("expected XY") };
+    assert_eq!(re_semn.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd });
+    assert_eq!(re_semn.x_cells[0][0].active_number(), Some(10.0));
+    assert!((re_semn.x_cells[0][1].active_number().unwrap() - 4.0).abs() < 1e-12);
+
+    let TableArchetype::Xy(re_sem) = &re.document.data_sheets[2].archetype else { panic!("expected XY") };
+    assert_eq!(re_sem.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single });
+    assert_eq!(re_sem.x_cells[0][0].active_number(), Some(10.0));
+
+    let TableArchetype::Xy(re_months) = &re.document.data_sheets[3].archetype else { panic!("expected XY") };
+    assert_eq!(re_months.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single });
+    assert_eq!(re_months.x_title, "Follow-up (months)");
+    assert_eq!(re_months.x_cells[0][0].active_number(), Some(1.0));
+    assert_eq!(re_months.x_cells[1][0].active_number(), Some(3.0));
+}
+
+#[test]
+fn prism_frozen_posttest_truncation_series_x_and_info_code_import_fidelity() {
+    use curvebook_doc::{AnalysisSpec, ConstantValue, DescriptiveSpec, ResultCell, ResultSheet};
+    use curvebook_format_archive::{CachedAnalysisReference, CachedPairwiseRef, compare_recomputed_against_reference};
+
+    // CB-1763 (frozen analysis), CB-1764 (unmapped post-test with cached pairwise),
+    // CB-1765 (truncated result tab cols), CB-1766 (series X in result view),
+    // CB-1768 (leading-zero/long-digit info constants), CB-1762 (unknown timeSpan unit on import).
+    let mut zw = ZipWriter::new();
+    zw.add_file(
+        "document.json",
+        serde_json::to_vec(&json!({
+            "formatVersion": "1",
+            "sheets": {
+                "data": ["d1"],
+                "info": ["i1"],
+                "analyses": ["a-frozen", "a-post", "a-wide", "a-series"],
+                "graphs": [],
+                "layouts": []
+            },
+            "sheetAttributesMap": {
+                "a-frozen": { "title": { "string": "Frozen ANOVA" }, "isFrozen": true }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Data sheet with unknown timeSpan unit ("Years") -> CB-1762 keeps raw H:MM:SS text.
+    zw.add_file(
+        "data/sheets/d1/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "d1",
+            "title": { "string": "Data 1" },
+            "table": { "uid": "t1", "format": "xy", "dataFormat": "y_single", "xDataSet": "x1", "dataSets": ["y1", "y2", "y3"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "data/sets/x1.json",
+        serde_json::to_vec(&json!({
+            "uid": "x1",
+            "format": "timeSpan",
+            "dateTimeConversion": { "units": "Years" },
+            "replicates": [{ "valueType": "timespan" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for (uid, title) in [("y1", "A"), ("y2", "B"), ("y3", "C")] {
+        zw.add_file(
+            &format!("data/sets/{uid}.json"),
+            serde_json::to_vec(&json!({ "uid": uid, "title": { "string": title }, "replicates": [{ "valueType": "real" }] })).unwrap(),
+        )
+        .unwrap();
+    }
+    zw.add_file("data/tables/t1/data.csv", b"1:30:00,10,20,30\n2:00:00,11,21,31\n".to_vec()).unwrap();
+
+    // Info sheet (CB-1768): preserve leading zeros, leading '+', and >15-digit IDs as text.
+    zw.add_file(
+        "info/i1/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "i1",
+            "title": { "string": "Info 1" },
+            "constants": [
+                { "name": "Batch", "value": "00451" },
+                { "name": "Code", "value": "+42" },
+                { "name": "Barcode", "value": "12345678901234567890" },
+                { "name": "Temp", "value": "37.5" }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // CB-1763: Frozen analysis must stay ImportedReadOnly + frozen = true.
+    zw.add_file(
+        "analyses/a-frozen/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "a-frozen",
+            "analysisClass": "COLUMN_STATISTICS",
+            "title": { "string": "Frozen Stats" },
+            "inputDataSets": ["y1"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file("analyses/a-frozen/results.json", serde_json::to_vec(&json!({ "content": {} })).unwrap()).unwrap();
+
+    // CB-1764: ONE_WAY_ANOVA with NO_TEST postTests yet cached pairwise comparisons must not promote live.
+    zw.add_file(
+        "analyses/a-post/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "a-post",
+            "analysisClass": "ONE_WAY_ANOVA",
+            "title": { "string": "PostTest ANOVA" },
+            "inputDataSets": ["y1", "y2", "y3"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "analyses/a-post/parameters.json",
+        serde_json::to_vec(&json!({
+            "content": { "postTests": { "type": "ALL_VS_ALL", "pairwiseTests": "NO_TEST" } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "analyses/a-post/results.json",
+        serde_json::to_vec(&json!({
+            "content": {
+                "multipleComparisons": [
+                    { "comparison": "A vs. B", "meanDiff": -10.0, "pValue": 0.01 }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // CB-1765: Wide result tab (260 columns > MAX_RESULT_TAB_COLS=256) warns and adds footnote.
+    zw.add_file(
+        "analyses/a-wide/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "a-wide",
+            "analysisClass": "UNKNOWN_ANALYSIS_X",
+            "title": { "string": "Wide Results" },
+            "resultSheets": ["rs-wide"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file("analyses/a-wide/result_sheets/rs-wide.json", serde_json::to_vec(&json!({ "uid": "rs-wide", "dataSheet": "v-wide" })).unwrap())
+        .unwrap();
+    zw.add_file(
+        "data/sheets/v-wide/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "v-wide",
+            "flags": ["ANALYSIS_VIEW"],
+            "table": { "uid": "tv-wide", "format": "view", "dataSets": [] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let wide_row = (0..260).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    zw.add_file("data/tables/tv-wide/data.csv", format!("{wide_row}\n").into_bytes()).unwrap();
+
+    // CB-1766: Series X dataset in analysis result view synthesizes X column values.
+    zw.add_file(
+        "analyses/a-series/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "a-series",
+            "analysisClass": "UNKNOWN_ANALYSIS_Y",
+            "title": { "string": "Series Curve" },
+            "resultSheets": ["rs-ser"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file("analyses/a-series/result_sheets/rs-ser.json", serde_json::to_vec(&json!({ "uid": "rs-ser", "dataSheet": "v-ser" })).unwrap())
+        .unwrap();
+    zw.add_file(
+        "data/sheets/v-ser/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "v-ser",
+            "flags": ["ANALYSIS_VIEW"],
+            "table": { "uid": "tv-ser", "format": "view", "xDataSet": "xs", "dataSets": ["ys"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "data/sets/xs.json",
+        serde_json::to_vec(&json!({
+            "uid": "xs",
+            "format": "series",
+            "title": { "string": "Dose" },
+            "replicates": [{ "startValue": 0.0, "interval": 0.5 }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file("data/sets/ys.json", serde_json::to_vec(&json!({ "uid": "ys", "title": { "string": "Fit" }, "replicates": [{}] })).unwrap()).unwrap();
+    zw.add_file("data/tables/tv-ser/data.csv", b"10\n20\n30\n".to_vec()).unwrap();
+
+    let rep = import_prism_bytes(&zw.finish().unwrap()).unwrap();
+
+    // CB-1762 import check: unknown timeSpan unit keeps H:MM:SS text.
+    let TableArchetype::Xy(xy) = &rep.document.data_sheets[0].archetype else { panic!("expected XY") };
+    assert_eq!(xy.x_cells[0][0], Cell::text("1:30:00"));
+
+    // CB-1768 check: identifier-like info constants stay Text.
+    let info = &rep.document.info_sheets[0];
+    assert_eq!(info.constants.iter().find(|c| c.name == "Batch").map(|c| &c.value), Some(&ConstantValue::Text(String::from("00451"))));
+    assert_eq!(info.constants.iter().find(|c| c.name == "Code").map(|c| &c.value), Some(&ConstantValue::Text(String::from("+42"))));
+    assert_eq!(
+        info.constants.iter().find(|c| c.name == "Barcode").map(|c| &c.value),
+        Some(&ConstantValue::Text(String::from("12345678901234567890")))
+    );
+    assert_eq!(info.constants.iter().find(|c| c.name == "Temp").map(|c| &c.value), Some(&ConstantValue::Number(37.5)));
+
+    // CB-1763 check: frozen analysis stayed snapshot with frozen = true.
+    let frozen_rs = rep.document.result_sheets.iter().find(|r| r.title().contains("Frozen")).expect("frozen result sheet");
+    assert!(frozen_rs.is_imported());
+    assert!(frozen_rs.frozen);
+
+    // CB-1764 check: post-test mismatch stayed snapshot, and crosswalk directly reports missing recomputed pairwise.
+    let post_rs = rep.document.result_sheets.iter().find(|r| r.title() == "PostTest ANOVA").expect("post-test result sheet");
+    assert!(post_rs.is_imported());
+    let empty_recomputed =
+        ResultSheet::new(AnalysisSpec::new("r-cmp", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    let ref_pw = CachedAnalysisReference {
+        scalars: Vec::new(),
+        pairwise: vec![CachedPairwiseRef { col_a: 0, col_b: 1, p_or_q: None, means_diff: Some(-10.0), p_abs_tol: None }],
+        negate_inhibitor_4pl_hill_slope: false,
+    };
+    let cmp = compare_recomputed_against_reference(&empty_recomputed, &ref_pw, 1e-4, 1e-6);
+    assert!(cmp.disagreements.iter().any(|d| d.key == "Pairwise comparisons"), "disagreements={:?}", cmp.disagreements);
+
+    // CB-1765 check: wide result tab warns and records truncation footnote.
+    let wide_rs = rep.document.result_sheets.iter().find(|r| r.title() == "Wide Results").expect("wide result sheet");
+    assert!(wide_rs.tabs[0].footnotes.iter().any(|f| f.contains("256 of 260 columns")), "footnotes={:?}", wide_rs.tabs[0].footnotes);
+    assert!(rep.warnings.iter().any(|w| w.message.contains("256 of 260 columns")), "warnings={:?}", rep.warnings);
+
+    // CB-1766 check: series X synthesized as column 0.
+    let ser_rs = rep.document.result_sheets.iter().find(|r| r.title() == "Series Curve").expect("series result sheet");
+    assert_eq!(ser_rs.tabs[0].column_headers, vec!["Dose", "Fit"]);
+    assert_eq!(ser_rs.tabs[0].rows.len(), 3);
+    assert!(matches!(ser_rs.tabs[0].rows[0][0], ResultCell::Number { value, .. } if (value - 0.0).abs() < 1e-12));
+    assert!(matches!(ser_rs.tabs[0].rows[1][0], ResultCell::Number { value, .. } if (value - 0.5).abs() < 1e-12));
+    assert!(matches!(ser_rs.tabs[0].rows[2][0], ResultCell::Number { value, .. } if (value - 1.0).abs() < 1e-12));
+    assert!(matches!(ser_rs.tabs[0].rows[2][1], ResultCell::Number { value, .. } if (value - 30.0).abs() < 1e-12));
+}

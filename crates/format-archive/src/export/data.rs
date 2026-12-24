@@ -14,6 +14,8 @@ use curvebook_format_core::csv::{CsvOptions, CsvStreamWriter, format_cell_token}
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 
 use super::richtext::encode_rich_text_value;
+use super::xy_x::{ExportedXyXRow, compute_cv_sd, convert_xy_x_row, elapsed_milliseconds, format_elapsed_hms, xy_x_export_width};
+pub(super) use super::xy_x::{normalize_datetime_unit, requires_numeric_elapsed_x};
 use super::{ExportCtx, SCHEMA_DATA_SET};
 
 #[derive(Debug, Clone, Copy)]
@@ -334,7 +336,7 @@ fn write_xy_x_csv_row(csv: &mut CsvStreamWriter<'_>, xy: &XyTable, r: usize, csv
             write_cell_opt(csv, Some(&cell), csv_opts);
         }
         XColumnMode::DateOrElapsedTime { unit_label } if !requires_numeric_elapsed_x(xy, unit_label) => {
-            let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label) * 1_000.0;
+            let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label).unwrap_or(0.0) * 1_000.0;
             match xy.x_cells.get(r).and_then(|row| row.first()) {
                 None => csv.write_field("", false),
                 Some(cell) => {
@@ -348,11 +350,17 @@ fn write_xy_x_csv_row(csv: &mut CsvStreamWriter<'_>, xy: &XyTable, r: usize, csv
                 }
             }
         }
-        XColumnMode::Numbers { .. } | XColumnMode::DateOrElapsedTime { .. } => {
-            let emit_subs = if xy.x_mode.subcolumn_count() >= 2 { 2 } else { 1 };
-            let row = xy.x_cells.get(r);
-            for s in 0..emit_subs {
-                write_cell_opt(csv, row.and_then(|cells| cells.get(s)), csv_opts);
+        XColumnMode::DateOrElapsedTime { .. } => {
+            write_cell_opt(csv, xy.x_cells.get(r).and_then(|cells| cells.first()), csv_opts);
+        }
+        XColumnMode::Numbers { subcolumn_mode } => {
+            let row = xy.x_cells.get(r).map(Vec::as_slice).unwrap_or(&[]);
+            match convert_xy_x_row(*subcolumn_mode, row) {
+                ExportedXyXRow::Single(c) => write_cell_opt(csv, Some(&c), csv_opts),
+                ExportedXyXRow::MeanSd(c0, c1) => {
+                    write_cell_opt(csv, Some(&c0), csv_opts);
+                    write_cell_opt(csv, Some(&c1), csv_opts);
+                }
             }
         }
     }
@@ -406,11 +414,6 @@ fn write_dataset_cols_csv_row(
             }
         }
     }
-}
-
-/// Compute `SD = (|Mean| / 100) * CV` so `Mean = 1e308, CV = 100` does not overflow (`CB-517`).
-fn compute_cv_sd(mean: f64, cv: f64) -> f64 {
-    (mean.abs() / 100.0) * cv
 }
 
 fn write_multivariable_columns_json(
@@ -628,7 +631,7 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             Ok(ExportedXMeta { uid, format: "y_single", csv_width: 1 })
         }
         XColumnMode::DateOrElapsedTime { unit_label } if !requires_numeric_elapsed_x(xy, unit_label) => {
-            let norm_units = normalize_datetime_unit(unit_label);
+            let norm_units = normalize_datetime_unit(unit_label).unwrap_or("Hours");
             let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
             let x_json = json!({
                 "@class": "DataSet",
@@ -644,39 +647,63 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             Ok(ExportedXMeta { uid, format: "timeSpan", csv_width: 1 })
         }
-        XColumnMode::Numbers { .. } | XColumnMode::DateOrElapsedTime { .. } => {
-            let x_subs = xy.x_mode.subcolumn_count();
-            let (fmt, emit_subs) = if x_subs >= 2 { ("y_errorBar", 2) } else { ("y_single", 1) };
-            let title = if let XColumnMode::DateOrElapsedTime { unit_label } = &xy.x_mode {
-                // Elapsed-X numeric fallback is already reported via `preflight_archive_export`
-                // -> `push_preflight_warnings` (`CB-811`).
-                let unit = unit_label.trim();
-                if unit.is_empty() { encode_rich_text_value(&xy.x_title) } else { encode_rich_text_value(&format!("{} ({unit})", xy.x_title)) }
-            } else {
-                if x_subs > 2
-                    && let XColumnMode::Numbers { subcolumn_mode } = xy.x_mode
-                {
-                    ctx.warnings.push(ImportWarning::new(
-                        ImportWarningKind::CoercedValue,
-                        sheet_id,
-                        format!("X subcolumn mode {subcolumn_mode:?} truncated to 2 subcolumns (`y_errorBar`) in `.prism` export"),
-                    ));
-                }
+        XColumnMode::DateOrElapsedTime { unit_label } => {
+            let unit = unit_label.trim();
+            let title = if unit.is_empty() || xy.x_title.trim().eq_ignore_ascii_case(unit) {
                 encode_rich_text_value(&xy.x_title)
+            } else {
+                encode_rich_text_value(&format!("{} ({unit})", xy.x_title))
             };
-            let shared_dec = (0..emit_subs)
-                .filter_map(|s| {
-                    resolve_explicit_or_inferred_decimals(xy.x_display_decimals, || {
-                        infer_decimals_from_cells(xy.x_cells.iter().filter_map(|row| row.get(s)), csv_opts)
-                    })
-                })
-                .max();
-            let mut reps = Vec::with_capacity(emit_subs);
-            for s in 0..emit_subs {
-                let excl: Vec<usize> =
-                    xy.x_cells.iter().enumerate().filter_map(|(r, row)| row.get(s).is_some_and(|c| c.excluded).then_some(r)).collect();
-                reps.push(build_replicate_json("real", shared_dec, row_count, &excl));
+            let shared_dec = resolve_explicit_or_inferred_decimals(xy.x_display_decimals, || {
+                infer_decimals_from_cells(xy.x_cells.iter().filter_map(|row| row.first()), csv_opts)
+            });
+            let excl: Vec<usize> =
+                xy.x_cells.iter().enumerate().filter_map(|(r, row)| row.first().is_some_and(|c| c.excluded).then_some(r)).collect();
+            let x_json = json!({
+                "@class": "DataSet",
+                "$id": SCHEMA_DATA_SET,
+                "uid": uid,
+                "fenID": fen,
+                "format": "y_single",
+                "attributes": ["DS_ATTR_X"],
+                "title": title,
+                "replicates": [build_replicate_json("real", shared_dec, row_count, &excl)]
+            });
+            ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
+            Ok(ExportedXMeta { uid, format: "y_single", csv_width: 1 })
+        }
+        XColumnMode::Numbers { subcolumn_mode } => {
+            let (fmt, emit_subs) = xy_x_export_width(*subcolumn_mode);
+            let mut exported_cols: Vec<Vec<Cell>> = vec![Vec::with_capacity(row_count); emit_subs];
+            for r in 0..row_count {
+                let row = xy.x_cells.get(r).map(Vec::as_slice).unwrap_or(&[]);
+                match convert_xy_x_row(*subcolumn_mode, row) {
+                    ExportedXyXRow::Single(c0) => {
+                        if let Some(col0) = exported_cols.first_mut() {
+                            col0.push(c0);
+                        }
+                    }
+                    ExportedXyXRow::MeanSd(c0, c1) => {
+                        if let Some(col0) = exported_cols.first_mut() {
+                            col0.push(c0);
+                        }
+                        if let Some(col1) = exported_cols.get_mut(1) {
+                            col1.push(c1);
+                        }
+                    }
+                }
             }
+            let shared_dec = exported_cols
+                .iter()
+                .filter_map(|col| resolve_explicit_or_inferred_decimals(xy.x_display_decimals, || infer_decimals_from_cells(col.iter(), csv_opts)))
+                .max();
+            let reps: Vec<Value> = exported_cols
+                .iter()
+                .map(|col| {
+                    let excl = collect_excluded_rows(col.iter());
+                    build_replicate_json("real", shared_dec, row_count, &excl)
+                })
+                .collect();
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
@@ -684,7 +711,7 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
                 "fenID": fen,
                 "format": fmt,
                 "attributes": ["DS_ATTR_X"],
-                "title": title,
+                "title": encode_rich_text_value(&xy.x_title),
                 "replicates": reps
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
@@ -715,6 +742,8 @@ fn write_dataset_columns_json(
             max_frac: vec![0_usize; subs],
             warned_zero_cv: false,
             warned_overflow: false,
+            missing_center_limit_rows: 0,
+            clamped_limit_rows: 0,
             need_infer: col.display_decimals.is_none(),
         };
 
@@ -722,20 +751,38 @@ fn write_dataset_columns_json(
             inspect_y_row_for_meta(row, subs, transform, csv_opts, &mut acc);
         }
         let max_frac = acc.max_frac;
-        let warned_zero_cv = acc.warned_zero_cv;
-        let warned_overflow = acc.warned_overflow;
-        if warned_zero_cv {
+        if acc.warned_zero_cv {
             ctx.warnings.push(ImportWarning::new(
                 ImportWarningKind::CoercedValue,
                 sheet_id,
                 format!("MeanCvN row with Mean = 0 on `{sheet_id}` converted to SD = 0 in `.prism` `y_cv_n` export"),
             ));
         }
-        if warned_overflow {
+        if acc.warned_overflow {
             ctx.warnings.push(ImportWarning::new(
                 ImportWarningKind::CoercedValue,
                 sheet_id,
                 format!("overflowing derived error value on `{sheet_id}` omitted in `.prism` export"),
+            ));
+        }
+        if acc.missing_center_limit_rows > 0 {
+            ctx.warnings.push(ImportWarning::new(
+                ImportWarningKind::CoercedValue,
+                sheet_id,
+                format!(
+                    "column `{}` on `{sheet_id}` had {} row(s) with limit values but no central value; limits could not be converted to offsets and were left empty",
+                    col.title, acc.missing_center_limit_rows
+                ),
+            ));
+        }
+        if acc.clamped_limit_rows > 0 {
+            ctx.warnings.push(ImportWarning::new(
+                ImportWarningKind::CoercedValue,
+                sheet_id,
+                format!(
+                    "column `{}` on `{sheet_id}` had {} row(s) with a limit on the wrong side of the central value; negative offset(s) were clamped to 0",
+                    col.title, acc.clamped_limit_rows
+                ),
             ));
         }
 
@@ -801,6 +848,8 @@ struct YMetaAccumulator {
     max_frac: Vec<usize>,
     warned_zero_cv: bool,
     warned_overflow: bool,
+    missing_center_limit_rows: usize,
+    clamped_limit_rows: usize,
     need_infer: bool,
 }
 
@@ -843,7 +892,14 @@ fn inspect_y_row_for_meta(row: &[Cell], subs: usize, transform: ExportSubcolTran
             let center = row.first().and_then(|c| c.value.finite_f64());
             let lower = row.get(1).and_then(|c| c.value.finite_f64());
             let upper = row.get(2).and_then(|c| c.value.finite_f64());
+            if center.is_none() && (lower.is_some() || upper.is_some()) {
+                acc.missing_center_limit_rows = acc.missing_center_limit_rows.saturating_add(1);
+            }
+            let mut clamped = false;
             if let (Some(m), Some(u)) = (center, upper) {
+                if u < m {
+                    clamped = true;
+                }
                 let plus = (u - m).max(0.0);
                 if !plus.is_finite() {
                     *warned_overflow = true;
@@ -852,12 +908,18 @@ fn inspect_y_row_for_meta(row: &[Cell], subs: usize, transform: ExportSubcolTran
                 }
             }
             if let (Some(m), Some(l)) = (center, lower) {
+                if l > m {
+                    clamped = true;
+                }
                 let minus = (m - l).max(0.0);
                 if !minus.is_finite() {
                     *warned_overflow = true;
                 } else {
                     record_float_frac(max_frac, 2, minus, csv_opts, need_infer);
                 }
+            }
+            if clamped {
+                acc.clamped_limit_rows = acc.clamped_limit_rows.saturating_add(1);
             }
         }
     }
@@ -1017,50 +1079,4 @@ fn infer_decimals_from_cells<'a>(cells: impl Iterator<Item = &'a Cell>, csv_opts
         }
     }
     if max_frac == 0 { None } else { u8::try_from(max_frac.min(15)).ok() }
-}
-
-pub(super) fn normalize_datetime_unit(unit_label: &str) -> &'static str {
-    match unit_label.trim().to_ascii_lowercase().as_str() {
-        "ms" | "msec" | "millisecond" | "milliseconds" => "Milliseconds",
-        "s" | "sec" | "secs" | "second" | "seconds" => "Seconds",
-        "m" | "min" | "mins" | "minute" | "minutes" => "Minutes",
-        "h" | "hr" | "hrs" | "hour" | "hours" => "Hours",
-        "d" | "day" | "days" => "Days",
-        "wk" | "wks" | "week" | "weeks" => "Weeks",
-        _ => "Hours",
-    }
-}
-
-pub(super) fn requires_numeric_elapsed_x(xy: &XyTable, unit_label: &str) -> bool {
-    let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label) * 1_000.0;
-    xy.x_cells
-        .iter()
-        .filter_map(|row| row.first().and_then(|cell| cell.value.finite_f64()))
-        .any(|v| elapsed_milliseconds(v, milliseconds_per_unit).is_none())
-}
-
-fn elapsed_milliseconds(value: f64, milliseconds_per_unit: f64) -> Option<u64> {
-    let abs_ms = value.abs() * milliseconds_per_unit;
-    let rounded = abs_ms.round();
-    if !abs_ms.is_finite() || rounded >= u64::MAX as f64 || (abs_ms - rounded).abs() > abs_ms * (2.0 * f64::EPSILON) {
-        return None;
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Some(rounded as u64)
-}
-
-fn format_elapsed_hms(total_ms: u64, negative: bool) -> String {
-    let sign = if negative && total_ms != 0 { "-" } else { "" };
-    let total_whole_secs = total_ms / 1_000;
-    let ms = total_ms % 1_000;
-    let hours = total_whole_secs / 3_600;
-    let mins = (total_whole_secs % 3_600) / 60;
-    let secs = total_whole_secs % 60;
-    if ms == 0 {
-        format!("{sign}{hours}:{mins:02}:{secs:02}")
-    } else {
-        let frac_buf = format!("{ms:03}");
-        let frac = frac_buf.trim_end_matches('0');
-        format!("{sign}{hours}:{mins:02}:{secs:02}.{frac}")
-    }
 }
