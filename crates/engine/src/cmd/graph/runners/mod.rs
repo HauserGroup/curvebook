@@ -402,11 +402,8 @@ pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams)
             (default_preset_for_kind(resolved), resolved)
         }
     };
-    let effective_arrangement_override = if explicit_preset.is_none() && options.grouped_arrangement.is_none() {
-        Some(current_grouped_arrangement)
-    } else {
-        None
-    };
+    let effective_arrangement_override =
+        if explicit_preset.is_none() && options.grouped_arrangement.is_none() { Some(current_grouped_arrangement) } else { None };
     validate_graph_preset_options_with_current_arrangement(preset, kind, &options, effective_arrangement_override)?;
     if !reset_series && let Some(ptr) = options.first_series_override_pointer() {
         return Err(bad_input_ptr(ptr, format!("`{}` cannot be combined with `reset_series_style: false`", ptr.strip_prefix('/').unwrap_or(ptr)))

@@ -96,11 +96,7 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
 
-    let clear_filter_res_id = if clear {
-        params.result_sheet_id.as_deref().map(parse_sheet_id).transpose()?
-    } else {
-        None
-    };
+    let clear_filter_res_id = if clear { params.result_sheet_id.as_deref().map(parse_sheet_id).transpose()? } else { None };
 
     let (overlay, eligibility) = if clear {
         (None, None)
@@ -136,9 +132,8 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
             let mut preserved = Vec::new();
             for (idx, s) in spec.series.iter_mut().enumerate() {
                 if clear {
-                    let matches_clear_filter = clear_filter_res_id
-                        .as_ref()
-                        .is_none_or(|fid| s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == *fid));
+                    let matches_clear_filter =
+                        clear_filter_res_id.as_ref().is_none_or(|fid| s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == *fid));
                     if matches_clear_filter {
                         s.regression_overlay = None;
                         updated.push(idx);

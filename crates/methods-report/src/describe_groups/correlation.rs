@@ -185,7 +185,9 @@ pub(crate) fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: 
     }
     if matches!(mult.method, MultiplicityMethod::FisherLsd) {
         return vec![
-            plain(format!("Multiple comparisons used {kind_lbl}; each comparison was tested individually without multiplicity correction at per-comparison ")),
+            plain(format!(
+                "Multiple comparisons used {kind_lbl}; each comparison was tested individually without multiplicity correction at per-comparison "
+            )),
             math_pm(format!("alpha = {thresh}"), format!("\\alpha = {thresh}")),
             plain(format!("{ci_note}.")),
         ];

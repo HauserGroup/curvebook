@@ -422,7 +422,9 @@ fn describe_plot_function_only(doc: Option<&ProjectDocument>, s: &NonlinearFitSp
             plain(format!("A theoretical curve for the {model_name} equation (")),
             math_pm(formula_plain, formula_latex),
             plain(if model_params.is_empty() {
-                String::from(") was plotted directly from user-specified parameter values without fitting to data (no parameters were estimated and no confidence intervals were computed).")
+                String::from(
+                    ") was plotted directly from user-specified parameter values without fitting to data (no parameters were estimated and no confidence intervals were computed).",
+                )
             } else {
                 format!(
                     "; parameters: {}) was plotted directly from user-specified parameter values without fitting to data (no parameters were estimated and no confidence intervals were computed).",
@@ -439,7 +441,9 @@ fn describe_plot_function_only(doc: Option<&ProjectDocument>, s: &NonlinearFitSp
                 plain("). Equation: "),
                 math_pm(formula_plain, formula_latex),
                 plain(if model_params.is_empty() {
-                    String::from(". Curve was evaluated directly from specified parameter values without fitting to data; no parameters were estimated and no confidence intervals were computed.")
+                    String::from(
+                        ". Curve was evaluated directly from specified parameter values without fitting to data; no parameters were estimated and no confidence intervals were computed.",
+                    )
                 } else {
                     format!(
                         "; parameters: {}. Curve was evaluated directly from specified parameter values without fitting to data; no parameters were estimated and no confidence intervals were computed.",
@@ -1152,10 +1156,7 @@ fn resolve_equation_description(s: &NonlinearFitSpec) -> (String, Vec<String>, S
     if let Some(dsl) = s.custom_dsl.as_deref().filter(|d| !d.trim().is_empty()) {
         let compiled_params = resolve_model_from_spec(s).ok().map(|m| m.param_names().to_vec());
         let trimmed_id = s.equation_id.trim();
-        let model_name = if trimmed_id.is_empty()
-            || trimmed_id.eq_ignore_ascii_case("custom_dsl")
-            || get_builtin_model(trimmed_id).is_some()
-        {
+        let model_name = if trimmed_id.is_empty() || trimmed_id.eq_ignore_ascii_case("custom_dsl") || get_builtin_model(trimmed_id).is_some() {
             String::from("Custom equation")
         } else {
             format!("Custom equation ({trimmed_id})")

@@ -262,6 +262,24 @@ pub(super) fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<St
     warnings
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct DrawnPanelRect {
+    plot_rect: Option<curvebook_chart::RectPt>,
+    bg_width_pt: Option<f64>,
+}
+
+struct EqualizePanelMetric {
+    idx: usize,
+    live_idx: usize,
+    sub_w: f64,
+    sub_h: f64,
+    plot_x: f64,
+    plot_y: f64,
+    plot_w: f64,
+    plot_h: f64,
+    cur_plot_w: f64,
+}
+
 /// Measure each LiveGraph panel's actual drawn plot rectangle and background width from a compiled layout scene (`CB-1721`).
 ///
 /// NOTE(@integrator): replace with `curvebook_chart::resolve_layout_panel_metrics` once `fix/wave2-io-chart` merges.
@@ -270,12 +288,12 @@ fn measure_drawn_panel_rects(
     title: &str,
     spec: &LayoutSpec,
     doc: &curvebook_doc::ProjectDocument,
-) -> Result<std::collections::HashMap<usize, (Option<curvebook_chart::RectPt>, Option<f64>)>, EngineError> {
+) -> Result<std::collections::HashMap<usize, DrawnPanelRect>, EngineError> {
     let temp = curvebook_doc::LayoutSheet::new(layout_id.clone(), title.to_owned(), spec.clone())?;
     let scene = curvebook_chart::compile_layout(&temp, doc)
         .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed compiling layout `{layout_id}`: {err}")))?;
     let mut axes_bbox: std::collections::HashMap<usize, (f64, f64, f64, f64)> = std::collections::HashMap::new();
-    let mut clip_or_bg: std::collections::HashMap<usize, (Option<curvebook_chart::RectPt>, Option<f64>)> = std::collections::HashMap::new();
+    let mut clip_or_bg: std::collections::HashMap<usize, DrawnPanelRect> = std::collections::HashMap::new();
     let mut active_panel: Option<(usize, usize)> = None;
     let mut axes_group_depth: Option<usize> = None;
     let mut group_depth: usize = 0;
@@ -313,24 +331,21 @@ fn measure_drawn_panel_rects(
                 if axes_group_depth.is_some() {
                     let b = axes_bbox.entry(pidx).or_insert((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
                     for cmd in &path.commands {
-                        match cmd {
-                            curvebook_chart::PathCmd::MoveTo(p) | curvebook_chart::PathCmd::LineTo(p) => {
-                                b.0 = b.0.min(p.x);
-                                b.1 = b.1.min(p.y);
-                                b.2 = b.2.max(p.x);
-                                b.3 = b.3.max(p.y);
-                            }
-                            _ => {}
+                        if let curvebook_chart::PathCmd::MoveTo(p) | curvebook_chart::PathCmd::LineTo(p) = cmd {
+                            b.0 = b.0.min(p.x);
+                            b.1 = b.1.min(p.y);
+                            b.2 = b.2.max(p.x);
+                            b.3 = b.3.max(p.y);
                         }
                     }
                     continue;
                 }
-                let entry = clip_or_bg.entry(pidx).or_insert((None, None));
+                let entry = clip_or_bg.entry(pidx).or_default();
                 if let Some(c) = clip
                     && c.width > 0.0
                     && c.height > 0.0
                 {
-                    entry.0 = Some(match entry.0 {
+                    entry.plot_rect = Some(match entry.plot_rect {
                         Some(prev) => {
                             let x0 = prev.x.min(c.x);
                             let y0 = prev.y.min(c.y);
@@ -340,20 +355,17 @@ fn measure_drawn_panel_rects(
                         }
                         None => *c,
                     });
-                } else if entry.1.is_none() && saw_outer_clip && fill.is_some() && stroke.is_none() {
+                } else if entry.bg_width_pt.is_none() && saw_outer_clip && fill.is_some() && stroke.is_none() {
                     let mut min_x = f64::INFINITY;
                     let mut max_x = f64::NEG_INFINITY;
                     for cmd in &path.commands {
-                        match cmd {
-                            curvebook_chart::PathCmd::MoveTo(p) | curvebook_chart::PathCmd::LineTo(p) => {
-                                min_x = min_x.min(p.x);
-                                max_x = max_x.max(p.x);
-                            }
-                            _ => {}
+                        if let curvebook_chart::PathCmd::MoveTo(p) | curvebook_chart::PathCmd::LineTo(p) = cmd {
+                            min_x = min_x.min(p.x);
+                            max_x = max_x.max(p.x);
                         }
                     }
                     if min_x.is_finite() && max_x.is_finite() && max_x > min_x {
-                        entry.1 = Some(max_x - min_x);
+                        entry.bg_width_pt = Some(max_x - min_x);
                     }
                 }
             }
@@ -362,28 +374,22 @@ fn measure_drawn_panel_rects(
     }
     for (pidx, (x0, y0, x1, y1)) in axes_bbox {
         if x0.is_finite() && y0.is_finite() && x1 > x0 && y1 > y0 {
-            let entry = clip_or_bg.entry(pidx).or_insert((None, None));
-            entry.0 = Some(curvebook_chart::RectPt::new(x0, y0, x1 - x0, y1 - y0));
+            clip_or_bg.entry(pidx).or_default().plot_rect = Some(curvebook_chart::RectPt::new(x0, y0, x1 - x0, y1 - y0));
         }
     }
     Ok(clip_or_bg)
 }
 
-pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqualizeScalingParams) -> Result<CommandOutcome, EngineError> {
-    let id = parse_sheet_id(&params.sheet_id)?;
-    let mode = parse_equalize_scale_mode(params.mode.as_deref(), params.percent)?;
-    let doc = &ctx.session.doc;
-    let layout_sheet = require_layout_sheet(doc, &id)?;
-    let layout_title = layout_sheet.title.clone();
-    let mut candidate_spec = layout_sheet.spec.clone();
-
-    let mut target_indices: Vec<usize> = Vec::new();
-    let filter_by_id_or_idx = params.panel_ids.is_some() || params.panel_indices.is_some();
+fn resolve_equalize_target_indices(
+    layout_id: &curvebook_doc::SheetId,
+    spec: &LayoutSpec,
+    params: &LayoutEqualizeScalingParams,
+) -> Result<Vec<usize>, EngineError> {
+    let mut target_indices = Vec::new();
+    let filter = params.panel_ids.is_some() || params.panel_indices.is_some();
     if let Some(ref indices) = params.panel_indices {
         for &idx in indices {
-            let Some(item) = candidate_spec.items.get(idx) else {
-                return Err(bad_input(format!("`panel_index` {idx} out of bounds")));
-            };
+            let item = spec.items.get(idx).ok_or_else(|| bad_input(format!("`panel_index` {idx} out of bounds")))?;
             if !matches!(item, LayoutItem::LiveGraph { .. }) {
                 return Err(bad_input(format!("panel `{idx}` is not a live graph panel")));
             }
@@ -394,10 +400,12 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
     }
     if let Some(ref ids) = params.panel_ids {
         for pid in ids {
-            let Some(idx) = candidate_spec.items.iter().position(|it| it.id() == pid) else {
-                return Err(EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`")));
-            };
-            if !matches!(candidate_spec.items.get(idx), Some(LayoutItem::LiveGraph { .. })) {
+            let idx = spec
+                .items
+                .iter()
+                .position(|it| it.id() == pid)
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{layout_id}`")))?;
+            if !matches!(spec.items.get(idx), Some(LayoutItem::LiveGraph { .. })) {
                 return Err(bad_input(format!("panel `{pid}` is not a live graph panel")));
             }
             if !target_indices.contains(&idx) {
@@ -405,207 +413,171 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
             }
         }
     }
-    if !filter_by_id_or_idx {
-        for (idx, item) in candidate_spec.items.iter().enumerate() {
+    if !filter {
+        for (idx, item) in spec.items.iter().enumerate() {
             if matches!(item, LayoutItem::LiveGraph { .. }) {
                 target_indices.push(idx);
             }
         }
     }
     if target_indices.is_empty() {
-        return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no target live graph panels to equalize")));
+        return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{layout_id}` has no target live graph panels to equalize")));
     }
+    Ok(target_indices)
+}
 
-    // Map item index -> 0-based LiveGraph panel index (`panel-1`, `panel-2`, ...) for scene measurement.
-    let mut item_to_live_panel: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    let mut live_counter = 0usize;
-    for (idx, item) in candidate_spec.items.iter().enumerate() {
-        if matches!(item, LayoutItem::LiveGraph { .. }) {
-            item_to_live_panel.insert(idx, live_counter);
-            live_counter += 1;
+fn apply_freeform_equalize_bounds(
+    candidate_spec: &mut LayoutSpec,
+    all_live_metrics: &[EqualizePanelMetric],
+    target_indices: &[usize],
+    desired_scales: &std::collections::HashMap<usize, f64>,
+    is_legacy_layout: bool,
+) {
+    for m in all_live_metrics {
+        if !target_indices.contains(&m.idx) {
+            continue;
+        }
+        let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
+        if let Some(LayoutItem::LiveGraph { bounds_pt, .. }) = candidate_spec.items.get_mut(m.idx) {
+            bounds_pt.width = bounds_pt.width.max(m.sub_w * desired_scale);
+            bounds_pt.height = bounds_pt.height.max(m.sub_h * desired_scale);
         }
     }
+    if candidate_spec.align_plot_origins {
+        let panel_rects: Vec<(usize, RectPt)> = all_live_metrics
+            .iter()
+            .filter_map(|m| match candidate_spec.items.get(m.idx) {
+                Some(LayoutItem::LiveGraph { bounds_pt, .. }) => Some((m.idx, *bounds_pt)),
+                _ => None,
+            })
+            .collect();
+        for m in all_live_metrics {
+            if !target_indices.contains(&m.idx) {
+                continue;
+            }
+            let Some(&(_, b_i)) = panel_rects.iter().find(|(idx, _)| *idx == m.idx) else { continue };
+            let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
+            let col_peers: Vec<&EqualizePanelMetric> =
+                all_live_metrics.iter().filter(|p| panel_rects.iter().any(|(idx, b)| *idx == p.idx && (b.x - b_i.x).abs() <= 16.0)).collect();
+            if col_peers.len() >= 2 {
+                let max_origin_x = col_peers
+                    .iter()
+                    .filter_map(|p| {
+                        let bp = panel_rects.iter().find(|(idx, _)| *idx == p.idx)?.1;
+                        Some(bp.x + desired_scales.get(&p.idx).copied().unwrap_or(1.0) * p.plot_x)
+                    })
+                    .fold(b_i.x + desired_scale * m.plot_x, f64::max);
+                let needed_w = (max_origin_x + desired_scale * (m.sub_w - m.plot_x).max(1.0)) - b_i.x;
+                if let Some(LayoutItem::LiveGraph { bounds_pt, .. }) = candidate_spec.items.get_mut(m.idx) {
+                    bounds_pt.width = bounds_pt.width.max(needed_w);
+                }
+            }
+            if is_legacy_layout {
+                let row_peers: Vec<&EqualizePanelMetric> =
+                    all_live_metrics.iter().filter(|p| panel_rects.iter().any(|(idx, b)| *idx == p.idx && (b.y - b_i.y).abs() <= 16.0)).collect();
+                if row_peers.len() >= 2 {
+                    let max_origin_y = row_peers
+                        .iter()
+                        .filter_map(|p| {
+                            let bp = panel_rects.iter().find(|(idx, _)| *idx == p.idx)?.1;
+                            Some(bp.y + desired_scales.get(&p.idx).copied().unwrap_or(1.0) * p.plot_y)
+                        })
+                        .fold(b_i.y + desired_scale * m.plot_y, f64::max);
+                    let needed_h = (max_origin_y + desired_scale * (m.sub_h - m.plot_y).max(1.0)) - b_i.y;
+                    if let Some(LayoutItem::LiveGraph { bounds_pt, .. }) = candidate_spec.items.get_mut(m.idx) {
+                        bounds_pt.height = bounds_pt.height.max(needed_h);
+                    }
+                }
+            }
+        }
+    }
+    for m in all_live_metrics {
+        if !target_indices.contains(&m.idx) {
+            continue;
+        }
+        let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
+        if let Some(LayoutItem::LiveGraph { bounds_pt, scale_percent, .. }) = candidate_spec.items.get_mut(m.idx) {
+            let new_fit = (bounds_pt.width / m.sub_w).min(bounds_pt.height / m.sub_h);
+            *scale_percent = ((desired_scale / new_fit.max(1e-6)) * 100.0).max(0.01);
+        }
+    }
+}
+
+pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqualizeScalingParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&params.sheet_id)?;
+    let mode = parse_equalize_scale_mode(params.mode.as_deref(), params.percent)?;
+    let doc = &ctx.session.doc;
+    let layout_sheet = require_layout_sheet(doc, &id)?;
+    let layout_title = layout_sheet.title.clone();
+    let mut candidate_spec = layout_sheet.spec.clone();
+    let target_indices = resolve_equalize_target_indices(&id, &candidate_spec, &params)?;
 
     let initial_drawn = measure_drawn_panel_rects(&id, &layout_title, &candidate_spec, doc)?;
-
-    struct PanelMetric {
-        idx: usize,
-        live_idx: usize,
-        sub_w: f64,
-        sub_h: f64,
-        plot_x: f64,
-        plot_y: f64,
-        plot_w: f64,
-        plot_h: f64,
-        cur_plot_w: f64,
-    }
-    let mut all_live_metrics: Vec<PanelMetric> = Vec::with_capacity(live_counter);
+    let mut all_live_metrics = Vec::new();
+    let mut live_idx = 0usize;
     for (idx, item) in candidate_spec.items.iter().enumerate() {
-        let LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, .. } = item else {
-            continue;
-        };
-        let live_idx = item_to_live_panel.get(&idx).copied().unwrap_or(0);
+        let LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, .. } = item else { continue };
         let gs = require_graph_sheet(doc, graph_sheet_id)?;
         let sub = curvebook_chart::compile_graph(gs, doc)
             .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed compiling panel graph `{graph_sheet_id}`: {err}")))?;
-        let sub_w = sub.width_pt.max(1.0);
-        let sub_h = sub.height_pt.max(1.0);
-        let plot_x = sub.plot_rect_pt.x.max(0.0);
-        let plot_y = sub.plot_rect_pt.y.max(0.0);
-        let plot_w = sub.plot_rect_pt.width.max(1.0);
-        let plot_h = sub.plot_rect_pt.height.max(1.0);
+        let (sub_w, sub_h) = (sub.width_pt.max(1.0), sub.height_pt.max(1.0));
+        let (plot_x, plot_y, plot_w, plot_h) =
+            (sub.plot_rect_pt.x.max(0.0), sub.plot_rect_pt.y.max(0.0), sub.plot_rect_pt.width.max(1.0), sub.plot_rect_pt.height.max(1.0));
         let fit = (bounds_pt.width / sub_w).min(bounds_pt.height / sub_h);
         let pct_frac = if scale_percent.is_finite() && *scale_percent > 0.0 { *scale_percent / 100.0 } else { 1.0 };
-        let fallback_scale = (fit * pct_frac).max(0.05);
         let cur_plot_w = initial_drawn
             .get(&live_idx)
-            .and_then(|(clip, bg_w)| clip.map(|r| r.width).or_else(|| bg_w.map(|w| plot_w * (w / sub_w))))
-            .unwrap_or(plot_w * fallback_scale);
-        all_live_metrics.push(PanelMetric { idx, live_idx, sub_w, sub_h, plot_x, plot_y, plot_w, plot_h, cur_plot_w });
+            .and_then(|d| d.plot_rect.map(|r| r.width).or_else(|| d.bg_width_pt.map(|w| plot_w * (w / sub_w))))
+            .unwrap_or(plot_w * (fit * pct_frac).max(0.05));
+        all_live_metrics.push(EqualizePanelMetric { idx, live_idx, sub_w, sub_h, plot_x, plot_y, plot_w, plot_h, cur_plot_w });
+        live_idx += 1;
     }
 
-    let target_metrics: Vec<&PanelMetric> = all_live_metrics.iter().filter(|m| target_indices.contains(&m.idx)).collect();
+    let target_metrics: Vec<&EqualizePanelMetric> = all_live_metrics.iter().filter(|m| target_indices.contains(&m.idx)).collect();
     let requested_target_plot_w = match mode {
         EqualizeScaleMode::MatchSmallest => target_metrics.iter().map(|m| m.cur_plot_w).fold(f64::INFINITY, f64::min),
         EqualizeScaleMode::MatchLargest => target_metrics.iter().map(|m| m.cur_plot_w).fold(0.0_f64, f64::max),
         EqualizeScaleMode::ExplicitPercent(p) => target_metrics.first().map_or(1.0, |m| m.plot_w) * (p / 100.0).max(0.05),
     };
-
     let is_legacy_layout = matches!(candidate_spec.style_profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let uses_protrusion_grid = !is_legacy_layout && candidate_spec.protrusion_grid.enabled;
+    let desired_scales: std::collections::HashMap<usize, f64> = all_live_metrics
+        .iter()
+        .map(|m| {
+            let s = if target_indices.contains(&m.idx) {
+                match mode {
+                    EqualizeScaleMode::MatchSmallest | EqualizeScaleMode::MatchLargest => (requested_target_plot_w / m.plot_w).max(0.05),
+                    EqualizeScaleMode::ExplicitPercent(p) => (p / 100.0).max(0.05),
+                }
+            } else {
+                (m.cur_plot_w / m.plot_w).max(0.05)
+            };
+            (m.idx, s)
+        })
+        .collect();
 
-    let mut desired_scales: std::collections::HashMap<usize, f64> = std::collections::HashMap::with_capacity(all_live_metrics.len());
-    for m in &all_live_metrics {
-        let s = if target_indices.contains(&m.idx) {
-            match mode {
-                EqualizeScaleMode::MatchSmallest | EqualizeScaleMode::MatchLargest => (requested_target_plot_w / m.plot_w).max(0.05),
-                EqualizeScaleMode::ExplicitPercent(p) => (p / 100.0).max(0.05),
-            }
-        } else {
-            (m.cur_plot_w / m.plot_w).max(0.05)
-        };
-        desired_scales.insert(m.idx, s);
-    }
-
-    if uses_protrusion_grid {
-        for m in &all_live_metrics {
-            if !target_indices.contains(&m.idx) {
-                continue;
-            }
-            let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
-            if let Some(LayoutItem::LiveGraph { scale_percent, .. }) = candidate_spec.items.get_mut(m.idx) {
+    if !is_legacy_layout && candidate_spec.protrusion_grid.enabled {
+        for &idx in &target_indices {
+            let desired_scale = desired_scales.get(&idx).copied().unwrap_or(1.0);
+            if let Some(LayoutItem::LiveGraph { scale_percent, .. }) = candidate_spec.items.get_mut(idx) {
                 *scale_percent = (desired_scale * 100.0).max(0.01);
             }
         }
     } else {
-        // Step 1: ensure each target panel's outer box can hold its scaled graph.
-        for m in &all_live_metrics {
-            if !target_indices.contains(&m.idx) {
-                continue;
-            }
-            let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
-            if let Some(LayoutItem::LiveGraph { bounds_pt, .. }) = candidate_spec.items.get_mut(m.idx) {
-                let needed_w = m.sub_w * desired_scale;
-                let needed_h = m.sub_h * desired_scale;
-                if bounds_pt.width + 1e-6 < needed_w {
-                    bounds_pt.width = needed_w;
-                }
-                if bounds_pt.height + 1e-6 < needed_h {
-                    bounds_pt.height = needed_h;
-                }
-            }
-        }
-        // Step 2 (CB-1721): when `align_plot_origins` is enabled, widen column siblings' bounds so
-        // `align_placed_panel_origins` never shrinks a smaller-margin panel's scale below `desired_scale`.
-        if candidate_spec.align_plot_origins {
-            let panel_rects: Vec<(usize, RectPt)> = all_live_metrics
-                .iter()
-                .filter_map(|m| match candidate_spec.items.get(m.idx) {
-                    Some(LayoutItem::LiveGraph { bounds_pt, .. }) => Some((m.idx, *bounds_pt)),
-                    _ => None,
-                })
-                .collect();
-            for m in &all_live_metrics {
-                if !target_indices.contains(&m.idx) {
-                    continue;
-                }
-                let Some(&(_, b_i)) = panel_rects.iter().find(|(idx, _)| *idx == m.idx) else { continue };
-                let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
-                let col_peers: Vec<&PanelMetric> = all_live_metrics
-                    .iter()
-                    .filter(|p| panel_rects.iter().any(|(idx, b)| *idx == p.idx && (b.x - b_i.x).abs() <= 16.0))
-                    .collect();
-                if col_peers.len() >= 2 {
-                    let max_origin_x = col_peers
-                        .iter()
-                        .filter_map(|p| {
-                            let bp = panel_rects.iter().find(|(idx, _)| *idx == p.idx)?.1;
-                            let sp = desired_scales.get(&p.idx).copied().unwrap_or(1.0);
-                            Some(bp.x + sp * p.plot_x)
-                        })
-                        .fold(b_i.x + desired_scale * m.plot_x, f64::max);
-                    let needed_right = max_origin_x + desired_scale * (m.sub_w - m.plot_x).max(1.0);
-                    let needed_w = needed_right - b_i.x;
-                    if let Some(LayoutItem::LiveGraph { bounds_pt, .. }) = candidate_spec.items.get_mut(m.idx)
-                        && bounds_pt.width + 1e-6 < needed_w
-                    {
-                        bounds_pt.width = needed_w;
-                    }
-                }
-                if is_legacy_layout {
-                    let row_peers: Vec<&PanelMetric> = all_live_metrics
-                        .iter()
-                        .filter(|p| panel_rects.iter().any(|(idx, b)| *idx == p.idx && (b.y - b_i.y).abs() <= 16.0))
-                        .collect();
-                    if row_peers.len() >= 2 {
-                        let max_origin_y = row_peers
-                            .iter()
-                            .filter_map(|p| {
-                                let bp = panel_rects.iter().find(|(idx, _)| *idx == p.idx)?.1;
-                                let sp = desired_scales.get(&p.idx).copied().unwrap_or(1.0);
-                                Some(bp.y + sp * p.plot_y)
-                            })
-                            .fold(b_i.y + desired_scale * m.plot_y, f64::max);
-                        let needed_bottom = max_origin_y + desired_scale * (m.sub_h - m.plot_y).max(1.0);
-                        let needed_h = needed_bottom - b_i.y;
-                        if let Some(LayoutItem::LiveGraph { bounds_pt, .. }) = candidate_spec.items.get_mut(m.idx)
-                            && bounds_pt.height + 1e-6 < needed_h
-                        {
-                            bounds_pt.height = needed_h;
-                        }
-                    }
-                }
-            }
-        }
-        // Step 3: compute `scale_percent` relative to final `bounds_pt` fit.
-        for m in &all_live_metrics {
-            if !target_indices.contains(&m.idx) {
-                continue;
-            }
-            let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
-            if let Some(LayoutItem::LiveGraph { bounds_pt, scale_percent, .. }) = candidate_spec.items.get_mut(m.idx) {
-                let new_fit = (bounds_pt.width / m.sub_w).min(bounds_pt.height / m.sub_h);
-                *scale_percent = ((desired_scale / new_fit.max(1e-6)) * 100.0).max(0.01);
-            }
-        }
+        apply_freeform_equalize_bounds(&mut candidate_spec, &all_live_metrics, &target_indices, &desired_scales, is_legacy_layout);
     }
 
     validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
-    // Measure actual drawn plot sizes after mutation so reported values match what renders (`CB-1721`).
     let final_drawn = measure_drawn_panel_rects(&id, &layout_title, &candidate_spec, doc)?;
     let mut summary_panels = Vec::with_capacity(target_indices.len());
     let mut actual_plot_widths = Vec::with_capacity(target_indices.len());
-    for m in &all_live_metrics {
-        if !target_indices.contains(&m.idx) {
-            continue;
-        }
+    for m in all_live_metrics.iter().filter(|m| target_indices.contains(&m.idx)) {
         let Some(LayoutItem::LiveGraph { id: panel_id, graph_sheet_id, scale_percent, .. }) = candidate_spec.items.get(m.idx) else {
             continue;
         };
         let desired_scale = desired_scales.get(&m.idx).copied().unwrap_or(1.0);
         let (drawn_w, drawn_h, drawn_scale) = match final_drawn.get(&m.live_idx) {
-            Some((Some(clip), _)) => (clip.width, clip.height, clip.width / m.plot_w),
-            Some((None, Some(bg_w))) => {
+            Some(DrawnPanelRect { plot_rect: Some(r), .. }) => (r.width, r.height, r.width / m.plot_w),
+            Some(DrawnPanelRect { bg_width_pt: Some(bg_w), .. }) => {
                 let s = bg_w / m.sub_w;
                 (m.plot_w * s, m.plot_h * s, s)
             }

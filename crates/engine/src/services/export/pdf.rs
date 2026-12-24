@@ -5,9 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::{ChartScene, ChartWarning};
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
-use curvebook_pdf::{
-    MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfExportOptions, render_pdf_page_refs_with_typography, render_pdf_with_typography,
-};
+use curvebook_pdf::{MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfExportOptions, render_pdf_page_refs_with_typography, render_pdf_with_typography};
 use curvebook_text::{ExportFallbackEvent, ExportTypography};
 
 use serde_json::json;
@@ -75,9 +73,8 @@ fn export_pdf_pages_for_ids(
     }
     let mut page_refs: Vec<&ChartScene> = Vec::with_capacity(ids.len());
     for sid in ids {
-        let scene = compiled_by_id
-            .get(sid)
-            .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("compiled scene missing for `{sid}`")))?;
+        let scene =
+            compiled_by_id.get(sid).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("compiled scene missing for `{sid}`")))?;
         page_refs.push(scene);
     }
     let mut opts = ctx.options.clone();
@@ -95,15 +92,7 @@ fn export_pdf_pages_for_ids(
     let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
     let bytes = render_pdf_page_refs_with_typography(&page_refs, &opts, ctx.typography, Some(&mut fallbacks))?;
     append_fallback_warnings(&mut warnings, &fallbacks);
-    Ok(ExportedArtifact {
-        target_id: target_id.to_owned(),
-        bytes,
-        page_count: page_refs.len(),
-        width_pt: w,
-        height_pt: h,
-        warnings,
-        raster: None,
-    })
+    Ok(ExportedArtifact { target_id: target_id.to_owned(), bytes, page_count: page_refs.len(), width_pt: w, height_pt: h, warnings, raster: None })
 }
 
 pub(super) fn export_pdf_artifact(
@@ -125,8 +114,7 @@ pub(super) fn export_pdf_artifact(
     }
 
     if all_graphs && matches!(target, ExportTarget::AutoOrExplicit(None)) {
-        let all_ids: Vec<SheetId> =
-            doc.graph_sheets.iter().map(|gs| gs.id.clone()).chain(doc.layout_sheets.iter().map(|ls| ls.id.clone())).collect();
+        let all_ids: Vec<SheetId> = doc.graph_sheets.iter().map(|gs| gs.id.clone()).chain(doc.layout_sheets.iter().map(|ls| ls.id.clone())).collect();
         if all_ids.is_empty() {
             return Err(EngineError::with_code(ErrorCode::NotFound, "no GraphSheet or LayoutSheet available to export")
                 .with_remediation("Create at least one graph or layout sheet before exporting PDF."));

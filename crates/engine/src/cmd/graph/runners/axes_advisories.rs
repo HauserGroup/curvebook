@@ -230,7 +230,7 @@ pub(crate) fn exec_graph_link_axes(ctx: &mut Ctx<'_>, params: GraphLinkAxesParam
             .map(|g| g.spec.axis_for_slot(slot).segments.first().map_or((None, None), |s| (s.min, s.max)))
             .collect();
         let any_manual = member_limits.iter().any(|(lo, hi)| lo.is_some() || hi.is_some());
-        let all_equal = member_limits.windows(2).all(|w| w[0] == w[1]);
+        let all_equal = member_limits.first().is_none_or(|first| member_limits.iter().all(|m| m == first));
         if any_manual && !all_equal {
             let all_bounded = member_limits.iter().all(|(lo, hi)| matches!((lo, hi), (Some(a), Some(b)) if a.is_finite() && b.is_finite() && a < b));
             if all_bounded {

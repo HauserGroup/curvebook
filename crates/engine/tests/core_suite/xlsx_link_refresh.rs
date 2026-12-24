@@ -534,11 +534,7 @@ fn relative_save_keeps_external_link_relative_path_and_failed_save_preserves_doc
     fs::write(&book, Workbook { sheets: vec![("S", &[&["X", "Y"], &["1", "10"], &["2", "20"]])], ..Default::default() }.bytes()).unwrap();
 
     let mut s = Session::new();
-    s.execute(
-        "table.importXlsx",
-        json!({ "path": book.display().to_string(), "link": true }),
-    )
-    .unwrap();
+    s.execute("table.importXlsx", json!({ "path": book.display().to_string(), "link": true })).unwrap();
 
     // 1) Save with absolute path -> relative_path is "book.xlsx".
     let abs_proj = abs_dir.join("study.curvebook");
@@ -566,9 +562,17 @@ fn relative_save_keeps_external_link_relative_path_and_failed_save_preserves_doc
     let rel_after_fail = s.document().data_sheets[0].linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
     assert_eq!(rel_after_fail.as_deref(), Some("book.xlsx"), "failed save must not mutate in-memory relative_path");
 
-    let mut rw = fs::metadata(&ro_target).unwrap().permissions();
-    rw.set_readonly(false);
-    let _ = fs::set_permissions(&ro_target, rw);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&ro_target, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut rw = fs::metadata(&ro_target).unwrap().permissions();
+        rw.set_readonly(false);
+        let _ = fs::set_permissions(&ro_target, rw);
+    }
     let _ = fs::remove_dir_all(&abs_dir);
 }
 
@@ -580,10 +584,7 @@ fn multi_sheet_xlsx_source_constants_relink_range_and_header_rows_zero() {
     fs::write(
         &book,
         Workbook {
-            sheets: vec![
-                ("S", &[&["1", "10"], &["2", "20"], &["3", "30"]]),
-                ("Second", &[&["A", "B"], &["4", "40"], &["5", "50"]]),
-            ],
+            sheets: vec![("S", &[&["1", "10"], &["2", "20"], &["3", "30"]]), ("Second", &[&["A", "B"], &["4", "40"], &["5", "50"]])],
             ..Default::default()
         }
         .bytes(),
@@ -592,11 +593,7 @@ fn multi_sheet_xlsx_source_constants_relink_range_and_header_rows_zero() {
 
     // CB-1804: importing multiple worksheets with record_source_constants records each sheet's own name.
     let mut s = Session::new();
-    s.execute(
-        "table.importXlsx",
-        json!({ "path": book.display().to_string(), "sheets": ["S", "Second"], "record_source_constants": true }),
-    )
-    .unwrap();
+    s.execute("table.importXlsx", json!({ "path": book.display().to_string(), "sheets": ["S", "Second"], "record_source_constants": true })).unwrap();
     assert_eq!(s.document().data_sheets.len(), 2);
     let loc0 = s
         .document()
@@ -616,8 +613,8 @@ fn multi_sheet_xlsx_source_constants_relink_range_and_header_rows_zero() {
             ConstantValue::Text(t) => Some(t.as_str()),
             _ => None,
         });
-    assert_eq!(loc0.as_deref(), Some("S"));
-    assert_eq!(loc1.as_deref(), Some("Second"));
+    assert_eq!(loc0, Some("S"));
+    assert_eq!(loc1, Some("Second"));
 
     // CB-1803: link=true + header_rows=0 (with default has_header) uses 0 header rows for import,
     // stored link header_rows, and propagate_title_header so relinkSource keeps rows consistent.
@@ -629,11 +626,7 @@ fn multi_sheet_xlsx_source_constants_relink_range_and_header_rows_zero() {
     assert!(!s2.document().data_sheets[0].linked_regions[0].spec.placement.propagate_title_header);
 
     // CB-1805: relinkSource with only xlsx_cell_range keeps the current worksheet ("S") and narrows to 2 rows.
-    s2.execute(
-        "table.relinkSource",
-        json!({ "sheet_id": sheet_id, "region_id": region_id, "xlsx_cell_range": "A1:B2" }),
-    )
-    .unwrap();
+    s2.execute("table.relinkSource", json!({ "sheet_id": sheet_id, "region_id": region_id, "xlsx_cell_range": "A1:B2" })).unwrap();
     let ds2 = &s2.document().data_sheets[0];
     assert_eq!(ds2.linked_regions[0].target_range.end.row, 1, "xlsx_cell_range alone must narrow target range to 2 rows");
     assert!(ds2.cell(CellCoord::new(2, 0, 0)).unwrap().active_number().is_none(), "row 3 outside A1:B2 must be cleared");

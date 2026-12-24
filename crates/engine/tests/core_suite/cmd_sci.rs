@@ -698,3 +698,160 @@ fn engine_analysis_run_supports_r34_7_d1_options_and_xy_x_scope() {
     let r_dx_ex = session.document().result_sheet(&curvebook_doc::SheetId::new("r-desc-x")).unwrap();
     assert_eq!(count_excluded_cells_scoped(ds_xy, &r_dx_ex.analysis, &[0]), 1);
 }
+
+#[test]
+fn graph_series_patches_overlays_and_proportional_resize_regressions() {
+    use curvebook_doc::{EmbeddedTableStyle, GraphAnnotation, GraphicalDataObject, RectPt, SheetId, SizePt};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy1", "kind": "xy", "cols": 2, "rows": 5 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "xy1", "values": [1.0, 2.0, 3.0, 4.0, 5.0] }));
+    for r in 0..5 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "xy1", "row": r, "col": 0, "value": 2.0 + r as f64 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "xy1", "row": r, "col": 1, "value": 10.0 + 2.0 * r as f64 }));
+    }
+
+    // CB-1809 & CB-1817: all_series marker/line size/width edits do not resurrect hidden markers/lines; `{}` restores default without style_overrides.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gxy", "data_sheet_id": "xy1", "kind": "xy", "option_id": "xy.scatter" }));
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "series_index": 1, "marker": null, "connecting_line": { "kind": "straight" } }));
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "all_series": true, "marker": { "size_pt": 8.0 } }));
+    if let GraphicalDataObject::ScatterAndLine { marker, .. } = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[1].gdo {
+        assert!(marker.is_none(), "CB-1809: all_series marker.size_pt must not resurrect hidden markers on series 1");
+    }
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "all_series": true, "connecting_line": { "stroke_width_pt": 2.5 } }));
+    if let GraphicalDataObject::ScatterAndLine { line, .. } = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[0].gdo {
+        assert!(line.is_none(), "CB-1809: all_series connecting_line.stroke_width_pt must not add line to scatter-only series 0");
+    }
+    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "series_index": 1, "marker": {} }));
+    let s1 = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[1];
+    assert!(matches!(&s1.gdo, GraphicalDataObject::ScatterAndLine { marker: Some(_), .. }));
+    assert!(!s1.style_overrides.marker_shape && !s1.style_overrides.marker_size_pt, "CB-1817: {{}} must keep style_overrides false");
+
+    // CB-1810: clear + all_series + result_sheet_id only clears matching overlay; replacing preserves shaded_ribbon when omitted.
+    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit_a", "source_sheet_id": "xy1", "equation_id": "straight_line", "selected_data_sets": [0] }));
+    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit_b", "source_sheet_id": "xy1", "equation_id": "straight_line", "selected_data_sets": [1] }));
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 0, "result_sheet_id": "fit_a", "shaded_ribbon": false }));
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 1, "result_sheet_id": "fit_b", "shaded_ribbon": true }));
+    ok_cmd(
+        &mut s,
+        "graph.setRegressionOverlay",
+        json!({ "sheet_id": "gxy", "series_index": 0, "result_sheet_id": "fit_a", "show_confidence_band": false }),
+    );
+    assert!(!s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[0].regression_overlay.as_ref().unwrap().shaded_ribbon);
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "all_series": true, "clear": true, "result_sheet_id": "fit_a" }));
+    let gxy_s = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series;
+    assert!(gxy_s[0].regression_overlay.is_none() && gxy_s[1].regression_overlay.is_some());
+
+    // CB-1700 & CB-1722 (graph half): ProportionalScale scales arrow width, table font, figure_style, and locked-aspect image uniformly.
+    let png_b64 = encode_base64(&crate::graph_and_layout::encode_quadrant_png(50, 50));
+    ok_cmd(
+        &mut s,
+        "graph.insertImage",
+        json!({
+            "sheet_id": "gxy",
+            "bytes_base64": png_b64,
+            "bounds_pt": [10.0, 10.0, 50.0, 50.0],
+            "lock_aspect_ratio": true,
+            "crop": { "left_pt": 2.0, "right_pt": 2.0, "top_pt": 2.0, "bottom_pt": 2.0 }
+        }),
+    );
+    let mut rspec = s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.clone();
+    rspec.canvas_size_pt = SizePt::new(200.0, 200.0);
+    rspec.figure_style.stroke_roles.axis_pt = Some(1.0);
+    rspec.figure_style.type_roles.title_pt = Some(10.0);
+    rspec.annotations.push(GraphAnnotation::LineOrArrow {
+        start_pt: (10.0, 10.0),
+        end_pt: (60.0, 60.0),
+        arrowhead: true,
+        dash: curvebook_palette::LineDashStyle::Solid,
+        color: curvebook_palette::Rgba8::rgb(0, 0, 0),
+        width_pt: Some(2.0),
+    });
+    rspec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("fit_a"),
+        tab_id: None,
+        bounds_pt: RectPt::new(10.0, 80.0, 80.0, 40.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle { font_size_pt: 8.0, ..Default::default() },
+    });
+    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "gxy", "spec": rspec }));
+
+    let target = curvebook_doc::FigureCanvasPreset::Slide16x9.dimensions_pt();
+    let (sx, sy) = (target.width / 200.0, target.height / 200.0);
+    let scale_1d = sx.min(sy);
+    ok_cmd(&mut s, "graph.applyCanvasPreset", json!({ "sheet_id": "gxy", "preset": "Slide16x9", "resize_mode": "ProportionalScale" }));
+    let resized = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec;
+    assert!((resized.figure_style.stroke_roles.axis_pt.unwrap() - scale_1d).abs() < 1e-4);
+    assert!((resized.figure_style.type_roles.title_pt.unwrap() - 10.0 * scale_1d).abs() < 1e-3);
+    assert!(matches!(&resized.annotations[1], GraphAnnotation::LineOrArrow { width_pt: Some(w), .. } if (*w - 2.0 * scale_1d).abs() < 1e-3));
+    assert!(
+        matches!(&resized.annotations[2], GraphAnnotation::EmbeddedResultTable { style, .. } if (style.font_size_pt - 8.0 * scale_1d).abs() < 1e-3)
+    );
+    if let GraphAnnotation::EmbeddedImage { bounds_pt, crop, .. } = &resized.annotations[0] {
+        let expected_side = 50.0 * scale_1d;
+        let expected_x = 10.0 * sx + (50.0 * sx - expected_side) * 0.5;
+        assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4 && (bounds_pt.width - expected_side).abs() < 1e-3);
+        assert!((bounds_pt.x - expected_x).abs() < 1e-3);
+        assert!((crop.left_pt - 2.0 * scale_1d).abs() < 1e-3 && (crop.top_pt - 2.0 * scale_1d).abs() < 1e-3);
+    } else {
+        panic!("expected EmbeddedImage");
+    }
+}
+
+#[test]
+fn layout_spec_unit_orientation_and_image_crop_regressions() {
+    use curvebook_doc::{LayoutItem, PageOrientation, PhysicalUnit, SheetId};
+
+    let mut s = Session::new();
+
+    // CB-1725: partial spec with portrait width/height on a landscape layout updates orientation and does not swap.
+    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_land", "width": 200.0, "height": 100.0, "unit": "mm", "orientation": "landscape" }));
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_land", "spec": { "width": 100.0, "height": 200.0 } }));
+    let land_spec = &s.document().layout_sheet(&SheetId::new("lay_land")).unwrap().spec;
+    assert_eq!(land_spec.orientation, PageOrientation::Portrait);
+    let land_pt = land_spec.page_size_pt();
+    assert!((land_pt.width - PhysicalUnit::Millimeters.to_points(100.0)).abs() < 1e-4);
+    assert!((land_pt.height - PhysicalUnit::Millimeters.to_points(200.0)).abs() < 1e-4);
+
+    // CB-1726: changing only unit converts stored width & height so physical size stays constant.
+    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_unit", "width": 174.0, "height": 120.0, "unit": "mm" }));
+    let pt_before = s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec.page_size_pt();
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_unit", "unit": "in" }));
+    let after_top = &s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec;
+    assert_eq!(after_top.unit, PhysicalUnit::Inches);
+    assert!((after_top.page_size_pt().width - pt_before.width).abs() < 1e-4);
+    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_unit", "spec": { "unit": "Centimeters" } }));
+    let after_spec = &s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec;
+    assert_eq!(after_spec.unit, PhysicalUnit::Centimeters);
+    assert!((after_spec.page_size_pt().width - pt_before.width).abs() < 1e-4);
+
+    // CB-1722 (layout half) & CB-1727: locked-aspect layout image stays square on page preset change; crop scales on resize.
+    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_img", "width": 300.0, "height": 300.0, "unit": "pt" }));
+    let png_b64 = encode_base64(&crate::graph_and_layout::encode_quadrant_png(100, 100));
+    ok_cmd(
+        &mut s,
+        "layout.insertImage",
+        json!({
+            "sheet_id": "lay_img",
+            "panel_id": "img1",
+            "bytes_base64": png_b64,
+            "bounds_pt": [20.0, 20.0, 200.0, 200.0],
+            "lock_aspect_ratio": true,
+            "crop": { "left_pt": 50.0, "right_pt": 0.0, "top_pt": 20.0, "bottom_pt": 0.0 }
+        }),
+    );
+    ok_cmd(&mut s, "layout.updateImage", json!({ "sheet_id": "lay_img", "panel_id": "img1", "width_pt": 100.0 }));
+    if let LayoutItem::EmbeddedImage { bounds_pt, crop, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
+        assert!((bounds_pt.width - 100.0).abs() < 1e-6 && (bounds_pt.height - 100.0).abs() < 1e-6);
+        assert!((crop.left_pt - 25.0).abs() < 1e-6 && (crop.top_pt - 10.0).abs() < 1e-6);
+    }
+    ok_cmd(&mut s, "layout.updateImage", json!({ "sheet_id": "lay_img", "panel_id": "img1", "width_pt": 40.0 }));
+    if let LayoutItem::EmbeddedImage { bounds_pt, crop, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
+        assert!((bounds_pt.width - 40.0).abs() < 1e-6 && (crop.left_pt - 10.0).abs() < 1e-6);
+    }
+    ok_cmd(&mut s, "layout.applyCanvasPreset", json!({ "sheet_id": "lay_img", "preset": "Slide16x9", "resize_mode": "ProportionalScale" }));
+    if let LayoutItem::EmbeddedImage { bounds_pt, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
+        assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4);
+    }
+}

@@ -574,10 +574,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         let all_sheets = list_xlsx_sheets(&bytes)?;
         let is_visible = |state: Option<&str>| !state.is_some_and(|st| st.eq_ignore_ascii_case("hidden") || st.eq_ignore_ascii_case("veryHidden"));
         let selected_names: Vec<String> = if let Some(ref names) = p.sheets {
-            names
-                .iter()
-                .map(|n| all_sheets.iter().find(|s| s.name.eq_ignore_ascii_case(n)).map_or_else(|| n.clone(), |s| s.name.clone()))
-                .collect()
+            names.iter().map(|n| all_sheets.iter().find(|s| s.name.eq_ignore_ascii_case(n)).map_or_else(|| n.clone(), |s| s.name.clone())).collect()
         } else if let Some(ref idxs) = p.sheet_indices {
             idxs.iter().filter_map(|&idx| all_sheets.get(idx).map(|s| s.name.clone())).collect()
         } else {
@@ -659,24 +656,15 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
             let shared_target = if let Some(ref table_name) = p.table_name {
                 Some(XlsxLinkTarget::Table { table_name: table_name.clone(), include_totals_row: p.include_totals_row.unwrap_or(false) })
             } else {
-                p.defined_name
-                    .as_ref()
-                    .map(|name| XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: p.defined_name_scope.clone() })
+                p.defined_name.as_ref().map(|name| XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: p.defined_name_scope.clone() })
             };
-            let default_sheet_name = if shared_target.is_none() && per_sheet_ws_names.len() < imported_ids.len() {
-                Some(first_imported_sheet_name()?)
-            } else {
-                None
-            };
+            let default_sheet_name =
+                if shared_target.is_none() && per_sheet_ws_names.len() < imported_ids.len() { Some(first_imported_sheet_name()?) } else { None };
             for (idx, sid_str) in imported_ids.iter().enumerate() {
                 let target = if let Some(ref t) = shared_target {
                     t.clone()
                 } else {
-                    let sheet_name = per_sheet_ws_names
-                        .get(idx)
-                        .cloned()
-                        .or_else(|| default_sheet_name.clone())
-                        .unwrap_or_default();
+                    let sheet_name = per_sheet_ws_names.get(idx).cloned().or_else(|| default_sheet_name.clone()).unwrap_or_default();
                     XlsxLinkTarget::WorksheetRange { sheet_name, cell_range: p.cell_range.clone() }
                 };
                 let temp_src = LinkSource::ExternalXlsx {

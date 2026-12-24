@@ -352,11 +352,11 @@ fn methods_report_opt_in_significance_stars_controls_preamble_and_pvalue_cells()
 
     for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
         let full_default = generate_methods_report_with_scope(&doc, &SheetId::new("res-default"), fmt, ReportScope::FullReport)?;
-        assert!(full_default.contains("confidence intervals and P values"), "{fmt:?} default FullReport must use continuous-evidence prose:\n{full_default}");
         assert!(
-            !full_default.contains("exact P values"),
-            "{fmt:?} default FullReport must not claim all P values are exact:\n{full_default}"
+            full_default.contains("confidence intervals and P values"),
+            "{fmt:?} default FullReport must use continuous-evidence prose:\n{full_default}"
         );
+        assert!(!full_default.contains("exact P values"), "{fmt:?} default FullReport must not claim all P values are exact:\n{full_default}");
         assert!(
             !full_default.contains("nominal significance threshold") && !full_default.contains("significance stars at"),
             "{fmt:?} default FullReport must omit nominal alpha and star legend:\n{full_default}"
@@ -1244,12 +1244,7 @@ fn methods_report_wave2_custom_dsl_plot_only_lsd_bf_contingency_and_p_method() -
     let col_presum = DataSheet::new(
         "col-pre",
         "PreSum",
-        TableArchetype::Column(ColumnTable::new_with_subcolumns(
-            ColumnDesignHint::UnpairedReplicates,
-            SubcolumnMode::MeanSdN,
-            3,
-            1,
-        )?),
+        TableArchetype::Column(ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSdN, 3, 1)?),
     )?;
     let ct23 = DataSheet::new("ct23", "CT23", TableArchetype::Contingency(ContingencyTable::new(3, 2)?))?;
     doc.add_data_sheet(xy)?;
@@ -1324,7 +1319,9 @@ fn methods_report_wave2_custom_dsl_plot_only_lsd_bf_contingency_and_p_method() -
         assumption: String::from("Fisher exact large-N fallback"),
         status: ChecklistStatus::Info,
         diagnostic_metric: Some(String::from("N = 60000 > 50,000")),
-        explanation: String::from("Total count N exceeds 50,000 for an R x C table; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."),
+        explanation: String::from(
+            "Total count N exceeds 50,000 for an R x C table; Fisher's exact test automatically fell back to asymptotic Pearson chi-square.",
+        ),
         remediation: None,
     });
     doc.add_result_sheet(rs_f23)?;

@@ -481,11 +481,8 @@ impl UserEquationLibrary {
                 return Ok(entry);
             }
         }
-        Err(EngineError::with_code(
-            ErrorCode::Conflict,
-            format!("user equation library changed concurrently while saving `{id}`; please retry"),
-        )
-        .with_retryable(true))
+        Err(EngineError::with_code(ErrorCode::Conflict, format!("user equation library changed concurrently while saving `{id}`; please retry"))
+            .with_retryable(true))
     }
 
     /// Atomically remove a saved user equation by ID. Returns `true` if an entry was removed.
@@ -506,11 +503,8 @@ impl UserEquationLibrary {
                 return Ok(true);
             }
         }
-        Err(EngineError::with_code(
-            ErrorCode::Conflict,
-            format!("user equation library changed concurrently while deleting `{id}`; please retry"),
-        )
-        .with_retryable(true))
+        Err(EngineError::with_code(ErrorCode::Conflict, format!("user equation library changed concurrently while deleting `{id}`; please retry"))
+            .with_retryable(true))
     }
 
     /// Clone any built-in equation into an editable DSL template and immediately persist it.
@@ -923,7 +917,8 @@ Ratio = \\
             e.dsl_source = pad_dsl.clone();
             store.equations.push(e);
         }
-        let err_cap = lib.persist_store_if_unchanged(&mut store, FileFingerprint::absent_sentinel()).expect_err("store > 4 MiB must fail before write");
+        let err_cap =
+            lib.persist_store_if_unchanged(&mut store, FileFingerprint::absent_sentinel()).expect_err("store > 4 MiB must fail before write");
         assert_eq!(err_cap.code, ErrorCode::ResourceLimit);
 
         // Original on-disk store remains readable and intact.

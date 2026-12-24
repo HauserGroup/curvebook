@@ -292,20 +292,15 @@ pub(super) fn append_strict_preflight_warnings(warnings: &mut Vec<ChartWarning>,
 
 /// Return a `pending_result_sheet` warning when `rs` is awaiting recalculation (`CB-1694`).
 pub(crate) fn pending_result_sheet_warning(rs: &ResultSheet) -> Option<ChartWarning> {
-    matches!(rs.status, ResultStatus::Dirty).then(|| {
-        ChartWarning::new(
-            "pending_result_sheet",
-            format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id),
-        )
-    })
+    matches!(rs.status, ResultStatus::Dirty)
+        .then(|| ChartWarning::new("pending_result_sheet", format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id)))
 }
 
 /// Shared transparency detector for EMF exports across standalone EMF and OOXML figures (`CB-1703`, `CB-1781`).
 pub(super) fn append_emf_transparency_warning(warnings: &mut Vec<ChartWarning>, scene: &ChartScene) {
     let has_translucent = scene.primitives.iter().any(|p| match p {
         ScenePrimitive::Path { fill, stroke, .. } => {
-            fill.as_ref().is_some_and(|f| f.color.a > 0 && f.color.a < 255)
-                || stroke.as_ref().is_some_and(|s| s.color.a > 0 && s.color.a < 255)
+            fill.as_ref().is_some_and(|f| f.color.a > 0 && f.color.a < 255) || stroke.as_ref().is_some_and(|s| s.color.a > 0 && s.color.a < 255)
         }
         ScenePrimitive::Text(t) => t.color.a > 0 && t.color.a < 255,
         _ => false,

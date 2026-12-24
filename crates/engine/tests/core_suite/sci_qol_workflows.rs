@@ -728,32 +728,23 @@ fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_rep
     // CB-1685 (P1): updating selected_data_sets on an MV Welch t-test must clear default mv_* columns
     // and test the newly selected variable instead of the old default variable.
     let mut s = Session::new();
-    ok_cmd(
-        &mut s,
-        "sheet.createData",
-        json!({ "sheet_id": "mv1", "kind": "multiple_variables", "cols": 3, "rows": 6 }),
-    );
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "cols": 3, "rows": 6 }));
     ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "mv1", "titles": ["Group", "Weight", "Height"] }));
-    let rows = [
-        ("A", 10.0, 49.0),
-        ("A", 11.0, 50.0),
-        ("A", 12.0, 51.0),
-        ("B", 30.0, 49.0),
-        ("B", 31.0, 50.0),
-        ("B", 32.0, 51.0),
-    ];
+    let rows = [("A", 10.0, 49.0), ("A", 11.0, 50.0), ("A", 12.0, 51.0), ("B", 30.0, 49.0), ("B", 31.0, 50.0), ("B", 32.0, 51.0)];
     for (r, (g, w, h)) in rows.into_iter().enumerate() {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 0, "value": g }));
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 1, "value": w }));
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 2, "value": h }));
     }
     ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-w", "source_sheet_id": "mv1", "kind": "welch_t" }));
-    let p_initial = s.document().result_sheet(&SheetId::new("res-w")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").map(|sc| sc.value).unwrap();
+    let p_initial =
+        s.document().result_sheet(&SheetId::new("res-w")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").map(|sc| sc.value).unwrap();
     assert!((p_initial - 1.0).abs() < 1e-6, "default Height has identical means (P=1), got {p_initial}");
 
     // Update selected_data_sets to [0, 1] (Group + Weight) -> must now test Weight (P << 0.01).
     ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-w", "selected_data_sets": [0, 1] }));
-    let p_updated = s.document().result_sheet(&SheetId::new("res-w")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").map(|sc| sc.value).unwrap();
+    let p_updated =
+        s.document().result_sheet(&SheetId::new("res-w")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").map(|sc| sc.value).unwrap();
     assert!(p_updated < 0.01, "CB-1685: updated selected_data_sets=[0, 1] must test Weight (P < 0.01), got {p_updated}");
 
     // CB-1686: updating 4PL nonlinear fit with custom_dsl replaces builtin equation_id.
@@ -762,7 +753,11 @@ fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_rep
     for (r, y) in [3.0, 5.0, 7.0, 9.0, 11.0].into_iter().enumerate() {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "xy1", "row": r, "col": 0, "value": y }));
     }
-    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit1", "source_sheet_id": "xy1", "equation_id": "log_inhibitor_vs_response_4pl", "allow_failed": true }));
+    ok_cmd(
+        &mut s,
+        "fit.run",
+        json!({ "sheet_id": "fit1", "source_sheet_id": "xy1", "equation_id": "log_inhibitor_vs_response_4pl", "allow_failed": true }),
+    );
     ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "fit1", "custom_dsl": "Y = A*X + B" }));
     if let AnalysisKind::NonlinearRegression(nl) = &s.document().result_sheet(&SheetId::new("fit1")).unwrap().analysis.kind {
         assert_eq!(nl.equation_id, "custom_dsl");
@@ -777,7 +772,11 @@ fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_rep
             ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "c3", "row": r, "col": c, "value": base + r as f64 }));
         }
     }
-    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "aov1", "source_sheet_id": "c3", "kind": "one_way_anova", "multiplicity": "holm", "control_column": 2 }));
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({ "sheet_id": "aov1", "source_sheet_id": "c3", "kind": "one_way_anova", "multiplicity": "holm", "control_column": 2 }),
+    );
     ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "aov1", "multiplicity": "dunnett" }));
     if let AnalysisKind::OneWayAnova(spec) = &s.document().result_sheet(&SheetId::new("aov1")).unwrap().analysis.kind {
         assert_eq!(spec.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 2 });
@@ -799,7 +798,9 @@ fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_rep
     ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "t1", "alternative": null }));
     let p_reset = s.document().result_sheet(&SheetId::new("t1")).unwrap().scalars.iter().find(|sc| sc.key == "PValue").unwrap().value;
     assert!((p_reset - p_two).abs() < 1e-12, "alternative: null must restore two-sided P ({p_two}), got {p_reset}");
-    let bad_alt = s.execute("analysis.updateParams", json!({ "sheet_id": "t1", "two_tailed": true, "alternative": "less" })).expect_err("contradictory tail options must fail");
+    let bad_alt = s
+        .execute("analysis.updateParams", json!({ "sheet_id": "t1", "two_tailed": true, "alternative": "less" }))
+        .expect_err("contradictory tail options must fail");
     assert_eq!(bad_alt.code, ErrorCode::BadInput);
 
     // CB-1693 & CB-1850: analyze.run and table.recodeLevels report failed analyses and warnings.
@@ -810,20 +811,21 @@ fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_rep
     assert_eq!(run_out.payload["failed_count"].as_u64(), Some(1), "CB-1693: analyze.run must report failed_count");
     assert!(!run_out.warnings.is_empty());
 
-    // CB-1853: damaged native ZIP with unknown extension returns native project error, not prism/xlsx error.
+    // CB-1853: damaged native ZIP with unknown extension returns native project error, not .prism/.xlsx error.
     let mut zw = curvebook_format::zip::ZipWriter::new();
     zw.add_file("manifest.json", b"{not valid json".to_vec()).unwrap();
     let bad_zip = zw.finish().unwrap();
     let sniff_err = curvebook_engine::services::load_project_from_bytes(std::path::Path::new("study.curvebook.bak"), &bad_zip, false)
         .expect_err("damaged native zip must fail");
     assert!(
-        !sniff_err.message().to_ascii_lowercase().contains("prism"),
-        "CB-1853: damaged native archive must not fall through to prism error: {}",
+        !sniff_err.message().to_ascii_lowercase().contains(".prism") && !sniff_err.message().to_ascii_lowercase().contains("spreadsheet"),
+        "CB-1853: damaged native archive must not fall through to .prism/xlsx error: {}",
         sniff_err.message()
     );
 
     // CB-1861: publication figure example Panel B 100 nM values match Panel A (-7.0 log M) means.
-    let ex_session = curvebook_engine::examples::build_example_session(curvebook_engine::examples::ExampleProjectId::PublicationFigureLayout).unwrap();
+    let ex_session =
+        curvebook_engine::examples::build_example_session(curvebook_engine::examples::ExampleProjectId::PublicationFigureLayout).unwrap();
     let d2 = ex_session.document().data_sheet(&SheetId::new("data-2")).unwrap();
     let mean_col = |col: usize| -> f64 {
         let vals: Vec<f64> = (0..6).filter_map(|r| d2.cell(CellCoord::new(r, col, 0)).and_then(|c| c.active_number())).collect();
@@ -834,8 +836,8 @@ fn mv_update_params_retarget_custom_dsl_multiplicity_alternative_and_failure_rep
 }
 
 #[test]
-fn graph_commands_presets_linked_axes_overlays_and_resize_regressions() {
-    use curvebook_doc::{AxisScale, EmbeddedTableStyle, GraphAnnotation, GraphicalDataObject, RectPt, SizePt};
+fn graph_commands_presets_linked_axes_and_brackets_regressions() {
+    use curvebook_doc::{AxisScale, GraphicalDataObject};
 
     let mut s = Session::new();
 
@@ -856,7 +858,11 @@ fn graph_commands_presets_linked_axes_overlays_and_resize_regressions() {
     for r in 0..2 {
         for c in 0..2 {
             for sub in 0..2 {
-                ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "grp1", "row": r, "col": c, "subcol": sub, "value": 3.0 + (r + c + sub) as f64 }));
+                ok_cmd(
+                    &mut s,
+                    "table.setCell",
+                    json!({ "sheet_id": "grp1", "row": r, "col": c, "subcol": sub, "value": 3.0 + (r + c + sub) as f64 }),
+                );
             }
         }
     }
@@ -953,128 +959,37 @@ fn graph_commands_presets_linked_axes_overlays_and_resize_regressions() {
     assert_eq!(bad_br.code, ErrorCode::BadInput);
 
     // CB-1719: formatSelectedPoints merges top-level shared fields with overrides and rejects conflicting clear+mode.
-    ok_cmd(&mut s, "graph.formatSelectedPoints", json!({
-        "sheet_id": "gl1",
-        "hidden": true,
-        "overrides": [{ "series_index": 0, "point_index": 1 }]
-    }));
-    let pt_ov = s.document().graph_sheet(&SheetId::new("gl1")).unwrap().spec
+    ok_cmd(
+        &mut s,
+        "graph.formatSelectedPoints",
+        json!({ "sheet_id": "gl1", "hidden": true, "overrides": [{ "series_index": 0, "point_index": 1 }] }),
+    );
+    let pt_ov = s
+        .document()
+        .graph_sheet(&SheetId::new("gl1"))
+        .unwrap()
+        .spec
         .point_overrides
         .iter()
         .find(|p| p.series_index == 0 && p.point_index == 1)
         .expect("CB-1719: override must exist");
     assert!(pt_ov.hidden, "CB-1719: top-level hidden=true must apply to overrides");
     let conflict_err = s
-        .execute("graph.formatSelectedPoints", json!({
-            "sheet_id": "gl1",
-            "clear": true,
-            "mode": "merge",
-            "overrides": [{ "series_index": 0, "point_index": 1 }]
-        }))
+        .execute(
+            "graph.formatSelectedPoints",
+            json!({
+                "sheet_id": "gl1",
+                "clear": true,
+                "mode": "merge",
+                "overrides": [{ "series_index": 0, "point_index": 1 }]
+            }),
+        )
         .expect_err("CB-1719: conflicting clear=true + mode=merge must fail");
     assert_eq!(conflict_err.code, ErrorCode::BadInput);
-
-    // CB-1809 & CB-1817: all_series marker/line size/width edits do not create hidden markers/lines; `{}` restores default without style_overrides.
-    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gxy", "data_sheet_id": "xy1", "kind": "xy", "option_id": "xy.scatter" }));
-    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "series_index": 1, "marker": null, "connecting_line": { "kind": "straight" } }));
-    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "all_series": true, "marker": { "size_pt": 8.0 } }));
-    let gxy_s = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series;
-    if let GraphicalDataObject::ScatterAndLine { marker, .. } = &gxy_s[1].gdo {
-        assert!(marker.is_none(), "CB-1809: all_series marker.size_pt must not resurrect hidden markers on series 1");
-    }
-    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "all_series": true, "connecting_line": { "stroke_width_pt": 2.5 } }));
-    let gxy_s = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series;
-    if let GraphicalDataObject::ScatterAndLine { line, .. } = &gxy_s[0].gdo {
-        assert!(line.is_none(), "CB-1809: all_series connecting_line.stroke_width_pt must not add line to scatter-only series 0");
-    }
-    ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gxy", "series_index": 1, "marker": {} }));
-    let s1 = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[1];
-    assert!(matches!(&s1.gdo, GraphicalDataObject::ScatterAndLine { marker: Some(_), .. }));
-    assert!(!s1.style_overrides.marker_shape && !s1.style_overrides.marker_size_pt, "CB-1817: re-enabling marker with {{}} must keep style_overrides false");
-
-    // CB-1810: clear + all_series + result_sheet_id only clears matching overlay; replacing preserves shaded_ribbon when omitted.
-    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit_a", "source_sheet_id": "xy1", "equation_id": "straight_line", "selected_data_sets": [0] }));
-    ok_cmd(&mut s, "fit.run", json!({ "sheet_id": "fit_b", "source_sheet_id": "xy1", "equation_id": "straight_line", "selected_data_sets": [1] }));
-    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 0, "result_sheet_id": "fit_a", "shaded_ribbon": false }));
-    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 1, "result_sheet_id": "fit_b", "shaded_ribbon": true }));
-    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "series_index": 0, "result_sheet_id": "fit_a", "show_confidence_band": false }));
-    assert!(!s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series[0].regression_overlay.as_ref().unwrap().shaded_ribbon, "CB-1810: shaded_ribbon must be preserved when omitted");
-    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "gxy", "all_series": true, "clear": true, "result_sheet_id": "fit_a" }));
-    let gxy_s = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.series;
-    assert!(gxy_s[0].regression_overlay.is_none(), "CB-1810: fit_a overlay must be cleared");
-    assert!(gxy_s[1].regression_overlay.is_some(), "CB-1810: fit_b overlay must be preserved");
-
-    // CB-1700 & CB-1722 (graph half): ProportionalScale scales line width, result-table font, figure_style overrides, and locked-aspect image uniformly.
-    let png_b64 = encode_base64(&crate::graph_and_layout::encode_quadrant_png(50, 50));
-    ok_cmd(&mut s, "graph.insertImage", json!({
-        "sheet_id": "gxy",
-        "bytes_base64": png_b64,
-        "bounds_pt": [10.0, 10.0, 50.0, 50.0],
-        "lock_aspect_ratio": true,
-        "crop": { "left_pt": 2.0, "right_pt": 2.0, "top_pt": 2.0, "bottom_pt": 2.0 }
-    }));
-    let mut rspec = s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec.clone();
-    rspec.canvas_size_pt = SizePt::new(200.0, 200.0);
-    rspec.figure_style.stroke_roles.axis_pt = Some(1.0);
-    rspec.figure_style.type_roles.title_pt = Some(10.0);
-    rspec.annotations.push(GraphAnnotation::LineOrArrow {
-        start_pt: (10.0, 10.0),
-        end_pt: (60.0, 60.0),
-        arrowhead: true,
-        dash: curvebook_palette::LineDashStyle::Solid,
-        color: curvebook_palette::Rgba8::rgb(0, 0, 0),
-        width_pt: Some(2.0),
-    });
-    rspec.annotations.push(GraphAnnotation::EmbeddedResultTable {
-        result_sheet_id: SheetId::new("fit_a"),
-        tab_id: None,
-        bounds_pt: RectPt::new(10.0, 80.0, 80.0, 40.0),
-        selected_rows: None,
-        selected_cols: None,
-        style: EmbeddedTableStyle { font_size_pt: 8.0, ..Default::default() },
-    });
-    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "gxy", "spec": rspec }));
-
-    // Non-uniform ProportionalScale via graph.applyCanvasPreset tests CB-1700 and CB-1722 (graph half).
-    let target = curvebook_doc::FigureCanvasPreset::Slide16x9.dimensions_pt();
-    let sx = target.width / 200.0;
-    let sy = target.height / 200.0;
-    let scale_1d = sx.min(sy);
-    assert!((sx - sy).abs() > 0.5, "Slide16x9 must be non-square for CB-1722");
-    ok_cmd(&mut s, "graph.applyCanvasPreset", json!({
-        "sheet_id": "gxy",
-        "preset": "Slide16x9",
-        "resize_mode": "ProportionalScale"
-    }));
-    let resized = &s.document().graph_sheet(&SheetId::new("gxy")).unwrap().spec;
-    assert!((resized.figure_style.stroke_roles.axis_pt.unwrap() - scale_1d).abs() < 1e-4, "CB-1700: figure_style axis_pt must scale by scale_1d");
-    assert!((resized.figure_style.type_roles.title_pt.unwrap() - 10.0 * scale_1d).abs() < 1e-3, "CB-1700: figure_style title_pt must scale by scale_1d");
-    if let GraphAnnotation::LineOrArrow { width_pt, .. } = &resized.annotations[1] {
-        assert!((width_pt.unwrap() - 2.0 * scale_1d).abs() < 1e-3, "CB-1700: LineOrArrow.width_pt must scale, got {width_pt:?}");
-    } else {
-        panic!("expected LineOrArrow");
-    }
-    if let GraphAnnotation::EmbeddedResultTable { style, .. } = &resized.annotations[2] {
-        assert!((style.font_size_pt - 8.0 * scale_1d).abs() < 1e-3, "CB-1700: EmbeddedResultTable font_size_pt must scale, got {}", style.font_size_pt);
-    } else {
-        panic!("expected EmbeddedResultTable");
-    }
-    if let GraphAnnotation::EmbeddedImage { bounds_pt, crop, .. } = &resized.annotations[0] {
-        let expected_side = 50.0 * scale_1d;
-        let expected_x = 10.0 * sx + (50.0 * sx - expected_side) * 0.5;
-        assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4, "CB-1722: locked-aspect graph image must stay square (got {}x{})", bounds_pt.width, bounds_pt.height);
-        assert!((bounds_pt.width - expected_side).abs() < 1e-3, "CB-1722: uniform scale min(sx, sy) preserves aspect ratio");
-        assert!((bounds_pt.x - expected_x).abs() < 1e-3, "CB-1722: image must be centered in scaled slot");
-        assert!((crop.left_pt - 2.0 * scale_1d).abs() < 1e-3 && (crop.top_pt - 2.0 * scale_1d).abs() < 1e-3, "CB-1722: crop must scale uniformly with min(sx, sy)");
-    } else {
-        panic!("expected EmbeddedImage");
-    }
 }
 
 #[test]
-fn layout_equalize_resize_spec_panel_options_and_image_crop_regressions() {
-    use curvebook_doc::{LayoutItem, PageOrientation, PhysicalUnit};
-
+fn layout_equalize_panel_options_and_pruning_regressions() {
     let mut s = Session::new();
 
     // Two datasets with very different Y tick label widths -> different left plot margins.
@@ -1093,8 +1008,16 @@ fn layout_equalize_resize_spec_panel_options_and_image_crop_regressions() {
 
     // CB-1721 (freeform + align_plot_origins): equalized panels actually draw at reported plot width.
     ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_eq", "width": 500.0, "height": 500.0, "unit": "pt", "align_plot_origins": true }));
-    let p_a = ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_small", "bounds_pt": [20.0, 20.0, 220.0, 180.0] }));
-    let p_b = ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_big", "bounds_pt": [20.0, 220.0, 220.0, 180.0] }));
+    let p_a = ok_cmd(
+        &mut s,
+        "layout.addPanel",
+        json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_small", "bounds_pt": [20.0, 20.0, 220.0, 180.0] }),
+    );
+    let p_b = ok_cmd(
+        &mut s,
+        "layout.addPanel",
+        json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_big", "bounds_pt": [20.0, 220.0, 220.0, 180.0] }),
+    );
     // CB-1729: layout.addPanel returns panel_id.
     assert_eq!(p_a.payload["panel_id"].as_str(), Some("panel-1"));
     assert_eq!(p_b.payload["panel_id"].as_str(), Some("panel-2"));
@@ -1160,91 +1083,52 @@ fn layout_equalize_resize_spec_panel_options_and_image_crop_regressions() {
 
     // CB-1729: layout.addPanel rejects inapplicable options per panel kind.
     assert_eq!(
-        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "table", "source_sheet_id": "d_small", "badge_override": "X" })).unwrap_err().code,
+        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "table", "source_sheet_id": "d_small", "badge_override": "X" }))
+            .unwrap_err()
+            .code,
         ErrorCode::BadInput
     );
     assert_eq!(
-        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "table", "source_sheet_id": "d_small", "scale_percent": 50.0 })).unwrap_err().code,
+        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "table", "source_sheet_id": "d_small", "scale_percent": 50.0 }))
+            .unwrap_err()
+            .code,
         ErrorCode::BadInput
     );
     assert_eq!(
-        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_small", "markdown": "ignored" })).unwrap_err().code,
+        s.execute("layout.addPanel", json!({ "sheet_id": "lay_eq", "kind": "graph", "graph_sheet_id": "g_small", "markdown": "ignored" }))
+            .unwrap_err()
+            .code,
         ErrorCode::BadInput
     );
 
     // CB-1730: replacing items via layout.setSpec prunes dangling keep_own_axis_label_panel_ids and protrusion_grid.placements.
-    ok_cmd(&mut s, "layout.setSpec", json!({
-        "sheet_id": "lay_eq",
-        "spec": {
-            "keep_own_axis_label_panel_ids": ["panel-2"],
-            "protrusion_grid": { "placements": [{ "item_id": "panel-2", "row": 0, "col": 1 }] }
-        }
-    }));
+    ok_cmd(
+        &mut s,
+        "layout.setSpec",
+        json!({
+            "sheet_id": "lay_eq",
+            "spec": {
+                "keep_own_axis_label_panel_ids": ["panel-2"],
+                "protrusion_grid": { "placements": [{ "item_id": "panel-2", "row": 0, "col": 1 }] }
+            }
+        }),
+    );
     assert_eq!(s.document().layout_sheet(&SheetId::new("lay_eq")).unwrap().spec.keep_own_axis_label_panel_ids, vec!["panel-2"]);
     ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_eq", "spec": { "items": [] } }));
     let pruned_spec = &s.document().layout_sheet(&SheetId::new("lay_eq")).unwrap().spec;
     assert!(pruned_spec.keep_own_axis_label_panel_ids.is_empty(), "CB-1730: keep_own_axis_label_panel_ids must be pruned");
     assert!(pruned_spec.protrusion_grid.placements.is_empty(), "CB-1730: protrusion_grid.placements must be pruned");
-
-    // CB-1725: partial spec with portrait width/height on a landscape layout updates orientation and does not swap.
-    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_land", "width": 200.0, "height": 100.0, "unit": "mm", "orientation": "landscape" }));
-    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_land", "spec": { "width": 100.0, "height": 200.0 } }));
-    let land_spec = &s.document().layout_sheet(&SheetId::new("lay_land")).unwrap().spec;
-    assert_eq!(land_spec.orientation, PageOrientation::Portrait, "CB-1725: orientation must update from size");
-    let land_pt = land_spec.page_size_pt();
-    assert!((land_pt.width - PhysicalUnit::Millimeters.to_points(100.0)).abs() < 1e-4, "CB-1725: width must be 100mm, not swapped");
-    assert!((land_pt.height - PhysicalUnit::Millimeters.to_points(200.0)).abs() < 1e-4, "CB-1725: height must be 200mm, not swapped");
-
-    // CB-1726: changing only unit converts stored width & height so physical size stays constant.
-    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_unit", "width": 174.0, "height": 120.0, "unit": "mm" }));
-    let pt_before = s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec.page_size_pt();
-    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_unit", "unit": "in" }));
-    let after_top = &s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec;
-    assert_eq!(after_top.unit, PhysicalUnit::Inches);
-    assert!((after_top.page_size_pt().width - pt_before.width).abs() < 1e-4, "CB-1726: top-level unit change must preserve physical width");
-    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "lay_unit", "spec": { "unit": "Centimeters" } }));
-    let after_spec = &s.document().layout_sheet(&SheetId::new("lay_unit")).unwrap().spec;
-    assert_eq!(after_spec.unit, PhysicalUnit::Centimeters);
-    assert!((after_spec.page_size_pt().width - pt_before.width).abs() < 1e-4, "CB-1726: partial spec unit change must preserve physical width");
-
-    // CB-1722 (layout half) & CB-1727: locked-aspect layout image stays square on page preset change; cropping scales on updateImage resize.
-    ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "lay_img", "width": 300.0, "height": 300.0, "unit": "pt" }));
-    let png_b64 = encode_base64(&crate::graph_and_layout::encode_quadrant_png(100, 100));
-    ok_cmd(&mut s, "layout.insertImage", json!({
-        "sheet_id": "lay_img",
-        "panel_id": "img1",
-        "bytes_base64": png_b64,
-        "bounds_pt": [20.0, 20.0, 200.0, 200.0],
-        "lock_aspect_ratio": true,
-        "crop": { "left_pt": 50.0, "right_pt": 0.0, "top_pt": 20.0, "bottom_pt": 0.0 }
-    }));
-    // CB-1727: halve width to 100pt -> crop.left_pt becomes 25pt; shrink to 40pt -> succeeds with left_pt == 10pt.
-    ok_cmd(&mut s, "layout.updateImage", json!({ "sheet_id": "lay_img", "panel_id": "img1", "width_pt": 100.0 }));
-    if let LayoutItem::EmbeddedImage { bounds_pt, crop, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
-        assert!((bounds_pt.width - 100.0).abs() < 1e-6 && (bounds_pt.height - 100.0).abs() < 1e-6);
-        assert!((crop.left_pt - 25.0).abs() < 1e-6 && (crop.top_pt - 10.0).abs() < 1e-6, "CB-1727: crop must scale proportionally");
-    }
-    ok_cmd(&mut s, "layout.updateImage", json!({ "sheet_id": "lay_img", "panel_id": "img1", "width_pt": 40.0 }));
-    if let LayoutItem::EmbeddedImage { bounds_pt, crop, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
-        assert!((bounds_pt.width - 40.0).abs() < 1e-6);
-        assert!((crop.left_pt - 10.0).abs() < 1e-6, "CB-1727: shrinking below original crop must scale crop and succeed");
-    }
-    // CB-1722 (layout half): non-square canvas preset keeps locked-aspect layout image square.
-    ok_cmd(&mut s, "layout.applyCanvasPreset", json!({ "sheet_id": "lay_img", "preset": "Slide16x9", "resize_mode": "ProportionalScale" }));
-    if let LayoutItem::EmbeddedImage { bounds_pt, .. } = &s.document().layout_sheet(&SheetId::new("lay_img")).unwrap().spec.items[0] {
-        assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4, "CB-1722: locked-aspect layout image must stay square (got {}x{})", bounds_pt.width, bounds_pt.height);
-    }
 }
 
 #[test]
 fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regressions() {
     use curvebook_doc::{GraphAnnotation, ResultStatus};
     use curvebook_engine::services::{
-        DocxExportRequest, ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy,
-        export_document_artifact, export_docx_artifact, resolve_strict_raster_target,
+        DocxExportRequest, ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, export_document_artifact,
+        export_docx_artifact, resolve_strict_raster_target,
     };
-    use curvebook_format::{CsvOptions, OoxmlVectorFormat};
     use curvebook_format::zip::ZipArchive;
+    use curvebook_format::{CsvOptions, OoxmlVectorFormat};
     use curvebook_palette::{LineDashStyle, Rgba8};
     use curvebook_pdf::PdfExportOptions;
 
@@ -1272,12 +1156,9 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
     };
 
     // CB-1771: Word export does not round 12365.475 / 12340.1 / 12399.2 before the decimal point.
-    let docx_desc = export_docx_artifact(
-        s.document(),
-        &mk_docx(Vec::new(), vec![SheetId::new("desc1")], false, OoxmlVectorFormat::PngWithSvg),
-        None,
-        "test",
-    ).unwrap();
+    let docx_desc =
+        export_docx_artifact(s.document(), &mk_docx(Vec::new(), vec![SheetId::new("desc1")], false, OoxmlVectorFormat::PngWithSvg), None, "test")
+            .unwrap();
     let desc_zip = ZipArchive::from_bytes(&docx_desc.bytes).unwrap();
     let desc_xml = std::str::from_utf8(desc_zip.get("word/document.xml").unwrap()).unwrap();
     assert!(desc_xml.contains("12365.475"), "CB-1771: Word export must keep exact mean 12365.475:\n{desc_xml}");
@@ -1285,14 +1166,12 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
     assert!(desc_xml.contains("12399.2"), "CB-1771: Word export must keep exact max 12399.2");
 
     // CB-1688: Word export writes result table footnotes below each table (including with FullReport).
-    let welch_notes: Vec<String> = s.document().result_sheet(&SheetId::new("welch1")).unwrap().tabs.iter().flat_map(|t| t.footnotes.clone()).collect();
+    let welch_notes: Vec<String> =
+        s.document().result_sheet(&SheetId::new("welch1")).unwrap().tabs.iter().flat_map(|t| t.footnotes.clone()).collect();
     assert!(!welch_notes.is_empty(), "Welch ANOVA should produce table footnotes");
-    let docx_welch = export_docx_artifact(
-        s.document(),
-        &mk_docx(Vec::new(), vec![SheetId::new("welch1")], true, OoxmlVectorFormat::PngWithSvg),
-        None,
-        "test",
-    ).unwrap();
+    let docx_welch =
+        export_docx_artifact(s.document(), &mk_docx(Vec::new(), vec![SheetId::new("welch1")], true, OoxmlVectorFormat::PngWithSvg), None, "test")
+            .unwrap();
     let welch_zip = ZipArchive::from_bytes(&docx_welch.bytes).unwrap();
     let welch_xml = std::str::from_utf8(welch_zip.get("word/document.xml").unwrap()).unwrap();
     assert!(
@@ -1315,7 +1194,11 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
     assert_eq!(s.document().result_sheet(&SheetId::new("desc1")).unwrap().status, ResultStatus::Dirty);
 
     let csv_cmd = ok_cmd(&mut s, "table.exportCsv", json!({ "sheet_id": "desc1" }));
-    assert!(csv_cmd.warnings.iter().any(|w| w.contains("pending_result_sheet")), "CB-1694: table.exportCsv must warn pending_result_sheet, got {:?}", csv_cmd.warnings);
+    assert!(
+        csv_cmd.warnings.iter().any(|w| w.contains("pending_result_sheet")),
+        "CB-1694: table.exportCsv must warn pending_result_sheet, got {:?}",
+        csv_cmd.warnings
+    );
     let acsv_cmd = ok_cmd(&mut s, "analysis.exportCsv", json!({ "sheet_id": "desc1" }));
     assert!(acsv_cmd.warnings.iter().any(|w| w.contains("pending_result_sheet")), "CB-1694: analysis.exportCsv must warn pending_result_sheet");
     let ajson_cmd = ok_cmd(&mut s, "analysis.exportJson", json!({ "sheet_id": "desc1" }));
@@ -1329,17 +1212,16 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
         ),
         None,
         "test",
-    ).unwrap();
+    )
+    .unwrap();
     assert!(tsv_art.warnings.iter().any(|w| w.code == "pending_result_sheet"), "CB-1694: TSV export must emit pending_result_sheet warning");
     let json_art = export_document_artifact(
         s.document(),
-        &ExportArtifactRequest::new(
-            ExportTarget::Explicit(SheetId::new("desc1")),
-            ExportArtifactFormat::Json { pretty: false },
-        ),
+        &ExportArtifactRequest::new(ExportTarget::Explicit(SheetId::new("desc1")), ExportArtifactFormat::Json { pretty: false }),
         None,
         "test",
-    ).unwrap();
+    )
+    .unwrap();
     assert!(json_art.warnings.iter().any(|w| w.code == "pending_result_sheet"), "CB-1694: JSON export must emit pending_result_sheet warning");
 
     // CB-1703 & CB-1781: unified PDF multi-page route + shared EMF transparency warning detects translucent lines AND text.
@@ -1357,23 +1239,17 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
 
     let emf_art = export_document_artifact(
         s.document(),
-        &ExportArtifactRequest::new(
-            ExportTarget::Explicit(SheetId::new("g_emf")),
-            ExportArtifactFormat::Emf { require_kind: None },
-        ),
+        &ExportArtifactRequest::new(ExportTarget::Explicit(SheetId::new("g_emf")), ExportArtifactFormat::Emf { require_kind: None }),
         None,
         "test",
-    ).unwrap();
+    )
+    .unwrap();
     assert!(
         emf_art.warnings.iter().any(|w| w.code == "emf_translucent_fill_flattened"),
         "CB-1781: standalone EMF export must warn on translucent stroke/line"
     );
-    let docx_emf = export_docx_artifact(
-        s.document(),
-        &mk_docx(vec![SheetId::new("g_emf")], Vec::new(), false, OoxmlVectorFormat::Emf),
-        None,
-        "test",
-    ).unwrap();
+    let docx_emf =
+        export_docx_artifact(s.document(), &mk_docx(vec![SheetId::new("g_emf")], Vec::new(), false, OoxmlVectorFormat::Emf), None, "test").unwrap();
     assert!(
         docx_emf.warnings.iter().any(|w| w.code == "emf_translucent_fill_flattened"),
         "CB-1781 & CB-1703: OOXML EMF export must share transparency check and warn on translucent stroke/line"
@@ -1388,7 +1264,8 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
         ),
         None,
         "test",
-    ).unwrap();
+    )
+    .unwrap();
     let pdf_ids = export_document_artifact(
         s.document(),
         &ExportArtifactRequest::new(
@@ -1397,7 +1274,8 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
         ),
         None,
         "test",
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(pdf_all.page_count, 1);
     assert_eq!(pdf_ids.page_count, 1);
     assert_eq!(pdf_all.bytes, pdf_ids.bytes, "CB-1703: all_graphs and sheet_ids must produce identical PDF via one unified route");
@@ -1418,7 +1296,8 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
         ),
         None,
         "test",
-    ).unwrap();
+    )
+    .unwrap();
     let png_meta = png_art.raster.unwrap();
     let expected_dpi = ((1200.0 / png_art.width_pt.unwrap()) * 72.0).round() as u16;
     assert_eq!(png_meta.dpi, expected_dpi, "CB-1779: PNG export with width_px only must mark effective DPI {expected_dpi}, got {}", png_meta.dpi);

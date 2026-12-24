@@ -639,7 +639,9 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                 match res.runtime_p_value_method() {
                     Some(RuntimePValueMethod::ExactConditionalPermutation) => " (exact permutation P values)",
                     Some(RuntimePValueMethod::AsymptoticStudentT) => " (asymptotic Student-t P-value approximation)",
-                    Some(RuntimePValueMethod::MixedExactAndAsymptotic) => " (exact permutation for small untied pairs and asymptotic Student-t approximation for larger or tied pairs)",
+                    Some(RuntimePValueMethod::MixedExactAndAsymptotic) => {
+                        " (exact permutation for small untied pairs and asymptotic Student-t approximation for larger or tied pairs)"
+                    }
                     _ => "",
                 }
             } else {

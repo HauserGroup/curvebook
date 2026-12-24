@@ -882,8 +882,7 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     };
 
     let selection_changed = parsed.selected_data_sets.is_some() || parsed.clear_selected_data_sets == Some(true);
-    let explicit_empty_retarget =
-        parsed.clear_selected_data_sets == Some(true) || parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
+    let explicit_empty_retarget = parsed.clear_selected_data_sets == Some(true) || parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     updated.retarget_source(new_source.clone(), new_table_kind, next_selected)?;
     if source_changed && let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
         ba.xy_compare_x_vs_y = None;
@@ -920,9 +919,7 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
 }
 
 fn clear_unexplicit_mv_columns_on_selection_change(kind: &mut AnalysisKind, combined: &Value, patch: Option<&Value>) {
-    let has_explicit = |keys: &[&str]| {
-        keys.iter().any(|k| combined.get(*k).is_some() || patch.is_some_and(|p| p.get(*k).is_some()))
-    };
+    let has_explicit = |keys: &[&str]| keys.iter().any(|k| combined.get(*k).is_some() || patch.is_some_and(|p| p.get(*k).is_some()));
     match kind {
         AnalysisKind::TwoGroupComparison(tg) => {
             if !has_explicit(&["mv_group_column", "group_column"]) {

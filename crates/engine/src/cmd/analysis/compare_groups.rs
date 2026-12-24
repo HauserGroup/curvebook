@@ -458,10 +458,9 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
                     let alt_is_two_sided = matches!(alt, curvebook_doc::analysis::AlternativeHypothesis::TwoSided);
                     if let Some(two_tailed) = explicit_tailed {
                         if two_tailed != alt_is_two_sided {
-                            return Err(bad_input(format!(
-                                "`two_tailed: {two_tailed}` conflicts with `alternative: {alt:?}`"
-                            ))
-                            .with_remediation("Set `two_tailed` / `one_tailed` consistently with `alternative`, or omit the boolean tail flag."));
+                            return Err(bad_input(format!("`two_tailed: {two_tailed}` conflicts with `alternative: {alt:?}`")).with_remediation(
+                                "Set `two_tailed` / `one_tailed` consistently with `alternative`, or omit the boolean tail flag.",
+                            ));
                         }
                     } else {
                         spec.two_tailed = alt_is_two_sided;

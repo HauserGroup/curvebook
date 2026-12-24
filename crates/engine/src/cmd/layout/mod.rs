@@ -265,13 +265,16 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
             } else if (has_width || has_height) && !has_orientation {
                 spec.orientation = if spec.width >= spec.height { PageOrientation::Landscape } else { PageOrientation::Portrait };
             }
+            let has_items = patch_obj.is_some_and(|o| o.contains_key("items"));
+            if has_items {
+                // CB-1730: prune dangling per-panel settings whenever `items` are replaced.
+                let valid_ids: std::collections::HashSet<&str> = spec.items.iter().map(LayoutItem::id).collect();
+                spec.keep_own_axis_label_panel_ids.retain(|pid| valid_ids.contains(pid.as_str()));
+                spec.protrusion_grid.placements.retain(|p| valid_ids.contains(p.item_id.as_str()));
+            }
         } else {
             apply_layout_spec_fields(spec, &params.fields)?;
         }
-        // CB-1730: prune dangling per-panel settings whenever items change or are replaced.
-        let valid_ids: std::collections::HashSet<&str> = spec.items.iter().map(LayoutItem::id).collect();
-        spec.keep_own_axis_label_panel_ids.retain(|pid| valid_ids.contains(pid.as_str()));
-        spec.protrusion_grid.placements.retain(|p| valid_ids.contains(p.item_id.as_str()));
         Ok((spec.page_size_pt(), spec.items.len(), collect_layout_out_of_bounds_warnings(spec)))
     })?;
     if let Some(title) = params.title {

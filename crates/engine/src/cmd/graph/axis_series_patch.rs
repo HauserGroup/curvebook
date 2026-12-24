@@ -443,8 +443,9 @@ fn apply_marker_to_gdo(
         }
         GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_parsed_marker_patch(marker, overrides, &patch)?,
         _ => {
-            return Err(bad_input("`marker` is not supported for this series plot type")
-                .with_remediation("Switch the graph or series to a plot type that displays data markers (scatter, aligned dot, before-after, or raincloud)."));
+            return Err(bad_input("`marker` is not supported for this series plot type").with_remediation(
+                "Switch the graph or series to a plot type that displays data markers (scatter, aligned dot, before-after, or raincloud).",
+            ));
         }
     }
     Ok(())

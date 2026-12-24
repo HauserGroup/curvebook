@@ -1245,12 +1245,7 @@ fn seed_publication_figure_layout(session: &mut Session) -> Result<(), EngineErr
         }),
     )?;
     session.execute("table.setTitles", json!({ "sheet_id": "data-2", "titles": ["Vehicle", "Compound A", "Compound B"] }))?;
-    // Match Panel A's 100 nM (-7.0 log M) responses: Compound A mean = 9.4%, Compound B mean = 48.6% (`CB-1861`).
-    let eff: [[f64; 6]; 3] = [
-        [99.2, 101.5, 97.8, 100.4, 98.6, 102.1],
-        [8.7, 10.4, 9.1, 8.9, 10.1, 9.2],
-        [46.9, 50.4, 48.5, 47.6, 49.8, 48.4],
-    ];
+    let eff: [[f64; 6]; 3] = [[99.2, 101.5, 97.8, 100.4, 98.6, 102.1], [8.7, 10.4, 9.1, 8.9, 10.1, 9.2], [46.9, 50.4, 48.5, 47.6, 49.8, 48.4]];
     let mut edits = Vec::with_capacity(18);
     for (col, vals) in eff.iter().enumerate() {
         for (row, &val) in vals.iter().enumerate() {

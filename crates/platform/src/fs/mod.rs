@@ -13,13 +13,13 @@ pub(crate) use self::hardening::{keep_permissions_result, retry_windows_sharing,
 
 #[cfg(test)]
 use self::atomic::resolve_parent_dir;
-#[cfg(any(test, feature = "confined-fs"))]
-pub(crate) use self::atomic::{finalize_after_rename_outcome, preserve_macos_metadata_best_effort, sanitize_temp_tag};
 pub use self::atomic::{
     AtomicWriteGuard, AtomicWriteOutcome, StagedSibling, write_atomic, write_atomic_guarded, write_atomic_guarded_outcome,
     write_atomic_guarded_with_hook, write_atomic_guarded_with_hook_outcome, write_atomic_with_hook, write_staged_sibling,
 };
 pub(crate) use self::atomic::{create_unique_sibling_temp_with, sanitize_sibling_stem};
+#[cfg(any(test, feature = "confined-fs"))]
+pub(crate) use self::atomic::{finalize_after_rename_outcome, preserve_macos_metadata_best_effort, sanitize_temp_tag};
 pub use self::locks::{PathWriteLockGuard, acquire_path_write_lock};
 #[cfg(all(test, unix))]
 use self::locks::{acquire_os_flock_with_timeout, open_verified_lock_file_in, resolve_unix_write_lock_dir_with_env, target_write_lock_key};

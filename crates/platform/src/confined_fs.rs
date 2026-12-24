@@ -608,7 +608,12 @@ impl ConfinedDir {
     /// # Errors
     /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
     /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
-    pub fn write_atomic_guarded_outcome(&self, rel: &Path, bytes: &[u8], guard: &AtomicWriteGuard) -> Result<crate::fs::AtomicWriteOutcome, PlatformError> {
+    pub fn write_atomic_guarded_outcome(
+        &self,
+        rel: &Path,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError> {
         self.write_atomic_guarded_with_hook_outcome(rel, bytes, guard, |_| Ok(()))
     }
 

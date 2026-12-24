@@ -109,10 +109,7 @@ fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams, existing_target: Option
         || p.xlsx_defined_name_scope.is_some()
         || p.xlsx_include_totals_row.is_some();
     if p.xlsx_target.is_some() && has_any_shorthand {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            "cannot combine `xlsx_target` with shorthand `xlsx_*` target parameters",
-        ));
+        return Err(EngineError::with_code(ErrorCode::BadInput, "cannot combine `xlsx_target` with shorthand `xlsx_*` target parameters"));
     }
     if let Some(ref target) = p.xlsx_target {
         return Ok(Some(target.clone().into_doc()));
@@ -125,16 +122,10 @@ fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams, existing_target: Option
         ));
     }
     if p.xlsx_defined_name_scope.is_some() && p.xlsx_defined_name.is_none() {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            "`xlsx_defined_name_scope` requires `xlsx_defined_name`",
-        ));
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`xlsx_defined_name_scope` requires `xlsx_defined_name`"));
     }
     if p.xlsx_include_totals_row.is_some() && p.xlsx_table_name.is_none() {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            "`xlsx_include_totals_row` requires `xlsx_table_name`",
-        ));
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`xlsx_include_totals_row` requires `xlsx_table_name`"));
     }
     if let Some(ref table_name) = p.xlsx_table_name {
         return Ok(Some(XlsxLinkTarget::Table {

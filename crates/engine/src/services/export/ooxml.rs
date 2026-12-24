@@ -196,7 +196,7 @@ fn format_docx_number(value: f64, sig_figs: Option<u8>) -> String {
     let abs = clean.abs();
     if clean.fract() == 0.0 && abs < 1e12 {
         format_exact_float(clean)
-    } else if abs >= 1_000.0 && abs < 1e12 {
+    } else if (1_000.0..1e12).contains(&abs) {
         // Keep all digits before the decimal point and up to 4 trimmed fractional digits.
         if (clean - clean.round()).abs() < 1e-9 {
             format!("{:.0}", clean.round())
@@ -305,9 +305,7 @@ fn result_sheet_to_docx_items(sheet: &ResultSheet) -> Vec<DocxItem> {
         for note in &tab.footnotes {
             let trimmed = note.trim();
             if !trimmed.is_empty() {
-                items.push(DocxItem::Paragraph {
-                    runs: vec![DocxTextRun::Italic(String::from("Note: ")), DocxTextRun::Plain(trimmed.to_owned())],
-                });
+                items.push(DocxItem::Paragraph { runs: vec![DocxTextRun::Italic(String::from("Note: ")), DocxTextRun::Plain(trimmed.to_owned())] });
             }
         }
     }
