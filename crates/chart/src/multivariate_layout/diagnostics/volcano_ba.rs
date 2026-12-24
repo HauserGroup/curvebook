@@ -672,7 +672,17 @@ fn is_log2_fold_change_header(header: &str) -> bool {
 }
 
 pub(super) fn volcano_is_difference_units(graph: &GraphSheet, doc: &ProjectDocument) -> bool {
-    extract_volcano_points(graph, doc, &mut Vec::new()).is_difference_units
+    let extracted = extract_volcano_points(graph, doc, &mut Vec::new());
+    if !extracted.points.is_empty() {
+        return extracted.is_difference_units;
+    }
+    if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)
+        && let AnalysisKind::MultipleRowTTests(mr) = &res.analysis.kind
+    {
+        return mr.lognormal_mode == LognormalRowTestMode::None;
+    }
+    let low = graph.spec.x_axis.title.to_ascii_lowercase();
+    low.contains("difference") && !low.contains("log2")
 }
 
 fn build_row_title_map(ds_opt: Option<&DataSheet>) -> HashMap<&str, usize> {

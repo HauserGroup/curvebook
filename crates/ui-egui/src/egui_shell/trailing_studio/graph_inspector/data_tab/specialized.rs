@@ -451,48 +451,17 @@ pub(super) fn render_volcano_controls(
 }
 
 /// Resolve the active fold-change cutoffs `(lower, upper)` in effect for a Volcano plot (`CB-1808`),
-/// matching `volcano_thresholds` in `curvebook-chart`:
-/// - Explicit `(0.0, 0.0)` means "no fold-change cutoff" (`None`).
-/// - Explicit `fc_lower`/`fc_upper` are returned verbatim (preserving asymmetry).
-/// - Otherwise X-axis reference thresholds are used when present.
-/// - Otherwise difference-unit plots have no default cutoff (`None`), and log2FC plots default to `(-1.0, 1.0)`.
+/// delegating to `curvebook_chart::resolve_volcano_fc_cutoffs` with any buffered `volc` overlay applied.
 pub(super) fn resolve_volcano_fc_cutoffs(
     doc: &curvebook_doc::ProjectDocument,
     gs: &GraphSheet,
     volc: &curvebook_doc::VolcanoSpec,
 ) -> Option<(f64, f64)> {
-    use curvebook_doc::{AnalysisKind, LognormalRowTestMode};
-
-    match (volc.fc_lower, volc.fc_upper) {
-        (Some(lo), Some(hi)) => {
-            if lo.abs() <= 1e-9 && hi.abs() <= 1e-9 {
-                None
-            } else {
-                Some((lo, hi))
-            }
-        }
-        (Some(lo), None) => (lo.abs() > 1e-9).then_some((-lo.abs(), lo.abs())),
-        (None, Some(hi)) => (hi.abs() > 1e-9).then_some((-hi.abs(), hi.abs())),
-        (None, None) => {
-            let mut fc_cuts: Vec<f64> = gs.spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
-            fc_cuts.sort_by(f64::total_cmp);
-            match fc_cuts.as_slice() {
-                [neg, pos, ..] => Some((*neg, *pos)),
-                [one] => Some((-one.abs(), one.abs())),
-                [] => {
-                    let is_difference_units = doc.result_sheet(&gs.spec.primary_source_sheet_id).map_or_else(
-                        || {
-                            let low = gs.spec.x_axis.title.to_ascii_lowercase();
-                            low.contains("difference") && !low.contains("log2")
-                        },
-                        |rs| match &rs.analysis.kind {
-                            AnalysisKind::MultipleRowTTests(mr) => mr.lognormal_mode == LognormalRowTestMode::None,
-                            _ => false,
-                        },
-                    );
-                    (!is_difference_units).then_some((-1.0, 1.0))
-                }
-            }
-        }
+    if &gs.spec.volcano == volc {
+        curvebook_chart::resolve_volcano_fc_cutoffs(gs, doc)
+    } else {
+        let mut effective = gs.clone();
+        effective.spec.volcano = volc.clone();
+        curvebook_chart::resolve_volcano_fc_cutoffs(&effective, doc)
     }
 }

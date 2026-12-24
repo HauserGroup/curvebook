@@ -463,31 +463,32 @@ fn render_show_symbols_switch(
                 }
                 push_series_field(gs, sel_idx, apply_all, "marker", Value::Null, intents);
             } else if apply_all {
-                let cmds: Vec<(String, Value)> = gs
-                    .spec
-                    .series
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| series_supports_markers(s) && current_series_marker(s).is_none())
-                    .map(|(idx, s)| {
-                        let restored = restore_or_default_marker_patch(&gs.id, idx, s, state);
-                        (
-                            String::from("graph.setSeries"),
-                            json!({
-                                "sheet_id": gs.id.as_str(),
-                                "series_index": idx,
-                                "marker": restored,
-                            }),
-                        )
-                    })
-                    .collect();
+                let mut cmds: Vec<(String, Value)> = Vec::new();
+                for (idx, s) in gs.spec.series.iter().enumerate() {
+                    if series_supports_markers(s) && current_series_marker(s).is_none() {
+                        push_restore_marker_cmds(&mut cmds, gs, idx, s, state);
+                    }
+                }
                 if !cmds.is_empty() {
                     intents.push(UiIntent::EngineCommandGroup { commands: cmds });
                 }
             } else {
-                let restored = restore_or_default_marker_patch(&gs.id, sel_idx, series, state);
-                push_series_field(gs, sel_idx, false, "marker", restored, intents);
+                let mut cmds: Vec<(String, Value)> = Vec::new();
+                push_restore_marker_cmds(&mut cmds, gs, sel_idx, series, state);
+                intents.push(UiIntent::EngineCommandGroup { commands: cmds });
             }
         },
     );
+}
+
+/// Restore or initialize a hidden series marker without pinning `overrides.marker_shape` for
+/// default shapes (`CB-1817`), while honoring `CB-1809` (partial marker patches without `shape`
+/// never resurrect hidden markers, so an explicit `{}` creation step precedes non-shape patches).
+fn push_restore_marker_cmds(cmds: &mut Vec<(String, Value)>, gs: &GraphSheet, idx: usize, series: &SeriesSpec, state: &TrailingStudioEguiState) {
+    let restored = restore_or_default_marker_patch(&gs.id, idx, series, state);
+    let creates_directly = restored.get("shape").is_some() || restored.as_object().is_some_and(serde_json::Map::is_empty);
+    if !creates_directly {
+        cmds.push((String::from("graph.setSeries"), json!({ "sheet_id": gs.id.as_str(), "series_index": idx, "marker": {} })));
+    }
+    cmds.push((String::from("graph.setSeries"), json!({ "sheet_id": gs.id.as_str(), "series_index": idx, "marker": restored })));
 }
