@@ -2491,3 +2491,94 @@ No finding recorded.
 - One reviewer read `crates/doc/src` without the analysis specifications, plus the file migrations in `format-core`. `schema.rs` was read up to line 480, and `error.rs`, `error_code.rs` and `lib.rs` in part. Test files were not audited.
 - Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1704 to CB-1708, apart from the parts marked as only read. CB-1709 was only read.
 - Reported sound by the reviewer, not rerun: migrations, axis links, row and column remapping, number scanning, survival and contingency checks, analysed column lists, physical units, image header checks, column profiles, copy-on-write buffers and citations.
+
+#### Section: chart scales and scene
+
+##### Pass 1: bugs
+
+### CB-1710 — Different axis ticks can get the same label
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/scales/ticks.rs` (`format_tick_series_rich`)
+- **Evidence:** Power-of-ten and SI-prefix labels are rounded one at a time, without checking that neighbours stay distinct. Reproduced: with powers of ten, an axis from 100,000 to 100,040 labels all five ticks 10⁵. With SI prefixes, 10,000 to 10,002 gives "10 k", "10.001 k", "10.001 k", "10.002 k", "10.002 k".
+- **Trigger / Impact:** A narrow range far from zero in either format. The axis cannot be read, and there is no warning.
+- **Suggested Fix:** Add decimals until all labels in the series differ, or fall back to plain numbers.
+
+### CB-1711 — Tables placed in a figure leave out rows without saying so
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/cartesian.rs` (`extract_data_sheet_grid`, `MAX_EMBEDDED_ROWS`); `crates/chart-core/src/xy/legend_format.rs`
+- **Evidence:** The row limit is applied before the selected rows are picked. Reproduced without any warning: selecting row 25 of a 30-row table draws only the headers, the whole table shows 7 rows, and a comparisons table with 10 rows shows 6. By reading, column tables show only the first replicate.
+- **Trigger / Impact:** Any data or results table beyond the limit. A reader of the figure cannot tell that comparisons are missing.
+- **Suggested Fix:** Select rows first, then limit. Add a "+4 more rows" line and a chart warning.
+
+### CB-1712 — Histogram curves above the axis maximum are drawn flat along the edge
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/histogram.rs` (`render_histogram_xy_curve`, step outline and Gaussian overlay)
+- **Evidence:** Values outside the axis are moved to the nearest edge and drawn as ordinary points. Reproduced: a bin with 50 counts and Y max 10 is drawn as a marker at 10, without a warning. The step outline, the Gaussian curve and lines across an axis break were only read.
+- **Trigger / Impact:** A Y maximum below the tallest bin. The plot shows a count that is not in the data.
+- **Suggested Fix:** Clip the curve at the plot edge, start a new line at breaks, and warn about hidden values.
+
+### CB-1713 — A histogram marks excluded values from columns it does not plot
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/histogram.rs` (`collect_histogram_excluded_values`)
+- **Evidence:** Excluded values are collected from all columns, not from the plotted series. Reproduced: a histogram of column A gains an excluded-value mark when a value in column B is excluded.
+- **Trigger / Impact:** One histogram per column from a shared table, with an exclusion in another column.
+- **Suggested Fix:** Collect only from the plotted columns.
+
+### CB-1714 — Extra ticks ignore the axis multiplier
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/ticks.rs` (`compute_additional_ticks_for_segments`)
+- **Evidence:** Reproduced: an axis that reads 0 to 5 with "×10⁶" labels an extra tick at 2,500,000 as "2.5e6" instead of "2.5".
+- **Trigger / Impact:** Extra ticks without their own label on an axis with a shared multiplier.
+- **Suggested Fix:** Divide by the same multiplier as the regular ticks.
+
+### CB-1715 — A symmetric-log axis can draw a zero below its own end
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/symlog_ticks.rs`
+- **Evidence:** Reproduced: with a linear threshold of 1e-4 and limits 2e-4 to 1e6, a "0" label is drawn about 7 pt outside the axis.
+- **Trigger / Impact:** A symmetric-log axis with a small lower limit that excludes zero.
+- **Suggested Fix:** Drop ticks outside the limits.
+
+### CB-1716 — Cumulative histogram curves are shifted half a bin to the left
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/histogram.rs` (cumulative curve)
+- **Evidence:** Cumulative counts are plotted at bin centres, although each count holds only at the bin's upper edge. Reproduced: bins 0–1 and 1–2 give points at 0.5 and 1.5 instead of 1 and 2.
+- **Trigger / Impact:** Reading a median or percentile from the curve gives a value half a bin too low.
+- **Suggested Fix:** Plot cumulative counts at the upper edges, starting from zero at the first lower edge.
+
+### CB-1717 — The legend merges series with different marker shapes
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/legend_merge.rs`
+- **Evidence:** Reproduced: two series named "Control", one with circles and one with squares, become a single circle entry.
+- **Trigger / Impact:** Graphs that repeat a series name and tell the series apart by shape. The squares are not explained.
+- **Suggested Fix:** Merge only entries whose shape, fill and line also match.
+
+### CB-1718 — Photos can appear rotated
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/image_decode.rs` (`decode_asset_rgba8`)
+- **Evidence:** By reading. The orientation tag that cameras and phones store in JPEG files is not used.
+- **Trigger / Impact:** A phone photo of a gel or plate placed in a layout.
+- **Suggested Fix:** Apply the orientation when decoding.
+
+##### Pass 2: hardening
+
+### CB-1719 — Formatting selected points ignores some options without an error
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/runners/point_format.rs` (`parse_override_entries`)
+- **Evidence:** Reproduced with `graph.formatSelectedPoints`: shared style fields such as `hidden: true` are ignored when `overrides` is also given, and `clear: true` is ignored with `mode: "merge"`. Both calls report success.
+- **Trigger / Impact:** Scripts and AI assistants believe the points were changed.
+- **Suggested Fix:** Combine the options, or reject combinations that are not supported.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: chart scales and scene
+
+- One reviewer read the shared half of `crates/chart-core/src` in full apart from about ten lines of `dispersion.rs`. Test files were not audited. CB-1719 is a leftover from the graph command section.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1718 and the parts marked as only read.
+- Not settled: custom model parameters named like fit statistics (AUC, BIC) may be shown as symbols in equation boxes.
+- Reported sound by the reviewer, not rerun: tick placement, clipping, error-bar limits, colour and bubble mapping, hatching, image budgets, equation parsing and linked axes.
