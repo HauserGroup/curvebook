@@ -242,6 +242,11 @@ fn unpacked_save_preserves_tx_when_root_becomes_readonly_after_document_publish(
         assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
         save_project_unpacked_dir(&doc_v2, &dir).unwrap();
         assert!(!dir.join(UNPACKED_TX_DIR).exists());
+    } else {
+        // Running with privileges that bypass 0o555 (e.g. root): save succeeded, so the reopened
+        // project must equal doc_v2 and the transaction directory must be cleaned up (`CB-1959`).
+        assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
+        assert!(!dir.join(UNPACKED_TX_DIR).exists());
     }
 
     let _ = std::fs::remove_dir_all(&dir);

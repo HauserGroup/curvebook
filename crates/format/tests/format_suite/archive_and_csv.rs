@@ -328,18 +328,19 @@ fn r1_s05_01_archive_validation_and_open_reject_ragged_and_disallowed_tables() {
         assert!(check(&validate_project_document(&doc)), "{label}");
     }
 
-    let forged_mv = json!({
-        "schema_version": CURRENT_SCHEMA_VERSION, "title": "Forged",
-        "data_sheets": [{ "id": "d1", "title": "MV", "archetype": { "MultipleVariables": {
-            "row_titles": ["a", "b"], "row_titles_expanded": false,
-            "variables": [
-                { "title": "Y", "role": "Continuous", "source": "Entered", "cells": [{"value":"Empty","excluded":false}, {"value":"Empty","excluded":false}], "category_order": null },
-                { "title": "G", "role": "Categorical", "source": "Entered", "cells": [{"value":"Empty","excluded":false}], "category_order": null }
-            ]
-        }}}],
-        "info_sheets": [], "result_sheets": [], "graph_sheets": [], "layout_sheets": []
-    });
-    assert!(open_project_bytes(&build_archive_zip_from_value(&forged_mv, CURRENT_SCHEMA_VERSION)).is_err());
+    // CB-1955: Start from a valid serialized MultipleVariables document that opens cleanly,
+    // shorten only variable 1's cell vector, and require the exact ragged-column rejection error.
+    let mut valid_mv_doc = ProjectDocument::new("Forged").unwrap();
+    let valid_mv = MultipleVariablesTable::new(2, 2).unwrap();
+    valid_mv_doc.add_data_sheet(DataSheet::new("d1", "MV", TableArchetype::MultipleVariables(valid_mv)).unwrap()).unwrap();
+    let mut forged_mv = serde_json::to_value(&valid_mv_doc).unwrap();
+    assert!(open_project_bytes(&build_archive_zip_from_value(&forged_mv, CURRENT_SCHEMA_VERSION)).is_ok());
+    forged_mv["data_sheets"][0]["archetype"]["MultipleVariables"]["variables"][1]["cells"].as_array_mut().unwrap().pop();
+    let mv_err = open_project_bytes(&build_archive_zip_from_value(&forged_mv, CURRENT_SCHEMA_VERSION)).unwrap_err();
+    assert!(
+        matches!(mv_err, FormatError::Json(ref msg) if msg.contains("variable row count does not match table row count")),
+        "expected ragged MultipleVariables column rejection, got {mv_err:?}"
+    );
 }
 
 #[test]
