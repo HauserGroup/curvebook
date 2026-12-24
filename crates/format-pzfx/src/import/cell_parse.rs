@@ -336,14 +336,11 @@ fn resolve_ambiguous_three_digit_comma(ctx: ColumnParseContext) -> AmbiguousComm
     match ctx.doc_ev.bias() {
         EvidenceBias::Comma => return AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: false },
         EvidenceBias::Dot => return AmbiguousCommaResolution::Thousands { warned_zero_context: false },
-        EvidenceBias::None | EvidenceBias::Conflicting => {}
+        EvidenceBias::Conflicting => return AmbiguousCommaResolution::ConflictingKeepText,
+        EvidenceBias::None => {}
     }
-    match ctx.col_decimals {
-        Some(3) => AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: true },
-        Some(_) => AmbiguousCommaResolution::Thousands { warned_zero_context: false },
-        None if ctx.doc_ev.bias() == EvidenceBias::Conflicting => AmbiguousCommaResolution::ConflictingKeepText,
-        None => AmbiguousCommaResolution::Thousands { warned_zero_context: true },
-    }
+    let _ = ctx.col_decimals;
+    AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: true }
 }
 
 pub(super) fn parse_pzfx_scalar_f64(
@@ -406,8 +403,12 @@ fn table_x_is_numeric_source(table_el: &XmlElement, kind: TableKind) -> bool {
     }
     let x_fmt = table_el.attr("XFormat").unwrap_or("").trim();
     !(x_fmt.eq_ignore_ascii_case("date")
+        || x_fmt.eq_ignore_ascii_case("dates")
+        || x_fmt.eq_ignore_ascii_case("startenddate")
+        || x_fmt.eq_ignore_ascii_case("start-end-date")
         || x_fmt.eq_ignore_ascii_case("time")
         || x_fmt.eq_ignore_ascii_case("elapsed-time")
+        || x_fmt.eq_ignore_ascii_case("series")
         || x_fmt.eq_ignore_ascii_case("start-step")
         || x_fmt.eq_ignore_ascii_case("sequence"))
 }
@@ -415,9 +416,9 @@ fn table_x_is_numeric_source(table_el: &XmlElement, kind: TableKind) -> bool {
 pub(super) fn collect_table_decimal_evidence(table_el: &XmlElement, kind: TableKind) -> DecimalEvidence {
     let mut ev = DecimalEvidence::default();
     let x_fmt = table_el.attr("XFormat").unwrap_or("").trim();
-    if x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
+    if x_fmt.eq_ignore_ascii_case("series") || x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
         let x_el = table_el.first_child("XColumn");
-        for names in [&["X0", "Start"][..], &["DeltaX", "Step"][..]] {
+        for names in [&["StartAt", "X0", "Start"][..], &["Interval", "DeltaX", "Step"][..]] {
             if let Some(val) = table_attr_or_x_prop(table_el, x_el, names) {
                 ev.record(classify_pzfx_numeric_token(&val));
             }
@@ -634,7 +635,7 @@ pub(super) fn emit_table_numeric_cell_warnings(warnings: &mut Vec<ImportWarning>
             ImportWarningKind::CoercedValue,
             table_id,
             format!(
-                "table `{table_id}` (`{table_title}`) interpreted {} `ddd,ddd` cell(s) as decimal-comma numbers using column `Decimals=\"3\"` metadata",
+                "table `{table_id}` (`{table_title}`) interpreted {} ambiguous `ddd,ddd` cell(s) as decimal-comma numbers",
                 total.ambiguous_via_decimals_attr
             ),
         ));

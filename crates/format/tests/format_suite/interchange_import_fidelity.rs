@@ -126,3 +126,50 @@ fn pzfx_import_fidelity_survives_curvebook_archive_roundtrip() {
     assert_eq!(td.title.as_deref(), Some("Clock"));
     assert_eq!(td.formatted_labels, vec!["00:00:00", "02:30:00"]);
 }
+
+#[test]
+fn issue_644_cross_format_pzfx_to_prism_limits_dates_and_large_dom() {
+    use curvebook_format::prism::{export_prism_bytes, import_prism_bytes};
+    use curvebook_format::pzfx::{export_pzfx_bytes, import_pzfx_bytes};
+    use curvebook_format::zip::ZipArchive;
+
+    // Exact issue #644 Item 1 repro: .pzfx upper-lower-limits -> .prism export data.csv must contain 1190,244,201 (not 1190,0,0).
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PrismFile PrismXMLVersion="5.00">
+<Created/><InfoSequence/><TableSequence><Ref ID="Table0" Selected="1"/></TableSequence>
+<Table ID="Table0" XFormat="none" YFormat="upper-lower-limits" TableType="TwoWay" EVFormat="AsteriskAfterNumber"><Title>T</Title>
+<YColumn Width="81" Decimals="0" Subcolumns="3"><Title>A</Title>
+<Subcolumn><d>1190</d></Subcolumn><Subcolumn><d>1434</d></Subcolumn><Subcolumn><d>989</d></Subcolumn></YColumn></Table>
+</PrismFile>"#;
+    let rep = import_pzfx_str(xml).unwrap();
+    let exported = export_prism_bytes(&rep.document).unwrap();
+    let zip = ZipArchive::from_bytes(&exported.bytes).unwrap();
+    let doc_j: serde_json::Value = serde_json::from_slice(zip.get("document.json").unwrap()).unwrap();
+    let sheet_uid = doc_j["sheets"]["data"][0].as_str().unwrap();
+    let sheet_j: serde_json::Value = serde_json::from_slice(zip.get(&format!("data/sheets/{sheet_uid}/sheet.json")).unwrap()).unwrap();
+    let table_uid = sheet_j["table"]["uid"].as_str().unwrap();
+    let csv = std::str::from_utf8(zip.get(&format!("data/tables/{table_uid}/data.csv")).unwrap()).unwrap();
+    assert_eq!(csv.trim(), ",1190,244,201", "expected offsets 244 and 201, got {csv:?}");
+
+    // Item 8: A ~2 MB .pzfx table (~180,000 <d> cells) must not trip the 64 MiB XML DOM budget,
+    // and round-tripping through both .pzfx and .prism exports must reopen cleanly.
+    let mut big_xml = String::with_capacity(2_500_000);
+    big_xml.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile PrismXMLVersion="5.00"><Created/><InfoSequence/><TableSequence><Ref ID="T0" Selected="1"/></TableSequence><Table ID="T0" XFormat="none" TableType="OneWay"><Title>Big</Title>"#,
+    );
+    for c in 0..20 {
+        big_xml.push_str(&format!(r#"<YColumn Width="81" Decimals="1" Subcolumns="1"><Title>C{c}</Title><Subcolumn>"#));
+        for r in 0..10_000 {
+            big_xml.push_str(&format!("<d>{}</d>", r % 100));
+        }
+        big_xml.push_str("</Subcolumn></YColumn>");
+    }
+    big_xml.push_str("</Table></PrismFile>");
+    assert!(big_xml.len() >= 1_700_000, "test .pzfx should exceed 1.7 MB, got {}", big_xml.len());
+    let big_rep = import_pzfx_str(&big_xml).expect("1.7+ MB .pzfx must open within XML DOM budget");
+    assert_eq!(big_rep.document.data_sheets[0].archetype.row_count(), 10_000);
+    let big_archive = export_prism_bytes(&big_rep.document).unwrap();
+    assert_eq!(import_prism_bytes(&big_archive.bytes).unwrap().document.data_sheets[0].archetype.row_count(), 10_000);
+    let big_pzfx = export_pzfx_bytes(&big_rep.document).unwrap();
+    assert_eq!(import_pzfx_bytes(&big_pzfx.bytes).unwrap().document.data_sheets[0].archetype.row_count(), 10_000);
+}

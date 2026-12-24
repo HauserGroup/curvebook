@@ -681,7 +681,7 @@ fn r1_x1_03_format_readers_enforce_per_format_caps_before_allocation() -> TestRe
     let importer_cases: [(&str, &str, usize); 6] = [
         ("curvebook", "a.curvebook", MAX_ARCHIVE_FILE_BYTES),
         ("cbtemplate", "b.cbtemplate", MAX_ARCHIVE_FILE_BYTES),
-        ("prism", "c.prism", MAX_ARCHIVE_FILE_BYTES),
+        ("prism", "c.prism", curvebook_format::MAX_EXTERNAL_ARCHIVE_FILE_BYTES),
         ("pzfx", "d.pzfx", MAX_XML_OPAQUE_BYTES),
         ("csv", "e.csv", MAX_CSV_FILE_BYTES),
         ("tsv", "f.tsv", MAX_CSV_FILE_BYTES),

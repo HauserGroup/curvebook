@@ -60,8 +60,15 @@ const MAX_SHEET_CSV_STEM_LEN: usize = 64;
 const MAX_MANIFEST_CSV_STEM_LEN: usize = 128;
 
 /// Maximum byte length permitted when reading or writing a compressed `.curvebook`,
-/// `.cbtemplate`, `.prism`, or `.xlsx` archive file (`128 MiB`).
+/// `.cbtemplate`, or `.xlsx` archive file (`128 MiB`).
 pub const MAX_ARCHIVE_FILE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Maximum byte length permitted when importing an external `.prism` archive (`256 MiB`).
+///
+/// External `.prism` archives often embed large skipped binary graph/layout blobs or media;
+/// the imported project is still validated against native save limits (`128 MiB` compressed,
+/// `256 MiB` uncompressed) before returning.
+pub const MAX_EXTERNAL_ARCHIVE_FILE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum uncompressed byte length permitted for a single entry inside a native `.curvebook`,
 /// `.cbtemplate`, or `.curvebook.d/` archive (`256 MiB`).

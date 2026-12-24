@@ -128,7 +128,8 @@ pub fn preflight_archive_export(doc: &ProjectDocument) -> ExportPreflight {
         if !ds.plate_well_origins.is_empty() {
             unrep_items.push(format!("{} (plate well origin metadata)", ds.title));
         }
-        if ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
+        let is_xy_date_mode = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }));
+        if !is_xy_date_mode && ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
             unrep_items.push(format!("{} (imported X error values)", ds.title));
         }
     }

@@ -127,3 +127,134 @@ fn pzfx_preserves_x_advanced_column_time_display_alongside_numeric_x_and_handles
     assert_eq!(htd.formatted_labels[1], "01:00");
     assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::TruncatedTitle));
 }
+
+#[test]
+fn issue_644_pzfx_upper_lower_limits_subcolumn_titles_decimal_comma_series_and_info() {
+    use curvebook_doc::{CellValue, ConstantValue, SequenceProgression};
+    use curvebook_format_pzfx::{export_pzfx_bytes, import_pzfx_bytes};
+
+    // Item 1: upper-lower-limits stores [Center, Upper, Lower] in .pzfx.
+    let xml_limits = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PrismFile PrismXMLVersion="5.00">
+<Created/><InfoSequence/><TableSequence><Ref ID="Table0" Selected="1"/></TableSequence>
+<Table ID="Table0" XFormat="none" YFormat="upper-lower-limits" TableType="TwoWay" EVFormat="AsteriskAfterNumber"><Title>T</Title>
+<YColumn Width="81" Decimals="0" Subcolumns="3"><Title>A</Title>
+<Subcolumn><d>1190</d></Subcolumn><Subcolumn><d>1434</d></Subcolumn><Subcolumn><d>989</d></Subcolumn></YColumn></Table>
+</PrismFile>"#;
+    let rep1 = import_pzfx_str(xml_limits).unwrap();
+    let TableArchetype::Grouped(ref grp) = rep1.document.data_sheets[0].archetype else { panic!("expected Grouped") };
+    // CurveBook stores [Mean, LowerLimit, UpperLimit].
+    assert_eq!(grp.data_sets[0].cell(0, 0).unwrap().active_number(), Some(1190.0));
+    assert_eq!(grp.data_sets[0].cell(0, 1).unwrap().active_number(), Some(989.0));
+    assert_eq!(grp.data_sets[0].cell(0, 2).unwrap().active_number(), Some(1434.0));
+    // Exporting back to .pzfx must write [Center, Upper, Lower] = 1190, 1434, 989.
+    let exp1 = export_pzfx_bytes(&rep1.document).unwrap();
+    let exp1_xml = std::str::from_utf8(&exp1.bytes).unwrap();
+    let pos_1434 = exp1_xml.find("<d>1434</d>").expect("exported 1434");
+    let pos_989 = exp1_xml.find("<d>989</d>").expect("exported 989");
+    assert!(pos_1434 < pos_989, "pzfx export must write Upper before Lower: {exp1_xml}");
+
+    // Item 2: <SubColumnTitles OwnSet="1"> has one <Subcolumn> per replicate and <d> across Y columns.
+    let xml_titles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PrismFile PrismXMLVersion="5.00">
+<Created/><InfoSequence/><TableSequence><Ref ID="Table0" Selected="1"/></TableSequence>
+<Table ID="Table0" XFormat="none" YFormat="replicates" Replicates="3" TableType="TwoWay" EVFormat="AsteriskAfterNumber"><Title>T</Title>
+<SubColumnTitles OwnSet="1"><Subcolumn><d>a1</d><d>b1</d></Subcolumn><Subcolumn><d>a2</d><d>b2</d></Subcolumn><Subcolumn><d>a3</d><d>b3</d></Subcolumn></SubColumnTitles>
+<YColumn Width="81" Decimals="0" Subcolumns="3"><Title>A</Title><Subcolumn><d>1</d></Subcolumn><Subcolumn><d>2</d></Subcolumn><Subcolumn><d>3</d></Subcolumn></YColumn>
+<YColumn Width="81" Decimals="0" Subcolumns="3"><Title>B</Title><Subcolumn><d>4</d></Subcolumn><Subcolumn><d>5</d></Subcolumn><Subcolumn><d>6</d></Subcolumn></YColumn></Table>
+</PrismFile>"#;
+    let rep2 = import_pzfx_str(xml_titles).unwrap();
+    let TableArchetype::Grouped(ref grp2) = rep2.document.data_sheets[0].archetype else { panic!("expected Grouped") };
+    assert_eq!(grp2.data_sets[0].subcolumn_titles, vec!["a1", "a2", "a3"]);
+    assert_eq!(grp2.data_sets[1].subcolumn_titles, vec!["b1", "b2", "b3"]);
+    let exp2 = export_pzfx_bytes(&rep2.document).unwrap();
+    let exp2_xml = std::str::from_utf8(&exp2.bytes).unwrap();
+    assert!(
+        exp2_xml.contains("<Subcolumn><d>a1</d><d>b1</d></Subcolumn>"),
+        "export must place Y columns inside each replicate <Subcolumn>: {exp2_xml}"
+    );
+    let reimp2 = import_pzfx_bytes(&exp2.bytes).unwrap();
+    let TableArchetype::Grouped(ref grp2_rt) = reimp2.document.data_sheets[0].archetype else { panic!("expected Grouped") };
+    assert_eq!(grp2_rt.data_sets[0].subcolumn_titles, vec!["a1", "a2", "a3"]);
+    assert_eq!(grp2_rt.data_sets[1].subcolumn_titles, vec!["b1", "b2", "b3"]);
+
+    // Item 3: Decimal-comma values with Decimals != 3 and no dot context must not be multiplied by 1,000.
+    let xml_comma = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PrismFile PrismXMLVersion="5.00">
+<Created/><InfoSequence/><TableSequence><Ref ID="Table0" Selected="1"/></TableSequence>
+<Table ID="Table0" XFormat="none" TableType="OneWay" EVFormat="AsteriskAfterNumber"><Title>T</Title>
+<YColumn Width="81" Decimals="4" Subcolumns="1"><Title>A</Title><Subcolumn><d>51,024</d><d>13,281</d></Subcolumn></YColumn></Table>
+</PrismFile>"#;
+    let rep3 = import_pzfx_str(xml_comma).unwrap();
+    let TableArchetype::Column(ref col3) = rep3.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col3.data_sets[0].cell(0, 0).unwrap().active_number(), Some(51.024));
+    assert_eq!(col3.data_sets[0].cell(1, 0).unwrap().active_number(), Some(13.281));
+
+    // Item 4: .pzfx startenddate and date preserve calendar dates across import and export.
+    let xml_dates = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PrismFile PrismXMLVersion="5.00">
+<Created/><InfoSequence/><TableSequence><Ref ID="TDate" Selected="1"/><Ref ID="TStartEnd"/></TableSequence>
+<Table ID="TDate" XFormat="date" TableType="XY" EVFormat="AsteriskAfterNumber"><Title>SingleDate</Title>
+<XColumn Width="81" Decimals="0" Subcolumns="1"><Title>Days</Title><Subcolumn><d>0</d><d>7</d></Subcolumn></XColumn>
+<XAdvancedColumn Width="81" Decimals="0" Subcolumns="1" Version="1"><Title>Date</Title><Subcolumn><d>2020-01-01</d><d>2020-01-08</d></Subcolumn></XAdvancedColumn>
+<YColumn Width="81" Decimals="1" Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn></Table>
+<Table ID="TStartEnd" XFormat="startenddate" TableType="XY" EVFormat="AsteriskAfterNumber"><Title>StartEnd</Title>
+<XColumn Width="81" Decimals="0" Subcolumns="1"><Title>Days</Title><Subcolumn><d>0</d><d>7</d></Subcolumn></XColumn>
+<XAdvancedColumn Width="81" Decimals="0" Subcolumns="2" Version="1"><Title>Dates</Title><Subcolumn><d>2020-01-01</d><d>2020-01-08</d></Subcolumn><Subcolumn><d>2020-01-03</d><d>2020-01-10</d></Subcolumn></XAdvancedColumn>
+<YColumn Width="81" Decimals="1" Subcolumns="1"><Title>A</Title><Subcolumn><d>10</d><d>20</d></Subcolumn></YColumn></Table>
+</PrismFile>"#;
+    let rep4 = import_pzfx_str(xml_dates).unwrap();
+    let ds_se = &rep4.document.data_sheets[1];
+    let TableArchetype::Xy(ref xy_se) = ds_se.archetype else { panic!("expected XY") };
+    assert!(matches!(xy_se.x_mode, XColumnMode::DateOrElapsedTime { .. }), "startenddate must be DateOrElapsedTime, got {:?}", xy_se.x_mode);
+    let fm_se = ds_se.format_metadata.as_ref().expect("startenddate metadata");
+    assert_eq!(fm_se.x_time_display.as_ref().unwrap().formatted_labels, vec!["2020-01-01", "2020-01-08"]);
+    assert_eq!(fm_se.x_error_cells.len(), 2);
+    assert_eq!(fm_se.x_error_cells[0].value, CellValue::Text(String::from("2020-01-03")));
+    assert_eq!(fm_se.x_error_cells[1].value, CellValue::Text(String::from("2020-01-10")));
+    let exp4 = export_pzfx_bytes(&rep4.document).unwrap();
+    let reimp4 = import_pzfx_bytes(&exp4.bytes).unwrap();
+    assert_eq!(
+        reimp4.document.data_sheets[0].format_metadata.as_ref().unwrap().x_time_display.as_ref().unwrap().formatted_labels,
+        vec!["2020-01-01", "2020-01-08"]
+    );
+    let reimp4_se_fm = reimp4.document.data_sheets[1].format_metadata.as_ref().unwrap();
+    assert_eq!(reimp4_se_fm.x_time_display.as_ref().unwrap().formatted_labels, vec!["2020-01-01", "2020-01-08"]);
+    assert_eq!(reimp4_se_fm.x_error_cells[0].value, CellValue::Text(String::from("2020-01-03")));
+    assert_eq!(reimp4_se_fm.x_error_cells[1].value, CellValue::Text(String::from("2020-01-10")));
+
+    // Item 5: XFormat="series" with StartAt and Interval generates X values.
+    let xml_series = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PrismFile PrismXMLVersion="5.00">
+<Created/><InfoSequence/><TableSequence><Ref ID="Table0" Selected="1"/></TableSequence>
+<Table ID="Table0" XFormat="series" StartAt="5" Interval="2" TableType="XY" EVFormat="AsteriskAfterNumber"><Title>T</Title>
+<XColumn Width="81" Decimals="0" Subcolumns="1"><Title>X</Title><Subcolumn><d/><d/><d/></Subcolumn></XColumn>
+<YColumn Width="81" Decimals="0" Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d><d>3</d></Subcolumn></YColumn></Table>
+</PrismFile>"#;
+    let rep5 = import_pzfx_str(xml_series).unwrap();
+    assert!(rep5.warnings.is_empty(), "unexpected warnings on XFormat=series: {:?}", rep5.warnings);
+    let TableArchetype::Xy(ref xy5) = rep5.document.data_sheets[0].archetype else { panic!("expected XY") };
+    assert_eq!(xy5.x_mode, XColumnMode::GeneratedSequence { start: 5.0, step: 2.0, progression: SequenceProgression::Arithmetic });
+    assert_eq!((xy5.x_value_at(0), xy5.x_value_at(1), xy5.x_value_at(2)), (Some(5.0), Some(7.0), Some(9.0)));
+
+    // Item 6: Unnamed info constants are retained with fallback names and leading zeros are preserved.
+    let xml_info = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PrismFile PrismXMLVersion="5.00">
+<Created/>
+<InfoSequence><Ref ID="Info0"/></InfoSequence>
+<Info ID="Info0"><Title>Meta</Title>
+<Constant><Name/><Value>unnamed-val</Value></Constant>
+<Constant><Name>Batch</Name><Value>02</Value></Constant>
+<Constant><Name>Zero</Name><Value>0</Value></Constant>
+<Constant><Name>Frac</Name><Value>0.5</Value></Constant>
+</Info>
+<TableSequence/>
+</PrismFile>"#;
+    let rep6 = import_pzfx_str(xml_info).unwrap();
+    let info = &rep6.document.info_sheets[0];
+    assert_eq!(info.constants.len(), 4, "unnamed constant must not be dropped: {:?}", info.constants);
+    assert_eq!(info.constants[0].value, ConstantValue::Text(String::from("unnamed-val")));
+    assert_eq!(info.get_constant("Batch").unwrap().value, ConstantValue::Text(String::from("02")));
+    assert_eq!(info.get_constant("Zero").unwrap().value, ConstantValue::Number(0.0));
+    assert_eq!(info.get_constant("Frac").unwrap().value, ConstantValue::Number(0.5));
+}

@@ -1,11 +1,13 @@
-use curvebook_doc::{Cell, CellValue, SequenceProgression, SubcolumnMode, TableKind, XColumnMode, validate_subcolumns};
+use curvebook_doc::{
+    Cell, CellValue, DataSetColumn, NestedTable, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_subcolumns,
+};
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::XmlElement;
 
 use crate::richtext::{pzfx_element_to_markup, pzfx_element_to_plain_text};
 
 use super::cell_parse::{NumericParseScope, parse_pzfx_scalar_f64};
-use super::sheet_id::clamp_title;
+use super::sheet_id::{clamp_title, is_truthy_attr};
 use super::{ParsedXColumn, ParsedYColumn};
 
 pub(super) fn parse_subcolumns_attr(
@@ -94,6 +96,20 @@ pub(super) fn warn_discarded_x_subcolumns(
     let col_label = format!("XColumn ({x_title})");
     match kind {
         TableKind::Xy => {
+            if matches!(x_mode, XColumnMode::GeneratedSequence { .. })
+                && x_cols.len() <= 1
+                && x_declared_subs.unwrap_or(0) <= 1
+                && x_cols.iter().all(|s| s.iter().all(|c| c.is_empty() && !c.excluded))
+            {
+                return;
+            }
+            if matches!(x_mode, XColumnMode::DateOrElapsedTime { .. })
+                && parsed_x.is_start_end_date
+                && x_cols.len() <= 2
+                && x_declared_subs.unwrap_or(0) <= 2
+            {
+                return;
+            }
             warn_discarded_subcolumns(
                 warnings,
                 table,
@@ -127,6 +143,7 @@ pub(super) struct XModeResolution {
     pub(super) is_plus_minus: bool,
     pub(super) is_text_x: bool,
     pub(super) is_no_n: bool,
+    pub(super) is_start_end_date: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,9 +214,16 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
             is_plus_minus: false,
             is_text_x: true,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
-    if x_fmt.eq_ignore_ascii_case("date") || x_fmt.eq_ignore_ascii_case("time") || x_fmt.eq_ignore_ascii_case("elapsed-time") {
+    let is_start_end_date = x_fmt.eq_ignore_ascii_case("startenddate") || x_fmt.eq_ignore_ascii_case("start-end-date");
+    if is_start_end_date
+        || x_fmt.eq_ignore_ascii_case("date")
+        || x_fmt.eq_ignore_ascii_case("dates")
+        || x_fmt.eq_ignore_ascii_case("time")
+        || x_fmt.eq_ignore_ascii_case("elapsed-time")
+    {
         let unit_label = explicit_x_title
             .map(str::to_owned)
             .or_else(|| x_el.and_then(extract_element_title).map(|raw| clamp_title(&raw, table_id, warnings)))
@@ -213,18 +237,25 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
                 ),
             ));
         }
-        return Ok(XModeResolution { mode: XColumnMode::DateOrElapsedTime { unit_label }, is_plus_minus: false, is_text_x: false, is_no_n: false });
+        return Ok(XModeResolution {
+            mode: XColumnMode::DateOrElapsedTime { unit_label },
+            is_plus_minus: false,
+            is_text_x: false,
+            is_no_n: false,
+            is_start_end_date,
+        });
     }
-    if x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
-        let start_raw = table_attr_or_x_prop(table_el, x_el, &["X0", "Start"]);
-        let step_raw = table_attr_or_x_prop(table_el, x_el, &["DeltaX", "Step"]);
-        let start = parse_sequence_param(start_raw.as_deref(), 0.0, "X0", scope, warnings, table_id);
-        let step = parse_sequence_param(step_raw.as_deref(), 1.0, "DeltaX", scope, warnings, table_id);
+    if x_fmt.eq_ignore_ascii_case("series") || x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
+        let start_raw = table_attr_or_x_prop(table_el, x_el, &["StartAt", "X0", "Start"]);
+        let step_raw = table_attr_or_x_prop(table_el, x_el, &["Interval", "DeltaX", "Step"]);
+        let start = parse_sequence_param(start_raw.as_deref(), 0.0, "StartAt", scope, warnings, table_id);
+        let step = parse_sequence_param(step_raw.as_deref(), 1.0, "Interval", scope, warnings, table_id);
         return Ok(XModeResolution {
             mode: XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic },
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
     if x_fmt.eq_ignore_ascii_case("replicates") {
@@ -235,6 +266,7 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
     if kind != TableKind::Xy {
@@ -243,6 +275,7 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
     let x_ev = table_el.attr("XEVFormat").map(str::trim).filter(|s| !s.is_empty());
@@ -258,6 +291,7 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
         is_plus_minus: false,
         is_text_x: false,
         is_no_n: false,
+        is_start_end_date: false,
     })
 }
 
@@ -286,6 +320,7 @@ fn resolve_err_x_mode(
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         };
     };
 
@@ -306,6 +341,7 @@ fn resolve_err_x_mode(
                 is_plus_minus: false,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             };
         }
     }
@@ -326,6 +362,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: false,
+                    is_start_end_date: false,
                 }
             } else {
                 XModeResolution {
@@ -333,6 +370,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: false,
+                    is_start_end_date: false,
                 }
             }
         }
@@ -355,6 +393,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: true,
+                    is_start_end_date: false,
                 };
             }
             XModeResolution {
@@ -362,6 +401,7 @@ fn resolve_err_x_mode(
                 is_plus_minus: false,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             }
         }
         SummaryFormatInfo::PlusMinus => {
@@ -380,6 +420,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: false,
+                    is_start_end_date: false,
                 };
             }
             XModeResolution {
@@ -387,6 +428,7 @@ fn resolve_err_x_mode(
                 is_plus_minus: true,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             }
         }
         SummaryFormatInfo::ThreeSubcolumn(base_mode) => {
@@ -399,7 +441,13 @@ fn resolve_err_x_mode(
                     ),
                 ));
             }
-            XModeResolution { mode: XColumnMode::Numbers { subcolumn_mode: base_mode }, is_plus_minus: false, is_text_x: false, is_no_n: false }
+            XModeResolution {
+                mode: XColumnMode::Numbers { subcolumn_mode: base_mode },
+                is_plus_minus: false,
+                is_text_x: false,
+                is_no_n: false,
+                is_start_end_date: false,
+            }
         }
     }
 }
@@ -423,6 +471,7 @@ fn resolve_unspecified_err_x_mode(
                 is_plus_minus: false,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             };
         }
         if decl > 3 {
@@ -435,7 +484,13 @@ fn resolve_unspecified_err_x_mode(
     }
     let is_two_sub = declared_subs == Some(2) || (declared_subs.is_none() && actual_subs == 2);
     let sub_mode = if is_two_sub { SubcolumnMode::MeanSd } else { SubcolumnMode::MeanSdN };
-    XModeResolution { mode: XColumnMode::Numbers { subcolumn_mode: sub_mode }, is_plus_minus: false, is_text_x: false, is_no_n: false }
+    XModeResolution {
+        mode: XColumnMode::Numbers { subcolumn_mode: sub_mode },
+        is_plus_minus: false,
+        is_text_x: false,
+        is_no_n: false,
+        is_start_end_date: false,
+    }
 }
 
 pub(super) fn table_attr_or_x_prop(table_el: &XmlElement, x_el: Option<&XmlElement>, names: &[&str]) -> Option<String> {
@@ -569,7 +624,17 @@ pub(super) fn normalize_error_subcolumns(
         }
         return;
     }
-    if matches!(meta.mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits)
+    if meta.mode == SubcolumnMode::UpperLowerLimits && subcolumns.len() >= 3 {
+        // `.pzfx` `upper-lower-limits` natively stores `[Center, Upper, Lower]`; CurveBook stores `[Mean, LowerLimit, UpperLimit]`.
+        let s1 = sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref()));
+        let s2 = sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref()));
+        if !(s1 == Some(false) && s2 == Some(true)) {
+            subcolumns.swap(1, 2);
+            if sub_titles.len() >= 3 {
+                sub_titles.swap(1, 2);
+            }
+        }
+    } else if meta.mode == SubcolumnMode::MeanLowHigh
         && subcolumns.len() >= 3
         && sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(true)
         && sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(false)
@@ -970,6 +1035,126 @@ pub(super) fn warn_ignored_sections(root: &XmlElement, warnings: &mut Vec<Import
                     format!("section `<{tag}>` ({desc}) is not imported automatically; data tables and info constants were preserved"),
                 ));
                 break;
+            }
+        }
+    }
+}
+
+pub(super) struct ParsedSubColumnTitles {
+    own_set: bool,
+    /// Outer index = replicate subcolumn; inner index = Y-column index (`own_set`) or `0` (shared).
+    by_subcol: Vec<Vec<String>>,
+}
+
+impl ParsedSubColumnTitles {
+    pub(super) fn title_for(&self, col_idx: usize, subcol_idx: usize) -> Option<&str> {
+        let row = self.by_subcol.get(subcol_idx)?;
+        let title = if self.own_set { row.get(col_idx) } else { row.first() }?;
+        (!title.is_empty()).then_some(title.as_str())
+    }
+}
+
+pub(super) fn parse_subcolumn_titles_element(
+    table_el: &XmlElement,
+    table_id: &str,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<ParsedSubColumnTitles> {
+    let sct_el = table_el.first_child("SubColumnTitles")?;
+    let own_set = is_truthy_attr(sct_el.attr("OwnSet"));
+    let mut by_subcol = Vec::new();
+    for sub_el in sct_el.children_named("Subcolumn") {
+        let row: Vec<String> = sub_el.children_named("d").map(|d_el| clamp_title(pzfx_element_to_markup(d_el).trim(), table_id, warnings)).collect();
+        by_subcol.push(row);
+    }
+    Some(ParsedSubColumnTitles { own_set, by_subcol })
+}
+
+pub(super) fn build_optional_subcolumn_titles(sub_titles: &[Option<String>], expected_subcols: usize) -> Vec<String> {
+    if expected_subcols == 0 {
+        return Vec::new();
+    }
+    let any_non_empty = sub_titles.iter().take(expected_subcols).any(|t| t.as_deref().is_some_and(|s| !s.is_empty()));
+    if !any_non_empty {
+        return Vec::new();
+    }
+    (0..expected_subcols).map(|idx| sub_titles.get(idx).and_then(|o| o.clone()).unwrap_or_default()).collect()
+}
+
+pub(super) fn apply_table_subcolumn_titles(arch: &mut TableArchetype, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
+    match arch {
+        TableArchetype::Xy(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.y_subcolumn_mode, parsed_y, sct),
+        TableArchetype::Column(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode, parsed_y, sct),
+        TableArchetype::Grouped(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode, parsed_y, sct),
+        TableArchetype::Contingency(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, SubcolumnMode::Single, parsed_y, sct),
+        TableArchetype::Survival(t) => apply_dataset_subcolumn_titles(&mut t.cohorts, SubcolumnMode::Single, parsed_y, sct),
+        TableArchetype::PartsOfWhole(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, SubcolumnMode::Single, parsed_y, sct),
+        TableArchetype::MultipleVariables(_) => {}
+        TableArchetype::Nested(nested) => apply_nested_subcolumn_titles(nested, parsed_y, sct),
+    }
+}
+
+fn apply_dataset_subcolumn_titles(
+    data_sets: &mut [DataSetColumn],
+    mode: SubcolumnMode,
+    parsed_y: &[ParsedYColumn],
+    sct: Option<&ParsedSubColumnTitles>,
+) {
+    let expected_subcols = mode.subcolumn_count();
+    if expected_subcols == 0 {
+        return;
+    }
+    let swap_limits = mode == SubcolumnMode::UpperLowerLimits && expected_subcols >= 3;
+    for (c_idx, ds) in data_sets.iter_mut().enumerate() {
+        let mut resolved = vec![String::new(); expected_subcols];
+        if let Some(spec) = sct {
+            for (s_idx, slot) in resolved.iter_mut().enumerate() {
+                let wire_idx = if swap_limits {
+                    match s_idx {
+                        1 => 2,
+                        2 => 1,
+                        other => other,
+                    }
+                } else {
+                    s_idx
+                };
+                if let Some(title) = spec.title_for(c_idx, wire_idx) {
+                    *slot = title.to_owned();
+                }
+            }
+        }
+        if let Some(col) = parsed_y.get(c_idx) {
+            for (s_idx, slot) in resolved.iter_mut().enumerate() {
+                if slot.is_empty()
+                    && let Some(Some(sub_title)) = col.sub_titles.get(s_idx)
+                    && !sub_title.is_empty()
+                {
+                    *slot = sub_title.clone();
+                }
+            }
+        }
+        if resolved.iter().any(|t| !t.is_empty()) {
+            ds.subcolumn_titles = resolved;
+        }
+    }
+}
+
+fn apply_nested_subcolumn_titles(nested: &mut NestedTable, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
+    for (g_idx, grp) in nested.groups.iter_mut().enumerate() {
+        if let Some(spec) = sct {
+            for (s_idx, slot) in grp.subcolumn_titles.iter_mut().enumerate() {
+                if let Some(title) = spec.title_for(g_idx, s_idx) {
+                    *slot = title.to_owned();
+                }
+            }
+        }
+        if let Some(col) = parsed_y.get(g_idx) {
+            for (s_idx, maybe_title) in col.sub_titles.iter().enumerate() {
+                if let Some(sub_title) = maybe_title
+                    && !sub_title.is_empty()
+                    && let Some(slot) = grp.subcolumn_titles.get_mut(s_idx)
+                {
+                    *slot = sub_title.clone();
+                }
             }
         }
     }

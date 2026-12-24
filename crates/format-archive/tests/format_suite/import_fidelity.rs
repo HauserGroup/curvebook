@@ -521,3 +521,159 @@ fn prism_hostile_omitted_rows_cell_alignments_charge_shared_range_budget() {
     let err = import_prism_bytes(&zip).unwrap_err();
     assert!(matches!(err, FormatError::ZipBomb { .. }), "expected ZipBomb budget rejection for omitted-rows alignments, got {err:?}");
 }
+
+#[test]
+fn issue_644_prism_missing_dataset_info_constants_csv_padding_dates_and_export_forms() {
+    use curvebook_doc::{Cell, CellValue, ConstantValue, DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_format_core::zip::ZipArchive;
+
+    // Item 7: Missing data/sets/<uid>.json imports table with default column title and warning.
+    let missing_set_zip = ExternalArchiveZipBuilder::new("Missing Set")
+        .data_sheet_custom(
+            "d-miss",
+            json!({
+                "uid": "d-miss",
+                "title": "Partial Meta",
+                "table": {
+                    "uid": "t-miss",
+                    "format": "column",
+                    "dataFormat": "y_single",
+                    "dataSets": ["ds-present", "ds-missing"]
+                }
+            }),
+            Some(("t-miss", b"10,20\n30,40\n")),
+        )
+        .json_entry("data/sets/ds-present.json", json!({ "title": "Known", "replicates": [{ "valueType": "real" }] }))
+        .build();
+    let rep_miss = import_prism_bytes(&missing_set_zip).unwrap();
+    assert_eq!(rep_miss.document.data_sheets.len(), 1, "table must not be skipped when one dataset JSON is missing");
+    let TableArchetype::Column(ref col_miss) = rep_miss.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col_miss.data_sets[0].title, "Known");
+    assert_eq!(col_miss.data_sets[1].cell(0, 0).unwrap().active_number(), Some(20.0));
+    assert_eq!(col_miss.data_sets[1].cell(1, 0).unwrap().active_number(), Some(40.0));
+    assert!(rep_miss.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "ds-missing"));
+
+    // Item 6 (.prism): unnamed info constants retained and leading zeros preserved.
+    let info_zip = ExternalArchiveZipBuilder::new("Info 644")
+        .info_sheet(
+            "info-644",
+            json!({
+                "uid": "info-644",
+                "title": "Meta",
+                "constants": [
+                    { "name": "", "value": "kept-unnamed" },
+                    { "name": "Code", "value": "02" },
+                    { "name": "Zero", "value": "0" }
+                ]
+            }),
+        )
+        .build();
+    let rep_info = import_prism_bytes(&info_zip).unwrap();
+    let info = &rep_info.document.info_sheets[0];
+    assert_eq!(info.constants.len(), 3, "unnamed constant must be retained: {:?}", info.constants);
+    assert_eq!(info.constants[0].value, ConstantValue::Text(String::from("kept-unnamed")));
+    assert_eq!(info.get_constant("Code").unwrap().value, ConstantValue::Text(String::from("02")));
+    assert_eq!(info.get_constant("Zero").unwrap().value, ConstantValue::Number(0.0));
+
+    // Item 8 (.prism): blank-padded CSV exceeding 524,288 fields and > 1,024 trailing blank columns imports cleanly.
+    let mut padded_csv = String::with_capacity(600_000);
+    padded_csv.push_str("1,2");
+    for _ in 0..1_050 {
+        padded_csv.push(',');
+    }
+    padded_csv.push('\n');
+    for _ in 0..550 {
+        for _ in 0..1_051 {
+            padded_csv.push(',');
+        }
+        padded_csv.push('\n');
+    }
+    let mut ds_uids: Vec<String> = (0..1_050).map(|i| format!("ds-{i}")).collect();
+    let mut pad_builder = ExternalArchiveZipBuilder::new("Blank Padding").data_sheet_custom(
+        "d-pad",
+        json!({
+            "uid": "d-pad",
+            "title": "Padded",
+            "table": {
+                "uid": "t-pad",
+                "format": "column",
+                "dataFormat": "y_single",
+                "dataSets": ds_uids
+            }
+        }),
+        Some(("t-pad", padded_csv.as_bytes())),
+    );
+    pad_builder = pad_builder
+        .json_entry("data/sets/ds-0.json", json!({ "title": "ColA", "replicates": [{ "valueType": "real" }] }))
+        .json_entry("data/sets/ds-1.json", json!({ "title": "ColB", "replicates": [{ "valueType": "real" }] }));
+    for i in 2..1_050 {
+        pad_builder = pad_builder.json_entry(format!("data/sets/ds-{i}.json"), json!({ "title": "", "replicates": [{ "valueType": "real" }] }));
+    }
+    let _ = ds_uids.drain(..);
+    let pad_zip = pad_builder.build();
+    let rep_pad = import_prism_bytes(&pad_zip).expect("blank-padded .prism CSV must import cleanly");
+    assert_eq!(rep_pad.document.data_sheets.len(), 1);
+    let TableArchetype::Column(ref col_pad) = rep_pad.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col_pad.data_sets[0].cell(0, 0).unwrap().active_number(), Some(1.0));
+    assert_eq!(col_pad.data_sets[1].cell(0, 0).unwrap().active_number(), Some(2.0));
+
+    // Item 4 (.prism date_se round-trip): calendar start/end dates and zeroDate survive .prism export + reopen.
+    let date_se_zip = ExternalArchiveZipBuilder::new("DateSE")
+        .data_sheet_custom(
+            "d-date",
+            json!({
+                "uid": "d-date",
+                "title": "Calendar",
+                "dateTimeConversion": { "units": "Days", "zeroDate": "2020-01-01" },
+                "table": {
+                    "uid": "t-date",
+                    "format": "xy",
+                    "dataFormat": "y_single",
+                    "xDataSet": "ds-x",
+                    "xDataSetFormat": "date_se",
+                    "dataSets": ["ds-y"]
+                }
+            }),
+            Some(("t-date", b"2020-01-01,2020-01-03,10\n2020-01-08,2020-01-10,20\n")),
+        )
+        .json_entry("data/sets/ds-x.json", json!({ "title": "Dates", "replicates": [{ "valueType": "date" }, { "valueType": "date" }] }))
+        .json_entry("data/sets/ds-y.json", json!({ "title": "Y", "replicates": [{ "valueType": "real" }] }))
+        .build();
+    let rep_date = import_prism_bytes(&date_se_zip).unwrap();
+    let exp_date = export_prism_bytes(&rep_date.document).unwrap();
+    let reimp_date = import_prism_bytes(&exp_date.bytes).unwrap();
+    let ds_date_rt = &reimp_date.document.data_sheets[0];
+    let TableArchetype::Xy(ref xy_rt) = ds_date_rt.archetype else { panic!("expected Xy") };
+    assert_eq!(xy_rt.x_cells[0][0].value, CellValue::Text(String::from("2020-01-01")));
+    assert_eq!(xy_rt.x_cells[1][0].value, CellValue::Text(String::from("2020-01-08")));
+    let fm_rt = ds_date_rt.format_metadata.as_ref().expect("date_se format_metadata must survive .prism export");
+    assert_eq!(fm_rt.x_zero_date.as_deref(), Some("2020-01-01"));
+    assert_eq!(fm_rt.x_error_cells[0].value, CellValue::Text(String::from("2020-01-03")));
+    assert_eq!(fm_rt.x_error_cells[1].value, CellValue::Text(String::from("2020-01-10")));
+
+    // Item 9 (.prism export): non-contiguous exclusions never emit comma lists ("1,4") and MeanCvN emits y_sd_n (not y_cv_n).
+    let mut doc9 = ProjectDocument::new("Export Forms").unwrap();
+    let mut xy9 = XyTable::new(SubcolumnMode::MeanCvN, 1, 6).unwrap();
+    for r in 0..6 {
+        xy9.x_cells[r][0] = Cell::number(r as f64);
+        xy9.data_sets[0].cells[r][0] = if r == 1 || r == 4 { Cell::excluded_number(100.0) } else { Cell::number(100.0) };
+        xy9.data_sets[0].cells[r][1] = Cell::number(10.0);
+        xy9.data_sets[0].cells[r][2] = Cell::number(3.0);
+    }
+    doc9.add_data_sheet(DataSheet::new("d-9", "CV Table", TableArchetype::Xy(xy9)).unwrap()).unwrap();
+    let exp9 = export_prism_bytes(&doc9).unwrap();
+    let zip9 = ZipArchive::from_bytes(&exp9.bytes).unwrap();
+    let doc9_json: serde_json::Value = serde_json::from_slice(zip9.get("document.json").unwrap()).unwrap();
+    let sheet_uid = doc9_json["sheets"]["data"][0].as_str().unwrap();
+    let sheet9_json: serde_json::Value = serde_json::from_slice(zip9.get(&format!("data/sheets/{sheet_uid}/sheet.json")).unwrap()).unwrap();
+    assert_eq!(sheet9_json["table"]["dataFormat"], "y_sd_n", "CV table must export as y_sd_n, never y_cv_n");
+    let y_uid = sheet9_json["table"]["dataSets"][0].as_str().unwrap();
+    let y_json: serde_json::Value = serde_json::from_slice(zip9.get(&format!("data/sets/{y_uid}.json")).unwrap()).unwrap();
+    assert_eq!(y_json["format"], "y_sd_n");
+    let attrs = y_json["replicates"][0]["cellAttributes"].as_array().expect("cellAttributes array");
+    assert_eq!(attrs.len(), 2, "disjoint excluded rows must emit separate N / N~M entries, not comma list: {attrs:?}");
+    for entry in attrs {
+        let rows = entry["rows"].as_str().unwrap();
+        assert!(!rows.contains(','), "rows string must never contain comma list: {rows}");
+    }
+}

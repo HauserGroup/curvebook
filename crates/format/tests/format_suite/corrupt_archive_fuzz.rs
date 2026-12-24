@@ -484,7 +484,7 @@ fn adversarial_pzfx_xml_unclosed_deep_nesting_missing_tables_and_non_finite_toke
 
     let many_nodes = "<PrismFile><A/><A/><A/><A/><A/></PrismFile>";
     for limits in [XmlLimits { max_bytes: 1024, max_depth: 32, max_nodes: 3 }, XmlLimits { max_bytes: 8, max_depth: 32, max_nodes: 100 }] {
-        assert!(matches!(parse_xml_with_limits(many_nodes, limits), Err(FormatError::XmlParse { .. })));
+        assert!(matches!(parse_xml_with_limits(many_nodes, limits), Err(FormatError::XmlLimitExceeded { .. })));
     }
 
     let empty_rep = import_pzfx_str("<PrismFile><Title>Empty Study</Title><TableSequence/></PrismFile>").unwrap();
@@ -660,7 +660,7 @@ fn hardened_import_cell_budget_and_anchor_overflow_regressions() {
             ),
         ),
     ] {
-        assert!(matches!(import_pzfx_str(&xml), Err(FormatError::XmlParse { offset: 0, .. })), "{label}");
+        assert!(matches!(import_pzfx_str(&xml), Err(FormatError::XmlLimitExceeded { offset: 0, .. })), "{label}");
     }
 
     let mut near_u32_max = build_raw_zip(&[RawZipEntry::stored(b"a", b"x")], b"");

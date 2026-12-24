@@ -44,8 +44,15 @@ pub const MAX_XML_DOM_BYTES: usize = 64 * 1024 * 1024;
 /// Per-string allocator and metadata overhead charged for non-empty retained XML strings.
 const XML_STRING_HEAP_OVERHEAD_BYTES: usize = 16;
 
-/// Maximum raw XML payload size in bytes permitted when opaque-body skipping is enabled (128 MiB).
-pub const MAX_XML_OPAQUE_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum raw XML payload size in bytes permitted when opaque-body skipping is enabled (256 MiB).
+pub const MAX_XML_OPAQUE_BYTES: usize = 256 * 1024 * 1024;
+
+/// Maximum estimated structural DOM heap allocation in bytes permitted when opaque-body skipping is
+/// enabled (512 MiB), accommodating real large `.pzfx` data tables up to multi-million-cell size.
+pub const MAX_XML_OPAQUE_DOM_BYTES: usize = 512 * 1024 * 1024;
+
+/// Maximum non-whitespace XML nodes permitted for `.pzfx` imports with opaque-body skipping enabled.
+pub const MAX_XML_OPAQUE_NODES: usize = 12_000_000;
 
 /// Default maximum XML element nesting depth.
 pub const MAX_XML_DEPTH: usize = 128;
@@ -147,10 +154,11 @@ impl XmlParseOptions {
                 ),
             });
         }
-        if self.max_dom_bytes == 0 || self.max_dom_bytes > MAX_XML_DOM_BYTES {
+        let dom_ceiling = if has_opaque { MAX_XML_OPAQUE_DOM_BYTES } else { MAX_XML_DOM_BYTES };
+        if self.max_dom_bytes == 0 || self.max_dom_bytes > dom_ceiling {
             return Err(FormatError::XmlParse {
                 offset: 0,
-                reason: format!("configured XML DOM heap budget {} must be in 1..={MAX_XML_DOM_BYTES}", self.max_dom_bytes),
+                reason: format!("configured XML DOM heap budget {} must be in 1..={dom_ceiling}", self.max_dom_bytes),
             });
         }
         Ok(())
@@ -355,7 +363,7 @@ fn parse_str_inner(input: &str, options: &XmlParseOptions, validate_ceiling: boo
 
 fn check_raw_byte_cap(len: usize, max_bytes: usize) -> Result<(), FormatError> {
     if len > max_bytes {
-        return Err(FormatError::XmlParse { offset: max_bytes, reason: format!("XML byte length {len} exceeds limit {max_bytes}") });
+        return Err(FormatError::XmlLimitExceeded { offset: max_bytes, reason: format!("XML byte length {len} exceeds limit {max_bytes}") });
     }
     Ok(())
 }
@@ -402,11 +410,13 @@ enum EventStep {
 
 impl<'opts> XmlTreeBuilder<'opts> {
     fn new(options: &'opts XmlParseOptions) -> Self {
+        let has_opaque = options.opaque_elements.iter().any(|name| !name.is_empty());
+        let max_dom_text = if has_opaque { MAX_XML_OPAQUE_BYTES } else { MAX_XML_BYTES };
         Self {
             limits: options.limits,
             stop_after_root: options.stop_after_root,
             opaque_elements: &options.opaque_elements,
-            dom_bytes_cap: options.limits.max_bytes.min(MAX_XML_BYTES),
+            dom_bytes_cap: options.limits.max_bytes.min(max_dom_text),
             dom_bytes_used: 0,
             dom_heap_bytes_cap: options.max_dom_bytes,
             dom_heap_bytes_used: 0,
@@ -430,7 +440,10 @@ impl<'opts> XmlTreeBuilder<'opts> {
     fn charge_dom_bytes(&mut self, added: usize, offset: usize) -> Result<(), FormatError> {
         let next = self.dom_bytes_used.saturating_add(added);
         if next > self.dom_bytes_cap {
-            return Err(FormatError::XmlParse { offset, reason: format!("parsed XML DOM byte length {next} exceeds limit {}", self.dom_bytes_cap) });
+            return Err(FormatError::XmlLimitExceeded {
+                offset,
+                reason: format!("parsed XML DOM byte length {next} exceeds limit {}", self.dom_bytes_cap),
+            });
         }
         self.dom_bytes_used = next;
         Ok(())
@@ -439,7 +452,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
     fn charge_dom_heap_bytes(&mut self, added: usize, offset: usize) -> Result<(), FormatError> {
         let next = self.dom_heap_bytes_used.saturating_add(added);
         if next > self.dom_heap_bytes_cap {
-            return Err(FormatError::XmlParse {
+            return Err(FormatError::XmlLimitExceeded {
                 offset,
                 reason: format!("parsed XML DOM heap memory {next} bytes exceeds budget {} bytes", self.dom_heap_bytes_cap),
             });
@@ -455,7 +468,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
         let projected_len = self.pending_text.len().saturating_add(added);
         let projected_heap = self.dom_heap_bytes_used.saturating_add(string_heap_cost(projected_len));
         if projected_heap > self.dom_heap_bytes_cap {
-            return Err(FormatError::XmlParse {
+            return Err(FormatError::XmlLimitExceeded {
                 offset,
                 reason: format!("parsed XML DOM heap memory {projected_heap} bytes exceeds budget {} bytes", self.dom_heap_bytes_cap),
             });
@@ -472,6 +485,15 @@ impl<'opts> XmlTreeBuilder<'opts> {
         Ok(())
     }
 
+    fn charge_children_growth(&mut self, old_len: usize, old_cap: usize, offset: usize) -> Result<(), FormatError> {
+        if old_len == old_cap {
+            let next_cap = if old_cap == 0 { 1 } else { old_cap.saturating_mul(2) };
+            let added = next_cap.saturating_sub(old_cap).saturating_mul(std::mem::size_of::<XmlNode>());
+            self.charge_dom_heap_bytes(added, offset)?;
+        }
+        Ok(())
+    }
+
     fn charge_vec_growth<T>(&mut self, vec: &Vec<T>, offset: usize) -> Result<(), FormatError> {
         self.charge_vec_growth_parts::<T>(vec.len(), vec.capacity(), offset)
     }
@@ -479,7 +501,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
     fn bump_node_count(&mut self, offset: usize, kind: &str) -> Result<(), FormatError> {
         self.node_count += 1;
         if self.node_count > self.limits.max_nodes {
-            return Err(FormatError::XmlParse { offset, reason: format!("XML {kind} count exceeds node limit {}", self.limits.max_nodes) });
+            return Err(FormatError::XmlLimitExceeded { offset, reason: format!("XML {kind} count exceeds node limit {}", self.limits.max_nodes) });
         }
         Ok(())
     }
@@ -494,9 +516,12 @@ impl<'opts> XmlTreeBuilder<'opts> {
                 self.bump_node_count(offset, "text node")?;
             }
             if let Some((old_len, old_cap)) = self.stack.last().map(|parent| (parent.children.len(), parent.children.capacity())) {
-                self.charge_vec_growth_parts::<XmlNode>(old_len, old_cap, offset)?;
+                self.charge_children_growth(old_len, old_cap, offset)?;
                 self.charge_dom_heap_bytes(string_heap_cost(text.len()), offset)?;
                 if let Some(parent) = self.stack.last_mut() {
+                    if parent.children.capacity() == 0 {
+                        parent.children.reserve_exact(1);
+                    }
                     parent.children.push(XmlNode::Text(text));
                 }
             }
@@ -555,8 +580,11 @@ impl<'opts> XmlTreeBuilder<'opts> {
 
     fn attach_completed_element(&mut self, element: XmlElement, offset: usize) -> Result<EventStep, FormatError> {
         if let Some((old_len, old_cap)) = self.stack.last().map(|parent| (parent.children.len(), parent.children.capacity())) {
-            self.charge_vec_growth_parts::<XmlNode>(old_len, old_cap, offset)?;
+            self.charge_children_growth(old_len, old_cap, offset)?;
             if let Some(parent) = self.stack.last_mut() {
+                if parent.children.capacity() == 0 {
+                    parent.children.reserve_exact(1);
+                }
                 parent.children.push(XmlNode::Element(element));
             }
             Ok(EventStep::Continue)
@@ -607,9 +635,12 @@ impl<'opts> XmlTreeBuilder<'opts> {
         self.bump_node_count(offset, "CDATA node")?;
         self.charge_dom_bytes(eol_norm.len(), offset)?;
         if let Some((old_len, old_cap)) = self.stack.last().map(|parent| (parent.children.len(), parent.children.capacity())) {
-            self.charge_vec_growth_parts::<XmlNode>(old_len, old_cap, offset)?;
+            self.charge_children_growth(old_len, old_cap, offset)?;
             self.charge_dom_heap_bytes(string_heap_cost(eol_norm.len()), offset)?;
             if let Some(parent) = self.stack.last_mut() {
+                if parent.children.capacity() == 0 {
+                    parent.children.reserve_exact(1);
+                }
                 parent.children.push(XmlNode::Text(eol_norm.into_owned()));
             }
         }
@@ -778,8 +809,11 @@ impl<'opts> XmlTreeBuilder<'opts> {
                 Ok(ev) => ev,
                 Err(err) => {
                     if let Some(mut decode_err) = reader.get_mut().take_error() {
-                        if let FormatError::XmlParse { ref mut offset, .. } = decode_err {
-                            *offset = offset.saturating_add(bom_len);
+                        match decode_err {
+                            FormatError::XmlParse { ref mut offset, .. } | FormatError::XmlLimitExceeded { ref mut offset, .. } => {
+                                *offset = offset.saturating_add(bom_len);
+                            }
+                            _ => {}
                         }
                         return Err(decode_err);
                     }
