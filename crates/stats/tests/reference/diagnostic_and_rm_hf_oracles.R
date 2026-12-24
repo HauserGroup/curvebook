@@ -23,6 +23,14 @@ mk_assert <- function(name, value, abs_tol = 1e-11, rel_tol = 1e-11) {
   )
 }
 
+mk_rel <- function(name, value, tol = 1e-10) {
+  list(
+    name = name,
+    expected = oracle_encode_value(value),
+    comparator = list(kind = "rel", tol = tol)
+  )
+}
+
 build_diag_cp_case <- function(cid, a, b, c_val, d, level) {
   r1 <- a + b
   r2 <- c_val + d
@@ -114,15 +122,15 @@ build_rm_hf_case <- function(cid, mat) {
   rows_list <- lapply(seq_len(n_subj), function(r) as.numeric(mat[r, ]))
   asserts <- list(
     mk_assert("f_treatment", f_val, 1e-10, 1e-10),
-    mk_assert("p_uncorrected", p_unc, 1e-11, 1e-10),
+    mk_rel("p_uncorrected", p_unc, 1e-10),
     mk_assert("eps_gg", eps_gg, 1e-11, 1e-10),
     mk_assert("eps_hf", eps_hf, 1e-11, 1e-10),
-    mk_assert("p_greenhouse_geisser", p_gg, 1e-11, 1e-10),
-    mk_assert("p_huynh_feldt", p_hf, 1e-11, 1e-10),
+    mk_rel("p_greenhouse_geisser", p_gg, 1e-10),
+    mk_rel("p_huynh_feldt", p_hf, 1e-10),
     mk_assert("mauchly_w", mauchly_w, 1e-10, 1e-10)
   )
   if (!is.nan(mauchly_p)) {
-    asserts <- c(asserts, list(mk_assert("mauchly_p", mauchly_p, 1e-10, 1e-10)))
+    asserts <- c(asserts, list(mk_rel("mauchly_p", mauchly_p, 1e-10)))
   }
 
   list(

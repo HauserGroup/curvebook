@@ -17,7 +17,7 @@
       "assertions": [
         {
           "name": "median_f",
-          "expected": 6.4585473961609914,
+          "expected": 6.458547396160991,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -53,7 +53,7 @@
         },
         {
           "name": "mean_f",
-          "expected": 7.8954957462404698,
+          "expected": 7.89549574624047,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -62,7 +62,7 @@
         },
         {
           "name": "mean_p",
-          "expected": 0.00093287924795757392,
+          "expected": 0.0009328792479575739,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -79,7 +79,7 @@
       "assertions": [
         {
           "name": "dp_norm_k2",
-          "expected": 0.062688675297645297,
+          "expected": 0.0626886752976453,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -88,7 +88,7 @@
         },
         {
           "name": "dp_norm_p",
-          "expected": 0.96914180360459734,
+          "expected": 0.9691418036045973,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -97,7 +97,7 @@
         },
         {
           "name": "dp_skew_k2",
-          "expected": 24.110748828032051,
+          "expected": 24.11074882803205,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -106,7 +106,7 @@
         },
         {
           "name": "dp_skew_p",
-          "expected": 5.8132287764481269e-06,
+          "expected": 5.813228776448127e-06,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-11,
@@ -115,7 +115,7 @@
         },
         {
           "name": "ad_norm_a2",
-          "expected": 0.081496157434671937,
+          "expected": 0.08149615743467194,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-11,
@@ -124,7 +124,7 @@
         },
         {
           "name": "ad_norm_p",
-          "expected": 0.99874347977175293,
+          "expected": 0.9987434797717529,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-06,
@@ -196,14 +196,14 @@
         {
           "name": "q05",
           "expected": [
-            0.0052500000000000003,
-            0.010500000000000001,
-            0.021000000000000001,
-            0.040687500000000001,
-            0.051450000000000003,
+            0.00525,
+            0.0105,
+            0.021,
+            0.0406875,
+            0.05145,
             0.10500000000000001,
-            0.33750000000000002,
-            0.58406250000000004
+            0.3375,
+            0.5840625
           ],
           "comparator": {
             "kind": "approx",
@@ -215,12 +215,12 @@
           "name": "q10",
           "expected": [
             0.0033000000000000004,
-            0.0066000000000000008,
+            0.006600000000000001,
             0.013200000000000002,
-            0.025575000000000001,
-            0.032340000000000001,
-            0.066000000000000003,
-            0.21214285714285719,
+            0.025575,
+            0.03234,
+            0.066,
+            0.2121428571428572,
             0.36712500000000003
           ],
           "comparator": {
@@ -239,7 +239,7 @@
       "assertions": [
         {
           "name": "unweighted_kappa",
-          "expected": 0.67542503863987624,
+          "expected": 0.6754250386398762,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -257,7 +257,7 @@
         },
         {
           "name": "unweighted_z",
-          "expected": 7.9666456012865599,
+          "expected": 7.96664560128656,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -268,14 +268,13 @@
           "name": "unweighted_p",
           "expected": 1.6303936626042554e-15,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-14,
-            "rel_tol": 1e-08
+            "kind": "rel",
+            "tol": 1e-08
           }
         },
         {
           "name": "unweighted_ci_lo",
-          "expected": 0.52972997248124276,
+          "expected": 0.5297299724812428,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -284,7 +283,7 @@
         },
         {
           "name": "unweighted_ci_hi",
-          "expected": 0.82112010479850972,
+          "expected": 0.8211201047985097,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -302,7 +301,7 @@
         },
         {
           "name": "linear_se",
-          "expected": 0.064513255513046777,
+          "expected": 0.06451325551304678,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-11,
@@ -322,14 +321,13 @@
           "name": "linear_p",
           "expected": 2.9687281326512538e-15,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-14,
-            "rel_tol": 1e-08
+            "kind": "rel",
+            "tol": 1e-08
           }
         },
         {
           "name": "linear_ci_lo",
-          "expected": 0.60815349906710248,
+          "expected": 0.6081534990671025,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -338,7 +336,7 @@
         },
         {
           "name": "linear_ci_hi",
-          "expected": 0.86104081372910612,
+          "expected": 0.8610408137291061,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -347,7 +345,7 @@
         },
         {
           "name": "quadratic_kappa",
-          "expected": 0.79644588045234255,
+          "expected": 0.7964458804523425,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -356,7 +354,7 @@
         },
         {
           "name": "quadratic_se",
-          "expected": 0.059337484377119748,
+          "expected": 0.05933748437711975,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-11,
@@ -365,7 +363,7 @@
         },
         {
           "name": "quadratic_z",
-          "expected": 6.7033407457905838,
+          "expected": 6.703340745790584,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -383,7 +381,7 @@
         },
         {
           "name": "quadratic_ci_lo",
-          "expected": 0.68014654813997977,
+          "expected": 0.6801465481399798,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -392,7 +390,7 @@
         },
         {
           "name": "quadratic_ci_hi",
-          "expected": 0.91274521276470533,
+          "expected": 0.9127452127647053,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -418,7 +416,7 @@
         },
         {
           "name": "unpaired_d_ci_lo",
-          "expected": 2.5251615808686321,
+          "expected": 2.525161580868632,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-06,
@@ -427,7 +425,7 @@
         },
         {
           "name": "unpaired_d_ci_hi",
-          "expected": 6.5346608134272648,
+          "expected": 6.534660813427265,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-06,
@@ -445,7 +443,7 @@
         },
         {
           "name": "unpaired_g_ci_lo",
-          "expected": 2.3761327751291041,
+          "expected": 2.376132775129104,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-06,
@@ -490,7 +488,7 @@
         },
         {
           "name": "paired_dz",
-          "expected": 2.6582280697088869,
+          "expected": 2.658228069708887,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -508,7 +506,7 @@
         },
         {
           "name": "paired_gz_ci_lo",
-          "expected": 0.99142919372438931,
+          "expected": 0.9914291937243893,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-06,
@@ -553,7 +551,7 @@
         },
         {
           "name": "anova_sig_eta2_ci_hi",
-          "expected": 0.85135305385422555,
+          "expected": 0.8513530538542255,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-06,
@@ -562,7 +560,7 @@
         },
         {
           "name": "anova_low_f",
-          "expected": 0.31354359925788461,
+          "expected": 0.3135435992578846,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -571,7 +569,7 @@
         },
         {
           "name": "anova_low_eta2",
-          "expected": 0.049662062885689043,
+          "expected": 0.04966206288568904,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -589,7 +587,7 @@
         },
         {
           "name": "anova_low_eta2_ci_hi",
-          "expected": 0.27177826123538579,
+          "expected": 0.2717782612353858,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-06,
@@ -601,7 +599,7 @@
     {
       "id": "glm_sandwich_hc0_hc1",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §9 (statsmodels.api.OLS(y, X).fit(cov_type='HC0'/'HC1'))",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py \u00a79 (statsmodels.api.OLS(y, X).fit(cov_type='HC0'/'HC1'))",
       "inputs": {
         "x": [
           1.0,
@@ -624,9 +622,9 @@
         {
           "name": "resid",
           "expected": [
-            0.21428571428571619,
-            -0.97142857142857064,
-            0.24285714285714199,
+            0.2142857142857162,
+            -0.9714285714285706,
+            0.242857142857142,
             1.2571428571428545,
             -0.4285714285714306,
             -0.3142857142857185
@@ -641,7 +639,7 @@
           "name": "hc0",
           "expected": [
             [
-              0.25137777777777848,
+              0.2513777777777785,
               -0.046361904761905014
             ],
             [
@@ -660,11 +658,11 @@
           "expected": [
             [
               0.37706666666666766,
-              -0.069542857142857531
+              -0.06954285714285753
             ],
             [
-              -0.069542857142857517,
-              0.018860641399417039
+              -0.06954285714285752,
+              0.01886064139941704
             ]
           ],
           "comparator": {
@@ -678,7 +676,7 @@
     {
       "id": "brown_forsythe_f_star_satterthwaite",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §10 (statsmodels.stats.oneway.anova_oneway use_var='unequal'/'bf' + scipy.stats.f_oneway & f.sf)",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py \u00a710 (statsmodels.stats.oneway.anova_oneway use_var='unequal'/'bf' + scipy.stats.f_oneway & f.sf)",
       "inputs": {
         "het_groups": [
           [
@@ -786,7 +784,7 @@
         },
         {
           "name": "het_bf_f_star",
-          "expected": 89.887067108391022,
+          "expected": 89.88706710839102,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-09,
@@ -804,7 +802,7 @@
         },
         {
           "name": "het_bf_df2",
-          "expected": 6.5979536651047832,
+          "expected": 6.597953665104783,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-09,
@@ -822,7 +820,7 @@
         },
         {
           "name": "bal_ordinary_f",
-          "expected": 63.891708967850967,
+          "expected": 63.89170896785097,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-09,
@@ -852,7 +850,7 @@
     {
       "id": "two_proportions_pooled_null_unpooled_alt_51_3",
       "kind": "tool",
-      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §11 (statsmodels.stats.proportion.power_proportions_2indep at n1=51, n2=3)",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py \u00a711 (statsmodels.stats.proportion.power_proportions_2indep at n1=51, n2=3)",
       "inputs": {
         "p1": 0.001,
         "p2": 0.2,
@@ -862,7 +860,7 @@
         "n1": 51,
         "n2": 3
       },
-      "expected": 0.70126859932210872,
+      "expected": 0.7012685993221087,
       "comparator": {
         "kind": "abs",
         "tol": 1e-05
@@ -871,7 +869,7 @@
     {
       "id": "welch_unpaired_t_power_n5_n25",
       "kind": "exact",
-      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §12 (Jan & Shieh 2011 Eq. 3 exact unconditional Welch power via scipy.integrate.quad over B in (0, 1) + scipy.stats.beta.pdf/nct)",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py \u00a712 (Jan & Shieh 2011 Eq. 3 exact unconditional Welch power via scipy.integrate.quad over B in (0, 1) + scipy.stats.beta.pdf/nct)",
       "inputs": {
         "n1": 5.0,
         "n2": 25.0,
@@ -883,7 +881,7 @@
       "assertions": [
         {
           "name": "df",
-          "expected": 4.0160133226577841,
+          "expected": 4.016013322657784,
           "comparator": {
             "kind": "abs",
             "tol": 1e-10
@@ -891,7 +889,7 @@
         },
         {
           "name": "ncp",
-          "expected": 2.2338352580438512,
+          "expected": 2.233835258043851,
           "comparator": {
             "kind": "abs",
             "tol": 1e-10
@@ -899,7 +897,7 @@
         },
         {
           "name": "crit",
-          "expected": 2.7720844833608012,
+          "expected": 2.772084483360801,
           "comparator": {
             "kind": "abs",
             "tol": 1e-10
@@ -918,7 +916,7 @@
     {
       "id": "welch_unpaired_t_exact_small_and_onesided",
       "kind": "exact",
-      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §12 (Jan & Shieh 2011 Eq. 3 exact Welch power at n1=n2=2, n1=6/n2=10 two-sided and one-sided via scipy.integrate.quad)",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py \u00a712 (Jan & Shieh 2011 Eq. 3 exact Welch power at n1=n2=2, n1=6/n2=10 two-sided and one-sided via scipy.integrate.quad)",
       "inputs": {},
       "assertions": [
         {
@@ -931,7 +929,7 @@
         },
         {
           "name": "n6_n10_two_sided",
-          "expected": 0.26542229967794329,
+          "expected": 0.2654222996779433,
           "comparator": {
             "kind": "abs",
             "tol": 1e-08

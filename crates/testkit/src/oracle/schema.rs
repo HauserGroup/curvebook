@@ -298,6 +298,53 @@ impl ExpectedValue {
         }
         false
     }
+
+    /// Smallest strictly positive finite magnitude across all numeric elements, or `None` if no
+    /// finite nonzero element exists.
+    pub(super) fn min_nonzero_abs(&self) -> Option<f64> {
+        let mut min_nz: Option<f64> = None;
+        let mut visit = |v: f64| {
+            let mag = v.abs();
+            if mag.is_finite() && mag > 0.0 {
+                min_nz = Some(min_nz.map_or(mag, |cur| cur.min(mag)));
+            }
+        };
+        match self {
+            Self::Float(v) => visit(*v),
+            Self::Int(v) => visit(*v as f64),
+            Self::Uint(v) => visit(*v as f64),
+            Self::FloatVec(vec) => {
+                for elem in vec {
+                    if let FloatElement::Finite(v) = *elem {
+                        visit(v);
+                    }
+                }
+            }
+            Self::OptFloatVec(vec) => {
+                for elem in vec.iter().flatten() {
+                    if let FloatElement::Finite(v) = *elem {
+                        visit(v);
+                    }
+                }
+            }
+            Self::IntVec(vec) => {
+                for &v in vec {
+                    visit(v as f64);
+                }
+            }
+            Self::FloatMatrix(rows) => {
+                for row in rows {
+                    for elem in row {
+                        if let FloatElement::Finite(v) = *elem {
+                            visit(v);
+                        }
+                    }
+                }
+            }
+            Self::NonFinite(_) | Self::Bool(_) | Self::String(_) | Self::Null | Self::StringVec(_) | Self::BoolVec(_) | Self::OptBoolVec(_) => {}
+        }
+        min_nz
+    }
 }
 
 fn parse_non_finite_object(map: &serde_json::Map<String, Value>) -> Result<NonFiniteKind, String> {
@@ -467,6 +514,10 @@ pub enum Comparator {
     NonFinite,
 }
 
+const fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// One named expectation within a [`Case`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -477,6 +528,11 @@ pub struct Assertion {
     pub expected: ExpectedValue,
     /// Exact comparator and tolerance to apply.
     pub comparator: Comparator,
+    /// Explicit opt-in allowing `abs_tol >= min_nonzero(|expected|)` for quantities genuinely near
+    /// zero (such as theoretical zero contrasts, near-zero log-probabilities `ln(1 - eps)`, or
+    /// Monte Carlo gap terms). Left `false` by default so small *P*-values cannot silently accept `0`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_zero_compatible_tol: bool,
     /// Optional human note explaining the tolerance or edge case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,

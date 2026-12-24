@@ -1389,27 +1389,22 @@ fn oracle_contingency_fisher_chi2_mcnemar_kappa_and_ratios() {
     let c_no_yates = analyze_contingency(&m2, false, conf_95()).unwrap();
     assert_approx_eq(c_no_yates.fisher_exact_p.unwrap(), f_2x2, 1e-12, 1e-12, "Fisher via contingency");
     let c_yates = analyze_contingency(&m2, true, conf_95()).unwrap();
-
-    let m3_mod = vec![vec![8, 3, 2], vec![3, 9, 3], vec![2, 2, 9]];
-    let p_mc_mod = fisher_exact_rxc(&m3_mod).unwrap();
-    let m3x3 = vec![vec![10, 4, 2], vec![3, 12, 5], vec![1, 3, 14]];
-    assert!(fisher_exact_rxc(&m3x3).unwrap() < 0.0005);
-
+    let p_mc_mod = fisher_exact_rxc(&[vec![8, 3, 2], vec![3, 9, 3], vec![2, 2, 9]]).unwrap();
+    // CB-1982: exact R 4.6.1 fisher.test moderate-P 3x3 cross-check (p = 0.26118460876784444).
+    let p_mc_bal = fisher_exact_rxc(&[vec![6, 3, 2], vec![3, 6, 3], vec![2, 3, 6]]).unwrap();
+    assert_approx_eq(p_mc_bal, 0.261_184_608_767_844_44, 0.015, 0.0, "Fisher 3x3 moderate-P");
+    assert!(fisher_exact_rxc(&[vec![10, 4, 2], vec![3, 12, 5], vec![1, 3, 14]]).unwrap() < 0.0005);
     let ca_counts = vec![vec![12, 18, 28, 35], vec![38, 32, 22, 15]];
     let (ca_z, ca_p) = cochran_armitage_trend(&ca_counts).unwrap();
-
     let (mc_chi2, mc_p) = mcnemar_test(18, 5).unwrap();
     let wil = wilson_score_ci(18, 25, conf_95());
     let cp = clopper_pearson_ci(18, 25, conf_95()).unwrap();
-
     let ratios = analyze_2x2_ratios(14, 6, 5, 15, conf_95()).unwrap();
     let rd_ci = ratios.rd_newcombe_ci.unwrap();
     let bp_ci = baptista_pike_or_ci(14, 6, 5, 15, conf_95()).unwrap();
-
     let k_mat = vec![vec![20, 3, 1], vec![2, 18, 2], vec![0, 3, 16]];
     let ku = cohens_kappa(&k_mat, KappaWeighting::Unweighted, conf_95()).unwrap();
     let kq = cohens_kappa(&k_mat, KappaWeighting::Quadratic, conf_95()).unwrap();
-
     let f_mat = vec![vec![4, 0, 0], vec![3, 1, 0], vec![0, 4, 0], vec![0, 1, 3], vec![0, 0, 4], vec![2, 2, 0]];
     let fk = fleiss_kappa(&f_mat, conf_95()).unwrap();
     let rr_ci = koopman_rr_ci(14, 6, 5, 15, conf_95()).unwrap();

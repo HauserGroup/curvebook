@@ -29,6 +29,8 @@ struct RawCase {
     expected: Option<ExpectedValue>,
     #[serde(default)]
     comparator: Option<Comparator>,
+    #[serde(default)]
+    allow_zero_compatible_tol: bool,
 }
 
 fn deserialize_present_expected<'de, D>(deserializer: D) -> Result<Option<ExpectedValue>, D::Error>
@@ -119,7 +121,13 @@ impl CaseFile {
                     return Err(OracleError::EmptyAssertions { file, case_id: raw_case.id });
                 }
                 (None, Some(expected), Some(comparator)) => {
-                    vec![Assertion { name: String::from("value"), expected, comparator, notes: None }]
+                    vec![Assertion {
+                        name: String::from("value"),
+                        expected,
+                        comparator,
+                        allow_zero_compatible_tol: raw_case.allow_zero_compatible_tol,
+                        notes: None,
+                    }]
                 }
                 (Some(list), None, None) => {
                     if list.is_empty() {
@@ -224,6 +232,20 @@ fn validate_assertion(file: &str, case_id: &str, assertion: &Assertion) -> Resul
                     detail: String::from("`abs` comparator requires numeric expected value"),
                 });
             }
+            if !assertion.allow_zero_compatible_tol
+                && tol > 0.0
+                && let Some(min_nz) = assertion.expected.min_nonzero_abs()
+                && tol >= min_nz
+            {
+                return Err(OracleError::InvalidTolerance {
+                    file: file.to_owned(),
+                    case_id: case_id.to_owned(),
+                    assertion_name: assertion.name.clone(),
+                    detail: format!(
+                        "abs tol={tol:.3e} >= min nonzero |expected|={min_nz:.3e} would accept 0; use `rel`/`lre` or set `allow_zero_compatible_tol: true` for near-zero quantities"
+                    ),
+                });
+            }
         }
         Comparator::Rel { tol } => {
             if !tol.is_finite() || tol < 0.0 {
@@ -258,6 +280,20 @@ fn validate_assertion(file: &str, case_id: &str, assertion: &Assertion) -> Resul
                     case_id: case_id.to_owned(),
                     assertion_name: assertion.name.clone(),
                     detail: String::from("`approx` comparator requires numeric expected value"),
+                });
+            }
+            if !assertion.allow_zero_compatible_tol
+                && abs_tol > 0.0
+                && let Some(min_nz) = assertion.expected.min_nonzero_abs()
+                && abs_tol >= min_nz
+            {
+                return Err(OracleError::InvalidTolerance {
+                    file: file.to_owned(),
+                    case_id: case_id.to_owned(),
+                    assertion_name: assertion.name.clone(),
+                    detail: format!(
+                        "approx abs_tol={abs_tol:.3e} >= min nonzero |expected|={min_nz:.3e} would accept 0; set `abs_tol: 0`, use `rel`/`lre`, or set `allow_zero_compatible_tol: true` for near-zero quantities"
+                    ),
                 });
             }
         }

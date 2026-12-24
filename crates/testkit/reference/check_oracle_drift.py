@@ -39,6 +39,7 @@ from typing import Any
 DEFAULT_ATOL = 1e-11
 DEFAULT_RTOL = 1e-9
 COMPARATOR_FRACTION = 0.1
+UNWRITTEN_SENTINEL = "__ORACLE_UNWRITTEN_SENTINEL__"
 
 
 @dataclass
@@ -144,6 +145,53 @@ def discover_generators(
     return sorted(gen_to_files.keys()), gen_to_files
 
 
+def _poison_expected_in_doc(doc: dict[str, Any]) -> None:
+    for case in doc.get("cases", []):
+        if "assertions" in case and isinstance(case["assertions"], list):
+            for entry in case["assertions"]:
+                if isinstance(entry, dict) and "expected" in entry:
+                    entry["expected"] = UNWRITTEN_SENTINEL
+        elif "expected" in case:
+            case["expected"] = UNWRITTEN_SENTINEL
+
+
+def _find_and_restore_unwritten_assertions(
+    rel: str,
+    gen: str,
+    target: pathlib.Path,
+    baseline_doc: dict[str, Any],
+) -> list[str]:
+    doc = load_json_file(target)
+    base_cases = {str(c.get("id")): c for c in baseline_doc.get("cases", [])}
+    unwritten: list[str] = []
+    restored_any = False
+    for case in doc.get("cases", []):
+        cid = str(case.get("id"))
+        base_case = base_cases.get(cid)
+        if "assertions" in case and isinstance(case["assertions"], list):
+            base_asserts = {
+                str(a.get("name", f"#{idx}")): a
+                for idx, a in enumerate(base_case.get("assertions", []) if isinstance(base_case, dict) else [])
+            }
+            for idx, entry in enumerate(case["assertions"]):
+                aname = str(entry.get("name", f"#{idx}"))
+                if entry.get("expected") == UNWRITTEN_SENTINEL:
+                    unwritten.append(
+                        f"{rel}:{cid}:{aname}: assertion was not written by generator `{gen}`"
+                    )
+                    if aname in base_asserts and "expected" in base_asserts[aname]:
+                        entry["expected"] = base_asserts[aname]["expected"]
+                        restored_any = True
+        elif case.get("expected") == UNWRITTEN_SENTINEL:
+            unwritten.append(f"{rel}:{cid}:<expected>: case was not written by generator `{gen}`")
+            if isinstance(base_case, dict) and "expected" in base_case:
+                case["expected"] = base_case["expected"]
+                restored_any = True
+    if restored_any:
+        target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    return unwritten
+
+
 def run_generators(
     repo_root: pathlib.Path,
     generators: list[str],
@@ -166,9 +214,17 @@ def run_generators(
             failures.append(f"unsupported generator extension: {gen}")
             continue
         target_markers: dict[str, tuple[int, int]] = {}
+        pre_poison_raw: dict[str, bytes] = {}
+        pre_poison_docs: dict[str, dict[str, Any]] = {}
         for rel in gen_to_files.get(gen, []):
             target = repo_root / rel
             if target.is_file():
+                raw = target.read_bytes()
+                pre_poison_raw[rel] = raw
+                doc = json.loads(raw.decode("utf-8"))
+                pre_poison_docs[rel] = json.loads(raw.decode("utf-8"))
+                _poison_expected_in_doc(doc)
+                target.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
                 st = target.stat()
                 rewound_mtime_ns = max(0, st.st_mtime_ns - 2_000_000_000)
                 os.utime(target, ns=(st.st_atime_ns, rewound_mtime_ns))
@@ -186,6 +242,8 @@ def run_generators(
             check=False,
         )
         if proc.returncode != 0:
+            for rel, raw in pre_poison_raw.items():
+                (repo_root / rel).write_bytes(raw)
             snippet = (proc.stderr or proc.stdout or "").strip()
             if len(snippet) > 1200:
                 snippet = snippet[-1200:]
@@ -204,9 +262,15 @@ def run_generators(
             if marker is not None:
                 st_now = target.stat()
                 if (st_now.st_mtime_ns, st_now.st_ino) == marker:
+                    target.write_bytes(pre_poison_raw[rel])
                     failures.append(
                         f"generator did not write declared target file (untouched): {rel} (generator: {gen})"
                     )
+                    continue
+            if rel in pre_poison_docs:
+                failures.extend(
+                    _find_and_restore_unwritten_assertions(rel, gen, target, pre_poison_docs[rel])
+                )
     return failures
 
 
@@ -361,7 +425,12 @@ def drift_tolerances(
     base_atol: float,
     base_rtol: float,
 ) -> tuple[bool, float, float]:
-    """Return `(is_exact, allowed_abs, allowed_rel)` for a comparator dict."""
+    """Return `(is_exact, allowed_abs, allowed_rel)` for a comparator dict.
+
+    Purely relative comparators (`rel`, `lre`, `ulp`, and `approx` with `abs_tol == 0`)
+    receive `allowed_abs = 0.0` so small nonzero tail values (e.g. `1e-25`) cannot
+    silently drift to `0.0` under a `1e-11` absolute floor (CB-1953).
+    """
     if not isinstance(comparator, dict):
         return (True, 0.0, 0.0)
     kind = comparator.get("kind")
@@ -369,28 +438,30 @@ def drift_tolerances(
         return (True, 0.0, 0.0)
     if kind == "abs":
         tol = float(comparator.get("tol", 0.0))
-        return (False, max(base_atol, COMPARATOR_FRACTION * tol), base_rtol)
+        allowed_abs = 0.0 if tol == 0.0 else min(max(base_atol, COMPARATOR_FRACTION * tol), tol)
+        return (False, allowed_abs, base_rtol)
     if kind == "rel":
         tol = float(comparator.get("tol", 0.0))
-        return (False, base_atol, max(base_rtol, COMPARATOR_FRACTION * tol))
+        return (False, 0.0, max(base_rtol, COMPARATOR_FRACTION * tol))
     if kind == "approx":
         abs_tol = float(comparator.get("abs_tol", 0.0))
         rel_tol = float(comparator.get("rel_tol", 0.0))
+        allowed_abs = 0.0 if abs_tol == 0.0 else min(max(base_atol, COMPARATOR_FRACTION * abs_tol), abs_tol)
         return (
             False,
-            max(base_atol, COMPARATOR_FRACTION * abs_tol),
+            allowed_abs,
             max(base_rtol, COMPARATOR_FRACTION * rel_tol),
         )
     if kind == "lre":
         min_digits = float(comparator.get("min_digits", 15.0))
         rel_tol = 10.0 ** (-min_digits)
-        return (False, base_atol, max(base_rtol, COMPARATOR_FRACTION * rel_tol))
+        return (False, 0.0, max(base_rtol, COMPARATOR_FRACTION * rel_tol))
     if kind == "ulp":
         max_ulps = int(comparator.get("max_ulps", 0))
         if max_ulps == 0:
             return (True, 0.0, 0.0)
         rel_tol = max_ulps * sys.float_info.epsilon
-        return (False, base_atol, max(base_rtol, COMPARATOR_FRACTION * rel_tol))
+        return (False, 0.0, max(base_rtol, COMPARATOR_FRACTION * rel_tol))
     return (True, 0.0, 0.0)
 
 
@@ -403,6 +474,7 @@ def compare_values(
     allowed_rel: float,
     jitter: FileJitter,
     failures: list[str],
+    zero_atol: float = 0.0,
 ) -> None:
     if old is None or new is None:
         if old is not new:
@@ -437,13 +509,14 @@ def compare_values(
         abs_err = float(abs(new - old)) if (is_int(old) and is_int(new)) else abs(new_f - old_f)
         max_mag = max(abs(old_f), abs(new_f))
         rel_err = (abs_err / max_mag) if max_mag > 0.0 else 0.0
-        limit = allowed_abs + allowed_rel * max_mag
+        eff_abs = zero_atol if (allowed_abs == 0.0 and old_f == 0.0) else allowed_abs
+        limit = eff_abs + allowed_rel * max_mag
         if abs_err > limit:
             failures.append(
                 f"{label}: numeric drift exceeded tolerance "
                 f"(old={old_f:.17g}, new={new_f:.17g}, "
                 f"abs_err={abs_err:.3e}, rel_err={rel_err:.3e}, "
-                f"limit={limit:.3e} [atol={allowed_abs:.3e}, rtol={allowed_rel:.3e}])"
+                f"limit={limit:.3e} [atol={eff_abs:.3e}, rtol={allowed_rel:.3e}])"
             )
         else:
             jitter.record(label, abs_err, rel_err)
@@ -468,6 +541,7 @@ def compare_values(
                 allowed_rel,
                 jitter,
                 failures,
+                zero_atol=zero_atol,
             )
         return
 
@@ -487,6 +561,7 @@ def compare_values(
                 allowed_rel,
                 jitter,
                 failures,
+                zero_atol=zero_atol,
             )
         return
 
@@ -613,6 +688,7 @@ def compare_case_files(
                     allowed_rel,
                     jitter,
                     report.failures,
+                    zero_atol=0.0 if is_exact else base_atol,
                 )
 
         if jitter.perturbed_values > 0:

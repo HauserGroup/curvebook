@@ -417,13 +417,48 @@ ln_ow_df <- data.frame(
 ln_ord_aov <- stats::aov(log_y ~ g, data = ln_ow_df)
 ln_ord_sum <- summary(ln_ord_aov)[[1]]
 ln_tukey <- stats::TukeyHSD(ln_ord_aov, conf.level = 0.95)$g
+ptukey_sf_exact <- function(q_val, k_g, df) {
+  p0 <- stats::ptukey(q_val, nmeans = k_g, df = df, lower.tail = FALSE)
+  if (!is.finite(p0) || p0 >= 1e-5) return(p0)
+  range_sf_scalar <- function(r) {
+    if (r <= 0) return(1.0)
+    if (r > 12) return(k_g * (k_g - 1) * stats::pnorm(-r / sqrt(2)))
+    f_int <- function(z) {
+      sz <- stats::pnorm(z, lower.tail = FALSE)
+      szr <- stats::pnorm(z + r, lower.tail = FALSE)
+      ratio <- ifelse(sz > 0, pmin(1.0, szr / sz), 0.0)
+      tail_f <- ifelse(ratio >= 1.0, 1.0, -expm1((k_g - 1) * log1p(-ratio)))
+      stats::dnorm(z) * (sz^(k_g - 1)) * tail_f
+    }
+    k_g * stats::integrate(f_int, -12, 12, rel.tol = 1e-12, abs.tol = 0)$value
+  }
+  u_peak <- max(1e-6, df / (1.0 + q_val^2 / (2.0 * df)))
+  u_hi <- max(10 * u_peak, df + 10 * sqrt(2 * df))
+  integrand <- function(u) {
+    vapply(u, function(uu) {
+      if (uu <= 0) return(0.0)
+      stats::dchisq(uu, df = df) * range_sf_scalar(q_val * sqrt(uu / df))
+    }, numeric(1L))
+  }
+  stats::integrate(integrand, 0, u_peak, rel.tol = 1e-12, abs.tol = 0)$value +
+    stats::integrate(integrand, u_peak, u_hi, rel.tol = 1e-12, abs.tol = 0)$value +
+    stats::integrate(integrand, u_hi, Inf, rel.tol = 1e-12, abs.tol = 0)$value
+}
+
+ln_ow_ms_err <- ln_ord_sum[["Mean Sq"]][2L]
+ln_ow_df_err <- ln_ord_sum[["Df"]][2L]
+ln_ow_ns <- sapply(ln_ow_groups, length)
 ln_tukey_list <- lapply(seq_len(nrow(ln_tukey)), function(i) {
+  pair_nm <- rownames(ln_tukey)[i]
+  parts <- strsplit(pair_nm, "-", fixed = TRUE)[[1L]]
+  se_tk <- sqrt(ln_ow_ms_err * 0.5 * (1.0 / ln_ow_ns[[parts[1L]]] + 1.0 / ln_ow_ns[[parts[2L]]]))
+  q_tk <- abs(unname(ln_tukey[i, "diff"])) / se_tk
   list(
-    pair = rownames(ln_tukey)[i],
+    pair = pair_nm,
     log_diff = unname(ln_tukey[i, "diff"]),
     gm_ratio = exp(unname(ln_tukey[i, "diff"])),
     gm_ratio_ci95 = as_arr(c(exp(unname(ln_tukey[i, "lwr"])), exp(unname(ln_tukey[i, "upr"])))),
-    p_adj = unname(ln_tukey[i, "p adj"])
+    p_adj = ptukey_sf_exact(q_tk, length(ln_ow_groups), ln_ow_df_err)
   )
 })
 
@@ -451,7 +486,7 @@ for (i in 1:(k_ln - 1L)) {
     se_ij <- unname(wt$stderr)
     df_ij <- unname(wt$parameter)
     q_ij <- abs(diff_ij) / (se_ij / sqrt(2))
-    p_gh <- ptukey(q_ij, nmeans = k_ln, df = df_ij, lower.tail = FALSE)
+    p_gh <- ptukey_sf_exact(q_ij, k_ln, df_ij)
     qc <- qtukey(0.95, nmeans = k_ln, df = df_ij)
     ci_log <- c(diff_ij - qc * se_ij / sqrt(2), diff_ij + qc * se_ij / sqrt(2))
     gh_pairs[[sprintf("%s-%s", names(ln_ow_groups)[j], names(ln_ow_groups)[i])]] <- list(

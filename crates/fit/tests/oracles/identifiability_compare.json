@@ -9,9 +9,22 @@
     {
       "id": "greedy_hessian_identifiability",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §1 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a71 (R 4.5.2)",
       "inputs": {
-        "noise": [0.02, -0.014999999999999999, 0.01, -0.025000000000000001, 0.014999999999999999, -0.01, 0.02, -0.02, 0.0050000000000000001, -0.014999999999999999, 0.025000000000000001, -0.01]
+        "noise": [
+          0.02,
+          -0.015,
+          0.01,
+          -0.025,
+          0.015,
+          -0.01,
+          0.02,
+          -0.02,
+          0.005,
+          -0.015,
+          0.025,
+          -0.01
+        ]
       },
       "settings": {},
       "assertions": [
@@ -28,7 +41,7 @@
           "expected": 385613734578.29346,
           "comparator": {
             "kind": "rel",
-            "tol": 9.9999999999999995e-07
+            "tol": 1e-06
           }
         },
         {
@@ -36,7 +49,7 @@
           "expected": 12.071002996547142,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999995e-07
+            "tol": 1e-06
           }
         },
         {
@@ -44,7 +57,7 @@
           "expected": 0.0016180389891766415,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999995e-07
+            "tol": 1e-06
           }
         },
         {
@@ -52,7 +65,7 @@
           "expected": 0.010506876265375208,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999995e-07
+            "tol": 1e-06
           }
         }
       ]
@@ -60,11 +73,41 @@
     {
       "id": "model_comparison_q1_extra_ss_f",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q1 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a72 Q1 (R 4.5.2)",
       "inputs": {
-        "x_dr": [-9, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4],
-        "e_a": [0.40000000000000002, -0.29999999999999999, 0.20000000000000001, -0.5, 0.29999999999999999, -0.20000000000000001, 0.40000000000000002, -0.29999999999999999, 0.10000000000000001],
-        "e_b": [-0.29999999999999999, 0.40000000000000002, -0.20000000000000001, 0.29999999999999999, -0.40000000000000002, 0.20000000000000001, -0.10000000000000001, 0.29999999999999999, -0.20000000000000001]
+        "x_dr": [
+          -9,
+          -8,
+          -7.5,
+          -7,
+          -6.5,
+          -6,
+          -5.5,
+          -5,
+          -4
+        ],
+        "e_a": [
+          0.4,
+          -0.3,
+          0.2,
+          -0.5,
+          0.3,
+          -0.2,
+          0.4,
+          -0.3,
+          0.1
+        ],
+        "e_b": [
+          -0.3,
+          0.4,
+          -0.2,
+          0.3,
+          -0.4,
+          0.2,
+          -0.1,
+          0.3,
+          -0.2
+        ]
       },
       "settings": {
         "question": "AlternativeEquation:log_agonist_vs_response_3pl"
@@ -94,10 +137,10 @@
         },
         {
           "name": "p_value",
-          "expected": 2.6299537644750981e-07,
+          "expected": 2.629953764475098e-07,
           "comparator": {
             "kind": "abs",
-            "tol": 1.0000000000000001e-09
+            "tol": 1e-09
           }
         },
         {
@@ -112,7 +155,7 @@
     {
       "id": "model_comparison_q4_hill_slope_1",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q4 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a72 Q4 (R 4.5.2)",
       "inputs": {},
       "settings": {
         "question": "ParameterEqualsTheoretical:HillSlope=1.0"
@@ -142,10 +185,10 @@
         },
         {
           "name": "p_value",
-          "expected": 2.6299537644750981e-07,
+          "expected": 2.629953764475098e-07,
           "comparator": {
             "kind": "abs",
-            "tol": 1.0000000000000001e-09
+            "tol": 1e-09
           }
         },
         {
@@ -160,7 +203,7 @@
     {
       "id": "model_comparison_q2_shared_hill_slope",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q2 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a72 Q2 (R 4.5.2)",
       "inputs": {},
       "settings": {
         "question": "ParameterInvarianceAcrossDatasets:HillSlope"
@@ -190,7 +233,7 @@
         },
         {
           "name": "p_value",
-          "expected": 0.71433466023542336,
+          "expected": 0.7143346602354234,
           "comparator": {
             "kind": "abs",
             "tol": 0.0001
@@ -208,7 +251,7 @@
     {
       "id": "model_comparison_q3_global_vs_separate",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q3 (R 4.5.2)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a72 Q3 (R 4.5.2)",
       "inputs": {},
       "settings": {
         "question": "SingleGlobalCurveVsSeparate"
@@ -233,15 +276,15 @@
           "expected": 3901.6011757708325,
           "comparator": {
             "kind": "abs",
-            "tol": 0.0050000000000000001
+            "tol": 0.005
           }
         },
         {
           "name": "p_value",
-          "expected": 6.4567528174596566e-16,
+          "expected": 6.456752817459657e-16,
           "comparator": {
-            "kind": "abs",
-            "tol": 9.9999999999999998e-13
+            "kind": "rel",
+            "tol": 0.001
           }
         },
         {
@@ -256,7 +299,7 @@
     {
       "id": "model_comparison_q1_aicc",
       "kind": "regression",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §2 Q1 AICc (Burnham & Anderson 2002 formula from R 4.5.2 RSS)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a72 Q1 AICc (Burnham & Anderson 2002 formula from R 4.5.2 RSS)",
       "inputs": {},
       "settings": {
         "method": "Aicc"
@@ -264,26 +307,26 @@
       "assertions": [
         {
           "name": "aicc_a",
-          "expected": 8.8192257148490008,
+          "expected": 8.819225714849,
           "comparator": {
             "kind": "abs",
-            "tol": 1.0000000000000001e-05
+            "tol": 1e-05
           }
         },
         {
           "name": "aicc_b",
-          "expected": 47.479228328898998,
+          "expected": 47.479228328899,
           "comparator": {
             "kind": "abs",
-            "tol": 1.0000000000000001e-05
+            "tol": 1e-05
           }
         },
         {
           "name": "delta_aicc",
-          "expected": 38.660002614050001,
+          "expected": 38.66000261405,
           "comparator": {
             "kind": "abs",
-            "tol": 1.0000000000000001e-05
+            "tol": 1e-05
           }
         }
       ]
@@ -291,11 +334,31 @@
     {
       "id": "parameter_summary_kinetics",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §3 (R 4.5.2 nls)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a73 (R 4.5.2 nls)",
       "inputs": {
-        "t": [0, 1, 2, 4, 8, 12, 20],
-        "eps": [0.10000000000000001, -0.14999999999999999, 0.080000000000000002, -0.12, 0.089999999999999997, -0.050000000000000003, 0.050000000000000003],
-        "concs": [1, 2, 4]
+        "t": [
+          0,
+          1,
+          2,
+          4,
+          8,
+          12,
+          20
+        ],
+        "eps": [
+          0.1,
+          -0.15,
+          0.08,
+          -0.12,
+          0.09,
+          -0.05,
+          0.05
+        ],
+        "concs": [
+          1,
+          2,
+          4
+        ]
       },
       "settings": {
         "model": "one_phase_association",
@@ -304,10 +367,14 @@
       "assertions": [
         {
           "name": "k_estimates",
-          "expected": [0.17948662224506867, 0.25924630900370316, 0.41873414593968261],
+          "expected": [
+            0.17948662224506867,
+            0.25924630900370316,
+            0.4187341459396826
+          ],
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999995e-07
+            "tol": 1e-06
           }
         }
       ]
@@ -315,7 +382,7 @@
     {
       "id": "dual_interpolated_antilog",
       "kind": "tool",
-      "source": "crates/fit/tests/reference/identifiability_compare.R §4 (R 4.5.2 lm + uniroot)",
+      "source": "crates/fit/tests/reference/identifiability_compare.R \u00a74 (R 4.5.2 lm + uniroot)",
       "inputs": {},
       "settings": {
         "model": "straight_line",
@@ -324,26 +391,38 @@
       "assertions": [
         {
           "name": "antilog_est",
-          "expected": [99.999999999999943, 31.622776601683761, 316.22776601683762],
+          "expected": [
+            99.99999999999994,
+            31.62277660168376,
+            316.2277660168376
+          ],
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999995e-07
+            "tol": 1e-06
           }
         },
         {
           "name": "antilog_lo",
-          "expected": [79.035535795123408, 24.489662530501167, 247.85799449151327],
+          "expected": [
+            79.03553579512341,
+            24.489662530501167,
+            247.85799449151327
+          ],
           "comparator": {
             "kind": "abs",
-            "tol": 0.050000000000000003
+            "tol": 0.05
           }
         },
         {
           "name": "antilog_hi",
-          "expected": [126.52536481718889, 40.345682698333896, 408.33555740285476],
+          "expected": [
+            126.52536481718889,
+            40.345682698333896,
+            408.33555740285476
+          ],
           "comparator": {
             "kind": "abs",
-            "tol": 0.050000000000000003
+            "tol": 0.05
           }
         }
       ]
@@ -351,16 +430,48 @@
     {
       "id": "burnham_anderson_2002_table3_2_cement_aicc",
       "kind": "published",
-      "source": "Burnham & Anderson (2002) Model Selection and Multimodel Inference (2nd ed.), §3.2 Table 3.2 p. 102 (Hald cement hardening data, n=13, 15 subset models; sigma_hat^2 = RSS/n rounded to 2 d.p., K includes sigma^2, n*ln(sigma_hat^2) form)",
+      "source": "Burnham & Anderson (2002) Model Selection and Multimodel Inference (2nd ed.), \u00a73.2 Table 3.2 p. 102 (Hald cement hardening data, n=13, 15 subset models; sigma_hat^2 = RSS/n rounded to 2 d.p., K includes sigma^2, n*ln(sigma_hat^2) form)",
       "inputs": {
         "n": 13,
-        "p_free": [3, 4, 4, 3, 4, 4, 5, 3, 3, 2, 2, 3, 2, 3, 2],
-        "s2": [4.4500000000000002, 3.6899999999999999, 3.7000000000000002, 5.75, 3.9100000000000001, 5.6799999999999997, 3.6800000000000002, 13.52, 31.960000000000001, 67.989999999999995, 69.719999999999999, 66.840000000000003, 97.370000000000005, 94.390000000000001, 149.18000000000001]
+        "p_free": [
+          3,
+          4,
+          4,
+          3,
+          4,
+          4,
+          5,
+          3,
+          3,
+          2,
+          2,
+          3,
+          2,
+          3,
+          2
+        ],
+        "s2": [
+          4.45,
+          3.69,
+          3.7,
+          5.75,
+          3.91,
+          5.68,
+          3.68,
+          13.52,
+          31.96,
+          67.99,
+          69.72,
+          66.84,
+          97.37,
+          94.39,
+          149.18
+        ]
       },
       "assertions": [
         {
           "name": "aicc_min",
-          "expected": 32.407800000000002,
+          "expected": 32.4078,
           "comparator": {
             "kind": "abs",
             "tol": 0.001
@@ -368,7 +479,23 @@
         },
         {
           "name": "delta_aicc",
-          "expected": [0, 3.1368, 3.1720000000000002, 3.3317999999999999, 3.8896999999999999, 8.7439999999999998, 10.530099999999999, 14.4465, 25.630600000000001, 31.110600000000002, 31.437200000000001, 35.222200000000001, 35.7791, 39.7089, 41.325899999999997],
+          "expected": [
+            0,
+            3.1368,
+            3.172,
+            3.3318,
+            3.8897,
+            8.744,
+            10.5301,
+            14.4465,
+            25.6306,
+            31.1106,
+            31.4372,
+            35.2222,
+            35.7791,
+            39.7089,
+            41.3259
+          ],
           "comparator": {
             "kind": "abs",
             "tol": 0.001
@@ -376,7 +503,23 @@
         },
         {
           "name": "akaike_weights",
-          "expected": [0.56699999999999995, 0.11799999999999999, 0.11600000000000001, 0.107, 0.081000000000000003, 0.0070000000000000001, 0.0030000000000000001, 0, 0, 0, 0, 0, 0, 0, 0],
+          "expected": [
+            0.567,
+            0.118,
+            0.116,
+            0.107,
+            0.081,
+            0.007,
+            0.003,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
           "comparator": {
             "kind": "abs",
             "tol": 0.001

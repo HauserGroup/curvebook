@@ -145,22 +145,33 @@ struct ManovaSscpData {
     e_norm: Vec<Vec<f64>>,
 }
 
-fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<usize>>, ordered_labels: &[String], p: usize) -> ManovaSscpData {
+fn compute_manova_sscp(
+    observations: &[Vec<f64>],
+    grouped: &BTreeMap<&str, Vec<usize>>,
+    ordered_labels: &[String],
+    p: usize,
+) -> Result<ManovaSscpData, StatsError> {
     let n_obs = observations.len();
     let g = ordered_labels.len();
 
     let mut grand_mean = vec![0.0_f64; p];
     for j in 0..p {
         let mut sum = NeumaierSum::new();
+        let mut all_min = f64::INFINITY;
+        let mut all_max = f64::NEG_INFINITY;
         for row in observations {
-            sum.add(row[j]);
+            let v = row[j];
+            sum.add(v);
+            all_min = all_min.min(v);
+            all_max = all_max.max(v);
         }
-        grand_mean[j] = sum.total() / (n_obs as f64);
+        grand_mean[j] = if all_min == all_max { all_min } else { sum.total() / (n_obs as f64) };
     }
 
     let mut group_counts = Vec::with_capacity(g);
     let mut group_means = Vec::with_capacity(g);
     let mut scales = vec![0.0_f64; p];
+    let mut has_within_variation = vec![false; p];
     for lbl in ordered_labels {
         let rows = &grouped[lbl.as_str()];
         let n_i = rows.len();
@@ -168,10 +179,21 @@ fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<u
         let mut mean_i = vec![0.0_f64; p];
         for j in 0..p {
             let mut sum = NeumaierSum::new();
+            let mut g_min = f64::INFINITY;
+            let mut g_max = f64::NEG_INFINITY;
+            let mut g_max_abs = 0.0_f64;
             for &r in rows {
-                sum.add(observations[r][j]);
+                let v = observations[r][j];
+                sum.add(v);
+                g_min = g_min.min(v);
+                g_max = g_max.max(v);
+                g_max_abs = g_max_abs.max(v.abs());
             }
-            mean_i[j] = sum.total() / (n_i as f64);
+            let span = g_max - g_min;
+            if span.is_finite() && span > 64.0 * f64::EPSILON * g_max_abs {
+                has_within_variation[j] = true;
+            }
+            mean_i[j] = if g_min == g_max { g_min } else { sum.total() / (n_i as f64) };
             scales[j] = scales[j].max((mean_i[j] - grand_mean[j]).abs());
         }
         for &r in rows {
@@ -181,6 +203,13 @@ fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<u
             }
         }
         group_means.push(mean_i);
+    }
+
+    // Reject any response whose within-group variation is zero or pure IEEE-754 rounding noise
+    // relative to each group's magnitude (e.g., constant 0.7 or 0.1 across uneven group sizes),
+    // before scale normalization can amplify rounding dust into a spurious non-singular E matrix.
+    if has_within_variation.iter().any(|&v| !v) {
+        return Err(StatsError::ZeroVariance { context: "MANOVA error SSCP matrix E" });
     }
 
     let mut h_acc = vec![vec![NeumaierSum::new(); p]; p];
@@ -246,7 +275,7 @@ fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<u
             e_sscp[b][a] = ev;
         }
     }
-    ManovaSscpData { group_counts, group_means, h_sscp, e_sscp, h_norm, e_norm }
+    Ok(ManovaSscpData { group_counts, group_means, h_sscp, e_sscp, h_norm, e_norm })
 }
 
 fn manova_generalized_eigenvalues(h_sscp: &[Vec<f64>], e_sscp: &[Vec<f64>], p: usize) -> Result<Vec<f64>, StatsError> {
@@ -413,7 +442,7 @@ pub fn one_way_manova(
 
     let df_h = df_h_usize as f64;
     let df_e = df_e_usize as f64;
-    let sscp = compute_manova_sscp(observations, &grouped, &ordered_labels, p);
+    let sscp = compute_manova_sscp(observations, &grouped, &ordered_labels, p)?;
     let eigenvalues = manova_generalized_eigenvalues(&sscp.h_norm, &sscp.e_norm, p)?;
 
     let s_usize = p.min(df_h_usize);

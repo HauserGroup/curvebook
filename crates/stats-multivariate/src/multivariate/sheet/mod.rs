@@ -400,7 +400,7 @@ fn run_multivariate_analysis_inner(
                 return Err(StatsError::InvalidParameter { name: "cut_height", value: *h }.into());
             }
             let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
-            let (var_labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
+            let (var_labels, obs_labels, source_rows, rows) = (extracted.labels, extracted.obs_labels, extracted.source_rows, extracted.rows);
             let n = rows.len();
             if n > MAX_CLUSTERING_N {
                 return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 }.into());
@@ -534,13 +534,14 @@ fn run_multivariate_analysis_inner(
                 for (i, row_vec) in rows.iter().enumerate() {
                     let c_idx = km.assignments[i];
                     let dist_c = pairwise_distance_unchecked(row_vec, &km.centroids[c_idx], dist_metric);
-                    assign_rows.push(vec![count_cell(c_idx + 1), num_cell(dist_c)]);
+                    let src_row = source_rows.get(i).copied().unwrap_or(i);
+                    assign_rows.push(vec![count_cell(c_idx + 1), num_cell(dist_c), count_cell(src_row + 1)]);
                 }
                 out.tabs.push(build_tab(
                     "kmeans-assignments",
                     "k-means++ observation cluster assignments",
                     ResultTabKind::ParametersAndConfidenceIntervals,
-                    vec![String::from("Assigned cluster"), format!("Distance to centroid ({dist_label})")],
+                    vec![String::from("Assigned cluster"), format!("Distance to centroid ({dist_label})"), String::from("Source row")],
                     obs_labels.clone(),
                     assign_rows,
                 ));
