@@ -3737,3 +3737,152 @@ No finding recorded.
 - One reviewer read the canvas code, floating notes, split view, inline text and fit range inputs. Partly read: `rasterizer.rs`, `a11y_spatial.rs`, `bottom_banner.rs`, `text_fields.rs`, the command palette and the results hooks.
 - Reproduced with temporary tests: CB-1841, and the unchanged key of CB-1840. The code behind the others was read again before recording.
 - Not settled: repeated work for model equations while an object is selected, colour bar values with a decimal comma, and the click area of rotated images.
+
+#### Section: remaining chart, document and engine files
+
+##### Pass 1: bugs
+
+### CB-1848 — Error bars from entered limits are captioned "95% CI"
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/scales/dispersion.rs` (`error_bar_metric_label`); `crates/doc/src/cell.rs` (`supports_error_bar_metric`)
+- **Evidence:** For tables with a mean and entered limits, the bars always show those limits. The caption names the metric of the graph, which is 95% CI for a new graph.
+- **Trigger / Impact:** Reproduced: a new graph of a Mean / Low / High table says "Error bars: 95% CI". If the limits are a range or an SD, the figure makes a false claim.
+- **Suggested Fix:** Write "entered limits" for these tables.
+
+### CB-1849 — Two more error bar captions name the wrong quantity
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/dispersion.rs` (`error_bar_metric_label` and its callers)
+- **Evidence:** Bars from a %CV column are drawn as the SD but captioned "%CV". Bars around a geometric mean are captioned "SD" or "SEM" without "geometric". By reading.
+- **Trigger / Impact:** Mean 50, %CV 10: the bar runs from 45 to 55, and a reader takes the 5 units for 5% points of CV.
+- **Suggested Fix:** Use "SD" for the first, and name the geometric SD or SEM.
+
+### CB-1850 — Changing level names or info constants does not report analyses that fail as a result
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/multivariate.rs` (`exec_recode_levels`); `crates/engine/src/cmd/info.rs`
+- **Evidence:** These commands build their own reply and leave out the list of failed analyses, which other table commands include.
+- **Trigger / Impact:** Reproduced: merging the two levels of a factor made a dependent regression fail, while the reply had no warning and no failed list. Scripts and MCP clients see success. By reading: the same for info constants.
+- **Suggested Fix:** Use the shared reply function.
+
+### CB-1851 — A bubble plot leaves out points that a log axis cannot show, without a warning
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/multivariate.rs` (point loop of the bubble plot)
+- **Evidence:** Points that cannot be placed are skipped. Other graphs count them and add a warning.
+- **Trigger / Impact:** Reproduced: with Y values 0, 1, 10 and 100 on a log axis, only two of the four points were drawn, and there was no warning. The point at 1 fell just outside the automatic range.
+- **Suggested Fix:** Use the shared counter and warning, and choose the range from the points that can be shown.
+
+### CB-1852 — The colour bar of a correlation heat map always says "r"
+- **Severity:** `P3`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/param_corr_heatmap.rs`
+- **Evidence:** The title is fixed.
+- **Trigger / Impact:** Reproduced: a heat map of Kendall's tau-b is labelled "r". Readers take the values for Pearson coefficients.
+- **Suggested Fix:** Use r, ρ or τ-b, depending on the method.
+
+##### Pass 2: hardening
+
+### CB-1853 — A damaged project with an unknown file extension is tried as other formats
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/formats.rs` (`sniff_project_bytes`)
+- **Evidence:** If reading as a project fails, the error is dropped and the file is tried as a spreadsheet and then as a `.prism` file. By reading.
+- **Trigger / Impact:** For a damaged `study.curvebook.bak`, the message is about another format.
+- **Suggested Fix:** Return the project error if the file has a project manifest.
+
+### CB-1854 — `open_file` refuses more than 256 replicates, although 512 are allowed
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/formats/open.rs` (`parse_subcolumn_mode`)
+- **Evidence:** The limit is written as 256; the document limit is 512. By reading.
+- **Trigger / Impact:** A table with 384 replicates per row cannot be opened this way.
+- **Suggested Fix:** Use the document limit.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: remaining chart, document and engine files
+
+- One reviewer read the files that earlier sections had left: layouts and aligned grids, several diagnostic plots, captions, the project and error types, format detection, unpacked projects, the ZIP index, mipmaps, MCP prompts and the multivariate modules.
+- Reproduced with temporary engine tests: CB-1848, CB-1850, CB-1851 and CB-1852. The code behind the others was read again before recording.
+- Rejected: that the plot of a principal component regression includes the outcome. In a test it showed the three predictors only, with the same percentages as the result tables (64.7% and 31.2%).
+- Not settled: whether the command line warns about text in numeric CSV columns, as MCP does.
+- Not read: `stats-multivariate/src/manova` in this round.
+
+#### Section: methods report, tools, palette and translations
+
+##### Pass 1: bugs
+
+### CB-1855 — After Kruskal–Wallis or Friedman, unadjusted P values are labelled as adjusted
+- **Severity:** `P1`
+- **Location:** `crates/stats-anova/src/posthoc/families.rs` (`executed_one_way_multiplicity_method`); `crates/stats-core/src/multiplicity_tab.rs`
+- **Evidence:** For the table labels, nearly every chosen method is renamed to "Dunn", which stands for the Bonferroni correction. Fisher's LSD runs without a correction.
+- **Trigger / Impact:** Reproduced with LSD after Kruskal–Wallis on three groups: *P* = 0.0073 appears under "Adjusted P", and the footnote says that the familywise error rate is controlled. With Bonferroni it would be 0.0219. By reading: Holm, Šídák and similar run as chosen, but the footnote names only Dunn. The methods report is correct and contradicts the table.
+- **Suggested Fix:** Return the correction that ran.
+
+### CB-1856 — The methods report calls all P values exact
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/lib.rs` (`build_analysis_lead_runs`); `crates/methods-report/src/describe_groups/two_group.rs`; `crates/methods-report/src/describe_models.rs`
+- **Evidence:** The first sentence always says "exact P values". For Mann–Whitney, Wilcoxon and similar tests, the result stores whether *P* was exact or approximate, but the text does not use it.
+- **Trigger / Impact:** Reproduced: the sentence appears for Welch's ANOVA, and the Mann–Whitney text does not say how *P* was obtained. For large samples or ties the statement is wrong, and this text is meant for papers.
+- **Suggested Fix:** Write "P values", and add the method that was used.
+
+### CB-1857 — A curve drawn without fitting is described as a fit
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_regression.rs` (`describe_nonlinear_regression`)
+- **Evidence:** The option to only draw the curve is not used anywhere in the methods report. By reading.
+- **Trigger / Impact:** The text says that data were fitted, that parameters were estimated, and that confidence intervals were computed. None of this happened.
+- **Suggested Fix:** Describe the equation and the values used, and say that nothing was estimated.
+
+### CB-1858 — The methods report claims familywise control for Fisher's LSD
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_groups/correlation.rs` (`describe_multiplicity_runs`); `crates/methods-report/src/lib.rs` (familywise text)
+- **Evidence:** The same sentence is used for every method except "none".
+- **Trigger / Impact:** Reproduced for Welch's ANOVA, where the table does say "Unadjusted P". With 10 comparisons at 5% each, a paper would claim an overall error rate of 5%.
+- **Suggested Fix:** For LSD, write that each comparison was tested without correction.
+
+### CB-1859 — The methods report claims an equal-variance check that may not have run
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_groups/anova.rs` (`describe_one_way_anova`)
+- **Evidence:** The text of ordinary ANOVA always says "checked via Brown-Forsythe test". By reading.
+- **Trigger / Impact:** With Mean / SD / N data the test cannot run, and the result sheet says so.
+- **Suggested Fix:** Mention the test only if it has a result.
+
+### CB-1860 — The methods report gives wrong reasons for tests on contingency tables
+- **Severity:** `P3`
+- **Location:** `crates/methods-report/src/describe_models.rs` (`describe_contingency`)
+- **Evidence:** If Fisher's exact test falls back, the reason given is always "N > 1,000,000". For tables larger than 2×2 the limits are 50,000 observations or 4,096 cells. Yates' correction is mentioned for all sizes, although it is used for 2×2 only. By reading.
+- **Trigger / Impact:** A 2×3 table with 60,000 observations is described as having more than a million.
+- **Suggested Fix:** Take the reason from the result, and mention Yates only for 2×2 tables.
+
+### CB-1861 — The example figure contradicts itself
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/examples.rs` (`seed_publication_figure_layout`, `seed_dose_response_4pl`)
+- **Evidence:** At 100 nM, compound A has a mean of 9.4% in panel A and 19.5% in panel B. By reading.
+- **Trigger / Impact:** Users who open the example see two panels that disagree.
+- **Suggested Fix:** Use the same values.
+
+### CB-1862 — Simplified Chinese for Hong Kong and Macau selects Traditional Chinese
+- **Severity:** `P3`
+- **Location:** `crates/i18n/src/lib.rs` (`normalize_locale`)
+- **Evidence:** The region is checked before the script. By reading.
+- **Trigger / Impact:** `zh-Hans-HK` gives `zh-TW`.
+- **Suggested Fix:** Check for `hans` first.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: methods report, tools, palette and translations
+
+- Two reviewers read the methods report, `tools`, `palette`, `i18n`, the bundled examples, the private and confined file functions, sheet IDs, the rest of the schema file, and the engine's error types. The translation table was checked by script for placeholders, numbers and columns, not for wording.
+- Reproduced with temporary engine tests: CB-1855, CB-1856 and CB-1858. The code behind the others was read again before recording.
+- Rejected: a wrong alpha in the methods report (the two settings are kept equal), and joined words after pasting into a title (that code is not used for pasting).
