@@ -422,8 +422,8 @@ pub fn open_plate_map_editor_from_import_preview(app: &mut UiApp) {
         app.grid.import_reshape.plate_values = vals;
         let expected = if is_384 { 384 } else { 96 };
         if app.grid.import_reshape.plate_roles.len() != expected {
-            app.grid.import_reshape.plate_roles =
-                crate::egui_shell::import_wizard::default_plate_roles(is_384, app.grid.import_reshape.subtract_blank_mean);
+            // Never silently assign Row A as Blank (`CB-1834`).
+            app.grid.import_reshape.plate_roles = crate::egui_shell::import_wizard::default_plate_roles(is_384, false);
         }
         let stem = app.grid.import.default_title_stem();
         if !stem.is_empty() {

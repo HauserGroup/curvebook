@@ -1275,12 +1275,36 @@ fn cmd_arrow_jumps_to_data_boundary_and_gutter_right_click_keeps_multiblock_cb18
         "Cmd+ArrowDown must jump to row 5; got {emitted:?}"
     );
 
-    // Gutter right-click preserves multi-row selection (`CB-1827`, `CB-1828`).
+    // Gutter right-click selects unselected row title (`CB-1827`) and preserves multi-row selection (`CB-1828`).
     let ds = app.document().data_sheet(&sid).expect("ds").clone();
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+    let (_, meta0, _, _) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, Vec::new(), 2.0, false);
+    let rt4_pos = meta0.find_by_widget_id("grid.row_title.4").expect("grid.row_title.4").clipped_rect.center();
+    let rclick_ev = |pos: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]
+    };
+    let (_, _, _, emitted_rt4) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, rclick_ev(rt4_pos), 2.1, false);
+    assert!(
+        emitted_rt4.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::SelectGridCell { coord, .. } if coord.row == 4 && coord.col == 0)),
+        "right-clicking unselected row title 4 must select row 4 (CB-1827); got {emitted_rt4:?}"
+    );
+
+    // Shift-select multi-row block rows 1..=3, then right-click row number 2 and row title 2 inside block.
     app.grid.select_single_for_sheet(&sid, GridCellCoord::new(1, 0, 0));
     app.grid.extend_shift_range(&ds, GridCellCoord::new(3, 1, 0));
-    let sel = super::resolve_grid_selection(&app, &ds).expect("selection");
-    assert!(sel.contains_coord(GridCellCoord::new(2, 0, 0)) && !sel.contains_coord(GridCellCoord::new(5, 0, 0)));
+    let (_, meta1, _, _) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, Vec::new(), 2.2, false);
+    for wid in ["grid.row_num.2", "grid.row_title.2"] {
+        let pos = meta1.find_by_widget_id(wid).expect(wid).clipped_rect.center();
+        let (_, _, _, emitted_in) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, rclick_ev(pos), 2.3, false);
+        assert!(
+            !emitted_in.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::SelectGridCell { .. })),
+            "right-clicking {wid} inside rows 1..=3 must keep multi-row block intact (CB-1828); got {emitted_in:?}"
+        );
+    }
 }
 
 #[test]

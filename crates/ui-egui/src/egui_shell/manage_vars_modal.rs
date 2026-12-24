@@ -1008,3 +1008,58 @@ fn render_detail_bulk_recode_section(
         FormCtx::modal(row, tokens, meta).record_modal(&pr, "mv_formula.vars.recode_preview", "label", &preview_txt, Some(preview_txt.clone()), true);
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, VariableRole};
+
+    use super::*;
+
+    #[test]
+    fn switching_variables_retains_single_level_rename_and_ok_emits_recodes_for_both_cb1838() {
+        let mut mv = MultipleVariablesTable::new(2, 2).expect("mv");
+        mv.variables[0].title = String::from("Sex");
+        mv.variables[0].lock_role(VariableRole::Categorical);
+        mv.variables[0].cells = vec![Cell::text("M"), Cell::text("F")].into();
+        mv.variables[1].title = String::from("Arm");
+        mv.variables[1].lock_role(VariableRole::Categorical);
+        mv.variables[1].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")].into();
+        let mut doc = ProjectDocument::new("ManageVars").expect("doc");
+        let sid = SheetId::new("mv-1");
+        doc.add_data_sheet(DataSheet::new(sid.clone(), "MV", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add");
+        doc.active_sheet_id = Some(sid.clone());
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let ds_snapshot = app.document().data_sheet(&sid).expect("ds").clone();
+        app.grid.variables_dialog.open_for_column(&ds_snapshot, 0);
+
+        // Rename "M" -> "Male" on variable 0, stage on switch to variable 1, then rename "Ctrl" -> "Control" on variable 1.
+        let mut state = ManageVarsModalEguiState {
+            target_sheet_id: Some(sid.clone()),
+            selected_level: Some(String::from("M")),
+            rename_draft: String::from("Male"),
+            ..Default::default()
+        };
+        let mv_ref = active_mv_sheet(&app, &state);
+        stage_active_manage_var_title_draft(&app, mv_ref, &mut state);
+        app.grid.variables_dialog.open_for_column(&ds_snapshot, 1);
+        state.selected_level = Some(String::from("Ctrl"));
+        state.rename_draft = String::from("Control");
+        app.egui_views.manage_vars_modal = state;
+
+        let cmds = build_manage_vars_ok_commands(&app);
+        assert!(
+            cmds.iter().any(|(id, p)| id == "table.recodeLevels" && p["col"] == 0 && p["mappings"] == json!([{ "from": "M", "to": "Male" }])),
+            "expected recodeLevels for previously edited variable 0; got {cmds:?}"
+        );
+        assert!(
+            cmds.iter().any(|(id, p)| id == "table.recodeLevels" && p["col"] == 1 && p["mappings"] == json!([{ "from": "Ctrl", "to": "Control" }])),
+            "expected recodeLevels for active variable 1; got {cmds:?}"
+        );
+        for (cmd_id, params) in cmds {
+            app.execute_command(&cmd_id, params).expect("apply recode");
+        }
+        let ds_after = app.document().data_sheet(&sid).expect("ds after");
+        assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(0, 0, 0)), Some(&Cell::text("Male")));
+        assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(0, 1, 0)), Some(&Cell::text("Control")));
+    }
+}

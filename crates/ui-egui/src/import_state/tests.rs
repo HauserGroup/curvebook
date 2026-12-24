@@ -494,10 +494,19 @@ fn failed_wizard_commit_restores_settings_and_open_wizard_resets_state_cb1822_cb
     assert!(app.grid.import.placement.transpose, "failed commit must restore user's transpose setting");
     assert_eq!(app.grid.import.raw_text, "1\t2\n3\t4", "failed commit must restore original raw_text");
 
-    // Re-opening wizard via `open_wizard` must reset stale settings (`CB-1823`).
-    app.grid.import.open_wizard(ImportOriginKind::Clipboard, false, Some(curvebook_doc::SheetId::new("ds-frz")), Default::default());
+    // Re-opening wizard via `UiIntent::OpenImportWizard` resets stale settings AND seeds
+    // `placement.anchor` from the selected cell B5 (`row=4, col=1`, `CB-1823`).
+    app.grid.select_single_for_sheet(&curvebook_doc::SheetId::new("ds-frz"), curvebook_tools::GridCellCoord::new(4, 1, 0));
+    let mut open_intents = crate::egui_shell::PendingUiIntents::new();
+    open_intents.push(crate::egui_shell::UiIntent::OpenImportWizard {
+        origin: ImportOriginKind::Clipboard,
+        is_live_link: false,
+        target_sheet_id: Some(curvebook_doc::SheetId::new("ds-frz")),
+    });
+    let _ = open_intents.commit_all_if_settled(&mut app, false);
     assert!(!app.grid.import.placement.transpose, "open_wizard must reset prior transpose");
     assert!(app.grid.import.raw_text.is_empty(), "open_wizard must clear prior raw_text");
+    assert_eq!(app.grid.import.placement.anchor, CellCoord::new(4, 1, 0), "OpenImportWizard must seed placement.anchor from selected cell B5");
 }
 
 #[test]

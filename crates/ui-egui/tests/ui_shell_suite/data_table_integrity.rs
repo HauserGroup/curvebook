@@ -613,3 +613,38 @@ fn display_decimals_stay_per_column_and_inline_edit_flushes_before_commands_cb18
     )?;
     Ok(())
 }
+
+#[test]
+fn plate_blank_toggle_keeps_hand_assigned_roles_and_never_auto_blanks_row_a_cb1833_cb1834() -> TestRes {
+    let app = UiApp::new();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.state_mut().intents.push_ui("ui.import.reshape.open", json!({ "mode": "plate_96" }));
+    let _ = commit_shell_intents(&mut driver);
+
+    // Assign custom hand-edited roles with zero Blank wells.
+    let custom_roles: Vec<serde_json::Value> = (0..96)
+        .map(|idx| json!({ "role": "treatment", "group_name": format!("Drug{}", idx / 12), "dilution_x": (idx % 12 + 1) as f64, "replicate": 1 }))
+        .collect();
+    driver.state_mut().app.grid.import_reshape.plate_roles = custom_roles.clone();
+    sync_app_to_driver(&mut driver);
+
+    // Ticking "Subtract blank well mean" must preserve all 96 custom roles and surface a status error (`CB-1833`).
+    driver.click_widget_id("import.subtract_blank_mean")?;
+    let ir = &driver.state().app.grid.import_reshape;
+    ensure(ir.subtract_blank_mean, "subtract_blank_mean must be toggled on")?;
+    ensure(ir.plate_roles == custom_roles, "ticking subtract_blank_mean must preserve hand-assigned plate_roles")?;
+    ensure(
+        matches!(ir.plate_status_message, Some((curvebook_ui_egui::import_state::PlateStatusKind::Error, ref msg)) if msg.contains("Blank")),
+        format!("expected warning/error asking for Blank wells, got {:?}", ir.plate_status_message),
+    )?;
+
+    // Pasting plate values while `subtract_blank_mean == true` and roles uninitialized must NOT mark row A as Blank (`CB-1834`).
+    driver.state_mut().app.grid.import_reshape.plate_roles.clear();
+    let vals = (1..=96).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+    driver.state_mut().intents.push(UiIntent::SetImportReshapePlateValuesText { text: vals, ensure_default_roles: true });
+    let _ = commit_shell_intents(&mut driver);
+    let roles_after = &driver.state().app.grid.import_reshape.plate_roles;
+    ensure(roles_after.len() == 96, "expected 96 initialized roles")?;
+    ensure(!roles_after.iter().any(|r| r.as_str() == Some("Blank")), "default plate initialization must never silently assign Row A as Blank")?;
+    Ok(())
+}

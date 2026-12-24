@@ -42,7 +42,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
                 let is_384 = app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::Plate384;
                 let expected = if is_384 { 384 } else { 96 };
                 if app.grid.import_reshape.plate_roles.len() != expected {
-                    app.grid.import_reshape.plate_roles = import_wizard::default_plate_roles(is_384, app.grid.import_reshape.subtract_blank_mean);
+                    app.grid.import_reshape.plate_roles = import_wizard::default_plate_roles(is_384, false);
                 }
             }
             Ok(UiIntentOutcome::ShellUpdated)
@@ -291,7 +291,11 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::OpenImportWizard { origin, is_live_link, target_sheet_id } => {
             let target = target_sheet_id
                 .or_else(|| app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned());
+            let anchor: Option<curvebook_doc::CellCoord> = target.as_ref().and_then(|sid| app.grid.paste_anchor_for_sheet(sid)).map(Into::into);
             app.shell.grid.import.open_wizard(origin, is_live_link, target, app.session.path_policy().clone());
+            if let Some(coord) = anchor {
+                app.shell.grid.import.placement.anchor = coord;
+            }
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::UpdateImportWizard(wizard) => {
@@ -324,8 +328,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                     app.grid.import_reshape.plate_values = parsed;
                     let expected = if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::Plate384 { 384 } else { 96 };
                     if app.grid.import_reshape.plate_roles.len() != expected {
-                        app.grid.import_reshape.plate_roles =
-                            import_wizard::default_plate_roles(expected == 384, app.grid.import_reshape.subtract_blank_mean);
+                        app.grid.import_reshape.plate_roles = import_wizard::default_plate_roles(expected == 384, false);
                     }
                     app.egui_views.import_wizard.plate.values_draft = app.grid.import_reshape.format_plate_values_text(&app.locale_preset);
                 }
