@@ -173,3 +173,43 @@ fn issue_644_cross_format_pzfx_to_prism_limits_dates_and_large_dom() {
     let big_pzfx = export_pzfx_bytes(&big_rep.document).unwrap();
     assert_eq!(import_pzfx_bytes(&big_pzfx.bytes).unwrap().document.data_sheets[0].archetype.row_count(), 10_000);
 }
+
+#[test]
+fn issue_644_pzfx_dates_keep_numeric_x_through_prism_export() {
+    use curvebook_doc::{Cell, CellValue, TableArchetype};
+    use curvebook_format::ImportReport;
+    use curvebook_format::prism::{export_prism_bytes, preflight_archive_export};
+
+    let import = |x_format: &str, end_dates: &str| -> ImportReport {
+        import_pzfx_str(&format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile PrismXMLVersion="5.00"><TableSequence/><Table ID="T0" XFormat="{x_format}" TableType="XY"><Title>Visits</Title><XColumn Subcolumns="1"><Title>Days</Title><Subcolumn><d>0</d><d>7</d></Subcolumn></XColumn><XAdvancedColumn><Title>Date</Title><Subcolumn><d>1-Jan-2020</d><d>8-Jan-2020</d></Subcolumn>{end_dates}</XAdvancedColumn><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn></Table></PrismFile>"#
+        ))
+        .unwrap()
+    };
+    let x_values = |rep: &ImportReport| -> Vec<CellValue> {
+        let TableArchetype::Xy(ref xy) = rep.document.data_sheets[0].archetype else { panic!("expected XY") };
+        xy.x_cells.iter().map(|row| row[0].value.clone()).collect()
+    };
+    let end = "<Subcolumn><d>3-Jan-2020</d><d>10-Jan-2020</d></Subcolumn>";
+    for (x_format, end_dates) in [("date", ""), ("startenddate", ""), ("startenddate", end)] {
+        let label = format!("{x_format} end dates: {}", !end_dates.is_empty());
+        let mut rep = import(x_format, end_dates);
+        let exported = export_prism_bytes(&rep.document).unwrap();
+        let reopened = import_prism_bytes(&exported.bytes).unwrap();
+        assert_eq!(x_values(&reopened), [CellValue::Number(0.0), CellValue::Number(7.0)], "{label}");
+        let omitted: Vec<String> = preflight_archive_export(&rep.document).dropped.into_iter().flat_map(|group| group.items).collect();
+        assert!(matches!(omitted.as_slice(), [item] if item.contains("Visits") && item.contains("date labels")), "{label}: {omitted:?}");
+        assert!(exported.warnings.iter().any(|w| w.source == "table_features"), "{label}: {:?}", exported.warnings);
+        if !end_dates.is_empty() {
+            let ends = &reopened.document.data_sheets[0].format_metadata.as_ref().unwrap().x_error_cells;
+            assert_eq!(ends.as_slice(), [Cell::text("3-Jan-2020"), Cell::text("10-Jan-2020")], "{label}");
+        }
+
+        // An edited or cleared X value must win over the label it was imported with.
+        let TableArchetype::Xy(ref mut xy) = rep.document.data_sheets[0].archetype else { panic!("expected XY") };
+        xy.x_cells[0][0] = Cell::number(100.0);
+        xy.x_cells[1][0] = Cell::empty();
+        let edited = import_prism_bytes(&export_prism_bytes(&rep.document).unwrap().bytes).unwrap();
+        assert_eq!(x_values(&edited), [CellValue::Number(100.0), CellValue::Empty], "{label} edited");
+    }
+}

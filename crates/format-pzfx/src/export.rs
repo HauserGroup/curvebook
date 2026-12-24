@@ -39,8 +39,15 @@ pub const PZFX_ROOT_ELEMENT: &str = "GraphPadPrismFile";
 /// Target `.pzfx` XML dialect version observed across all corpus XML files.
 const PZFX_XML_VERSION: &str = "5.00";
 
-/// Deterministic `<Created>` body derived solely from the CurveBook crate version.
-const CURVEBOOK_CREATED_LABEL: &str = concat!("CurveBook ", env!("CARGO_PKG_VERSION"));
+/// Deterministic `<Created>` body derived solely from the CurveBook crate version, plus the marker that
+/// tells the importer this file does not use the subcolumn layout of releases up to 0.3.0.
+const CURVEBOOK_CREATED_LABEL: &str = concat!("CurveBook ", env!("CARGO_PKG_VERSION"), " (layout 2)");
+
+/// Whether a `<Created>` body was written by a CurveBook release that stored `upper-lower-limits` as
+/// `[Center, Lower, Upper]` and flattened `<SubColumnTitles OwnSet="1">` to one title per `<Subcolumn>`.
+pub(crate) fn is_legacy_curvebook_created_label(label: &str) -> bool {
+    label.trim().strip_prefix("CurveBook ").is_some_and(|rest| !rest.contains("(layout "))
+}
 
 /// Default column width attribute emitted on `<XColumn>`, `<YColumn>`, and `<RowTitlesColumn>`.
 const DEFAULT_COLUMN_WIDTH: &str = "81";

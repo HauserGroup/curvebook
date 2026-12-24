@@ -27,7 +27,7 @@ use curvebook_doc::{
     default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
 };
 
-use super::export::PZFX_ROOT_ELEMENT;
+use super::export::{PZFX_ROOT_ELEMENT, is_legacy_curvebook_created_label};
 use super::richtext::{
     attr_ci, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_plain_and_markup, pzfx_element_to_plain_text,
 };
@@ -43,6 +43,7 @@ use curvebook_format_core::xml::{
 
 mod cell_parse;
 mod sheet_id;
+mod subcolumn_titles;
 mod summary_format;
 #[cfg(test)]
 mod tests;
@@ -50,7 +51,7 @@ mod tests;
 pub use sheet_id::{allocate_valid_unique_sheet_id, clamp_title};
 
 use cell_parse::{
-    CellParseOptions, DocDecimalContext, EvFormatRole, NumericParseScope, SubcolumnNumericStats, TableNumericStatsView,
+    CellParseOptions, DocImportContext, EvFormatRole, LoneCommaReading, NumericParseScope, SubcolumnNumericStats, TableNumericStatsView,
     allowed_y_subcolumns_for_kind, classify_ev_format, collect_document_decimal_evidence, collect_info_decimal_evidence,
     collect_table_decimal_evidence, element_is_excluded, emit_table_numeric_cell_warnings, extract_labeled_subcolumns, extract_raw_subcolumn_strings,
     parse_decimals_attr, parse_pzfx_scalar_f64,
@@ -58,11 +59,11 @@ use cell_parse::{
 #[allow(unused_imports)]
 pub(crate) use cell_parse::{PzfxTokenClass, classify_pzfx_numeric_token};
 use sheet_id::{attach_root_notes, collect_element_notes_text, extract_floating_notes, is_truthy_attr, push_capped_floating_note};
+use subcolumn_titles::{apply_table_subcolumn_titles, build_optional_subcolumn_titles, parse_subcolumn_titles_element};
 use summary_format::{
-    ErrorSubcolumnMeta, PzfxXModeCtx, apply_table_subcolumn_titles, build_optional_subcolumn_titles, detect_decimal_separator_attr,
-    extract_element_title, normalize_error_subcolumns, parse_replicates_attr, parse_subcolumn_titles_element, parse_subcolumns_attr,
-    resolve_subcolumn_mode, resolve_table_kind, resolve_x_mode, warn_discarded_subcolumns, warn_discarded_x_subcolumns,
-    warn_domain_and_non_numeric_anomalies, warn_ignored_sections, widen_y_subcolumn_mode,
+    ErrorSubcolumnMeta, PzfxXModeCtx, detect_decimal_separator_attr, extract_element_title, legacy_limits_are_lower_first,
+    normalize_error_subcolumns, parse_replicates_attr, parse_subcolumns_attr, resolve_subcolumn_mode, resolve_table_kind, resolve_x_mode,
+    warn_discarded_subcolumns, warn_discarded_x_subcolumns, warn_domain_and_non_numeric_anomalies, warn_ignored_sections, widen_y_subcolumn_mode,
 };
 
 /// Maximum total dense `Cell` entries allocated across all tables of a single `.pzfx` import.
@@ -163,13 +164,14 @@ fn import_parsed_pzfx(parsed: ParsedXml, used_cells: &mut usize) -> Result<Impor
     let mut doc = ProjectDocument::new(clamped_title)?;
     let mut used_ids = HashSet::new();
     let ordered_tables = collect_ordered_table_elements(root)?;
-    let doc_decimal = DocDecimalContext {
+    let doc_ctx = DocImportContext {
+        legacy_curvebook_layout: root.first_child("Created").is_some_and(|el| is_legacy_curvebook_created_label(&el.plain_text())),
         root_decimal_comma: detect_decimal_separator_attr(root),
         doc_evidence: collect_document_decimal_evidence(root, &ordered_tables.entries),
     };
 
-    let info_summary = import_info_sections(root, &ordered_tables.entries, &mut doc, &mut used_ids, &mut warnings, doc_decimal)?;
-    let table_summary = import_table_sections(&ordered_tables, &info_summary, &mut doc, &mut used_ids, &mut warnings, used_cells, doc_decimal)?;
+    let info_summary = import_info_sections(root, &ordered_tables.entries, &mut doc, &mut used_ids, &mut warnings, doc_ctx)?;
+    let table_summary = import_table_sections(&ordered_tables, &info_summary, &mut doc, &mut used_ids, &mut warnings, used_cells, doc_ctx)?;
     attach_root_notes(root, &mut doc, &mut used_ids, &mut warnings)?;
     apply_selection_state(&mut doc, &info_summary, &table_summary);
     warn_ignored_sections(root, &mut warnings);
@@ -350,7 +352,7 @@ fn import_info_sections(
     doc: &mut ProjectDocument,
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
-    doc_decimal: DocDecimalContext,
+    doc_ctx: DocImportContext,
 ) -> Result<InfoImportSummary, FormatError> {
     let (sequence_selected, refs) = collect_sequence_refs(root, "InfoSequence");
     let mut candidates: Vec<CandidateInfo<'_>> = Vec::new();
@@ -421,7 +423,7 @@ fn import_info_sections(
         let Some(cand) = candidates.get(cand_idx) else {
             continue;
         };
-        let sheet = parse_info_element(cand.el, out_idx + 1, used_ids, warnings, doc_decimal)?;
+        let sheet = parse_info_element(cand.el, out_idx + 1, used_ids, warnings, doc_ctx)?;
         let sheet_id = sheet.id.clone();
         if let Some(raw_id) = cand.el.attr("ID").map(str::trim).filter(|s| !s.is_empty()) {
             by_raw_id.entry(raw_id.to_owned()).or_insert_with(|| sheet_id.clone());
@@ -445,15 +447,18 @@ fn parse_info_element(
     one_based_idx: usize,
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
-    doc_decimal: DocDecimalContext,
+    doc_ctx: DocImportContext,
 ) -> Result<InfoSheet, FormatError> {
-    let info_evidence = collect_info_decimal_evidence(info_el);
     let id = allocate_valid_unique_sheet_id(info_el.attr("ID"), "info", one_based_idx, used_ids, warnings);
     let raw_title = extract_element_title(info_el).unwrap_or_else(|| format!("Info {one_based_idx}"));
     let title = clamp_title(&raw_title, id.as_str(), warnings);
 
     let color_tag = extract_pzfx_table_color_tag(info_el);
-    let decimal_comma = detect_decimal_separator_attr(info_el).or(doc_decimal.root_decimal_comma);
+    let num_scope = NumericParseScope {
+        table_ev: collect_info_decimal_evidence(info_el),
+        doc_ev: doc_ctx.doc_evidence,
+        explicit_decimal_comma: detect_decimal_separator_attr(info_el).or(doc_ctx.root_decimal_comma),
+    };
     let mut constants: Vec<(String, ConstantValue, Option<String>)> = Vec::new();
     let mut unnamed_idx = 0_usize;
     for c_el in info_el.children_named("Constant") {
@@ -494,9 +499,16 @@ fn parse_info_element(
         } else if let Some(date_val) = parse_pzfx_constant_date(val_trimmed) {
             date_val
         } else if !has_redundant_leading_zero(val_trimmed)
-            && let Some(num) = parse_pzfx_scalar_f64(val_trimmed, info_evidence, doc_decimal.doc_evidence, decimal_comma)
+            && let Some(num) = parse_pzfx_scalar_f64(val_trimmed, num_scope, LoneCommaReading::Thousands)
         {
-            ConstantValue::Number(num)
+            if num.separator_guessed {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::CoercedValue,
+                    id.as_str(),
+                    format!("read ambiguous constant `{name}` = `{val_trimmed}` on info sheet `{id}` as the thousands-grouped number {}", num.value),
+                ));
+            }
+            ConstantValue::Number(num.value)
         } else {
             ConstantValue::Text(val_markup.trim().to_owned())
         };
@@ -521,12 +533,12 @@ fn import_table_sections(
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
     total_cells: &mut usize,
-    doc_decimal: DocDecimalContext,
+    doc_ctx: DocImportContext,
 ) -> Result<TableImportSummary, FormatError> {
     let mut selected_table_id = None;
 
     for (idx, entry) in ordered.entries.iter().enumerate() {
-        let mut ds = parse_table_element(entry.el, idx + 1, entry.is_huge, used_ids, warnings, *total_cells, doc_decimal)?;
+        let mut ds = parse_table_element(entry.el, idx + 1, entry.is_huge, used_ids, warnings, *total_cells, doc_ctx)?;
         let actual_cells = ds.archetype.allocated_cell_slots();
         let next_total = total_cells.checked_add(actual_cells).ok_or_else(|| FormatError::XmlLimitExceeded {
             offset: 0,
@@ -629,16 +641,16 @@ fn parse_table_element(
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
     used_cells: usize,
-    doc_decimal: DocDecimalContext,
+    doc_ctx: DocImportContext,
 ) -> Result<DataSheet, FormatError> {
     let id = allocate_valid_unique_sheet_id(table_el.attr("ID"), "data", one_based_idx, used_ids, warnings);
     let raw_title = extract_element_title(table_el).unwrap_or_else(|| format!("Data {one_based_idx}"));
     let title = clamp_title(&raw_title, id.as_str(), warnings);
 
     let kind = resolve_table_kind(table_el.attr("TableType"), table_el.attr("ExtTableType"), is_huge, id.as_str(), warnings);
-    let explicit_decimal_comma = detect_decimal_separator_attr(table_el).or(doc_decimal.root_decimal_comma);
+    let explicit_decimal_comma = detect_decimal_separator_attr(table_el).or(doc_ctx.root_decimal_comma);
     let table_evidence = collect_table_decimal_evidence(table_el, kind);
-    let num_ctx = NumericParseScope { table_ev: table_evidence, doc_ev: doc_decimal.doc_evidence, explicit_decimal_comma };
+    let num_ctx = NumericParseScope { table_ev: table_evidence, doc_ev: doc_ctx.doc_evidence, explicit_decimal_comma };
     let reps = parse_replicates_attr(table_el.attr("Replicates"));
     if let Some(raw_rep) = reps.malformed {
         warnings.push(ImportWarning::new(
@@ -674,13 +686,15 @@ fn parse_table_element(
     let row_titles_raw = row_titles_cols.into_iter().next().unwrap_or_default();
     let row_titles: Vec<String> = row_titles_raw.iter().map(|raw| clamp_title(raw, &format!("table `{title}` row title"), warnings)).collect();
 
-    let parsed_x = parse_table_x_column(table_el, kind, id.as_str(), cell_opts, num_ctx, warnings)?;
+    let parsed_x = parse_table_x_column(table_el, kind, id.as_str(), cell_opts, num_ctx, doc_ctx.legacy_curvebook_layout, warnings)?;
     let mut parsed_y = parse_table_y_columns(table_el, id.as_str(), cell_opts, num_ctx, warnings)?;
-    let subcol_titles_spec = parse_subcolumn_titles_element(table_el, id.as_str(), warnings);
+    let mut subcol_titles_spec = parse_subcolumn_titles_element(table_el, id.as_str(), warnings);
 
     let y_resolution = resolve_subcolumn_mode(kind, y_format, reps, &parsed_y, id.as_str(), warnings)?;
     let subcolumn_mode = widen_y_subcolumn_mode(kind, y_resolution.mode, &parsed_y)?;
-    let y_err_meta = ErrorSubcolumnMeta { mode: subcolumn_mode, is_plus_minus: y_resolution.is_plus_minus, is_no_n: y_resolution.is_no_n };
+    let limits_lower_first = doc_ctx.legacy_curvebook_layout && legacy_limits_are_lower_first(parsed_y.iter().map(|col| col.subcolumns.as_slice()));
+    let y_err_meta =
+        ErrorSubcolumnMeta { mode: subcolumn_mode, is_plus_minus: y_resolution.is_plus_minus, is_no_n: y_resolution.is_no_n, limits_lower_first };
     for col in &mut parsed_y {
         normalize_error_subcolumns(&mut col.subcolumns, &mut col.sub_titles, y_err_meta, (id.as_str(), &col.title), warnings);
     }
@@ -739,7 +753,10 @@ fn parse_table_element(
         row_factor_title: row_factor_title.as_deref(),
         row_count,
     })?;
-    apply_table_subcolumn_titles(&mut arch, &parsed_y, subcol_titles_spec.as_ref());
+    if let Some(spec) = subcol_titles_spec.as_mut().filter(|_| doc_ctx.legacy_curvebook_layout) {
+        spec.unflatten_legacy(&arch);
+    }
+    apply_table_subcolumn_titles(&mut arch, &parsed_y, subcol_titles_spec.as_ref(), limits_lower_first);
     warn_domain_and_non_numeric_anomalies(id.as_str(), kind, &parsed_x.cols, &parsed_y, warnings);
 
     let format_metadata = build_pzfx_format_metadata(table_el, &parsed_x, &parsed_y, id.as_str(), row_count, warnings);
@@ -769,6 +786,8 @@ struct ParsedXColumn<'a> {
     sub_stats: Vec<SubcolumnNumericStats>,
     is_text_x: bool,
     is_start_end_date: bool,
+    /// `<XAdvancedColumn>` holds end dates, which are kept as `x_error_cells`.
+    has_end_dates: bool,
 }
 
 fn parse_table_x_column<'a>(
@@ -777,6 +796,7 @@ fn parse_table_x_column<'a>(
     table_id: &str,
     cell_opts: CellParseOptions,
     num_ctx: NumericParseScope,
+    legacy_curvebook_layout: bool,
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<ParsedXColumn<'a>, FormatError> {
     let x_el = table_el.first_child("XColumn");
@@ -848,6 +868,7 @@ fn parse_table_x_column<'a>(
         },
         is_plus_minus: x_resolution.is_plus_minus,
         is_no_n: x_resolution.is_no_n,
+        limits_lower_first: legacy_curvebook_layout && legacy_limits_are_lower_first(std::iter::once(x_cols.as_slice())),
     };
     normalize_error_subcolumns(&mut x_cols, &mut x_sub_titles, x_err_meta, (table_id, &x_title), warnings);
 
@@ -864,6 +885,8 @@ fn parse_table_x_column<'a>(
         sub_stats: x_sub_stats,
         is_text_x: x_resolution.is_text_x,
         is_start_end_date: x_resolution.is_start_end_date,
+        has_end_dates: x_adv_el
+            .is_some_and(|el| extract_raw_subcolumn_strings(el).get(1).is_some_and(|end| end.iter().any(|raw| !raw.trim().is_empty()))),
     })
 }
 

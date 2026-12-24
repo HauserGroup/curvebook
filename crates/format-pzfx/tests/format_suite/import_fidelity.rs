@@ -258,3 +258,106 @@ fn issue_644_pzfx_upper_lower_limits_subcolumn_titles_decimal_comma_series_and_i
     assert_eq!(info.get_constant("Zero").unwrap().value, ConstantValue::Number(0.0));
     assert_eq!(info.get_constant("Frac").unwrap().value, ConstantValue::Number(0.5));
 }
+
+/// Wrap `tables` in a minimal `.pzfx` document with the given `<Created>` label and top-level info XML.
+fn issue_644_doc(created: &str, info: &str, tables: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile PrismXMLVersion="5.00"><Created>{created}</Created>{info}<TableSequence/>{tables}</PrismFile>"#
+    )
+}
+
+fn issue_644_numbers(col: &curvebook_doc::DataSetColumn, row: usize) -> Vec<Option<f64>> {
+    (0..col.subcolumn_count()).map(|s| col.cell(row, s).and_then(curvebook_doc::Cell::active_number)).collect()
+}
+
+#[test]
+fn issue_644_pzfx_ambiguous_info_and_series_commas_are_reported() {
+    use curvebook_doc::{ConstantValue, SequenceProgression};
+
+    let info = r#"<Info ID="Info0"><Title>Meta</Title><Constant><Name>Cells</Name><Value>10,000</Value></Constant></Info>"#;
+    let table = r#"<Table ID="T0" XFormat="series" StartAt="1,125" Interval="2,500" TableType="XY"><Title>T</Title><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn></Table>"#;
+    let rep = import_pzfx_str(&issue_644_doc("", info, table)).unwrap();
+
+    // Typed constants keep their thousands reading, and the guess is reported.
+    assert_eq!(rep.document.info_sheets[0].get_constant("Cells").unwrap().value, ConstantValue::Number(10_000.0));
+    assert!(
+        rep.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.source == "Info0" && w.message.contains("10,000")),
+        "missing constant warning: {:?}",
+        rep.warnings
+    );
+    // Machine-written sequence attributes never group thousands, but the guess is reported too.
+    let TableArchetype::Xy(ref xy) = rep.document.data_sheets[0].archetype else { panic!("expected XY") };
+    assert_eq!(xy.x_mode, XColumnMode::GeneratedSequence { start: 1.125, step: 2.5, progression: SequenceProgression::Arithmetic });
+    for raw in ["StartAt=\"1,125\"", "Interval=\"2,500\""] {
+        assert!(
+            rep.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.source == "T0" && w.message.contains(raw)),
+            "missing {raw} warning: {:?}",
+            rep.warnings
+        );
+    }
+}
+
+#[test]
+fn issue_644_pzfx_decimals_three_settles_conflicting_document_evidence() {
+    let tables = r#"<Table ID="T0" TableType="OneWay"><Title>T</Title><YColumn Decimals="3" Subcolumns="1"><Title>A</Title><Subcolumn><d>51,024</d></Subcolumn></YColumn></Table>
+<Table ID="T1" TableType="OneWay"><Title>T1</Title><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1.5</d></Subcolumn></YColumn></Table>
+<Table ID="T2" TableType="OneWay"><Title>T2</Title><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1,5</d></Subcolumn></YColumn></Table>"#;
+    let rep = import_pzfx_str(&issue_644_doc("", "", tables)).unwrap();
+    let TableArchetype::Column(ref col) = rep.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col.data_sets[0].cell(0, 0).unwrap().active_number(), Some(51.024));
+    assert!(rep.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.source == "T0"));
+}
+
+#[test]
+fn issue_644_pzfx_dropped_end_values_are_reported() {
+    let table = |advanced: &str| {
+        format!(
+            r#"<Table ID="T0" XFormat="startenddate" TableType="XY"><Title>T</Title><XColumn Subcolumns="2"><Title>Days</Title><Subcolumn><d>0</d><d>7</d></Subcolumn><Subcolumn><d>2</d><d>9</d></Subcolumn></XColumn>{advanced}<YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn></Table>"#
+        )
+    };
+    let reports_loss =
+        |xml: &str| import_pzfx_str(xml).unwrap().warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message.contains("XColumn"));
+    let start_only = r#"<XAdvancedColumn Subcolumns="1"><Title>D</Title><Subcolumn><d>2020-01-01</d><d>2020-01-08</d></Subcolumn></XAdvancedColumn>"#;
+    let both = r#"<XAdvancedColumn Subcolumns="2"><Title>D</Title><Subcolumn><d>2020-01-01</d><d>2020-01-08</d></Subcolumn><Subcolumn><d>2020-01-03</d><d>2020-01-10</d></Subcolumn></XAdvancedColumn>"#;
+    assert!(reports_loss(&issue_644_doc("", "", &table(""))), "end values without dates must be reported");
+    assert!(reports_loss(&issue_644_doc("", "", &table(start_only))), "end values without end dates must be reported");
+    assert!(!reports_loss(&issue_644_doc("", "", &table(both))), "end dates are kept, so nothing is lost");
+}
+
+#[test]
+fn issue_644_pzfx_reads_limits_and_titles_exported_by_older_releases() {
+    use curvebook_format_pzfx::{export_pzfx_bytes, import_pzfx_bytes};
+
+    // Releases up to 0.3.0 wrote the stored order and one flattened title per <Subcolumn>.
+    let table = |s1: &str, s2: &str| {
+        let col = |t: &str| {
+            format!(
+                "<YColumn Subcolumns=\"3\"><Title>{t}</Title><Subcolumn><d>10</d></Subcolumn><Subcolumn><d>{s1}</d></Subcolumn><Subcolumn><d>{s2}</d></Subcolumn></YColumn>"
+            )
+        };
+        let titles: String = ["a1", "a2", "a3", "b1", "b2", "b3"].iter().map(|t| format!("<Subcolumn><d>{t}</d></Subcolumn>")).collect();
+        format!(
+            "<Table ID=\"T0\" YFormat=\"upper-lower-limits\" TableType=\"TwoWay\"><Title>T</Title><SubColumnTitles OwnSet=\"1\">{titles}</SubColumnTitles>{}{}</Table>",
+            col("A"),
+            col("B")
+        )
+    };
+    let check = |rep: &curvebook_format_core::ImportReport, titles: [[&str; 3]; 2], label: &str| {
+        let TableArchetype::Grouped(ref grp) = rep.document.data_sheets[0].archetype else { panic!("expected Grouped") };
+        for (ds, expected) in grp.data_sets.iter().zip(titles) {
+            assert_eq!(issue_644_numbers(ds, 0), [Some(10.0), Some(8.0), Some(13.0)], "{label}: mean, lower, upper");
+            assert_eq!(ds.subcolumn_titles, expected, "{label}");
+        }
+    };
+    let in_order = [["a1", "a2", "a3"], ["b1", "b2", "b3"]];
+    let old = import_pzfx_str(&issue_644_doc("CurveBook 0.3.0", "", &table("8", "13"))).unwrap();
+    check(&old, in_order, "0.3.0 project export");
+    // 0.3.0 passed the upper-first order of other applications straight through.
+    let passed_through = import_pzfx_str(&issue_644_doc("CurveBook 0.3.0", "", &table("13", "8"))).unwrap();
+    check(&passed_through, [["a1", "a3", "a2"], ["b1", "b3", "b2"]], "0.3.0 pass-through export");
+
+    // Current exports carry the same version number, so they must be told apart from old ones.
+    let current = import_pzfx_bytes(&export_pzfx_bytes(&old.document).unwrap().bytes).unwrap();
+    check(&current, in_order, "current export");
+    assert!(current.warnings.is_empty(), "{:?}", current.warnings);
+}

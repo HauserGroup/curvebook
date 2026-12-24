@@ -75,7 +75,9 @@ fn strip_asterisk_for_ev(trimmed: &str, ev_role: EvFormatRole, attr_excluded: bo
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct DocDecimalContext {
+pub(super) struct DocImportContext {
+    /// See [`crate::export::is_legacy_curvebook_created_label`].
+    pub(super) legacy_curvebook_layout: bool,
     pub(super) root_decimal_comma: Option<bool>,
     pub(super) doc_evidence: DecimalEvidence,
 }
@@ -336,21 +338,34 @@ fn resolve_ambiguous_three_digit_comma(ctx: ColumnParseContext) -> AmbiguousComm
     match ctx.doc_ev.bias() {
         EvidenceBias::Comma => return AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: false },
         EvidenceBias::Dot => return AmbiguousCommaResolution::Thousands { warned_zero_context: false },
-        EvidenceBias::Conflicting => return AmbiguousCommaResolution::ConflictingKeepText,
-        EvidenceBias::None => {}
+        // Values stored to three decimals look exactly like `ddd,ddd`, so the column settles it.
+        EvidenceBias::Conflicting if ctx.col_decimals != Some(3) => return AmbiguousCommaResolution::ConflictingKeepText,
+        EvidenceBias::Conflicting | EvidenceBias::None => {}
     }
-    let _ = ctx.col_decimals;
     AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: true }
 }
 
-pub(super) fn parse_pzfx_scalar_f64(
-    raw: &str,
-    local_ev: DecimalEvidence,
-    doc_ev: DecimalEvidence,
-    explicit_decimal_comma: Option<bool>,
-) -> Option<f64> {
+/// How to read a lone `ddd,ddd` scalar when nothing else in the file settles its separator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoneCommaReading {
+    /// Machine-written attributes: applications do not group thousands there.
+    Decimal,
+    /// Hand-typed constants, where `10,000` conventionally means ten thousand.
+    Thousands,
+}
+
+/// Parsed scalar plus whether its separator was guessed via [`LoneCommaReading`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ParsedScalar {
+    pub(super) value: f64,
+    pub(super) separator_guessed: bool,
+}
+
+pub(super) fn parse_pzfx_scalar_f64(raw: &str, scope: NumericParseScope, lone_comma: LoneCommaReading) -> Option<ParsedScalar> {
+    let NumericParseScope { table_ev: local_ev, doc_ev, explicit_decimal_comma } = scope;
+    let settled = |value: f64| Some(ParsedScalar { value, separator_guessed: false });
     match classify_pzfx_numeric_token(raw) {
-        PzfxTokenClass::NeutralNumber(v) | PzfxTokenClass::DotNumber(v) | PzfxTokenClass::CommaNumber(v) => Some(v),
+        PzfxTokenClass::NeutralNumber(v) | PzfxTokenClass::DotNumber(v) | PzfxTokenClass::CommaNumber(v) => settled(v),
         PzfxTokenClass::AmbiguousThreeDigitComma { as_decimal, as_thousands } => {
             match resolve_ambiguous_three_digit_comma(ColumnParseContext {
                 col_ev: local_ev,
@@ -359,8 +374,12 @@ pub(super) fn parse_pzfx_scalar_f64(
                 col_decimals: None,
                 explicit_decimal_comma,
             }) {
-                AmbiguousCommaResolution::Decimal { .. } => Some(as_decimal),
-                AmbiguousCommaResolution::Thousands { .. } => Some(as_thousands),
+                AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: true } => {
+                    let value = if lone_comma == LoneCommaReading::Decimal { as_decimal } else { as_thousands };
+                    Some(ParsedScalar { value, separator_guessed: true })
+                }
+                AmbiguousCommaResolution::Decimal { .. } => settled(as_decimal),
+                AmbiguousCommaResolution::Thousands { .. } => settled(as_thousands),
                 AmbiguousCommaResolution::ConflictingKeepText => None,
             }
         }

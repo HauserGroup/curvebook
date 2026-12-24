@@ -10,7 +10,7 @@ use curvebook_format_core::export_preflight::{
     ExportDroppedKind, ExportPreflight, ExportPreflightMessages, build_data_only_export_preflight, collect_numeric_looking_text_cells,
 };
 
-use super::data::requires_numeric_elapsed_x;
+use super::data::{omits_calendar_x_labels, requires_numeric_elapsed_x};
 
 const ARCHIVE_PREFLIGHT_MESSAGES: ExportPreflightMessages = ExportPreflightMessages {
     analyses_detail: "`.prism` export stores data tables, info sheets, and data-sheet floating notes only",
@@ -131,6 +131,11 @@ pub fn preflight_archive_export(doc: &ProjectDocument) -> ExportPreflight {
         let is_xy_date_mode = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }));
         if !is_xy_date_mode && ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
             unrep_items.push(format!("{} (imported X error values)", ds.title));
+        }
+        if let (TableArchetype::Xy(xy), Some(fmt)) = (&ds.archetype, &ds.format_metadata)
+            && omits_calendar_x_labels(xy, fmt)
+        {
+            unrep_items.push(format!("{} (calendar date labels on X; the elapsed X values are written)", ds.title));
         }
     }
     for info in &doc.info_sheets {

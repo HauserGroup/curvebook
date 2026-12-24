@@ -1,13 +1,11 @@
-use curvebook_doc::{
-    Cell, CellValue, DataSetColumn, NestedTable, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_subcolumns,
-};
+use curvebook_doc::{Cell, CellValue, SequenceProgression, SubcolumnMode, TableKind, XColumnMode, validate_subcolumns};
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::XmlElement;
 
 use crate::richtext::{pzfx_element_to_markup, pzfx_element_to_plain_text};
 
-use super::cell_parse::{NumericParseScope, parse_pzfx_scalar_f64};
-use super::sheet_id::{clamp_title, is_truthy_attr};
+use super::cell_parse::{LoneCommaReading, NumericParseScope, ParsedScalar, parse_pzfx_scalar_f64};
+use super::sheet_id::clamp_title;
 use super::{ParsedXColumn, ParsedYColumn};
 
 pub(super) fn parse_subcolumns_attr(
@@ -107,6 +105,7 @@ pub(super) fn warn_discarded_x_subcolumns(
                 && parsed_x.is_start_end_date
                 && x_cols.len() <= 2
                 && x_declared_subs.unwrap_or(0) <= 2
+                && (parsed_x.has_end_dates || x_cols.get(1).is_none_or(|end| end.iter().all(|c| c.is_empty() && !c.excluded)))
             {
                 return;
             }
@@ -525,8 +524,17 @@ fn parse_sequence_param(
     let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return default;
     };
-    match parse_pzfx_scalar_f64(text, scope.table_ev, scope.doc_ev, scope.explicit_decimal_comma) {
-        Some(val) => val,
+    match parse_pzfx_scalar_f64(text, scope, LoneCommaReading::Decimal) {
+        Some(ParsedScalar { value, separator_guessed }) => {
+            if separator_guessed {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::CoercedValue,
+                    table_id,
+                    format!("read ambiguous sequence attribute {label}=\"{text}\" in table `{table_id}` as the decimal-comma number {value}"),
+                ));
+            }
+            value
+        }
         None => {
             warnings.push(ImportWarning::new(
                 ImportWarningKind::CoercedValue,
@@ -590,6 +598,28 @@ pub(super) struct ErrorSubcolumnMeta {
     pub(super) mode: SubcolumnMode,
     pub(super) is_plus_minus: bool,
     pub(super) is_no_n: bool,
+    /// The file already stores limits as `[Center, Lower, Upper]`; see [`legacy_limits_are_lower_first`].
+    pub(super) limits_lower_first: bool,
+}
+
+/// Whether the limits of a file exported by an older CurveBook release are stored lower-first.
+///
+/// Those releases wrote `[Center, Lower, Upper]`, but also passed the `[Center, Upper, Lower]` order of
+/// imported files straight through, so values that only fit the upper-first order override the default.
+pub(super) fn legacy_limits_are_lower_first<'a>(columns: impl Iterator<Item = &'a [Vec<Cell>]>) -> bool {
+    let (mut lower_first, mut upper_first) = (0_usize, 0_usize);
+    for subcolumns in columns {
+        let [center, first, second, ..] = subcolumns else { continue };
+        for ((c, a), b) in center.iter().zip(first).zip(second) {
+            if let (Some(c), Some(a), Some(b)) = (c.value.finite_f64(), a.value.finite_f64(), b.value.finite_f64())
+                && a != b
+            {
+                lower_first += usize::from(a <= c && c <= b);
+                upper_first += usize::from(b <= c && c <= a);
+            }
+        }
+    }
+    lower_first >= upper_first
 }
 
 pub(super) fn normalize_error_subcolumns(
@@ -628,7 +658,7 @@ pub(super) fn normalize_error_subcolumns(
         // `.pzfx` `upper-lower-limits` natively stores `[Center, Upper, Lower]`; CurveBook stores `[Mean, LowerLimit, UpperLimit]`.
         let s1 = sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref()));
         let s2 = sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref()));
-        if !(s1 == Some(false) && s2 == Some(true)) {
+        if !meta.limits_lower_first && !(s1 == Some(false) && s2 == Some(true)) {
             subcolumns.swap(1, 2);
             if sub_titles.len() >= 3 {
                 sub_titles.swap(1, 2);
@@ -1035,126 +1065,6 @@ pub(super) fn warn_ignored_sections(root: &XmlElement, warnings: &mut Vec<Import
                     format!("section `<{tag}>` ({desc}) is not imported automatically; data tables and info constants were preserved"),
                 ));
                 break;
-            }
-        }
-    }
-}
-
-pub(super) struct ParsedSubColumnTitles {
-    own_set: bool,
-    /// Outer index = replicate subcolumn; inner index = Y-column index (`own_set`) or `0` (shared).
-    by_subcol: Vec<Vec<String>>,
-}
-
-impl ParsedSubColumnTitles {
-    pub(super) fn title_for(&self, col_idx: usize, subcol_idx: usize) -> Option<&str> {
-        let row = self.by_subcol.get(subcol_idx)?;
-        let title = if self.own_set { row.get(col_idx) } else { row.first() }?;
-        (!title.is_empty()).then_some(title.as_str())
-    }
-}
-
-pub(super) fn parse_subcolumn_titles_element(
-    table_el: &XmlElement,
-    table_id: &str,
-    warnings: &mut Vec<ImportWarning>,
-) -> Option<ParsedSubColumnTitles> {
-    let sct_el = table_el.first_child("SubColumnTitles")?;
-    let own_set = is_truthy_attr(sct_el.attr("OwnSet"));
-    let mut by_subcol = Vec::new();
-    for sub_el in sct_el.children_named("Subcolumn") {
-        let row: Vec<String> = sub_el.children_named("d").map(|d_el| clamp_title(pzfx_element_to_markup(d_el).trim(), table_id, warnings)).collect();
-        by_subcol.push(row);
-    }
-    Some(ParsedSubColumnTitles { own_set, by_subcol })
-}
-
-pub(super) fn build_optional_subcolumn_titles(sub_titles: &[Option<String>], expected_subcols: usize) -> Vec<String> {
-    if expected_subcols == 0 {
-        return Vec::new();
-    }
-    let any_non_empty = sub_titles.iter().take(expected_subcols).any(|t| t.as_deref().is_some_and(|s| !s.is_empty()));
-    if !any_non_empty {
-        return Vec::new();
-    }
-    (0..expected_subcols).map(|idx| sub_titles.get(idx).and_then(|o| o.clone()).unwrap_or_default()).collect()
-}
-
-pub(super) fn apply_table_subcolumn_titles(arch: &mut TableArchetype, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
-    match arch {
-        TableArchetype::Xy(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.y_subcolumn_mode, parsed_y, sct),
-        TableArchetype::Column(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode, parsed_y, sct),
-        TableArchetype::Grouped(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode, parsed_y, sct),
-        TableArchetype::Contingency(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, SubcolumnMode::Single, parsed_y, sct),
-        TableArchetype::Survival(t) => apply_dataset_subcolumn_titles(&mut t.cohorts, SubcolumnMode::Single, parsed_y, sct),
-        TableArchetype::PartsOfWhole(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, SubcolumnMode::Single, parsed_y, sct),
-        TableArchetype::MultipleVariables(_) => {}
-        TableArchetype::Nested(nested) => apply_nested_subcolumn_titles(nested, parsed_y, sct),
-    }
-}
-
-fn apply_dataset_subcolumn_titles(
-    data_sets: &mut [DataSetColumn],
-    mode: SubcolumnMode,
-    parsed_y: &[ParsedYColumn],
-    sct: Option<&ParsedSubColumnTitles>,
-) {
-    let expected_subcols = mode.subcolumn_count();
-    if expected_subcols == 0 {
-        return;
-    }
-    let swap_limits = mode == SubcolumnMode::UpperLowerLimits && expected_subcols >= 3;
-    for (c_idx, ds) in data_sets.iter_mut().enumerate() {
-        let mut resolved = vec![String::new(); expected_subcols];
-        if let Some(spec) = sct {
-            for (s_idx, slot) in resolved.iter_mut().enumerate() {
-                let wire_idx = if swap_limits {
-                    match s_idx {
-                        1 => 2,
-                        2 => 1,
-                        other => other,
-                    }
-                } else {
-                    s_idx
-                };
-                if let Some(title) = spec.title_for(c_idx, wire_idx) {
-                    *slot = title.to_owned();
-                }
-            }
-        }
-        if let Some(col) = parsed_y.get(c_idx) {
-            for (s_idx, slot) in resolved.iter_mut().enumerate() {
-                if slot.is_empty()
-                    && let Some(Some(sub_title)) = col.sub_titles.get(s_idx)
-                    && !sub_title.is_empty()
-                {
-                    *slot = sub_title.clone();
-                }
-            }
-        }
-        if resolved.iter().any(|t| !t.is_empty()) {
-            ds.subcolumn_titles = resolved;
-        }
-    }
-}
-
-fn apply_nested_subcolumn_titles(nested: &mut NestedTable, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
-    for (g_idx, grp) in nested.groups.iter_mut().enumerate() {
-        if let Some(spec) = sct {
-            for (s_idx, slot) in grp.subcolumn_titles.iter_mut().enumerate() {
-                if let Some(title) = spec.title_for(g_idx, s_idx) {
-                    *slot = title.to_owned();
-                }
-            }
-        }
-        if let Some(col) = parsed_y.get(g_idx) {
-            for (s_idx, maybe_title) in col.sub_titles.iter().enumerate() {
-                if let Some(sub_title) = maybe_title
-                    && !sub_title.is_empty()
-                    && let Some(slot) = grp.subcolumn_titles.get_mut(s_idx)
-                {
-                    *slot = sub_title.clone();
-                }
             }
         }
     }

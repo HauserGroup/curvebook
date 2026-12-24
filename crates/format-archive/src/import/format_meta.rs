@@ -32,7 +32,7 @@ pub(super) fn build_external_format_metadata(
         warnings.push(ImportWarning::new(
             ImportWarningKind::MissingMetadata,
             inp.sheet_uid,
-            format!("X error values (`date_se`) on `{}` are kept in the project but not shown, plotted, analyzed or exported", inp.sheet_uid),
+            format!("X error values (`date_se`) on `{}` are kept in the project but not shown, plotted or analyzed", inp.sheet_uid),
         ));
     }
     populate_scalar_metadata(inp, &mut meta, warnings);

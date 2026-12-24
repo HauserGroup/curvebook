@@ -487,7 +487,9 @@ impl<'opts> XmlTreeBuilder<'opts> {
 
     fn charge_children_growth(&mut self, old_len: usize, old_cap: usize, offset: usize) -> Result<(), FormatError> {
         if old_len == old_cap {
-            let next_cap = if old_cap == 0 { 1 } else { old_cap.saturating_mul(2) };
+            // The first child reserves exactly one slot; later pushes follow `Vec`'s amortized growth,
+            // which never allocates fewer than four slots for elements of this size.
+            let next_cap = if old_cap == 0 { 1 } else { old_cap.saturating_mul(2).max(4) };
             let added = next_cap.saturating_sub(old_cap).saturating_mul(std::mem::size_of::<XmlNode>());
             self.charge_dom_heap_bytes(added, offset)?;
         }
@@ -910,7 +912,7 @@ fn is_duplicate_attr(attrs: &[(String, String)], seen: &mut Option<HashSet<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{XmlLimits, XmlNode, parse_xml, parse_xml_with_limits};
+    use super::{XmlLimits, XmlNode, XmlParseOptions, parse_xml, parse_xml_with_limits, parse_xml_with_options};
     use crate::error::FormatError;
 
     #[test]
@@ -962,5 +964,25 @@ mod tests {
             parse_xml_with_limits("<A><B/></A>", XmlLimits { max_bytes: 1024, max_depth: 1, max_nodes: 100 }),
             Err(FormatError::XmlDepthExceeded { depth: 2, max: 1 })
         ));
+    }
+
+    #[test]
+    fn issue_644_dom_budget_charges_the_allocated_child_capacity() {
+        // Smallest budget that accepts `xml`; whatever the parser allocates must fit inside it.
+        let min_budget = |xml: &str| {
+            let accepts =
+                |max_dom_bytes: usize| parse_xml_with_options(xml, &XmlParseOptions { max_dom_bytes, ..XmlParseOptions::default() }).is_ok();
+            let (mut lo, mut hi) = (0_usize, 1 << 20);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if accepts(mid) { hi = mid } else { lo = mid }
+            }
+            hi
+        };
+        for children in 1..=9 {
+            let xml = format!("<r>{}</r>", "<a/>".repeat(children));
+            let allocated = parse_xml(&xml).unwrap().children.capacity() * std::mem::size_of::<XmlNode>();
+            assert!(min_budget(&xml) >= allocated, "{children} children: {allocated} bytes allocated within a budget of {}", min_budget(&xml));
+        }
     }
 }

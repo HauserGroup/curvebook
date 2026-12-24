@@ -84,6 +84,7 @@ fn estimate_table_cells_matches_allocated_cell_slots_across_all_archetypes() {
             sub_stats: Vec::new(),
             is_text_x: x_res.is_text_x,
             is_start_end_date: x_res.is_start_end_date,
+            has_end_dates: false,
         };
         let parsed_y: Vec<ParsedYColumn> = table_el
             .children_named("YColumn")

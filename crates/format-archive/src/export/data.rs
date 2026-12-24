@@ -350,7 +350,23 @@ fn xy_exports_as_date_se(xy: &XyTable, format_metadata: Option<&TableFormatMetad
     if fm.x_error_cells.iter().any(|c| !c.is_empty() || c.excluded) {
         return true;
     }
+    has_calendar_x_labels(fm) && xy.x_cells.iter().filter_map(|r| r.first()).any(|c| matches!(c.value, CellValue::Text(_)))
+}
+
+fn has_calendar_x_labels(fm: &TableFormatMetadata) -> bool {
     fm.x_time_display.as_ref().is_some_and(|td| is_date_format_hint(td.format_hint.as_deref()) && td.formatted_labels.iter().any(|s| !s.is_empty()))
+}
+
+/// Whether `.prism` export leaves out imported calendar labels. X cells are authoritative because the
+/// labels do not follow cell edits, so a table with numeric X writes its elapsed values instead.
+pub(super) fn omits_calendar_x_labels(xy: &XyTable, fm: &TableFormatMetadata) -> bool {
+    let labels = fm.x_time_display.as_ref().map_or(&[][..], |td| td.formatted_labels.as_slice());
+    matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. })
+        && has_calendar_x_labels(fm)
+        && labels
+            .iter()
+            .zip(xy.x_cells.iter())
+            .any(|(label, row)| !label.is_empty() && !row.first().is_some_and(|c| matches!(c.value, CellValue::Text(_))))
 }
 
 fn write_elapsed_or_text_cell(csv: &mut CsvStreamWriter<'_>, cell: Option<&Cell>, milliseconds_per_unit: f64, csv_opts: &CsvOptions) {
@@ -379,17 +395,7 @@ fn write_xy_x_csv_row(csv: &mut CsvStreamWriter<'_>, xy: &XyTable, format_metada
         }
         XColumnMode::DateOrElapsedTime { unit_label } if xy_exports_as_date_se(xy, format_metadata) => {
             let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label) * 1_000.0;
-            let date_label = format_metadata
-                .and_then(|fm| fm.x_time_display.as_ref())
-                .filter(|td| is_date_format_hint(td.format_hint.as_deref()))
-                .and_then(|td| td.formatted_labels.get(r))
-                .map(String::as_str)
-                .filter(|s| !s.is_empty());
-            if let Some(lbl) = date_label {
-                csv.write_field(lbl, false);
-            } else {
-                write_elapsed_or_text_cell(csv, xy.x_cells.get(r).and_then(|row| row.first()), milliseconds_per_unit, csv_opts);
-            }
+            write_elapsed_or_text_cell(csv, xy.x_cells.get(r).and_then(|row| row.first()), milliseconds_per_unit, csv_opts);
             let second = format_metadata.and_then(|fm| fm.x_error_cells.get(r));
             write_elapsed_or_text_cell(csv, second, milliseconds_per_unit, csv_opts);
         }
@@ -691,11 +697,7 @@ fn write_xy_x_dataset(
         XColumnMode::DateOrElapsedTime { unit_label } if xy_exports_as_date_se(xy, format_metadata) => {
             let norm_units = normalize_datetime_unit(unit_label);
             let zero_date = format_metadata.and_then(|fm| fm.x_zero_date.as_deref());
-            let has_date_text0 = format_metadata.is_some_and(|fm| {
-                fm.x_time_display
-                    .as_ref()
-                    .is_some_and(|td| is_date_format_hint(td.format_hint.as_deref()) && td.formatted_labels.iter().any(|s| !s.is_empty()))
-            }) || xy.x_cells.iter().filter_map(|r| r.first()).any(|c| matches!(c.value, CellValue::Text(_)));
+            let has_date_text0 = xy.x_cells.iter().filter_map(|r| r.first()).any(|c| matches!(c.value, CellValue::Text(_)));
             let has_date_text1 = format_metadata.is_some_and(|fm| fm.x_error_cells.iter().any(|c| matches!(c.value, CellValue::Text(_))));
             let vt0 = if has_date_text0 { "date" } else { "timespan" };
             let vt1 = if has_date_text1 || has_date_text0 { "date" } else { "timespan" };
