@@ -308,7 +308,13 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut effective_err = style.y_error_bars;
         let mut small_n_omitted = false;
-        if n_units == 1 {
+        let is_distribution_gdo = matches!(
+            style.gdo,
+            GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::Raincloud { .. }
+        );
+        if is_distribution_gdo {
+            effective_err = None;
+        } else if n_units == 1 {
             if effective_err.is_some_and(|eb| is_inferential_error_bar(eb.metric)) {
                 single_unit_omitted_err = true;
             }
@@ -336,7 +342,6 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
                 if n_units < NESTED_DISTRIBUTION_MIN_UNITS {
                     shows_points = true;
                     has_dist_fallback = true;
-                    effective_err = None;
                 } else {
                     shows_distributions = true;
                 }

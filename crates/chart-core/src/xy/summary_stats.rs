@@ -315,7 +315,8 @@ pub struct AxisErrorTarget<'a> {
     pub style: &'a crate::ResolvedFigureStyle,
 }
 
-/// Directional vertical or horizontal error-bar rendering with clean log-axis floor clipping.
+/// Directional vertical or horizontal error-bar rendering with clean log-axis floor clipping
+/// and continuation across discontinuous broken-axis segments.
 #[doc(hidden)]
 pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_data: f64, lo_data: f64, hi_data: f64, target: AxisErrorTarget<'_>) {
     let primitives = &mut scene.primitives;
@@ -325,12 +326,9 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
     let spec = target.spec;
     let default_color = target.default_color;
     let clip = target.clip;
-    let Some((seg_idx, center_pt)) = axis.map_value(center_data) else {
+    if !center_data.is_finite() || axis.map_value(center_data).is_none() {
         return;
-    };
-    let Some(seg) = axis.segments.get(seg_idx) else {
-        return;
-    };
+    }
     let color = spec.color.unwrap_or(default_color);
     let stroke_w = target.style.resolve_error_bar_stroke_pt(spec.stroke_width_pt);
     let cap_w = target.style.resolve_error_cap_width_pt(spec.cap_width_pt);
@@ -338,58 +336,57 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
     let stroke = stroke_with_dash(color, stroke_w, dash);
     let half_cap = 0.5 * cap_w.max(0.0);
 
-    let draw_lo = !matches!(spec.direction, ErrorBarDirection::UpperOnly);
-    let draw_hi = !matches!(spec.direction, ErrorBarDirection::LowerOnly);
-
-    let (lo_pt, lo_clipped) = if draw_lo && lo_data < center_data {
-        let (pt, clipped) = seg.map_clamped(lo_data);
-        if clipped && is_log_like(seg.scale) && lo_data <= 0.0 {
-            warnings.push(ChartWarning::new(
-                "log_axis_floor_clip",
-                format!("lower error-bar endpoint ({lo_data:.4e}) is non-positive on {:?} axis; clipped cleanly to segment floor", seg.scale),
-            ));
-        }
-        (Some(pt), clipped)
-    } else {
-        (None, false)
-    };
-
-    let (hi_pt, hi_clipped) = if draw_hi && hi_data > center_data {
-        let (pt, clipped) = seg.map_clamped(hi_data);
-        (Some(pt), clipped)
-    } else {
-        (None, false)
-    };
-
-    let start_pt = lo_pt.unwrap_or(center_pt);
-    let end_pt = hi_pt.unwrap_or(center_pt);
-    if (end_pt - start_pt).abs() < 0.05 {
+    let draw_lo = !matches!(spec.direction, ErrorBarDirection::UpperOnly) && lo_data.is_finite() && lo_data < center_data;
+    let draw_hi = !matches!(spec.direction, ErrorBarDirection::LowerOnly) && hi_data.is_finite() && hi_data > center_data;
+    if !draw_lo && !draw_hi {
         return;
     }
 
+    if draw_lo
+        && lo_data <= 0.0
+        && let Some(log_seg) = axis.segments.iter().find(|s| is_log_like(s.scale))
+    {
+        warnings.push(ChartWarning::new(
+            "log_axis_floor_clip",
+            format!("lower error-bar endpoint ({lo_data:.4e}) is non-positive on {:?} axis; clipped cleanly to segment floor", log_seg.scale),
+        ));
+    }
+
+    let eff_lo = if draw_lo { lo_data } else { center_data };
+    let eff_hi = if draw_hi { hi_data } else { center_data };
     let make_pt = |fixed: f64, along: f64| if is_vertical { PointPt::new(fixed, along) } else { PointPt::new(along, fixed) };
-    primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(make_pt(fixed_pt, start_pt), make_pt(fixed_pt, end_pt)),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
+
+    let mut drew_any = false;
+    for span in axis.map_interval(eff_lo, eff_hi) {
+        if (span.end_pt - span.start_pt).abs() < 0.05 {
+            continue;
+        }
+        let seg_clip = axis.segment_clip_rect(clip, span.segment_index);
+        primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(make_pt(fixed_pt, span.start_pt), make_pt(fixed_pt, span.end_pt)),
+            fill: None,
+            stroke: Some(stroke),
+            clip: Some(seg_clip),
+        });
+        drew_any = true;
+    }
+    if !drew_any {
+        return;
+    }
 
     if half_cap > 0.0 {
         let cap_stroke = stroke_with_dash(color, stroke_w, LineDashStyle::Solid);
-        if let Some(lp) = lo_pt
-            && !lo_clipped
-        {
+        if draw_lo && let Some((seg_idx, lp)) = axis.map_value(lo_data) {
+            let seg_clip = axis.segment_clip_rect(clip, seg_idx);
             let p0 = if is_vertical { PointPt::new(fixed_pt - half_cap, lp) } else { PointPt::new(lp, fixed_pt - half_cap) };
             let p1 = if is_vertical { PointPt::new(fixed_pt + half_cap, lp) } else { PointPt::new(lp, fixed_pt + half_cap) };
-            primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(cap_stroke), clip: Some(clip) });
+            primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(cap_stroke), clip: Some(seg_clip) });
         }
-        if let Some(hp) = hi_pt
-            && !hi_clipped
-        {
+        if draw_hi && let Some((seg_idx, hp)) = axis.map_value(hi_data) {
+            let seg_clip = axis.segment_clip_rect(clip, seg_idx);
             let p0 = if is_vertical { PointPt::new(fixed_pt - half_cap, hp) } else { PointPt::new(hp, fixed_pt - half_cap) };
             let p1 = if is_vertical { PointPt::new(fixed_pt + half_cap, hp) } else { PointPt::new(hp, fixed_pt + half_cap) };
-            primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(cap_stroke), clip: Some(clip) });
+            primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(cap_stroke), clip: Some(seg_clip) });
         }
     }
 }

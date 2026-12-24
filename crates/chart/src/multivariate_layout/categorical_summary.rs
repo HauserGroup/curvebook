@@ -132,17 +132,9 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
     match draw.gdo {
         GraphicalDataObject::BarWithReplicates { border_color, border_width_pt, replicate_overlay, .. } => {
             if let Some(center_y) = slot.center_opt {
-                let (base_data, first_dom_min) = y_axis.segments.first().map_or((0.0, None), |seg| {
-                    let base = if crate::xy::is_log_like(seg.scale) {
-                        seg.domain_min
-                    } else if seg.domain_min <= 0.0 && seg.domain_max >= 0.0 {
-                        0.0
-                    } else {
-                        seg.domain_min
-                    };
-                    (base, Some(seg.domain_min.min(seg.domain_max)))
-                });
-                if first_dom_min.is_some_and(|dom_min| base_data == dom_min && center_y < dom_min) {
+                let base_data = crate::xy::resolve_bar_baseline(y_axis);
+                let first_dom_min = y_axis.segments.first().map(|seg| (crate::xy::is_log_like(seg.scale), seg.domain_min.min(seg.domain_max)));
+                if first_dom_min.is_some_and(|(is_log, dom_min)| (is_log || base_data > 0.0) && center_y < dom_min) {
                     scene.warnings.push(ChartWarning::new(
                         "bar_below_axis_min",
                         format!("bar for '{}' ({center_y:.4}) is below the Y-axis minimum ({base_data:.4}) and was omitted", draw.level_label),
@@ -490,6 +482,9 @@ pub(super) fn compile_categorical_summary(
     let is_log_y = is_log_like(y_scale);
     let summary_for_center = gdo_summary_measure(gdo).or_else(|| y_error_bars.map(|_| SummaryMeasure::Mean));
     let (mut slots, mut data_lo, mut data_hi) = build_categorical_slots(groups, summary_for_center, y_error_bars, is_log_y, &mut scene.warnings);
+    if draw_excluded {
+        extend_bounds_with_excluded(&excluded_by_group, is_log_y, &mut data_lo, &mut data_hi);
+    }
     if matches!(
         gdo,
         GraphicalDataObject::Violin { clip_to_observed_range: false, .. } | GraphicalDataObject::Raincloud { clip_to_observed_range: false, .. }
@@ -631,4 +626,13 @@ pub(super) fn compile_categorical_summary(
     }
 
     Ok(())
+}
+
+fn extend_bounds_with_excluded(excluded_by_group: &[Vec<f64>], is_log_y: bool, data_lo: &mut f64, data_hi: &mut f64) {
+    for &ev in excluded_by_group.iter().flatten() {
+        if ev.is_finite() && (!is_log_y || ev > 0.0) {
+            *data_lo = (*data_lo).min(ev);
+            *data_hi = (*data_hi).max(ev);
+        }
+    }
 }

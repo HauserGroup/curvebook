@@ -463,6 +463,9 @@ impl ResolvedFigureStyle {
     /// Resolve a connecting-line stroke width following the `F2.7` cascade against `default_pt`.
     #[must_use]
     pub fn resolve_data_line_pt(&self, stored_pt: f64, default_pt: f64, explicit: bool) -> f64 {
+        if !stored_pt.is_finite() || stored_pt <= 0.0 {
+            return self.data_line_pt;
+        }
         if explicit || (stored_pt - default_pt).abs() > 1e-9 { stored_pt } else { self.data_line_pt }
     }
 
@@ -607,5 +610,12 @@ mod tests {
 
         assert_eq!(UNIFIED_V1_STYLE.resolve_xy_fit_curve_pt(), 1.75);
         assert_eq!(style.resolve_xy_fit_curve_pt(), 1.5);
+
+        // CB-1706 / CB-1813: un-overridden sentinel (1.5 pt) resolves to the figure style width
+        // (1.0 pt for UnifiedV1), while an explicit override (even at 1.5 pt) wins.
+        assert_eq!(UNIFIED_V1_STYLE.resolve_data_line_pt(1.5, 1.5, false), UNIFIED_V1_STYLE.data_line_pt);
+        assert_eq!(UNIFIED_V1_STYLE.resolve_data_line_pt(1.5, 1.5, true), 1.5);
+        assert_eq!(UNIFIED_V1_STYLE.resolve_data_line_pt(3.0, 1.5, true), 3.0);
+        assert_eq!(UNIFIED_V1_STYLE.resolve_data_line_pt(f64::NAN, 1.5, true), UNIFIED_V1_STYLE.data_line_pt);
     }
 }

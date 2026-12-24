@@ -959,10 +959,19 @@ pub(super) fn draw_excluded_xy_marks(scene: &mut ChartScene, points: &[(f64, f64
     let (x_axis, y_axis) = axes;
     let clip = scene.plot_rect_pt;
     let marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    let mut hidden_excluded = 0_usize;
     for &(ex, ey) in points {
         if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex), y_axis.map_value(ey)) {
             emit_marker(&mut scene.primitives, PointPt::new(px, py), &marker, Some(clip));
+        } else {
+            hidden_excluded += 1;
         }
+    }
+    if hidden_excluded > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "excluded_points_outside_axis",
+            format!("{hidden_excluded} excluded point(s) lie outside the visible axis range"),
+        ));
     }
 }
 

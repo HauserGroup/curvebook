@@ -806,6 +806,12 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
                 x_vals.push(point.x + dx);
                 target_y.push(point.y);
             }
+            if crate::should_draw_excluded_points(spec) {
+                for &(ex, ey) in &item.excluded_points {
+                    x_vals.push(ex + dx);
+                    target_y.push(ey);
+                }
+            }
         }
         if let Some(ov) = &item.fitted_overlay {
             if ov.distribution.is_some() {
@@ -1134,10 +1140,19 @@ fn render_xy_series(
     if crate::should_draw_excluded_points(graph_spec) && !data.excluded_points.is_empty() {
         let excl_size = marker_opt.map_or(style.marker_diameter_pt, |m| m.size_pt);
         let excl_marker = crate::excluded_point_marker_style(excl_size);
+        let mut hidden_excluded = 0_usize;
         for &(ex, ey) in &data.excluded_points {
             if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex + dx_data), y_axis.map_value(ey)) {
                 emit_marker(&mut scene.primitives, PointPt::new(px + dx_pt, py + dy_pt), &excl_marker, Some(clip));
+            } else {
+                hidden_excluded += 1;
             }
+        }
+        if hidden_excluded > 0 {
+            scene.warnings.push(ChartWarning::new(
+                "excluded_points_outside_axis",
+                format!("{hidden_excluded} excluded point(s) in '{}' lie outside the visible axis range", data.label),
+            ));
         }
     }
 }
@@ -1178,15 +1193,7 @@ fn render_xy_bars(
         if min_dx.is_finite() { crate::clamp_f64_safe(min_dx * 0.65, 4.0, 28.0) } else { 14.0 }
     };
 
-    let base_data = y_axis.segments.first().map_or(0.0, |seg| {
-        if is_log_like(seg.scale) {
-            seg.domain_min
-        } else if seg.domain_min <= 0.0 && seg.domain_max >= 0.0 {
-            0.0
-        } else {
-            seg.domain_min
-        }
-    });
+    let base_data = crate::xy::resolve_bar_baseline(y_axis);
     let border = (border_width_pt.is_finite() && border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
 
     for &(pt, row, vx, vy) in summary_markers {

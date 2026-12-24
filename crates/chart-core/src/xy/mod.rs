@@ -19,7 +19,7 @@ pub use legend_format::{
 };
 pub(crate) use legend_format::{render_legend_and_annotations, render_legend_and_annotations_with_offset};
 #[doc(hidden)]
-pub use segmented_axis::{SegmentedAxis, expand_doc_text, is_log_like, primary_info_sheet_id};
+pub use segmented_axis::{SegmentedAxis, expand_doc_text, is_log_like, primary_info_sheet_id, resolve_bar_baseline};
 pub(crate) use segmented_axis::{
     YTickMarginLayout, configure_plot_rect_for_y_ticks, estimate_y_preview_span, preview_y_ticks_for_axis, resolve_data_sheet, stroke_with_dash,
 };

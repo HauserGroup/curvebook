@@ -140,6 +140,43 @@ impl SegmentedAxis {
     }
 }
 
+/// Shared bar-baseline resolver used by column/grouped, XY bar, and categorical summary renderers.
+///
+/// - On log-like axes, anchors bars at the lowest positive segment floor.
+/// - On linear/symlog axes, anchors at `0.0` if **any** segment contains `0.0`.
+/// - Otherwise (e.g. strictly negative `[-100, -50]` or strictly positive `[10, 60]`), anchors at
+///   the segment boundary closest to `0.0` so larger-magnitude values always produce taller bars.
+#[doc(hidden)]
+#[must_use]
+pub fn resolve_bar_baseline(axis: &SegmentedAxis) -> f64 {
+    let Some(first) = axis.segments.first() else {
+        return 0.0;
+    };
+    if axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale)) {
+        return first.domain_min.min(first.domain_max);
+    }
+    if axis.segments.iter().any(|s| {
+        let lo = s.domain_min.min(s.domain_max);
+        let hi = s.domain_min.max(s.domain_max);
+        lo <= 0.0 && hi >= 0.0
+    }) {
+        return 0.0;
+    }
+    let mut best = first.domain_min;
+    let mut best_abs = best.abs();
+    for seg in &axis.segments {
+        for cand in [seg.domain_min, seg.domain_max] {
+            if cand.is_finite() && cand.abs() < best_abs {
+                best = cand;
+                best_abs = cand.abs();
+            }
+        }
+    }
+    best
+}
+
+impl SegmentedAxis {}
+
 /// Resolve a `DataSheet` from either top-level `data_sheets` or an analyzable `ResultSheet`.
 pub(crate) fn resolve_data_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<&'a DataSheet> {
     crate::resolve_data_sheet(doc, id)

@@ -358,11 +358,13 @@ fn emit_excluded_category_points(
 ) {
     let r = scene.plot_rect_pt;
     let excl_marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    let mut hidden_excluded = 0_usize;
     for item in items {
         if item.excluded_values.is_empty() {
             continue;
         }
         let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) else {
+            hidden_excluded += item.excluded_values.len();
             continue;
         };
         let target_val = if !is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
@@ -370,8 +372,16 @@ fn emit_excluded_category_points(
             if let Some((_, val_pt)) = target_val.map_value(val) {
                 let pt = if is_horizontal { crate::scene::PointPt::new(val_pt, cat_pt) } else { crate::scene::PointPt::new(cat_pt, val_pt) };
                 crate::markers::emit_marker(&mut scene.primitives, pt, &excl_marker, Some(r));
+            } else {
+                hidden_excluded += 1;
             }
         }
+    }
+    if hidden_excluded > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "excluded_points_outside_axis",
+            format!("{hidden_excluded} excluded point(s) lie outside the visible axis range"),
+        ));
     }
 }
 
@@ -1095,11 +1105,20 @@ fn extract_grouped_items(
 
     match arrangement {
         GroupedArrangement::Interleaved => {
+            let mut sorted_rows: Vec<f64> = numeric_rows.iter().copied().take(nrows).filter(|v| v.is_finite()).collect();
+            sorted_rows.sort_by(f64::total_cmp);
+            let min_gap = sorted_rows
+                .windows(2)
+                .filter_map(|w| match w {
+                    [a, b] if (b - a).abs() > 1e-9 => Some((b - a).abs()),
+                    _ => None,
+                })
+                .fold(f64::INFINITY, f64::min);
+            let uniform_step = if min_gap.is_finite() { min_gap } else { 1.0 };
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
-                let step = if r + 1 < nrows { numeric_rows.get(r + 1).map_or(1.0, |&next_x| (next_x - cx).abs().max(0.5)) } else { 1.0 };
                 let dodged = crate::scales::position::dodge_cluster_slots(
                     cx,
-                    step,
+                    uniform_step,
                     ncols,
                     crate::scales::position::INTERLEAVED_CLUSTER_FILL_RATIO,
                     crate::scales::position::INTERLEAVED_BAR_FILL_RATIO,
@@ -1298,6 +1317,15 @@ fn collect_domain_values(
         x_vals.push(it.x_pos - 0.6 * it.slot_width_data);
         x_vals.push(it.x_pos + 0.6 * it.slot_width_data);
         let target_y = if it.bind_to_right_y2 { &mut y2_vals } else { &mut y_vals };
+        if crate::should_draw_excluded_points(&graph.spec) && !it.excluded_values.is_empty() {
+            let target_axis = if it.bind_to_right_y2 { graph.spec.y2_axis.as_ref() } else { Some(&graph.spec.y_axis) };
+            let has_log = target_axis.is_some_and(|ax| ax.segments.iter().any(|s| is_log_like(s.scale)));
+            for &ev in &it.excluded_values {
+                if ev.is_finite() && (!has_log || ev > 0.0) {
+                    target_y.push(ev);
+                }
+            }
+        }
 
         match &it.payload {
             ExtractedKind::PreSummarized { center, lower, upper, .. } => {

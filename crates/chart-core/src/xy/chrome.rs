@@ -382,30 +382,30 @@ struct ThresholdCtx<'a> {
 fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>, axis: &SegmentedAxis, thresholds: &[AxisThreshold], is_x: bool) {
     let r = ctx.plot_rect;
     for th in thresholds {
+        if let Some(end_val) = th.shade_to {
+            let fill = FillPaint::solid(th.color.with_alpha(th.color.a.min(64)));
+            for span in axis.map_interval(th.value, end_val) {
+                let lo = span.start_pt.min(span.end_pt);
+                let hi = span.start_pt.max(span.end_pt);
+                if (hi - lo) <= 0.05 {
+                    continue;
+                }
+                let seg_clip = axis.segment_clip_rect(r, span.segment_index);
+                let rect = if is_x { RectPt::new(lo, r.y, hi - lo, r.height) } else { RectPt::new(r.x, lo, r.width, hi - lo) };
+                primitives.push(ScenePrimitive::Path { path: Path2D::rect(rect), fill: Some(fill), stroke: None, clip: Some(seg_clip) });
+            }
+        }
         let Some((seg_idx, pos)) = axis.map_value(th.value) else {
             continue;
         };
-        if let Some(end_val) = th.shade_to
-            && let Some(seg) = axis.segments.get(seg_idx)
-        {
-            let (pt_end, _) = seg.map_clamped(end_val);
-            let lo = pos.min(pt_end);
-            let hi = pos.max(pt_end);
-            let rect = if is_x { RectPt::new(lo, r.y, hi - lo, r.height) } else { RectPt::new(r.x, lo, r.width, hi - lo) };
-            primitives.push(ScenePrimitive::Path {
-                path: Path2D::rect(rect),
-                fill: Some(FillPaint::solid(th.color.with_alpha(th.color.a.min(64)))),
-                stroke: None,
-                clip: Some(r),
-            });
-        }
+        let seg_clip = axis.segment_clip_rect(r, seg_idx);
         let (p0, p1) =
             if is_x { (PointPt::new(pos, r.y), PointPt::new(pos, r.bottom())) } else { (PointPt::new(r.x, pos), PointPt::new(r.right(), pos)) };
         primitives.push(ScenePrimitive::Path {
             path: Path2D::line(p0, p1),
             fill: None,
             stroke: Some(stroke_with_dash(th.color, th.stroke_width_pt, th.dash_style)),
-            clip: Some(r),
+            clip: Some(seg_clip),
         });
         if let Some(label) = &th.label
             && !label.trim().is_empty()
