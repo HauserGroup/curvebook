@@ -829,14 +829,19 @@ mod tests {
             assert_eq!(meta_w.test_name, "Games\u{2013}Howell test", "Welch + {mm:?}");
         }
 
-        // CB-1257: Kruskal-Wallis / Friedman with parametric non-FDR method maps to Dunn's rank-sum test.
+        // CB-1257 / CB-1855: Kruskal-Wallis / Friedman parametric fallbacks map to Dunn's rank-sum test,
+        // while explicit pairwise adjustments (e.g. Bonferroni) keep their executed correction name.
         for ow in [OneWayMethod::KruskalWallis, OneWayMethod::Friedman] {
-            for mm in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::Bonferroni, MultiplicityMethod::GamesHowell] {
+            for mm in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell] {
                 let s_rank = make_sheet(ow, mm, 0.05, ConfidenceLevel::DEFAULT_95);
                 let meta_r = describe_cld_source(&s_rank, None);
                 assert_eq!(meta_r.test_name, "Dunn's rank-sum test", "{ow:?} + {mm:?}");
                 assert_eq!(meta_r.subject, "Groups");
             }
+            let s_bonf = make_sheet(ow, MultiplicityMethod::Bonferroni, 0.05, ConfidenceLevel::DEFAULT_95);
+            let meta_b = describe_cld_source(&s_bonf, None);
+            assert_eq!(meta_b.test_name, "Bonferroni's test", "{ow:?} + Bonferroni");
+            assert_eq!(meta_b.subject, "Groups");
         }
 
         // CB-1606: Overriding cutoff on an FDR sheet keeps is_fdr = true (`Q = 0.01`, not `alpha = 0.01`).

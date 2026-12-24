@@ -762,7 +762,10 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
     }
     regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
-    if explicit_sel && source_kind == curvebook_doc::TableKind::MultipleVariables {
+    // CB-1685: clear inherited auto-populated MV columns when `selected_data_sets` changes on a partial update,
+    // but preserve MV columns explicitly provided inside a full `kind` object (e.g. GUI Edit Parameters modals).
+    let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
+    if explicit_sel && !kind_is_explicit_object && source_kind == curvebook_doc::TableKind::MultipleVariables {
         clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, &combined, cleaned_patch_val.as_ref());
     }
     updated.update_kind(next_kind);
