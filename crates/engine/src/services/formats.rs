@@ -744,8 +744,17 @@ fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
         return Err(EngineError::from(binary_pzf_unsupported_error()));
     }
     if bytes.starts_with(b"PK\x03\x04") {
-        if let Ok(loaded) = load_native_archive(bytes) {
-            return Ok(loaded);
+        match load_native_archive(bytes) {
+            Ok(loaded) => return Ok(loaded),
+            Err(native_err) => {
+                let is_native_project = native_err.code == ErrorCode::UnsupportedVersion
+                    || curvebook_format::ZipIndex::from_bytes_strict_budget(bytes, curvebook_format::ZipLimits::default())
+                        .ok()
+                        .is_some_and(|idx| idx.contains("manifest.json"));
+                if is_native_project {
+                    return Err(native_err);
+                }
+            }
         }
         if let Ok(report) = import_xlsx_bytes(bytes) {
             return load_import_report(report, "xlsx");

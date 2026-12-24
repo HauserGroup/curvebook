@@ -221,6 +221,48 @@ pub(crate) fn exec_graph_link_axes(ctx: &mut Ctx<'_>, params: GraphLinkAxesParam
         (gid, manual_limits, member_ids)
     };
 
+    let mut effective_manual_limits = effective_manual_limits;
+    let mut link_warnings: Vec<String> = Vec::new();
+    if effective_manual_limits.is_none() && ref_axis.segments.len() == 1 && final_members.len() >= 2 {
+        let member_limits: Vec<(Option<f64>, Option<f64>)> = final_members
+            .iter()
+            .filter_map(|sid| doc.graph_sheet(sid))
+            .map(|g| g.spec.axis_for_slot(slot).segments.first().map_or((None, None), |s| (s.min, s.max)))
+            .collect();
+        let any_manual = member_limits.iter().any(|(lo, hi)| lo.is_some() || hi.is_some());
+        let all_equal = member_limits.first().is_none_or(|first| member_limits.iter().all(|m| m == first));
+        if any_manual && !all_equal {
+            let all_bounded = member_limits.iter().all(|(lo, hi)| matches!((lo, hi), (Some(a), Some(b)) if a.is_finite() && b.is_finite() && a < b));
+            if all_bounded {
+                let min_lo = member_limits.iter().filter_map(|(lo, _)| *lo).fold(f64::INFINITY, f64::min);
+                let max_hi = member_limits.iter().filter_map(|(_, hi)| *hi).fold(f64::NEG_INFINITY, f64::max);
+                if min_lo.is_finite() && max_hi.is_finite() && min_lo < max_hi {
+                    effective_manual_limits = Some((min_lo, max_hi));
+                    if let Some(group) = doc.axis_link_groups.iter_mut().find(|g| g.id == group_id) {
+                        group.manual_limits = Some((min_lo, max_hi));
+                    }
+                    link_warnings.push(format!(
+                        "linked {} axis members had differing manual limits; aligned all members to shared range [{min_lo}, {max_hi}]",
+                        slot.as_str()
+                    ));
+                }
+            } else {
+                for sid in &final_members {
+                    if let Some(g) = doc.graph_sheet_mut(sid)
+                        && let Some(seg) = g.spec.axis_for_slot_mut(slot).segments.first_mut()
+                    {
+                        seg.min = None;
+                        seg.max = None;
+                    }
+                }
+                link_warnings.push(format!(
+                    "linked {} axis members had differing per-graph manual limits; cleared individual limits so all members share one auto-scaled range",
+                    slot.as_str()
+                ));
+            }
+        }
+    }
+
     if let Some((lo, hi)) = effective_manual_limits {
         for sid in &final_members {
             if let Some(g) = doc.graph_sheet_mut(sid) {
@@ -247,7 +289,8 @@ pub(crate) fn exec_graph_link_axes(ctx: &mut Ctx<'_>, params: GraphLinkAxesParam
             "members": member_strs,
             "manual_limits": effective_manual_limits,
         }),
-    ))
+    )
+    .with_warnings(link_warnings))
 }
 
 pub(crate) fn exec_graph_unlink_axes(ctx: &mut Ctx<'_>, params: GraphUnlinkAxesParams) -> Result<CommandOutcome, EngineError> {

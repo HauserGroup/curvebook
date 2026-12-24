@@ -516,3 +516,140 @@ fn paste_link_rejects_mismatched_internal_source_kind() {
         .expect_err("ResultSheet with data source_kind must fail");
     assert_eq!(err3.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn relative_save_keeps_external_link_relative_path_and_failed_save_preserves_doc() {
+    // CB-1662: saving to a relative path must absolutize before computing link relative paths, and
+    // a failed save must not alter in-memory link relative_path values.
+    let cwd = std::env::current_dir().unwrap();
+    let rel_dir_name = format!(
+        "target/tmp-cb1662-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+    );
+    let abs_dir = cwd.join(&rel_dir_name);
+    fs::create_dir_all(&abs_dir).unwrap();
+
+    let book = abs_dir.join("book.xlsx");
+    fs::write(&book, Workbook { sheets: vec![("S", &[&["X", "Y"], &["1", "10"], &["2", "20"]])], ..Default::default() }.bytes()).unwrap();
+
+    let mut s = Session::new();
+    s.execute("table.importXlsx", json!({ "path": book.display().to_string(), "link": true })).unwrap();
+
+    // 1) Save with absolute path -> relative_path is "book.xlsx".
+    let abs_proj = abs_dir.join("study.curvebook");
+    s.execute("project.save", json!({ "path": abs_proj.display().to_string() })).unwrap();
+    let rel_after_abs = s.document().data_sheets[0].linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
+    assert_eq!(rel_after_abs.as_deref(), Some("book.xlsx"));
+
+    // 2) Save again through a relative path -> relative_path must still be "book.xlsx".
+    let rel_proj = format!("{rel_dir_name}/study.curvebook");
+    s.execute("project.save", json!({ "path": rel_proj })).unwrap();
+    let rel_after_rel = s.document().data_sheets[0].linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
+    assert_eq!(rel_after_rel.as_deref(), Some("book.xlsx"));
+
+    // 3) A failed save to a read-only target elsewhere must leave in-memory relative_path intact.
+    let other_dir = abs_dir.join("a/b/c/d");
+    fs::create_dir_all(&other_dir).unwrap();
+    let ro_target = other_dir.join("locked.curvebook");
+    fs::write(&ro_target, b"locked").unwrap();
+    let mut perms = fs::metadata(&ro_target).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&ro_target, perms).unwrap();
+
+    let err = s.execute("project.save", json!({ "path": ro_target.display().to_string() })).expect_err("read-only target must fail");
+    assert_eq!(err.code, ErrorCode::Conflict);
+    let rel_after_fail = s.document().data_sheets[0].linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
+    assert_eq!(rel_after_fail.as_deref(), Some("book.xlsx"), "failed save must not mutate in-memory relative_path");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&ro_target, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut rw = fs::metadata(&ro_target).unwrap().permissions();
+        rw.set_readonly(false);
+        let _ = fs::set_permissions(&ro_target, rw);
+    }
+    let _ = fs::remove_dir_all(&abs_dir);
+}
+
+#[test]
+fn multi_sheet_xlsx_source_constants_relink_range_and_header_rows_zero() {
+    // CB-1803, CB-1804, CB-1805.
+    let ws = TempWorkspace::new("xlsx-1803-1805");
+    let book = ws.workdir.join("multi.xlsx");
+    fs::write(
+        &book,
+        Workbook {
+            sheets: vec![("S", &[&["1", "10"], &["2", "20"], &["3", "30"]]), ("Second", &[&["A", "B"], &["4", "40"], &["5", "50"]])],
+            ..Default::default()
+        }
+        .bytes(),
+    )
+    .unwrap();
+
+    // CB-1804: importing multiple worksheets with record_source_constants records each sheet's own name.
+    let mut s = Session::new();
+    s.execute("table.importXlsx", json!({ "path": book.display().to_string(), "sheets": ["S", "Second"], "record_source_constants": true })).unwrap();
+    assert_eq!(s.document().data_sheets.len(), 2);
+    let loc0 = s
+        .document()
+        .paired_info_sheet_id(&s.document().data_sheets[0].id)
+        .and_then(|iid| s.document().info_sheet(iid))
+        .and_then(|info| info.constants.iter().find(|c| c.name == "Source Location"))
+        .and_then(|c| match &c.value {
+            ConstantValue::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+    let loc1 = s
+        .document()
+        .paired_info_sheet_id(&s.document().data_sheets[1].id)
+        .and_then(|iid| s.document().info_sheet(iid))
+        .and_then(|info| info.constants.iter().find(|c| c.name == "Source Location"))
+        .and_then(|c| match &c.value {
+            ConstantValue::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+    assert_eq!(loc0, Some("S"));
+    assert_eq!(loc1, Some("Second"));
+
+    // CB-1803: link=true + header_rows=0 (with default has_header) uses 0 header rows for import,
+    // stored link header_rows, and propagate_title_header so relinkSource keeps rows consistent.
+    let mut s2 = Session::new();
+    s2.execute("table.importXlsx", json!({ "path": book.display().to_string(), "sheets": ["S"], "link": true, "header_rows": 0 })).unwrap();
+    let sheet_id = s2.document().data_sheets[0].id.as_str().to_owned();
+    let region_id = s2.document().data_sheets[0].linked_regions[0].id.clone();
+    assert_eq!(s2.document().data_sheets[0].archetype.row_count(), 3);
+    assert!(!s2.document().data_sheets[0].linked_regions[0].spec.placement.propagate_title_header);
+
+    // CB-1805: relinkSource with only xlsx_cell_range keeps the current worksheet ("S") and narrows to 2 rows.
+    s2.execute("table.relinkSource", json!({ "sheet_id": sheet_id, "region_id": region_id, "xlsx_cell_range": "A1:B2" })).unwrap();
+    let ds2 = &s2.document().data_sheets[0];
+    assert_eq!(ds2.linked_regions[0].target_range.end.row, 1, "xlsx_cell_range alone must narrow target range to 2 rows");
+    assert!(ds2.cell(CellCoord::new(2, 0, 0)).unwrap().active_number().is_none(), "row 3 outside A1:B2 must be cleared");
+    assert!(
+        matches!(
+            &ds2.linked_regions[0].spec.source,
+            LinkSource::ExternalXlsx { target: XlsxLinkTarget::WorksheetRange { sheet_name, cell_range }, .. }
+                if sheet_name == "S" && cell_range.as_deref() == Some("A1:B2")
+        ),
+        "relinkSource must keep worksheet S and apply A1:B2"
+    );
+
+    // CB-1805: conflicting xlsx_target + shorthand xlsx_cell_range must be rejected.
+    let conflict = s2
+        .execute(
+            "table.relinkSource",
+            json!({
+                "sheet_id": sheet_id,
+                "region_id": region_id,
+                "xlsx_target": { "kind": "worksheet_range", "sheet_name": "S" },
+                "xlsx_cell_range": "A1:B2"
+            }),
+        )
+        .expect_err("conflicting xlsx_target + xlsx_cell_range must fail");
+    assert_eq!(conflict.code, ErrorCode::BadInput);
+}

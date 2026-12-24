@@ -380,33 +380,72 @@ fn apply_marker_to_gdo(
     val: &Value,
 ) -> Result<(), EngineError> {
     if val.is_null() {
-        if let GraphicalDataObject::ScatterAndLine { marker, .. } | GraphicalDataObject::BeforeAfterLines { marker, .. } = gdo {
-            *marker = None;
-            overrides.marker_shape = false;
-            overrides.marker_size_pt = false;
-            overrides.marker_stroke_width_pt = false;
+        match gdo {
+            GraphicalDataObject::ScatterAndLine { marker, .. }
+            | GraphicalDataObject::BeforeAfterLines { marker, .. }
+            | GraphicalDataObject::Raincloud { marker, .. } => {
+                *marker = None;
+                overrides.marker_shape = false;
+                overrides.marker_size_pt = false;
+                overrides.marker_stroke_width_pt = false;
+                return Ok(());
+            }
+            GraphicalDataObject::AlignedDotPlot { .. } => {
+                return Err(bad_input("`marker` cannot be removed on an aligned dot plot series"));
+            }
+            _ => {
+                return Err(bad_input("`marker` is not supported for this series plot type"));
+            }
         }
-        return Ok(());
     }
+    let patch: MarkerPatch = deserialize_patch(val, "`marker`")?;
+    let creates_missing_marker = patch.shape.is_some() || val.as_object().is_some_and(serde_json::Map::is_empty);
     match gdo {
         GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
-            let mut style = marker.unwrap_or_else(|| {
+            if let Some(style) = marker.as_mut() {
+                apply_parsed_marker_patch(style, overrides, &patch)?;
+            } else if creates_missing_marker {
                 let base = line.map_or(Rgba8::BLACK, |l| l.color);
-                MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() }
-            });
-            apply_marker_patch(&mut style, overrides, val)?;
-            *marker = Some(style);
+                let mut style = MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() };
+                apply_parsed_marker_patch(&mut style, overrides, &patch)?;
+                *marker = Some(style);
+            } else {
+                let mut dummy = MarkerStyle::default();
+                let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
+                apply_parsed_marker_patch(&mut dummy, &mut dummy_ov, &patch)?;
+            }
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            let mut style = marker.unwrap_or_else(|| MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() });
-            apply_marker_patch(&mut style, overrides, val)?;
-            *marker = Some(style);
+            if let Some(style) = marker.as_mut() {
+                apply_parsed_marker_patch(style, overrides, &patch)?;
+            } else if creates_missing_marker {
+                let mut style = MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() };
+                apply_parsed_marker_patch(&mut style, overrides, &patch)?;
+                *marker = Some(style);
+            } else {
+                let mut dummy = MarkerStyle::default();
+                let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
+                apply_parsed_marker_patch(&mut dummy, &mut dummy_ov, &patch)?;
+            }
         }
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_marker_patch(marker, overrides, val)?,
+        GraphicalDataObject::Raincloud { marker, fill_color, .. } => {
+            if let Some(style) = marker.as_mut() {
+                apply_parsed_marker_patch(style, overrides, &patch)?;
+            } else if creates_missing_marker {
+                let mut style = MarkerStyle { fill_color: *fill_color, stroke_color: *fill_color, ..MarkerStyle::default() };
+                apply_parsed_marker_patch(&mut style, overrides, &patch)?;
+                *marker = Some(style);
+            } else {
+                let mut dummy = MarkerStyle::default();
+                let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
+                apply_parsed_marker_patch(&mut dummy, &mut dummy_ov, &patch)?;
+            }
+        }
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_parsed_marker_patch(marker, overrides, &patch)?,
         _ => {
-            let mut dummy = MarkerStyle::default();
-            let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
-            apply_marker_patch(&mut dummy, &mut dummy_ov, val)?;
+            return Err(bad_input("`marker` is not supported for this series plot type").with_remediation(
+                "Switch the graph or series to a plot type that displays data markers (scatter, aligned dot, before-after, or raincloud).",
+            ));
         }
     }
     Ok(())
@@ -450,6 +489,10 @@ fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, overrides: &mut curvebook_do
         if is_none_kind {
             *line = None;
             overrides.line_stroke_width_pt = false;
+            return Ok(());
+        }
+        let creates_missing_line = parsed_kind.is_some() || val.as_object().is_some_and(serde_json::Map::is_empty);
+        if line.is_none() && !creates_missing_line {
             return Ok(());
         }
         let mut style = line.unwrap_or_else(|| ConnectingLineStyle {
@@ -511,8 +554,11 @@ struct MarkerPatch {
     stroke_width_pt: Option<f64>,
 }
 
-fn apply_marker_patch(marker: &mut MarkerStyle, overrides: &mut curvebook_doc::SeriesStyleOverrideFlags, val: &Value) -> Result<(), EngineError> {
-    let patch: MarkerPatch = deserialize_patch(val, "`marker`")?;
+fn apply_parsed_marker_patch(
+    marker: &mut MarkerStyle,
+    overrides: &mut curvebook_doc::SeriesStyleOverrideFlags,
+    patch: &MarkerPatch,
+) -> Result<(), EngineError> {
     if let Some(ref shape) = patch.shape {
         marker.shape = parse_marker_shape(shape)?;
         overrides.marker_shape = true;

@@ -25,7 +25,7 @@ use crate::cmd::Ctx;
 use crate::cmd::analysis::{json_contains_null, json_object_has_all_keys, merge_json_struct, strip_keys, strip_null_default_keys};
 use crate::cmd::graph_presets::{
     GraphPreset, GraphPresetOptions, apply_graph_kind_only, apply_graph_preset, default_preset_for_kind, presets as graph_preset_catalog,
-    validate_graph_preset_options,
+    validate_graph_preset_options_with_current_arrangement,
 };
 use crate::cmd::helpers::{
     bad_input, bad_input_ptr, next_unique_sheet_id, next_unique_sheet_id_excluding, parse_serde_enum, parse_sheet_id, require_graph_sheet,
@@ -54,16 +54,59 @@ pub(in crate::cmd) fn configure_histogram_from_frequency_spec(
     preserve_display_style: bool,
     preserve_cumulative: bool,
 ) {
+    let eff_cumulative = if preserve_cumulative { spec.histogram.cumulative } else { fd.output_mode.is_cumulative() };
+    let eff_output_mode = fd.output_mode.with_cumulative(eff_cumulative);
     spec.x_axis.title = String::from("Bin center");
-    spec.y_axis.title = fd.output_mode.label().to_owned();
+    let cur_y = spec.y_axis.title.trim();
+    if !preserve_cumulative || cur_y.is_empty() || cur_y == "Y" || is_default_frequency_y_title(cur_y) {
+        spec.y_axis.title = eff_output_mode.label().to_owned();
+    }
     spec.histogram = HistogramSpec {
         display_style: if preserve_display_style { spec.histogram.display_style } else { HistogramDisplayStyle::Bars },
-        cumulative: if preserve_cumulative { spec.histogram.cumulative } else { fd.output_mode.is_cumulative() },
+        cumulative: eff_cumulative,
         show_gaussian_overlay: fd.overlay_gaussian,
         binning_rule: fd.binning_rule,
-        output_mode: fd.output_mode,
+        output_mode: eff_output_mode,
         ..HistogramSpec::default()
     };
+}
+
+fn parse_requested_kind_for_preset(val: &Value, preset: &GraphPreset) -> Result<Option<GraphKind>, EngineError> {
+    match val {
+        Value::Null => Ok(None),
+        Value::String(s) if s.trim().is_empty() => Ok(None),
+        Value::String(s) if s.trim().eq_ignore_ascii_case("diagnostic") && matches!(preset.graph_kind, GraphKind::Diagnostic(_)) => {
+            Ok(Some(preset.graph_kind))
+        }
+        v => parse_graph_kind(v).map(Some).map_err(|e| bad_input_ptr("/kind", e.message())),
+    }
+}
+
+fn preset_accepts_requested_kind(preset: &GraphPreset, req_kind: GraphKind, resolved: GraphKind) -> bool {
+    if req_kind == resolved {
+        return true;
+    }
+    if matches!(resolved, GraphKind::Diagnostic(_)) {
+        if matches!(req_kind, GraphKind::Diagnostic(_)) {
+            return true;
+        }
+        let compat_table = match req_kind {
+            GraphKind::Xy => Some(curvebook_doc::TableKind::Xy),
+            GraphKind::Column => Some(curvebook_doc::TableKind::Column),
+            GraphKind::Grouped => Some(curvebook_doc::TableKind::Grouped),
+            GraphKind::Contingency => Some(curvebook_doc::TableKind::Contingency),
+            GraphKind::Survival => Some(curvebook_doc::TableKind::Survival),
+            GraphKind::PartsOfWhole => Some(curvebook_doc::TableKind::PartsOfWhole),
+            GraphKind::MultipleVariables => Some(curvebook_doc::TableKind::MultipleVariables),
+            GraphKind::Histogram | GraphKind::Diagnostic(_) => None,
+        };
+        if let Some(tk) = compat_table
+            && preset.compatible_tables.contains(&tk)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn resolved_y_error_bar_metric(spec: &GraphSpec) -> Option<curvebook_doc::ErrorBarMetric> {
@@ -79,8 +122,21 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
     let preset_and_kind: Option<(&'static GraphPreset, GraphKind)> = match option_id {
         Some(opt) => {
             let preset = lookup_preset_strict(opt)?;
-            let req = params.kind.as_ref().and_then(|v| parse_graph_kind(v).ok());
-            Some((preset, preset.resolve_kind(req, Some(ds.kind()))))
+            let req = match params.kind.as_ref() {
+                None => None,
+                Some(v) => parse_requested_kind_for_preset(v, preset)?,
+            };
+            let resolved = preset.resolve_kind(req, Some(ds.kind()));
+            if let Some(req_kind) = req
+                && !preset_accepts_requested_kind(preset, req_kind, resolved)
+            {
+                return Err(bad_input_ptr(
+                    "/kind",
+                    format!("graph preset `{}` does not support `kind: {req_kind:?}` (preset resolves to `{resolved:?}`)", preset.id),
+                )
+                .with_remediation("Choose a compatible `kind` for this `option_id`, or omit `kind` to use the preset default."));
+            }
+            Some((preset, resolved))
         }
         None => params.kind.as_ref().map(parse_graph_kind).transpose()?.map(|k| (default_preset_for_kind(k), k)),
     };
@@ -315,26 +371,40 @@ pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams)
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let explicit_preset = option_id.map(lookup_preset_strict).transpose()?;
     let requested_kind = match explicit_preset {
-        Some(_) => parse_graph_kind(&params.kind).ok(),
+        Some(preset) => parse_requested_kind_for_preset(&params.kind, preset)?,
         None => Some(parse_graph_kind(&params.kind).map_err(|e| bad_input_ptr("/kind", e.message()))?),
     };
     let options = parse_preset_options(&params)?;
     let reset_series = params.reset_series_style.unwrap_or(true);
 
-    let source_table_kind = {
+    let (source_table_kind, current_grouped_arrangement) = {
         let doc = ctx.session.document();
         let graph = require_graph_sheet(doc, &id)?;
-        resolve_source_data_sheet(doc, &graph.spec.primary_source_sheet_id).map(curvebook_doc::DataSheet::kind)
+        (resolve_source_data_sheet(doc, &graph.spec.primary_source_sheet_id).map(curvebook_doc::DataSheet::kind), graph.spec.grouped_arrangement)
     };
 
     let (preset, kind) = match explicit_preset {
-        Some(preset) => (preset, preset.resolve_kind(requested_kind, source_table_kind)),
+        Some(preset) => {
+            let resolved = preset.resolve_kind(requested_kind, source_table_kind);
+            if let Some(req_kind) = requested_kind
+                && !preset_accepts_requested_kind(preset, req_kind, resolved)
+            {
+                return Err(bad_input_ptr(
+                    "/kind",
+                    format!("graph preset `{}` does not support `kind: {req_kind:?}` (preset resolves to `{resolved:?}`)", preset.id),
+                )
+                .with_remediation("Choose a compatible `kind` for this `option_id`, or omit `option_id`."));
+            }
+            (preset, resolved)
+        }
         None => {
             let resolved = requested_kind.ok_or_else(|| bad_input_ptr("/kind", "invalid graph `kind`"))?;
             (default_preset_for_kind(resolved), resolved)
         }
     };
-    validate_graph_preset_options(preset, kind, &options)?;
+    let effective_arrangement_override =
+        if explicit_preset.is_none() && options.grouped_arrangement.is_none() { Some(current_grouped_arrangement) } else { None };
+    validate_graph_preset_options_with_current_arrangement(preset, kind, &options, effective_arrangement_override)?;
     if !reset_series && let Some(ptr) = options.first_series_override_pointer() {
         return Err(bad_input_ptr(ptr, format!("`{}` cannot be combined with `reset_series_style: false`", ptr.strip_prefix('/').unwrap_or(ptr)))
             .with_remediation("Set `reset_series_style: true` (or omit it) to apply series-level preset overrides, or remove the series override."));
@@ -451,7 +521,12 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         ],
     );
 
-    let (kind, series_count) = mutate_graph_sheet(&mut ctx.session.doc, &id, false, true, |doc, current_spec| {
+    let (old_x, old_y) = {
+        let g = require_graph_sheet(&ctx.session.doc, &id)?;
+        (g.spec.x_axis.clone(), g.spec.y_axis.clone())
+    };
+
+    let (kind, series_count, new_x, new_y) = mutate_graph_sheet(&mut ctx.session.doc, &id, false, true, |doc, current_spec| {
         let mut merged = merge_graph_spec_patch(current_spec, &patch_clean)?;
         if let Some(cld_val) = merged.get_mut("compact_letter_display")
             && let Some(cld_obj) = cld_val.as_object_mut()
@@ -531,9 +606,30 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         } else if patch.get("palette").is_some() && patch.get("series").is_none() && new_spec.palette != current_spec.palette {
             new_spec.recolor_palette_bound_series(current_spec.palette);
         }
+        for (slot, old_axis, new_axis) in [(AxisSlot::X, &old_x, &new_spec.x_axis), (AxisSlot::Y, &old_y, &new_spec.y_axis)] {
+            if let Some(group) = doc.axis_link_group_for_graph(&id, slot)
+                && group.members.len() >= 2
+                && !old_axis.has_compatible_link_structure(new_axis)
+            {
+                return Err(EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!(
+                        "cannot change scale transform or axis breaks on linked {} axis (group `{}`) via `graph.setSpec`; use `graph.setAxes` with `propagate_to_link_group: true` or unlink first",
+                        slot.as_str(),
+                        group.id
+                    ),
+                )
+                .with_remediation(
+                    "Use `graph.setAxes` with `propagate_to_link_group: true` to update all linked graphs together, or run `graph.unlinkAxes` first.",
+                ));
+            }
+        }
         *current_spec = new_spec;
-        Ok((current_spec.kind, current_spec.series.len()))
+        Ok((current_spec.kind, current_spec.series.len(), current_spec.x_axis.clone(), current_spec.y_axis.clone()))
     })?;
+
+    sync_linked_axis_after_edit(&mut ctx.session.doc, &id, AxisSlot::X, &old_x, &new_x, false);
+    sync_linked_axis_after_edit(&mut ctx.session.doc, &id, AxisSlot::Y, &old_y, &new_y, false);
 
     let graph = require_graph_sheet_mut(&mut ctx.session.doc, &id)?;
     if let Some(title) = params.title {

@@ -68,6 +68,7 @@ pub(crate) struct SavedProjectViaPolicy {
     pub(crate) bytes_len: usize,
     pub(crate) saved_path: PathBuf,
     pub(crate) saved_fingerprint: Option<FileFingerprint>,
+    pub(crate) durability_warnings: Vec<String>,
 }
 
 /// Guard inputs passed to the shared engine write choke point (`R30.1`, `CB-179`..`CB-181`).
@@ -503,6 +504,16 @@ impl ExternalPathPolicy {
         kind: WriteTargetKind,
         guard: &WriteGuardContext<'_>,
     ) -> Result<FileFingerprint, EngineError> {
+        self.write_guarded_bytes_outcome(raw_path, bytes, kind, guard).map(|outcome| outcome.fingerprint)
+    }
+
+    pub(crate) fn write_guarded_bytes_outcome(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        kind: WriteTargetKind,
+        guard: &WriteGuardContext<'_>,
+    ) -> Result<curvebook_platform::AtomicWriteOutcome, EngineError> {
         validate_raw_path(raw_path, "output path")?;
         match self.guard_for_write(raw_path)? {
             Some(workdir_guard) => {
@@ -524,7 +535,7 @@ impl ExternalPathPolicy {
                     None
                 };
                 let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint).with_preserve_os_metadata(true);
-                workdir_guard.write_atomic_guarded(raw_path, bytes, &atomic_guard).map_err(|err| map_write_platform_err(err, raw_path))
+                workdir_guard.write_atomic_guarded_outcome(raw_path, bytes, &atomic_guard).map_err(|err| map_write_platform_err(err, raw_path))
             }
             None => {
                 let resolved = PathBuf::from(raw_path);
@@ -544,7 +555,7 @@ impl ExternalPathPolicy {
                     None
                 };
                 let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint).with_preserve_os_metadata(true);
-                write_resolved_atomic_guarded(&resolved, raw_path, bytes, &atomic_guard)
+                write_resolved_atomic_guarded_outcome(&resolved, raw_path, bytes, &atomic_guard)
             }
         }
     }
@@ -736,6 +747,7 @@ impl ExternalPathPolicy {
                         bytes_len: saved.bytes_len,
                         saved_path: dir.display_root().to_path_buf(),
                         saved_fingerprint: saved.fingerprint,
+                        durability_warnings: Vec::new(),
                     })
                 } else {
                     if wg.is_dir(raw_path).map_err(|err| map_write_platform_err(err, raw_path))? {
@@ -757,13 +769,14 @@ impl ExternalPathPolicy {
                         None => save_project_bytes(doc)?,
                     };
                     let bytes_len = archive_bytes.len();
-                    let fp = self.write_guarded_bytes(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
+                    let outcome = self.write_guarded_bytes_outcome(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
                     Ok(SavedProjectViaPolicy {
                         used_unpacked: false,
                         archive_bytes,
                         bytes_len,
                         saved_path: display_path,
-                        saved_fingerprint: Some(fp),
+                        saved_fingerprint: Some(outcome.fingerprint),
+                        durability_warnings: outcome.durability_warning.into_iter().collect(),
                     })
                 }
             }
@@ -781,6 +794,7 @@ impl ExternalPathPolicy {
                         bytes_len: saved.bytes_len,
                         saved_path: resolved,
                         saved_fingerprint: saved.fingerprint,
+                        durability_warnings: Vec::new(),
                     })
                 } else {
                     let archive_bytes = match pre_serialized {
@@ -788,8 +802,15 @@ impl ExternalPathPolicy {
                         None => save_project_bytes(doc)?,
                     };
                     let bytes_len = archive_bytes.len();
-                    let fp = self.write_guarded_bytes(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
-                    Ok(SavedProjectViaPolicy { used_unpacked: false, archive_bytes, bytes_len, saved_path: resolved, saved_fingerprint: Some(fp) })
+                    let outcome = self.write_guarded_bytes_outcome(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
+                    Ok(SavedProjectViaPolicy {
+                        used_unpacked: false,
+                        archive_bytes,
+                        bytes_len,
+                        saved_path: resolved,
+                        saved_fingerprint: Some(outcome.fingerprint),
+                        durability_warnings: outcome.durability_warning.into_iter().collect(),
+                    })
                 }
             }
         }
@@ -897,12 +918,12 @@ fn map_read_platform_err(err: PlatformError, raw_path: &str, label: &str) -> Eng
     }
 }
 
-fn write_resolved_atomic_guarded(
+fn write_resolved_atomic_guarded_outcome(
     resolved: &Path,
     display_path: &str,
     bytes: &[u8],
     guard: &AtomicWriteGuard,
-) -> Result<FileFingerprint, EngineError> {
+) -> Result<curvebook_platform::AtomicWriteOutcome, EngineError> {
     if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|err| {
             EngineError::with_code(ErrorCode::IoError, format!("failed to create output directory `{}`: {err}", parent.display()))
@@ -911,7 +932,7 @@ fn write_resolved_atomic_guarded(
                 .with_details(json!({ "path": display_path }))
         })?;
     }
-    curvebook_platform::fs::write_atomic_guarded(resolved, bytes, guard).map_err(|err| map_write_platform_err(err, display_path))
+    curvebook_platform::fs::write_atomic_guarded_outcome(resolved, bytes, guard).map_err(|err| map_write_platform_err(err, display_path))
 }
 
 fn expected_unpacked_fingerprint(target_path: &Path, guard: &WriteGuardContext<'_>) -> Option<FileFingerprint> {

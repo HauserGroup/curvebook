@@ -4,10 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_chart::scene::preflight_check_scene_with_typography;
 use curvebook_chart::{
-    ChartScene, ChartWarning, CompileOptions, compile_graph_for_export, compile_graph_with_typography, compile_layout_for_export,
+    ChartScene, ChartWarning, CompileOptions, ScenePrimitive, compile_graph_for_export, compile_graph_with_typography, compile_layout_for_export,
     compile_layout_with_typography,
 };
-use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_doc::{ErrorCode, ProjectDocument, ResultSheet, ResultStatus, SheetId};
+use curvebook_math::SafeClamp;
 use curvebook_render::{MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderTargetSpec};
 use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
 
@@ -289,6 +290,29 @@ pub(super) fn append_strict_preflight_warnings(warnings: &mut Vec<ChartWarning>,
     }
 }
 
+/// Return a `pending_result_sheet` warning when `rs` is awaiting recalculation (`CB-1694`).
+pub(crate) fn pending_result_sheet_warning(rs: &ResultSheet) -> Option<ChartWarning> {
+    matches!(rs.status, ResultStatus::Dirty)
+        .then(|| ChartWarning::new("pending_result_sheet", format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id)))
+}
+
+/// Shared transparency detector for EMF exports across standalone EMF and OOXML figures (`CB-1703`, `CB-1781`).
+pub(super) fn append_emf_transparency_warning(warnings: &mut Vec<ChartWarning>, scene: &ChartScene) {
+    let has_translucent = scene.primitives.iter().any(|p| match p {
+        ScenePrimitive::Path { fill, stroke, .. } => {
+            fill.as_ref().is_some_and(|f| f.color.a > 0 && f.color.a < 255) || stroke.as_ref().is_some_and(|s| s.color.a > 0 && s.color.a < 255)
+        }
+        ScenePrimitive::Text(t) => t.color.a > 0 && t.color.a < 255,
+        _ => false,
+    });
+    if has_translucent && !warnings.iter().any(|w| w.code == "emf_translucent_fill_flattened") {
+        warnings.push(ChartWarning::new(
+            "emf_translucent_fill_flattened",
+            "EMF vector export flattens translucent fills, strokes, and text against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
+        ));
+    }
+}
+
 /// Compile a specific graph or layout sheet into a [`ChartScene`] using the global default [`ExportTypography`].
 ///
 /// # Errors
@@ -401,6 +425,26 @@ pub(super) fn check_raster_dim_bounds(w_f: f64, h_f: f64, dpi_val: u16, max_dim:
     Ok((w_f as u32, h_f as u32))
 }
 
+/// Compute effective DPI from pixel size and scene point size when caller omitted `dpi` (`CB-1779`, `CB-1788`).
+///
+/// NOTE(@integrator): delegate to `RenderTargetSpec::from_scene_strict` / `effective_dpi_for_pixels`
+/// once `fix/wave2-text-export` merges.
+fn effective_dpi_for_pixels(scene: &ChartScene, width_px: u32, height_px: u32, fallback_dpi: u16) -> u16 {
+    let sx = f64::from(width_px) / scene.width_pt;
+    let sy = f64::from(height_px) / scene.height_pt;
+    let scale = if (sx - sy).abs() <= 1e-3 * sx.max(sy) {
+        0.5 * (sx + sy)
+    } else if sx.is_finite() && sx > 0.0 && sy.is_finite() && sy > 0.0 {
+        // Non-uniform explicit pixel override keeps fallback DPI, matching `RenderTargetSpec::from_scene_capped`.
+        return fallback_dpi;
+    } else {
+        return fallback_dpi;
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rounded = (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
+    rounded
+}
+
 /// Resolve strict raster dimensions from scene point size, explicit pixel overrides, or DPI.
 ///
 /// # Errors
@@ -470,5 +514,10 @@ pub fn resolve_strict_raster_target(
         .with_remediation("Reduce `width_px`, `height_px`, or `dpi`.")
         .with_details(json!({ "total_pixels": total_pixels, "max_pixels": MAX_RASTER_PIXELS, "width_px": w, "height_px": h, "dpi": dpi_val })));
     }
-    Ok(RenderTargetSpec { width_px: w, height_px: h, dpi: dpi_val })
+    let resolved_dpi = match (dpi, width_px, height_px) {
+        (Some(explicit), _, _) => explicit,
+        (None, Some(_), None) | (None, None, Some(_)) | (None, Some(_), Some(_)) => effective_dpi_for_pixels(scene, w, h, dpi_val),
+        (None, None, None) => dpi_val,
+    };
+    Ok(RenderTargetSpec { width_px: w, height_px: h, dpi: resolved_dpi })
 }

@@ -25,7 +25,7 @@ pub(crate) use axis_series_patch::default_series_like;
 pub(super) use helpers::resolve_source_data_sheet_slices;
 pub(super) use helpers::{
     parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rect_pt, parse_rgba8, resolve_graph_create_source_sheet, safe_scale_ratio,
-    scale_finite, scale_rect_pt, validate_graph_spec_in_doc,
+    scale_finite, scale_locked_rect_pt, scale_rect_pt, validate_graph_spec_in_doc,
 };
 pub(crate) use overlays::{
     exec_graph_add_annotation, exec_graph_add_comparison_brackets, exec_graph_set_compact_letter_display, exec_graph_set_regression_overlay,

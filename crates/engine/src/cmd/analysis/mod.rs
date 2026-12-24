@@ -310,7 +310,26 @@ pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> 
     let (report, _) =
         dag::recalculate_project_with_links_report_cached(&mut session.doc, None, Some(ctx.cancelled), true, &mut session.recalc_fingerprints)?;
     let recalculated = report.total_updated();
-    Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
+    let failed_sheets = dag::collect_failed_result_sheets_for_ids(&session.doc, &report.failed_result_sheets);
+    let failed_json: Vec<Value> = failed_sheets.iter().map(dag::FailedResultSheet::to_json).collect();
+    let mut warnings: Vec<String> = failed_sheets.iter().map(|f| format!("analysis `{}` failed ({}): {}", f.sheet_id, f.code, f.message)).collect();
+    warnings.extend(report.warning_messages());
+    let message = if failed_sheets.is_empty() {
+        String::from("ran analysis pipeline")
+    } else {
+        let ids: Vec<&str> = failed_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+        format!("ran analysis pipeline with {} failed result sheet(s): {}", failed_sheets.len(), ids.join(", "))
+    };
+    Ok(CommandOutcome::mutated(
+        "analyze.run",
+        message,
+        json!({
+            "recalculated_sheets": recalculated,
+            "failed_count": failed_sheets.len(),
+            "failed_result_sheets": failed_json,
+        }),
+    )
+    .with_warnings(warnings))
 }
 
 pub(crate) fn exec_transform_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
@@ -743,6 +762,9 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
     }
     regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
+    if explicit_sel && source_kind == curvebook_doc::TableKind::MultipleVariables {
+        clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, &combined, cleaned_patch_val.as_ref());
+    }
     updated.update_kind(next_kind);
     if let AnalysisKind::PValueStack(ref mut ps) = updated.kind {
         if explicit_sel && !explicit_col && !updated.selected_data_sets.is_empty() {
@@ -780,7 +802,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         )
         .with_remediation("Choose an analysis kind compatible with the source table archetype."));
     }
-    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
+    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, (kind_replaced || explicit_sel).then_some(explicit_empty_selection))?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
@@ -859,12 +881,17 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
         updated.selected_data_sets.clone()
     };
 
+    let selection_changed = parsed.selected_data_sets.is_some() || parsed.clear_selected_data_sets == Some(true);
+    let explicit_empty_retarget = parsed.clear_selected_data_sets == Some(true) || parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     updated.retarget_source(new_source.clone(), new_table_kind, next_selected)?;
     if source_changed && let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
         ba.xy_compare_x_vs_y = None;
     }
+    if (source_changed || selection_changed) && new_table_kind == curvebook_doc::TableKind::MultipleVariables {
+        clear_mv_default_columns_for_retarget(&mut updated.kind);
+    }
     let new_source_ds = require_analyzable_data_sheet(doc, &new_source)?;
-    validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, None)?;
+    validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, (source_changed || selection_changed).then_some(explicit_empty_retarget))?;
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
@@ -889,6 +916,63 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
         }
     }
     Ok(outcome)
+}
+
+fn clear_unexplicit_mv_columns_on_selection_change(kind: &mut AnalysisKind, combined: &Value, patch: Option<&Value>) {
+    let has_explicit = |keys: &[&str]| keys.iter().any(|k| combined.get(*k).is_some() || patch.is_some_and(|p| p.get(*k).is_some()));
+    match kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            if !has_explicit(&["mv_group_column", "group_column"]) {
+                tg.mv_group_column = None;
+            }
+            if !has_explicit(&["mv_response_column", "response_column"]) {
+                tg.mv_response_column = None;
+            }
+        }
+        AnalysisKind::NonlinearRegression(nl) => {
+            if !has_explicit(&["mv_x_columns", "x_columns", "x_column"]) {
+                nl.mv_x_columns.clear();
+            }
+            if !has_explicit(&["mv_y_column", "y_column"]) {
+                nl.mv_y_column = None;
+            }
+            if !has_explicit(&["mv_y_columns", "y_columns"]) {
+                nl.mv_y_columns.clear();
+            }
+            if !has_explicit(&["mv_group_columns", "group_columns", "group_column"]) {
+                nl.mv_group_columns.clear();
+            }
+        }
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
+            mv_time_column,
+            mv_status_column,
+            mv_status_columns,
+            mv_group_column,
+            mv_group_columns,
+            ..
+        }) => {
+            if !has_explicit(&["mv_time_column", "time_column"]) {
+                *mv_time_column = None;
+            }
+            if !has_explicit(&["mv_status_column", "status_column"]) {
+                *mv_status_column = None;
+            }
+            if !has_explicit(&["mv_status_columns", "status_columns"]) {
+                mv_status_columns.clear();
+            }
+            if !has_explicit(&["mv_group_column", "group_column"]) {
+                *mv_group_column = None;
+            }
+            if !has_explicit(&["mv_group_columns", "group_columns"]) {
+                mv_group_columns.clear();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn clear_mv_default_columns_for_retarget(kind: &mut AnalysisKind) {
+    clear_unexplicit_mv_columns_on_selection_change(kind, &Value::Null, None);
 }
 
 fn map_analysis_failure_code(code: ErrorCode, message: &str) -> ErrorCode {

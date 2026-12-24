@@ -32,9 +32,10 @@ pub use control_auth::{
     MAX_CONTROL_TOKEN_BYTES, MIN_CONTROL_TOKEN_BYTES, PendingControlChallenge, decode_hex_32, encode_hex_32, hmac_sha256,
 };
 pub use fs::{
-    AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, PathWriteLockGuard, acquire_path_write_lock,
+    AtomicWriteGuard, AtomicWriteOutcome, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, PathWriteLockGuard, acquire_path_write_lock,
     open_regular_file_readonly, paths_refer_to_same_file, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8,
-    sweep_stale_temp_files, sync_dir, write_atomic, write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook,
+    sweep_stale_temp_files, sync_dir, write_atomic, write_atomic_guarded, write_atomic_guarded_outcome, write_atomic_guarded_with_hook,
+    write_atomic_guarded_with_hook_outcome, write_atomic_with_hook,
 };
 #[cfg(feature = "confined-fs")]
 pub use path_guard::PATH_PARAM_KEYS;
