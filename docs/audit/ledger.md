@@ -2153,3 +2153,121 @@ No finding recorded.
 - Reproduced with temporary probes, removed afterwards: CB-1662 to CB-1670, apart from the parts marked as only read. CB-1661 was only read.
 - Not settled: finished task results are limited by number, not size; opening a folder on Windows when the path contains spaces needs a check on Windows.
 - Reported sound by the reviewer, not rerun: private files, the subprocess runner, control authentication, locks, task states, cancellation, single-command replies, separate read and write roots, and resources.
+
+#### Section: data transforms, conversions and imports
+
+##### Pass 1: bugs
+
+### CB-1671 — Transformed confidence intervals can exclude the estimate
+- **Severity:** `P1`
+- **Location:** `crates/transform/src/ops/math.rs` (`convert_parametric_row_to_asymmetric_ci`, `transform_explicit_limits`, `transform_mean_low_high`, `transform_parametric_summary`)
+- **Evidence:** Only the two ends of the interval are transformed, then sorted. That is wrong when the interval contains a turning point or a point where the function is undefined. Reproduced with asymmetric endpoints and no warning: mean 1, SD 0.5, n 3 under the reciprocal gives 1 with limits −4.13 to 0.446; mean 0, SD 1, n 5 under the square gives 0 with both limits 1.54. With the default setting, the square of mean 0, SD 1 is stored with SD 0. Tables with explicit limits were only read.
+- **Trigger / Impact:** Reciprocal, square and similar transforms of summary data whose interval crosses 0. The stored interval is wrong, and so are plots and analyses that use it.
+- **Suggested Fix:** Check whether the interval contains a turning point or an undefined point. Include the turning point's value, or leave the limits empty with a warning.
+
+### CB-1672 — The asymmetric interval option is ignored when only some columns are selected
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/ops/math.rs` (`transform_datasets_with_ci`)
+- **Evidence:** The option applies only when every data set is selected. Reproduced with three columns of mean 10, SD 2, n 4 and log10: with all selected the result has limits 0.8336 to 1.1200; with two selected it is mean and SD 0.0880. No warning.
+- **Trigger / Impact:** Transforming a subset of columns gives a different kind of error than requested.
+- **Suggested Fix:** Convert the selected columns, or refuse the combination.
+
+### CB-1673 — Derived columns change value when the filter mentions them
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/ops/select.rs` (`prepare_select_input`)
+- **Evidence:** Derived columns are calculated after filtering, unless the filter refers to one, in which case all are calculated before it. Reproduced with A = 1, 2, 10, B = 1, 1, 0 and D = `A / max(A) OVER ()`: the filter `B > 0` gives D = 0.5, 1; `B > 0 and D >= 0` keeps the same rows but gives D = 0.1, 0.2.
+- **Trigger / Impact:** Derived columns that summarise several rows, such as normalising to a maximum or mean.
+- **Suggested Fix:** Use one documented order, or require the user to choose.
+
+### CB-1674 — Converting a grouped table pools groups that share a title without warning
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/archetype_convert/to_mv.rs` (`convert_grouped_reps_to_mv`, `convert_grouped_summary_to_mv`)
+- **Evidence:** Reproduced with two columns titled `Drug` holding 1 and 9: both rows get the factor level `Drug`, and the result says `lossy: false` with no warnings. The conversion from XY tables warns. The summary version was only read.
+- **Trigger / Impact:** Repeated titles. Two groups become one in later analyses.
+- **Suggested Fix:** Give the same warning as the XY conversion.
+
+### CB-1675 — Wrapping imported values into rows shifts them after blank or missing cells
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/import.rs` (`apply_stage3_reshape`), `crates/ui-egui/src/import_state/preview_eval.rs` (`RowWrapBlock`)
+- **Evidence:** Reproduced for a linked file `1,2,3`, blank line, `4,5,6` wrapped at 3 per row: the table holds 1, 2, 3 / empty, 4, 5 / 6, with or without skipping blanks. By reading: the preview and unlinked import drop every empty value, which gives 1, 2, 3 / 4, 5, 6 here, but turns `1,,3,4` at 2 per row into 1, 3 / 4.
+- **Trigger / Impact:** Plate or block data with blank lines or missing wells. Values land in the wrong column, and the preview differs from the linked result.
+- **Suggested Fix:** Use one function for both: drop blank lines, and keep missing cells inside a line.
+
+### CB-1676 — Stacking imported columns closes gaps in short rows
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`apply_stage3_reshape`, `ByColumns`)
+- **Evidence:** Reproduced with lines `1,2`, `3`, `5,6` stacked at 3 per column: the second column is 2, 6 instead of 2, empty, 6.
+- **Trigger / Impact:** Files with uneven line lengths. Later values move up a row.
+- **Suggested Fix:** Fill short lines with empty cells before stacking.
+
+### CB-1677 — Column titles of linked imports are read as data
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`apply_stage2_filter`, `header_cell_title`)
+- **Evidence:** Reproduced: the titles `0.10` and `007` become `0.1` and `7`, and `NA` and `Drug*` are dropped, so the target keeps its old titles.
+- **Trigger / Impact:** Concentrations, codes or marked names used as titles.
+- **Suggested Fix:** Take titles from the original text.
+
+### CB-1678 — Importing long-format data to a column table ignores the X column
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/tidy.rs` (`pivot_tidy_to_column`)
+- **Evidence:** Reproduced with group A at dose 1 (value 10) and dose 100 (value 90), and no replicate column: both become replicates of A, without a warning.
+- **Trigger / Impact:** Different doses or times are pooled into one group.
+- **Suggested Fix:** Warn, or split the groups by X.
+
+### CB-1679 — Unstacked rows are labelled with one group's identifiers
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/mv_pivot.rs` (`execute_column_pivot`)
+- **Evidence:** The first group with a value in a row sets its title. Reproduced with Alice and Bob in A, Carl and Dan in B: the rows are titled Alice and Bob, and also hold Carl's and Dan's values.
+- **Trigger / Impact:** Unpaired data with a row title column. Values appear to belong to the wrong subject.
+- **Suggested Fix:** Use a title only when all groups agree on it.
+
+### CB-1680 — Converting to a grouped table ignores the chosen category order
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/mv_pivot.rs` (`pivot_mv_one_factor_to_grouped`, `pivot_mv_summary_to_grouped`)
+- **Evidence:** Reproduced with the order Vehicle, Low, High: the rows come out as High, Low, Vehicle, their order in the data. The summary version was only read.
+- **Trigger / Impact:** Wrong order in tables and graphs, and possibly the wrong first or control group.
+- **Suggested Fix:** Use `ordered_active_levels`, as the other conversions do.
+
+### CB-1681 — "Append rows" leaves a gap when the table has empty rows at the end
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`place_grid`)
+- **Evidence:** `PlacementMode::AppendRows` in `crates/doc/src/link_types.rs` is documented as starting after the last non-empty row. Reproduced with 5 filled rows of 12: the new values start at row 13.
+- **Trigger / Impact:** Any table with spare rows.
+- **Suggested Fix:** Start after the last non-empty row.
+
+### CB-1682 — A plate group can merge with another group named like its dilution
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/plate.rs` (`build_plate_column_sheet`, `ensure_column_bucket`)
+- **Evidence:** Groups with several dilutions get titles such as `Drug (1)`. Reproduced with `Drug` at dilutions 1 and 2 and a separate group named `Drug (1)`: 10 and 99 end up in the same column, with no warning about the merge.
+- **Trigger / Impact:** Rare, because it needs a matching name.
+- **Suggested Fix:** Identify columns by group and dilution, and make the titles unique afterwards.
+
+##### Pass 2: hardening
+
+### CB-1683 — One blank line makes some linked imports fail
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs` (`unstack_grid_by_group`, `apply_grid_baseline`)
+- **Evidence:** Reproduced: unstacking `1,A`, blank line, `2,B` fails with "unstack_group_column 1 out of bounds", and a baseline fails with "missing active numeric value". Without the blank line the unstacking works.
+- **Trigger / Impact:** Files with blank lines. The error does not point to the cause.
+- **Suggested Fix:** Drop blank lines before these steps.
+
+### CB-1684 — One unusable series stops the derivative of every series
+- **Severity:** `P3`
+- **Location:** `crates/transform-curve/src/curve/calculus.rs` (`apply_curve_calculus_selected`)
+- **Evidence:** Reproduced with a good series and one holding a single point: the first derivative fails with "differentiation requires at least 2 points". The good series alone works, and the integral handles both.
+- **Trigger / Impact:** Tables with an empty or nearly empty column. The message does not name the series.
+- **Suggested Fix:** Leave the unusable series empty with a warning, as the area analysis does.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: data transforms, conversions and imports
+
+- One reviewer read all production code in `crates/transform`, and in `crates/transform-curve` the calculus, smoothing and LOWESS code and `auc.rs` to about line 900. The rest of `auc.rs`, the other spline files and the tests were not read.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all fourteen findings, apart from the parts marked as only read.
+- Reported sound by the reviewer, not rerun: area under the curve, derivatives, smoothing, curve extraction, randomization, simulation, link cycles and limits, and the other conversions.
