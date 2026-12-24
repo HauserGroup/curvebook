@@ -1247,7 +1247,7 @@ fn push_bridged_rows_checklist_item(items: &mut Vec<ChecklistItem>, outcomes: &[
     });
 }
 
-pub(super) fn format_compact_f64(value: f64) -> String {
+pub(crate) fn format_compact_f64(value: f64) -> String {
     let v = normalize_zero(value);
     if !v.is_finite() {
         return format!("{v}");

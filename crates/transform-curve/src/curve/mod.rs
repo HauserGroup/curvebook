@@ -16,6 +16,7 @@ mod auc;
 mod calculus;
 mod smooth;
 
+pub(crate) use auc::format_compact_f64;
 pub use auc::{
     AucOptions, AucResult, AucWindowOptions, PeakSummary, WindowedAucResult, compute_auc, compute_auc_with_se, compute_sheet_auc,
     compute_windowed_auc, execute_area_under_curve,

@@ -327,3 +327,103 @@ fn smoothing_spline_affine_x_normalization_and_scaled_rmse_and_accounting() {
     assert_eq!(acc.omitted_excluded, 1);
     assert_eq!(acc.omitted_non_numeric, 1);
 }
+
+#[test]
+fn spline_extrapolation_unavailable_series_and_compact_formatting() {
+    use curvebook_doc::{ChecklistStatus, CurveCalculusOp, CurveCalculusSpec};
+    use curvebook_transform_core::TransformContext;
+    use curvebook_transform_curve::curve::execute_curve_calculus;
+
+    // 1) CB-1750: widened plot_x_max=100 with data on [1, 3] must mark X=50 as "Extrapolated" (not "Interpolated")
+    //    and emit a checklist warning, while X=2 remains "Interpolated".
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    for (r, &(x, y)) in [(1.0, 1.0), (2.0, 3.0), (3.0, 2.0)].iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    xy.set_x_cell(3, Cell::number(50.0)).unwrap(); // blank Y -> forward unknown outside data domain
+    xy.set_x_cell(4, Cell::number(2.5)).unwrap(); // blank Y -> forward unknown inside data domain
+    let sheet = DataSheet::new("sp-extrap", "Extrap", TableArchetype::Xy(xy)).unwrap();
+    let spec = SplineLowessSpec {
+        method: SplineLowessMethod::NaturalCubicSpline,
+        plot_x_max: Some(100.0),
+        interpolate_unknowns: true,
+        ..SplineLowessSpec::default()
+    };
+    let res = execute_spline_lowess(
+        &sheet,
+        &AnalysisSpec::new("an-extrap", "sp-extrap", AnalysisKind::FitSplineLowess(spec.clone())).unwrap(),
+        &spec,
+    )
+    .unwrap();
+    let itab = res.tabs.iter().find(|t| t.id == "interpolated-unknowns").expect("interpolated-unknowns tab");
+    assert_eq!(itab.rows.len(), 2);
+    assert!(matches!(&itab.rows[0][4], ResultCell::Text(s) if s.starts_with("Extrapolated")), "row 0 status={:?}", itab.rows[0][4]);
+    assert_eq!(itab.rows[1][4], ResultCell::Text("Interpolated".to_owned()));
+    assert!(res.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("extrapolation")));
+
+    // 2) CB-1752: nanomolar multiple crossings must format compactly (not "0.000000, 0.000000").
+    let mut xy_nm = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    for (r, &(x, y)) in [(1e-9, 1.0), (2e-9, 3.0), (3e-9, 1.0)].iter().enumerate() {
+        xy_nm.set_x_cell(r, Cell::number(x)).unwrap();
+        xy_nm.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    xy_nm.data_sets[0].cells[3][0] = Cell::number(2.0); // blank X -> inverse unknown with 2 crossings
+    let sheet_nm = DataSheet::new("sp-nm", "Nano", TableArchetype::Xy(xy_nm)).unwrap();
+    let spec_nm = SplineLowessSpec {
+        method: SplineLowessMethod::NaturalCubicSpline,
+        interpolate_unknowns: true,
+        ..SplineLowessSpec::default()
+    };
+    let res_nm = execute_spline_lowess(
+        &sheet_nm,
+        &AnalysisSpec::new("an-nm", "sp-nm", AnalysisKind::FitSplineLowess(spec_nm.clone())).unwrap(),
+        &spec_nm,
+    )
+    .unwrap();
+    let itab_nm = res_nm.tabs.iter().find(|t| t.id == "interpolated-unknowns").unwrap();
+    let ResultCell::Text(status_nm) = &itab_nm.rows[0][4] else {
+        panic!("expected text status");
+    };
+    assert!(status_nm.contains("Multiple crossings (2)"), "unexpected status: {status_nm}");
+    assert!(!status_nm.contains("0.000000"), "nanomolar crossings collapsed to 0.000000: {status_nm}");
+
+    // 3) CB-1751 & CB-1684: 2 complete columns + 1 single-point column succeeds for both spline and curve derivative,
+    //    marking the unusable column Unavailable with a Warn checklist item.
+    let mut xy_mix = XyTable::new(SubcolumnMode::Single, 3, 4).unwrap();
+    xy_mix.data_sets[0].title = "GoodA".to_owned();
+    xy_mix.data_sets[1].title = "GoodB".to_owned();
+    xy_mix.data_sets[2].title = "SparseC".to_owned();
+    for r in 0..4 {
+        let x = (r + 1) as f64;
+        xy_mix.set_x_cell(r, Cell::number(x)).unwrap();
+        xy_mix.data_sets[0].cells[r][0] = Cell::number(x * x);
+        xy_mix.data_sets[1].cells[r][0] = Cell::number(2.0 * x + 1.0);
+    }
+    xy_mix.data_sets[2].cells[0][0] = Cell::number(5.0);
+    let sheet_mix = DataSheet::new("xy-mix-sp", "Mixed", TableArchetype::Xy(xy_mix)).unwrap();
+
+    let sp_mix_spec = SplineLowessSpec { method: SplineLowessMethod::NaturalCubicSpline, ..SplineLowessSpec::default() };
+    let sp_mix_res = execute_spline_lowess(
+        &sheet_mix,
+        &AnalysisSpec::new("an-sp-mix", "xy-mix-sp", AnalysisKind::FitSplineLowess(sp_mix_spec.clone())).unwrap(),
+        &sp_mix_spec,
+    )
+    .expect("spline should succeed on usable columns when one column has 1 point");
+    assert_eq!(sp_mix_res.fitted_curves.len(), 2);
+    let sum_tab = sp_mix_res.tabs.iter().find(|t| t.id == "summary").unwrap();
+    assert!(matches!(&sum_tab.rows[0][2], ResultCell::Text(s) if s.starts_with("Unavailable")));
+    assert!(sp_mix_res.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("SparseC")));
+
+    let calc_spec = CurveCalculusSpec { operation: CurveCalculusOp::FirstDerivative };
+    let calc_res = execute_curve_calculus(
+        &sheet_mix,
+        &AnalysisSpec::new("an-calc-mix", "xy-mix-sp", AnalysisKind::CurveCalculus(calc_spec)).unwrap(),
+        &calc_spec,
+        &TransformContext::default(),
+    )
+    .expect("first derivative should succeed on usable columns when one column has 1 point");
+    let calc_tab = calc_res.tabs.iter().find(|t| t.id == "curve-calculus-summary").unwrap();
+    assert!(matches!(&calc_tab.rows[2][0], ResultCell::Text(s) if s.starts_with("Unavailable")));
+    assert!(calc_res.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("SparseC")));
+}
