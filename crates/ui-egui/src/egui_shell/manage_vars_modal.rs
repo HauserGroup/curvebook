@@ -197,6 +197,29 @@ fn upsert_level_rename(entries: &mut Vec<(String, String)>, from: &str, to: &str
     }
 }
 
+impl ManageVarsModalEguiState {
+    /// Reset all transient edit drafts, recode inputs, and filter/search state when the modal
+    /// closes or switches to a different sheet (`CB-1928`).
+    pub(crate) fn clear_transient_drafts(&mut self) {
+        self.synced_sheet_col = None;
+        self.synced_var_title = None;
+        self.selected_level = None;
+        self.synced_level_key = None;
+        self.title_draft.clear();
+        self.unit_draft.clear();
+        self.rename_draft.clear();
+        self.recode_from_draft.clear();
+        self.recode_to_draft.clear();
+        self.search_query.clear();
+        self.filter = ManageVarsFilter::All;
+        self.dragging_level = None;
+        self.session_undo_depth = None;
+        self.session_mutation_seq = None;
+        self.staged_title_unit_drafts.clear();
+        self.staged_level_renames.clear();
+    }
+}
+
 fn stage_active_manage_var_title_draft(app: &UiApp, mv_ctx: Option<(&DataSheet, &MultipleVariablesTable)>, state: &mut ManageVarsModalEguiState) {
     let Some((ds, mv)) = mv_ctx else {
         return;
@@ -217,6 +240,14 @@ fn stage_active_manage_var_title_draft(app: &UiApp, mv_ctx: Option<(&DataSheet, 
             let entry = state.staged_level_renames.entry((ds.id.clone(), col)).or_default();
             upsert_level_rename(entry, sel_lvl, trimmed);
         }
+    }
+    let recode_from = state.recode_from_draft.trim();
+    let recode_to = state.recode_to_draft.trim();
+    if !recode_from.is_empty() && recode_from != recode_to {
+        let entry = state.staged_level_renames.entry((ds.id.clone(), col)).or_default();
+        upsert_level_rename(entry, recode_from, recode_to);
+        state.recode_from_draft.clear();
+        state.recode_to_draft.clear();
     }
 }
 
@@ -256,6 +287,12 @@ pub(super) fn build_manage_vars_ok_commands(app: &UiApp) -> Vec<(String, serde_j
             let target = recodes_by_col.entry(col).or_default();
             upsert_level_rename(target, sel_lvl, trimmed);
         }
+    }
+    let recode_from = state.recode_from_draft.trim();
+    let recode_to = state.recode_to_draft.trim();
+    if !recode_from.is_empty() && recode_from != recode_to {
+        let target = recodes_by_col.entry(col).or_default();
+        upsert_level_rename(target, recode_from, recode_to);
     }
     for (staged_col, pairs) in app.grid.variables_dialog.all_staged_recodes_by_col() {
         let target = recodes_by_col.entry(staged_col).or_default();
@@ -318,17 +355,7 @@ pub fn render_manage_vars_modal(
 ) -> ModalCaptureReport {
     if !app.grid.variables_dialog.open {
         state.target_sheet_id = None;
-        state.synced_sheet_col = None;
-        state.synced_var_title = None;
-        state.selected_level = None;
-        state.synced_level_key = None;
-        state.title_draft.clear();
-        state.unit_draft.clear();
-        state.rename_draft.clear();
-        state.session_undo_depth = None;
-        state.session_mutation_seq = None;
-        state.staged_title_unit_drafts.clear();
-        state.staged_level_renames.clear();
+        state.clear_transient_drafts();
         return ModalCaptureReport::default();
     }
     if state.session_undo_depth.is_none() {
@@ -398,7 +425,10 @@ pub fn render_manage_vars_modal(
                 let col_changed = state.synced_sheet_col.as_ref() != Some(&(ds.id.clone(), sel_col));
                 let live_title = mv.variables.get(sel_col).map(|v| v.title.as_str());
                 if col_changed {
-                    if let Some((prev_sid, prev_col)) = state.synced_sheet_col.clone()
+                    let sheet_changed = state.synced_sheet_col.as_ref().is_some_and(|(prev_sid, _)| prev_sid != &ds.id);
+                    if sheet_changed {
+                        state.clear_transient_drafts();
+                    } else if let Some((prev_sid, prev_col)) = state.synced_sheet_col.clone()
                         && !ds.frozen
                     {
                         if !state.title_draft.trim().is_empty() {
@@ -412,15 +442,23 @@ pub fn render_manage_vars_modal(
                         if let Some(sel_lvl) = state.selected_level.as_deref() {
                             let trimmed = state.rename_draft.trim();
                             if !trimmed.is_empty() && trimmed != sel_lvl {
-                                let entry = state.staged_level_renames.entry((prev_sid, prev_col)).or_default();
+                                let entry = state.staged_level_renames.entry((prev_sid.clone(), prev_col)).or_default();
                                 upsert_level_rename(entry, sel_lvl, trimmed);
                             }
+                        }
+                        let recode_from = state.recode_from_draft.trim();
+                        let recode_to = state.recode_to_draft.trim();
+                        if !recode_from.is_empty() && recode_from != recode_to {
+                            let entry = state.staged_level_renames.entry((prev_sid, prev_col)).or_default();
+                            upsert_level_rename(entry, recode_from, recode_to);
                         }
                     }
                     state.synced_sheet_col = Some((ds.id.clone(), sel_col));
                     state.selected_level = None;
                     state.synced_level_key = None;
                     state.rename_draft.clear();
+                    state.recode_from_draft.clear();
+                    state.recode_to_draft.clear();
                     state.dragging_level = None;
                 }
                 if col_changed || state.synced_var_title.as_deref() != live_title {
@@ -960,23 +998,32 @@ fn render_detail_bulk_recode_section(
         );
         if stage_r.clicked() {
             intents.push(UiIntent::StageManageVarRecode { from: (state.recode_from_draft.trim()).into(), to: (state.recode_to_draft.trim()).into() });
+            state.recode_from_draft.clear();
+            state.recode_to_draft.clear();
         }
     });
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
-        let can_apply = !ds.frozen && !vd.recode_mappings.is_empty();
-        let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some("Stage at least one recode mapping first"));
+        let pending_draft_from = state.recode_from_draft.trim().to_owned();
+        let pending_draft_to = state.recode_to_draft.trim().to_owned();
+        let has_pending_draft = !pending_draft_from.is_empty();
+        let can_apply = !ds.frozen && (!vd.recode_mappings.is_empty() || has_pending_draft);
+        let can_clear = !ds.frozen && (!vd.recode_mappings.is_empty() || has_pending_draft || !pending_draft_to.is_empty());
+        let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some("Stage or enter at least one recode mapping first"));
+        let clear_reason = frozen_reason.or_else(|| (!can_clear).then_some("No staged or typed recode mapping to clear"));
         let clear_r =
-            row.add_enabled(can_apply, crate::egui_shell::ui_kit::egui_button(row, "Clear", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
+            row.add_enabled(can_clear, crate::egui_shell::ui_kit::egui_button(row, "Clear", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
         record_mv_btn(
             row,
             &clear_r,
             tokens,
             meta,
-            MvBtnMeta { wid: "mv_formula.vars.recode_clear", label: "Clear", enabled: can_apply, disabled_reason: apply_reason },
+            MvBtnMeta { wid: "mv_formula.vars.recode_clear", label: "Clear", enabled: can_clear, disabled_reason: clear_reason },
         );
         if clear_r.clicked() {
+            state.recode_from_draft.clear();
+            state.recode_to_draft.clear();
             intents.push(UiIntent::ClearManageVarRecodes);
         }
         let mut apply_spec = crate::egui_shell::ui_kit::ButtonSpec::new("Apply Recodes").with_enabled(can_apply);
@@ -993,13 +1040,22 @@ fn render_detail_bulk_recode_section(
             );
         }
         if apply_clicked {
+            if has_pending_draft {
+                intents.push(UiIntent::StageManageVarRecode { from: pending_draft_from, to: pending_draft_to });
+                state.recode_from_draft.clear();
+                state.recode_to_draft.clear();
+            }
             intents.push(UiIntent::ApplyManageVarRecodes { sheet_id: ds.id.clone() });
         }
-        let preview_txt = if vd.recode_mappings.is_empty() {
+        let mut preview_mappings = vd.recode_mappings.clone();
+        if !state.recode_from_draft.trim().is_empty() {
+            upsert_level_rename(&mut preview_mappings, state.recode_from_draft.trim(), state.recode_to_draft.trim());
+        }
+        let preview_txt = if preview_mappings.is_empty() {
             String::from("No staged recodes")
         } else {
-            let summary = vd.recode_mappings.iter().map(|(f, t)| format!("{f} -> {t}")).collect::<Vec<_>>().join(", ");
-            match cached_recode_preview(state, sheet, &vd.recode_mappings) {
+            let summary = preview_mappings.iter().map(|(f, t)| format!("{f} -> {t}")).collect::<Vec<_>>().join(", ");
+            match cached_recode_preview(state, sheet, &preview_mappings) {
                 Some((n, lvl_count)) => format!("{summary} ({n} cells, {lvl_count} levels)"),
                 None => summary,
             }
@@ -1061,5 +1117,45 @@ mod tests {
         let ds_after = app.document().data_sheet(&sid).expect("ds after");
         assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(0, 0, 0)), Some(&Cell::text("Male")));
         assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(0, 1, 0)), Some(&Cell::text("Control")));
+    }
+
+    #[test]
+    fn cb_1928_uncommitted_recode_draft_commits_on_ok_and_clears_on_sheet_change() {
+        let mut mv1 = MultipleVariablesTable::new(1, 2).expect("mv1");
+        mv1.variables[0].title = String::from("Group");
+        mv1.variables[0].lock_role(VariableRole::Categorical);
+        mv1.variables[0].cells = vec![Cell::text("Old"), Cell::text("Keep")].into();
+        let mut mv2 = MultipleVariablesTable::new(1, 2).expect("mv2");
+        mv2.variables[0].title = String::from("Dose");
+        mv2.variables[0].lock_role(VariableRole::Categorical);
+        mv2.variables[0].cells = vec![Cell::text("Low"), Cell::text("High")].into();
+        let mut doc = ProjectDocument::new("CB1928").expect("doc");
+        let sid1 = SheetId::new("mv-1");
+        let sid2 = SheetId::new("mv-2");
+        doc.add_data_sheet(DataSheet::new(sid1.clone(), "MV1", TableArchetype::MultipleVariables(mv1)).unwrap()).unwrap();
+        doc.add_data_sheet(DataSheet::new(sid2.clone(), "MV2", TableArchetype::MultipleVariables(mv2)).unwrap()).unwrap();
+        doc.active_sheet_id = Some(sid1.clone());
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let ds1 = app.document().data_sheet(&sid1).unwrap().clone();
+        app.grid.variables_dialog.open_for_column(&ds1, 0);
+        app.egui_views.manage_vars_modal.target_sheet_id = Some(sid1.clone());
+        app.egui_views.manage_vars_modal.recode_from_draft = String::from("Old");
+        app.egui_views.manage_vars_modal.recode_to_draft = String::from("New");
+        app.egui_views.manage_vars_modal.search_query = String::from("Gro");
+
+        // Typing into recode_from_draft/recode_to_draft without clicking Stage must still commit on OK.
+        let cmds = build_manage_vars_ok_commands(&app);
+        assert!(
+            cmds.iter().any(|(id, p)| id == "table.recodeLevels" && p["mappings"] == json!([{ "from": "Old", "to": "New" }])),
+            "CB-1928: typed recode draft must commit on OK, got {cmds:?}"
+        );
+
+        // Opening Manage Variables for another sheet clears stale recode drafts and search query.
+        let mut intents = PendingUiIntents::default();
+        intents.push(UiIntent::OpenManageVariables { sheet_id: sid2, column: Some(0) });
+        intents.commit_if_settled(&mut app, false).expect("open on mv-2");
+        assert!(app.egui_views.manage_vars_modal.recode_from_draft.is_empty());
+        assert!(app.egui_views.manage_vars_modal.recode_to_draft.is_empty());
+        assert!(app.egui_views.manage_vars_modal.search_query.is_empty());
     }
 }

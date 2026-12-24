@@ -38,6 +38,7 @@ pub use external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, build_authorize_external_links_modal, build_relink_external_source_modal,
     collect_unauthorized_external_links, is_external_link_authorized, resolve_external_link_display_path,
 };
+pub(crate) use print::commit_print_dialog_ok_action;
 pub use shell_actions::{
     DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
     build_rename_sheet_modal, build_reorder_sheets_modal,
@@ -104,6 +105,7 @@ pub enum UnsavedChangesPromptContext {
     WindowClose,
     ImportDataOpenAsNewProject,
     NewProject,
+    InstantiateTemplate,
     OpenExample {
         id: curvebook_engine::ExampleProjectId,
         mode: curvebook_engine::ExampleOpenMode,
@@ -259,6 +261,7 @@ pub struct AppModalsEguiState {
     pub unsaved_changes_context: UnsavedChangesPromptContext,
     pub pending_unsaved_action: Option<UnsavedCloseAction>,
     pub pending_unsaved_context: Option<UnsavedChangesPromptContext>,
+    pub pending_template_params: Option<serde_json::Value>,
     pub write_conflict_prompt: Option<WriteConflictPrompt>,
     pub pending_write_conflict_action: Option<(WriteConflictAction, WriteConflictPrompt)>,
     pub find_replace_open: bool,
@@ -285,6 +288,7 @@ impl Default for AppModalsEguiState {
             unsaved_changes_context: UnsavedChangesPromptContext::WindowClose,
             pending_unsaved_action: None,
             pending_unsaved_context: None,
+            pending_template_params: None,
             write_conflict_prompt: None,
             pending_write_conflict_action: None,
             find_replace_open: false,
@@ -321,6 +325,7 @@ impl AppModalsEguiState {
             self.preferences.active_category = cat;
         }
         self.preferences.draft_languages_open = None;
+        self.preferences.reset_scale_spinner();
         self.preferences.begin_shortcut_session(shortcuts);
         self.preferences_open = true;
     }
@@ -348,6 +353,7 @@ impl AppModalsEguiState {
         self.preferences_open = false;
         self.unsaved_changes_open = false;
         self.unsaved_changes_context = UnsavedChangesPromptContext::WindowClose;
+        self.pending_template_params = None;
         self.write_conflict_prompt = None;
         self.pending_write_conflict_action = None;
         self.find_replace_open = false;

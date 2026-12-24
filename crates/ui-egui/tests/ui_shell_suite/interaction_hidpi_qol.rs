@@ -169,7 +169,9 @@ fn navigator_drag_reorder_info_sheet_and_canvas_title_inline_edit() {
     app.nav.welcome.open = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.5));
 
-    h.driver.drag(widget_center(&h.driver, "nav.sheet.data-xy").unwrap(), widget_center(&h.driver, "nav.sheet.data-grp").unwrap()).unwrap();
+    // CB-1890 / CB-1980: the drop line sits immediately above the hovered row, so dragging
+    // `data-grp` up onto `data-xy` moves `data-grp` into slot 0.
+    h.driver.drag(widget_center(&h.driver, "nav.sheet.data-grp").unwrap(), widget_center(&h.driver, "nav.sheet.data-xy").unwrap()).unwrap();
     assert_eq!(h.app().document().data_sheets[0].id.as_str(), "data-grp");
 
     h.select_nav_kind_filter("nav.chip.info").unwrap();

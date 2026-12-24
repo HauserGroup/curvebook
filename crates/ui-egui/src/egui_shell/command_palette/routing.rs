@@ -194,6 +194,12 @@ fn resolve_engine_route_with_policy(app: &UiApp, command_id: &str, allow_palette
                 };
                 return eng(params);
             }
+            "table.excludeCells" => {
+                if let Ok(params) = crate::control_io::host_routing::build_table_exclude_cells_params(app, doc) {
+                    return eng(params);
+                }
+                return None;
+            }
             _ => {}
         }
     }

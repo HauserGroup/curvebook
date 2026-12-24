@@ -632,10 +632,9 @@ fn capture_dialog_rest_and_popover_pngs(
 }
 
 #[test]
+#[ignore = "manual screenshot capture helper; set CB_R36_7_SHOT_DIR and run with -- --ignored (CB-1979)"]
 fn in_situ_definitions_screenshot_audit_fixture() -> TestRes {
-    let Some(dir_os) = std::env::var_os("CB_R36_7_SHOT_DIR") else {
-        return Ok(());
-    };
+    let dir_os = std::env::var_os("CB_R36_7_SHOT_DIR").ok_or_else(|| String::from("set CB_R36_7_SHOT_DIR when running manual screenshot capture"))?;
     let out_dir = PathBuf::from(dir_os);
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let modes = [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast];

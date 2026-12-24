@@ -252,6 +252,7 @@ pub enum UiIntent {
     HistoryForward,
     DismissDiagnosticBanner {
         sheet_id: SheetId,
+        key: String,
     },
     /// Hide the quiet project-wide reopen stale/change rollup banner for this session (`R36.10`, `DP6`).
     DismissReopenRollup,
@@ -260,6 +261,10 @@ pub enum UiIntent {
     DismissFigureExportWarning,
     /// Hide the shell status-banner notice outside the Welcome hub (`R0.36`).
     DismissStatusBanner,
+    PublishNotice {
+        severity: crate::dialogs_canvas::NoticeSeverity,
+        message: String,
+    },
     /// Request deletion of `sheet_id`: opens the dependent-sheet confirmation modal when
     /// cascading dependents or affected surviving sheets exist, or executes `sheet.delete`
     /// immediately (`cascade: false`, undoable via `Edit > Undo`) for leaf sheets (`I4.5`).
@@ -1052,6 +1057,7 @@ impl UiIntent {
             | Self::DismissExternalFileChanged
             | Self::DismissFigureExportWarning
             | Self::DismissStatusBanner
+            | Self::PublishNotice { .. }
             | Self::OpenCitationUrl
             | Self::OpenRepositoryUrl
             | Self::OpenHelpEmail

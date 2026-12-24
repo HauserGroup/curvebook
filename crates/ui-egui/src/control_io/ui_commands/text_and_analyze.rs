@@ -422,16 +422,18 @@ pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Val
             }))
         }
         SelectedTextTarget::GraphTextBox { sheet_id, ann_index } => {
-            let mut annotations = {
-                let Some(gs) = app.session.document().graph_sheet(&sheet_id) else {
+            let (mut annotations, base_pt) = {
+                let doc = app.session.document();
+                let Some(gs) = doc.graph_sheet(&sheet_id) else {
                     return Err(String::from("graph sheet not found"));
                 };
-                gs.spec.annotations.clone()
+                let style = curvebook_chart::resolve_figure_style(doc, &gs.spec);
+                (gs.spec.annotations.clone(), style.annotation_pt)
             };
             let Some(curvebook_doc::GraphAnnotation::TextBox { markdown, .. }) = annotations.get_mut(ann_index) else {
                 return Err(String::from("annotation is not a TextBox"));
             };
-            let (next_md, _) = curvebook_text::apply_text_box_style_patch(markdown, 8.5, &patch);
+            let (next_md, _) = curvebook_text::apply_text_box_style_patch(markdown, base_pt, &patch);
             *markdown = next_md;
             let out = app
                 .execute_command("graph.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "annotations": annotations } }))
@@ -558,5 +560,31 @@ mod tests {
         assert_eq!(out["result_sheet_id"], json!("r1"));
         assert!(app.split.inspector_pinned, "Split View inspectDiagnostics must pin inspector");
         assert_eq!(app.split.inspector_target_sheet_id, Some(SheetId::new("r1")));
+    }
+
+    #[test]
+    fn text_larger_steps_from_drawn_annotation_font_size_cb1883() {
+        let mut doc = ProjectDocument::new("Text Size").unwrap();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+        let ds = DataSheet::new("d1", "Data", TableArchetype::Column(col)).unwrap();
+        let mut gs = curvebook_doc::GraphSheet::new_uninitialized_for_data("g1", &ds).unwrap();
+        gs.spec.figure_style.type_roles.annotation_pt = Some(12.0);
+        gs.spec.annotations.push(curvebook_doc::GraphAnnotation::TextBox {
+            markdown: String::from("Note"),
+            bounds_pt: curvebook_doc::RectPt::new(20.0, 20.0, 80.0, 24.0),
+            bordered: false,
+        });
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_graph_sheet(gs).unwrap();
+        doc.select_in_navigator(&SheetId::new("g1")).unwrap();
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let _ = super::dispatch_ui_text_style(&mut app, "ui.text.larger", &json!({ "sheet_id": "g1", "annotation_index": 0 })).unwrap();
+        let gs = app.document().graph_sheet(&SheetId::new("g1")).unwrap();
+        let curvebook_doc::GraphAnnotation::TextBox { markdown, .. } = &gs.spec.annotations[0] else {
+            panic!("expected TextBox");
+        };
+        let (_, font_size_pt, _) = curvebook_text::parse_text_box_directives(markdown);
+        assert!(font_size_pt.is_some_and(|pt| pt > 12.0), "larger text on 12pt figure must exceed 12pt, got {font_size_pt:?} ({markdown})");
     }
 }

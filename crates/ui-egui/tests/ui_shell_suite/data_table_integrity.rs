@@ -541,10 +541,9 @@ fn switching_mv_role_to_continuous_reparses_numeric_text_without_coercing_tokens
 }
 
 #[test]
+#[ignore = "manual screenshot capture helper; set CURVEBOOK_R36_8_DUMP_DIR and run with -- --ignored (CB-1979)"]
 fn capture_data_table_integrity_screenshots_when_env_set() -> Result<(), Box<dyn std::error::Error>> {
-    let Ok(out_dir) = std::env::var("CURVEBOOK_R36_8_DUMP_DIR") else {
-        return Ok(());
-    };
+    let out_dir = std::env::var("CURVEBOOK_R36_8_DUMP_DIR").map_err(|_| "set CURVEBOOK_R36_8_DUMP_DIR when running manual screenshot capture")?;
     let dir = std::path::PathBuf::from(out_dir);
     std::fs::create_dir_all(&dir)?;
 

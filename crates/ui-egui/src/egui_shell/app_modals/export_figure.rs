@@ -104,7 +104,11 @@ pub(crate) fn build_export_figure_commands(
             }
             vec![("export.pdf", params)]
         } else {
-            selected_renderables.iter().map(|sid| export_figure_command_and_params(app, doc.layout_sheet(sid).is_some(), sid)).collect()
+            let is_multi = selected_renderables.len() > 1;
+            selected_renderables
+                .iter()
+                .map(|sid| export_figure_command_and_params_for_scope(app, doc.layout_sheet(sid).is_some(), sid, is_multi))
+                .collect()
         }
     } else {
         vec![export_figure_command_and_params(app, doc.layout_sheet(sheet_id).is_some(), sheet_id)]
@@ -291,8 +295,44 @@ pub(super) fn render_export_modal(
     capture
 }
 
-pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, sheet_id: &SheetId) -> (&'static str, serde_json::Value) {
+fn sheet_raster_dimensions_px(app: &UiApp, is_layout: bool, sheet_id: &SheetId, compute_per_sheet: bool) -> (u32, u32) {
     let ef = &app.canvas_dialogs.export_figure;
+    if !compute_per_sheet {
+        return (ef.width_px, ef.height_px);
+    }
+    let doc = app.document();
+    let size_pt = if is_layout {
+        doc.layout_sheet(sheet_id).map(|ls| {
+            let sz = ls.spec.page_size_pt();
+            (sz.width, sz.height)
+        })
+    } else {
+        doc.graph_sheet(sheet_id).map(|gs| (gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height))
+    };
+    let Some((w_pt, h_pt)) = size_pt else {
+        return (ef.width_px, ef.height_px);
+    };
+    if !w_pt.is_finite() || !h_pt.is_finite() || w_pt <= 0.0 || h_pt <= 0.0 {
+        return (ef.width_px, ef.height_px);
+    }
+    let dpi = f64::from(ef.dpi.max(72));
+    let w_px = ((w_pt / 72.0) * dpi).round().clamp_or_lo(16.0, 16_384.0) as u32;
+    let h_px = ((h_pt / 72.0) * dpi).round().clamp_or_lo(16.0, 16_384.0) as u32;
+    (w_px, h_px)
+}
+
+pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, sheet_id: &SheetId) -> (&'static str, serde_json::Value) {
+    export_figure_command_and_params_for_scope(app, is_layout, sheet_id, false)
+}
+
+fn export_figure_command_and_params_for_scope(
+    app: &UiApp,
+    is_layout: bool,
+    sheet_id: &SheetId,
+    compute_per_sheet: bool,
+) -> (&'static str, serde_json::Value) {
+    let ef = &app.canvas_dialogs.export_figure;
+    let (width_px, height_px) = sheet_raster_dimensions_px(app, is_layout, sheet_id, compute_per_sheet);
     match ef.format {
         ExportFigureFormat::Emf => {
             let cmd = if is_layout { "layout.exportEmf" } else { "graph.exportEmf" };
@@ -323,8 +363,8 @@ pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, she
             let cmd = if is_layout { "export.png" } else { "graph.exportPng" };
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
-                "width_px": ef.width_px,
-                "height_px": ef.height_px,
+                "width_px": width_px,
+                "height_px": height_px,
                 "dpi": ef.dpi,
             });
             if let Some(obj) = params.as_object_mut() {
@@ -345,8 +385,8 @@ pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, she
             };
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
-                "width_px": ef.width_px,
-                "height_px": ef.height_px,
+                "width_px": width_px,
+                "height_px": height_px,
                 "dpi": ef.dpi,
                 "compression": comp,
             });
@@ -363,8 +403,8 @@ pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, she
         ExportFigureFormat::Jpg => {
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
-                "width_px": ef.width_px,
-                "height_px": ef.height_px,
+                "width_px": width_px,
+                "height_px": height_px,
                 "dpi": ef.dpi,
             });
             if ef.color_space.eq_ignore_ascii_case("grayscale")
@@ -1069,5 +1109,35 @@ mod tests {
         let ctx = Context::default();
         let issues = collect_export_preflight_issues(&ctx, &app, &[gs_id], false, 120, 80, 600);
         assert!(!issues.is_empty(), "expected preflight warnings for tiny high-DPI raster export");
+    }
+
+    #[test]
+    fn cb_1865_batch_export_computes_per_sheet_pixel_dimensions() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
+            .expect("create data");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-wide", "data_sheet_id": "ds-1", "title": "Wide" })).expect("wide");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-sq", "data_sheet_id": "ds-1", "title": "Square" })).expect("sq");
+        app.execute_command("graph.setSpec", json!({ "sheet_id": "g-wide", "spec": { "canvas_size_pt": { "width": 432.0, "height": 288.0 } } }))
+            .expect("6x4 in");
+        app.execute_command("graph.setSpec", json!({ "sheet_id": "g-sq", "spec": { "canvas_size_pt": { "width": 288.0, "height": 288.0 } } }))
+            .expect("4x4 in");
+        let wide_id = SheetId::new("g-wide");
+        let sq_id = SheetId::new("g-sq");
+        app.canvas_dialogs.export_figure.format = ExportFigureFormat::Png;
+        app.canvas_dialogs.export_figure.dpi = 300;
+        app.canvas_dialogs.export_figure.width_px = 1800;
+        app.canvas_dialogs.export_figure.height_px = 1200;
+
+        let cmds = build_export_figure_commands(&app, &wide_id, true, &[wide_id.clone(), sq_id.clone()]);
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(
+            (cmds[0].1["sheet_id"].as_str(), cmds[0].1["width_px"].as_u64(), cmds[0].1["height_px"].as_u64()),
+            (Some("g-wide"), Some(1800), Some(1200))
+        );
+        assert_eq!(
+            (cmds[1].1["sheet_id"].as_str(), cmds[1].1["width_px"].as_u64(), cmds[1].1["height_px"].as_u64()),
+            (Some("g-sq"), Some(1200), Some(1200))
+        );
     }
 }

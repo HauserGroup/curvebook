@@ -60,8 +60,7 @@ pub(in crate::egui_shell::welcome_hub) fn build_empty_create_params(
                 map.insert(String::from("column_factor_title"), json!(schema.column_factor_title));
             }
             WelcomeArchetypeChoice::Survival => {
-                let time_title = if schema.survival_time_kind == 1 { "Date" } else { schema.survival_time_title.as_str() };
-                map.insert(String::from("time_title"), json!(time_title));
+                map.insert(String::from("time_title"), json!(schema.survival_time_title.as_str()));
                 map.insert(String::from("event_code"), json!(schema.survival_event_code));
                 map.insert(String::from("censored_code"), json!(schema.survival_censored_code));
             }
@@ -447,4 +446,16 @@ pub(in crate::egui_shell::welcome_hub) fn build_starter_template_bytes(template_
     doc.active_sheet_id = Some(data_id);
 
     save_template_bytes(&doc).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod cb1874_tests {
+    use super::*;
+
+    #[test]
+    fn cb_1874_survival_empty_params_keep_elapsed_time_title_even_if_legacy_flag_set() {
+        let schema = WelcomeSchemaDraft { survival_time_kind: 1, survival_time_title: String::from("Elapsed Time (days)"), ..Default::default() };
+        let params = build_empty_create_params(WelcomeArchetypeChoice::Survival, &schema, "en");
+        assert_eq!(params["time_title"].as_str(), Some("Elapsed Time (days)"));
+    }
 }

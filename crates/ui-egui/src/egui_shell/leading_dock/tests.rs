@@ -582,3 +582,79 @@ fn data_sheet_table_kind_icon_matches_gallery_and_preserves_icon_free_folder_row
     assert_eq!(family_pane::build_sheet_hover_summary(&doc, &SheetId::new("ds-surv"), None, "en"), "Survival table \u{00b7} 8 rows, 2 cohorts");
     Ok(())
 }
+
+#[test]
+fn cb_1889_navigator_keyboard_ignores_hover_without_focus() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+
+    let mut doc = ProjectDocument::new("CB1889")?;
+    for (id, title) in [("d1", "First"), ("d2", "Second")] {
+        doc.data_sheets.push(DataSheet::new(
+            SheetId::new(id),
+            title,
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2)?),
+        )?);
+    }
+    doc.active_sheet_id = Some(SheetId::new("d1"));
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+    let mut state = LeadingDockEguiState { nav_pointer_hovered: true, ..Default::default() };
+    let nodes = state::collect_visible_nav_nodes(None, &app, &state);
+    let tokens = Tokens::default();
+    let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::ShellLayoutInput {
+        viewport_w_pt: 1280.0,
+        viewport_h_pt: 800.0,
+        empty_workspace: false,
+        navigator_open: true,
+        inspector_open: false,
+        family_open: false,
+        leading_user_collapsed: false,
+        trailing_user_collapsed: false,
+        leading_width_override_pt: None,
+        trailing_width_override_pt: None,
+        host_draws_menu_bar: false,
+        is_rtl: false,
+    });
+    let dock_ctx = LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: false };
+    let mut intents = PendingUiIntents::default();
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+    raw.events.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    let mut out = ctx.run_ui(raw, |ui| {
+        state::handle_navigator_keyboard(ui, &app, &mut state, &dock_ctx, &nodes, &mut intents);
+    });
+    out.textures_delta.clear();
+    assert!(intents.is_empty(), "CB-1889: ArrowDown while hovered (unfocused) must not steal keyboard navigation from data grid");
+    Ok(())
+}
+
+#[test]
+fn cb_1890_drag_drop_adjusts_downward_and_maps_filtered_target_to_full_section() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+
+    let mut doc = ProjectDocument::new("CB1890")?;
+    for (id, title) in [("a", "Alpha"), ("b", "Beta"), ("c", "Gamma"), ("d", "Delta")] {
+        doc.data_sheets.push(DataSheet::new(
+            SheetId::new(id),
+            title,
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+        )?);
+    }
+    let mut nav = crate::workspace_nav::WorkspaceNavState::default();
+    nav.sync_from_document(&doc);
+    let target_d = nav.folders.iter().flat_map(|f| f.entries.iter()).find(|e| e.sheet_id.as_str() == "d").expect("entry d").clone();
+    // Dragging A (full index 0) onto D (full index 3) must send final index 2 -> [B, C, A, D].
+    let outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 3);
+    assert_eq!(outcome, state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2 });
+
+    // Even when a search filter puts D at display_index 1, full section index still maps to 2.
+    let filtered_outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 1);
+    assert_eq!(filtered_outcome, state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2 });
+
+    // Verify engine produces [b, c, a, d].
+    let mut sess = curvebook_engine::Session::from_document(doc);
+    sess.execute("sheet.reorder", json!({ "sheet_id": "a", "index": 2 }))?;
+    let ids: Vec<&str> = sess.document().data_sheets.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["b", "c", "a", "d"]);
+    Ok(())
+}

@@ -16,11 +16,15 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::SelectResultTab { index, sheet_id } => {
             let target_id = sheet_id.or_else(|| app.session.document().active_sheet_id.clone());
             if let Some(id) = target_id {
-                let max_idx = app.session.document().result_sheet(&id).map_or(0, |rs| rs.tabs.len().saturating_sub(1));
-                let clamped = index.min(max_idx);
-                app.egui_views.results_view.per_sheet_active_tab.insert(id.clone(), clamped);
+                let tab_count = app.session.document().result_sheet(&id).map_or(0, |rs| rs.tabs.len());
+                let clamped = index.min(tab_count.saturating_sub(1));
+                let prev_tab = app.egui_views.results_view.per_sheet_active_tab.insert(id.clone(), clamped);
+                if prev_tab != Some(clamped) && app.egui_views.results_view.selected_cell.as_ref().is_some_and(|(sid, _, _, _)| sid == &id) {
+                    app.egui_views.results_view.selected_cell = None;
+                    app.egui_views.results_view.discontiguous_cells = None;
+                }
                 if app.session.document().active_sheet_id.as_ref() == Some(&id) {
-                    app.canvas_dialogs.result_view.active_tab_index = clamped;
+                    app.canvas_dialogs.result_view.select_tab(clamped, tab_count);
                 }
             }
         }
@@ -190,9 +194,10 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         }
         UiIntent::HistoryBack => return step_history_intent(app, false),
         UiIntent::HistoryForward => return step_history_intent(app, true),
-        UiIntent::DismissDiagnosticBanner { sheet_id } => {
-            if !app.egui_views.center_stage.dismissed_banner_sheets.contains(&sheet_id) {
-                app.egui_views.center_stage.dismissed_banner_sheets.push(sheet_id);
+        UiIntent::DismissDiagnosticBanner { sheet_id, key } => {
+            let entry = (sheet_id, key);
+            if !app.egui_views.center_stage.dismissed_banner_keys.contains(&entry) {
+                app.egui_views.center_stage.dismissed_banner_keys.push(entry);
             }
         }
         UiIntent::DismissReopenRollup => {
@@ -207,6 +212,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         }
         UiIntent::DismissStatusBanner => {
             app.canvas_dialogs.clear_notice();
+        }
+        UiIntent::PublishNotice { severity, message } => {
+            app.canvas_dialogs.publish_notice(severity, message, None, None);
         }
         UiIntent::TriggerEasterEgg(egg) => {
             app.egui_views.active_easter_egg = Some(egg);
@@ -415,4 +423,60 @@ pub(super) fn request_table_subcolumn_mode(
         mutation_seq,
     });
     Ok(UiIntentOutcome::ShellUpdated)
+}
+
+#[cfg(test)]
+mod cb1870_tests {
+    use super::*;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+
+    #[test]
+    fn cb_1870_select_result_tab_clears_stale_cell_selection() {
+        let mut doc = curvebook_doc::ProjectDocument::new("CB1870").unwrap();
+        let mut rs =
+            ResultSheet::new(AnalysisSpec::new("res-1", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+        rs.tabs = vec![
+            ResultTab {
+                id: String::from("t0"),
+                title: String::from("Tab 0"),
+                kind: ResultTabKind::MainSummary,
+                column_headers: vec![String::from("A"), String::from("B")],
+                row_labels: vec![String::from("Mean")],
+                rows: vec![vec![
+                    ResultCell::Number { value: 1.0, prefix: None, units: None },
+                    ResultCell::Number { value: 2.0, prefix: None, units: None },
+                ]],
+                footnotes: Vec::new(),
+            },
+            ResultTab {
+                id: String::from("t1"),
+                title: String::from("Tab 1"),
+                kind: ResultTabKind::Diagnostics,
+                column_headers: vec![String::from("C")],
+                row_labels: vec![String::from("Check")],
+                rows: vec![vec![ResultCell::Number { value: 3.0, prefix: None, units: None }]],
+                footnotes: Vec::new(),
+            },
+        ]
+        .into();
+        doc.result_sheets.push(rs);
+        doc.active_sheet_id = Some(SheetId::new("res-1"));
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.canvas_dialogs.result_view.bound_sheet_id = Some(String::from("res-1"));
+        app.canvas_dialogs.result_view.bound_tab_idx = Some(0);
+        app.canvas_dialogs.result_view.selected_anchor = Some((0, 0));
+        app.canvas_dialogs.result_view.selected_focus = Some((0, 0));
+        app.egui_views.results_view.selected_cell = Some((SheetId::new("res-1"), 0, 0, 0));
+
+        let _ = apply_shell_workspace_intent(&mut app, UiIntent::SelectResultTab { sheet_id: Some(SheetId::new("res-1")), index: 1 }).expect("tab 1");
+        assert!(app.canvas_dialogs.result_view.selection_bounds("res-1", 0).is_none(), "CB-1870: SelectResultTab must clear result_view selection");
+        assert!(app.egui_views.results_view.selected_cell.is_none(), "CB-1870: SelectResultTab must clear egui results_view.selected_cell");
+
+        let _ = apply_shell_workspace_intent(&mut app, UiIntent::SelectResultTab { sheet_id: Some(SheetId::new("res-1")), index: 0 }).expect("tab 0");
+        assert!(app.canvas_dialogs.result_view.selection_bounds("res-1", 0).is_none(), "returning to tab 0 must not resurrect stale cell selection");
+        let out = crate::dialogs_canvas::copy_result_table_to_clipboard(&mut app, "res-1", false);
+        assert!(out.handled, "copy must succeed: {out:?}");
+        let tsv = app.interaction.last_copied_result_table.as_ref().expect("copied table TSV").copied_tsv.as_str();
+        assert!(tsv.contains('\t') && tsv.contains('1') && tsv.contains('2'), "copy must take whole table after tab round-trip, got `{tsv}`");
+    }
 }

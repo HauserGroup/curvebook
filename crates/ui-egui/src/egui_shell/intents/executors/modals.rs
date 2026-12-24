@@ -222,6 +222,9 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
 pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::OpenManageVariables { sheet_id, column } => {
+            if app.egui_views.manage_vars_modal.target_sheet_id.as_ref() != Some(&sheet_id) {
+                app.egui_views.manage_vars_modal.clear_transient_drafts();
+            }
             app.egui_views.manage_vars_modal.target_sheet_id = Some(sheet_id.clone());
             if let Some(ds) = app.session.document().data_sheet(&sheet_id).cloned() {
                 let col = column.unwrap_or(0).min(ds.archetype.column_count().saturating_sub(1));
@@ -277,6 +280,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::CloseManageVariables => {
             app.grid.variables_dialog.open = false;
             app.egui_views.manage_vars_modal.target_sheet_id = None;
+            app.egui_views.manage_vars_modal.clear_transient_drafts();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CancelManageVariables { revert_steps } => {
@@ -286,6 +290,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
             app.grid.variables_dialog.recode_mappings.clear();
             app.grid.variables_dialog.open = false;
             app.egui_views.manage_vars_modal.target_sheet_id = None;
+            app.egui_views.manage_vars_modal.clear_transient_drafts();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::OpenImportWizard { origin, is_live_link, target_sheet_id } => {
@@ -333,7 +338,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                     app.egui_views.import_wizard.plate.values_draft = app.grid.import_reshape.format_plate_values_text(&app.locale_preset);
                 }
             } else if app.grid.import.open {
-                app.grid.import.raw_text = clip.clone();
+                app.grid.import.apply_pasted_clipboard_text(clip.clone());
                 app.egui_views.import_wizard.wizard.raw_source_draft = clip;
             }
             Ok(UiIntentOutcome::ShellUpdated)
@@ -641,6 +646,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     app.shortcuts = staged;
                 }
                 app.egui_views.app_modals.preferences.initial_snapshot = None;
+                app.egui_views.app_modals.preferences.reset_scale_spinner();
             } else {
                 if let Some(snap) = app.egui_views.app_modals.preferences.initial_snapshot.take() {
                     app.set_theme_mode(snap.theme_mode);
@@ -719,6 +725,30 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         if save_before_transition(app, action, prompt_ctx)? {
                             let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
                             return Ok(UiIntentOutcome::Engine { command_id: String::from("project.new"), outcome });
+                        }
+                    }
+                }
+            } else if prompt_ctx == crate::egui_shell::app_modals::UnsavedChangesPromptContext::InstantiateTemplate {
+                match action {
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {
+                        app.egui_views.app_modals.pending_template_params = None;
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
+                        if let Some(params) = app.egui_views.app_modals.pending_template_params.take() {
+                            let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
+                            app.egui_views.launcher_open = false;
+                            app.nav.welcome.open = false;
+                            return Ok(UiIntentOutcome::Engine { command_id: String::from("project.instantiateTemplate"), outcome });
+                        }
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
+                        if save_before_transition(app, action, prompt_ctx)?
+                            && let Some(params) = app.egui_views.app_modals.pending_template_params.take()
+                        {
+                            let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
+                            app.egui_views.launcher_open = false;
+                            app.nav.welcome.open = false;
+                            return Ok(UiIntentOutcome::Engine { command_id: String::from("project.instantiateTemplate"), outcome });
                         }
                     }
                 }

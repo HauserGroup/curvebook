@@ -178,8 +178,11 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                     } else {
                         csv_params.csv = Some(prepared.csv_text.clone());
                     }
-                    if prepared.filter != ImportFilterSpec::default() {
-                        csv_params.filter = Some(json!(prepared.filter));
+                    let mut csv_filter = prepared.filter.clone();
+                    csv_filter.missing_sentinels.clear();
+                    csv_filter.filter_pattern = None;
+                    if csv_filter != ImportFilterSpec::default() {
+                        csv_params.filter = Some(json!(csv_filter));
                     }
                     let out = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::TableImportCsv(csv_params))?;
                     select_first_imported_sheet(a, &out.payload);

@@ -532,7 +532,6 @@ fn render_footer_trailing_controls(
             }
         } else if flags.show_zoom {
             let focused_view = if flags.focused_secondary { &views.center_stage.secondary_canvas_view } else { &views.canvas_view };
-            let zoom = focused_view.manual_zoom;
             let eff_scale = f64::from(focused_view.last_effective_scale.max(0.05));
 
             ui.add_space(4.0);
@@ -576,18 +575,18 @@ fn render_footer_trailing_controls(
                         min_w: 24.0,
                         monospace: false,
                         selected: false,
-                        enabled: ctx_in.enabled && zoom < 7.99,
+                        enabled: ctx_in.enabled && eff_scale < 7.99,
                         accent_override: None,
                         widget_id: "status.zoom.in",
                         role: "button",
-                        command_id: None,
-                        disabled_reason: (zoom >= 7.99).then(|| tr(&app.locale, "status.zoom.max_reason")),
+                        command_id: Some("ui.zoom.in"),
+                        disabled_reason: (eff_scale >= 7.99).then(|| tr(&app.locale, "status.zoom.max_reason")),
                     },
                     meta,
                 )
                 .clicked()
             {
-                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 1.25).clamp_or_lo(0.1, 8.0) });
+                intents.push_ui("ui.zoom.in", json!({}));
             }
 
             let zpct = format!("{:.0}%", eff_scale * 100.0);
@@ -632,18 +631,18 @@ fn render_footer_trailing_controls(
                         min_w: 24.0,
                         monospace: false,
                         selected: false,
-                        enabled: ctx_in.enabled && zoom > 0.11,
+                        enabled: ctx_in.enabled && eff_scale > 0.11,
                         accent_override: None,
                         widget_id: "status.zoom.out",
                         role: "button",
-                        command_id: None,
-                        disabled_reason: (zoom <= 0.11).then(|| tr(&app.locale, "status.zoom.min_reason")),
+                        command_id: Some("ui.zoom.out"),
+                        disabled_reason: (eff_scale <= 0.11).then(|| tr(&app.locale, "status.zoom.min_reason")),
                     },
                     meta,
                 )
                 .clicked()
             {
-                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 0.8).clamp_or_lo(0.1, 8.0) });
+                intents.push_ui("ui.zoom.out", json!({}));
             }
         }
 

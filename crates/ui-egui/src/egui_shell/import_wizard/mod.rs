@@ -476,7 +476,8 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         w.row_match_drop_column = preset.row_match_drop_column;
         wiz.delimiter = preset.delimiter;
         wiz.decimal_separator = preset.decimal_separator;
-        wiz.placement.propagate_title_header = preset.propagate_title_header;
+        wiz.set_header_rows(usize::from(preset.propagate_title_header));
+        wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
         wiz.filter.parse_asterisk_exclusions = preset.parse_asterisk_exclusions;
         wiz.placement.mode = preset.placement_mode;
         wiz.placement.transpose = preset.transpose;
@@ -488,7 +489,13 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         wizard_stages::sync_column_split_from_drafts(&mut wiz, w);
         wiz_dirty = true;
     } else {
-        w.missing_tokens_draft = String::from("NA, NaN, .");
+        if wiz.filter.missing_sentinels.is_empty() {
+            w.missing_tokens_draft = String::from("NA, NaN, .");
+            wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
+            wiz_dirty = true;
+        } else {
+            w.missing_tokens_draft = wiz.filter.missing_sentinels.join(", ");
+        }
         wiz.encoding = canonical_encoding_id(&wiz.encoding).to_owned();
         w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         w.plate_values_per_row_draft = String::from("12");

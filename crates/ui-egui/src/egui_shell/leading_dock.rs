@@ -333,7 +333,8 @@ fn handle_leading_dock_shortcuts(
     }
 
     let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
-    let can_rename = !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.focused || state.nav_pointer_hovered) && state.renaming_sheet_id.is_none();
+    let tree_item_has_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    let can_rename = !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.focused || tree_item_has_focus) && state.renaming_sheet_id.is_none();
 
     while let Some(m) = consume_matching_shortcut(ui.ctx(), app, on_result_sheet, |cmd| match cmd {
         "ui.navigator.toggle" | "ui.family.toggle" => true,

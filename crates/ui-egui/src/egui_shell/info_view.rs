@@ -20,7 +20,8 @@ use crate::inspect::ZLayer;
 mod refs;
 
 pub use refs::{InfoHookReference, InfoSheetRefIndex, count_constant_hook_references};
-pub(crate) use refs::{build_info_sheet_ref_index, resolve_hook_preview_with_file};
+pub(crate) use refs::{build_info_sheet_ref_index, is_valid_iso_date, resolve_hook_preview_with_file};
+use refs::{render_file_and_linked_sources_summary, render_formatted_markdown_preview};
 
 const DEFAULT_SPLIT_RATIO: f32 = 0.38;
 const MIN_SPLIT_RATIO: f32 = 0.24;
@@ -126,17 +127,52 @@ impl InfoViewEguiState {
         }
     }
 
+    /// Commit any valid, modified inline constant draft before leaving the field, row, or sheet (`CB-1867`).
+    pub fn flush_pending_constant(&mut self, doc: &ProjectDocument, locale_preset: &LocalePreset, intents: &mut PendingUiIntents) {
+        if let Some(params) = self.take_valid_constant_commit_params(doc, locale_preset) {
+            intents.push_engine("info.setConstant", params);
+        }
+        self.clear_constant_edit_state();
+    }
+
+    /// Flush both pending inline constant edits and dirty notes edits (`CB-1867`).
+    pub fn flush_pending_edits(&mut self, doc: &ProjectDocument, locale_preset: &LocalePreset, intents: &mut PendingUiIntents) {
+        self.flush_pending_constant(doc, locale_preset, intents);
+        self.flush_pending_notes(doc, intents);
+    }
+
+    pub(crate) fn take_valid_constant_commit_params(&self, doc: &ProjectDocument, locale_preset: &LocalePreset) -> Option<serde_json::Value> {
+        let (sheet_id, key) = (self.editing_sheet_id.as_ref()?, self.editing_key.as_ref()?);
+        let info = doc.info_sheet(sheet_id)?;
+        let constant = info.constants.iter().find(|c| c.name.eq_ignore_ascii_case(key))?;
+        if !validate_constant_draft(self.editing_kind, &self.editing_value, locale_preset) {
+            return None;
+        }
+        let orig_val = format_localized_constant_value(&constant.value, locale_preset);
+        let orig_units = constant.units.as_deref().unwrap_or("").trim();
+        let orig_kind = InfoConstantKind::from_value(&constant.value);
+        if self.editing_value.trim() == orig_val.trim() && self.editing_units.trim() == orig_units && self.editing_kind == orig_kind {
+            return None;
+        }
+        Some(build_constant_commit_params(info, constant, self, locale_preset))
+    }
+
+    pub(crate) fn clear_constant_edit_state(&mut self) {
+        self.editing_key = None;
+        self.editing_sheet_id = None;
+        self.editing_value.clear();
+        self.editing_units.clear();
+        self.editing_kind = InfoConstantKind::Auto;
+        self.editing_focus_seen = false;
+    }
+
     /// Clear transient note and constant-editing drafts when the underlying project or history
     /// changes (`project.new`, `project.open`, `project.restoreCheckpoint`, `edit.undo`, `edit.redo`).
     pub(crate) fn reset_project_drafts(&mut self) {
         self.notes_draft = None;
         self.notes_dirty = false;
         self.notes_focus_seen = false;
-        self.editing_key = None;
-        self.editing_sheet_id = None;
-        self.editing_value.clear();
-        self.editing_units.clear();
-        self.editing_focus_seen = false;
+        self.clear_constant_edit_state();
         self.ref_index_cache = None;
     }
 }
@@ -193,7 +229,7 @@ pub fn render_info_view_for_sheet(
         return report;
     };
 
-    sync_notes_draft_with_sheet(doc, state, info, intents);
+    sync_notes_draft_with_sheet(doc, state, info, &app.locale_preset, intents);
 
     let avail = ui.available_rect_before_wrap();
     if avail.width() < 60.0 || avail.height() < 60.0 {
@@ -345,11 +381,19 @@ fn render_constants_pane(
                     },
                 );
                 if add_resp.clicked() && enabled {
+                    state.flush_pending_constant(doc, locale_preset, intents);
                     let new_name = next_unused_constant_name(info);
                     intents
                         .push_engine("info.setConstant", json!({ "sheet_id": info.id.as_str(), "name": new_name, "value": serde_json::Value::Null }));
                     state.selected_row = Some(info.constants.len());
-                    begin_constant_edit(state, &info.id, &InfoConstant { name: new_name, value: ConstantValue::Empty, units: None }, locale_preset);
+                    begin_constant_edit(
+                        doc,
+                        state,
+                        &info.id,
+                        &InfoConstant { name: new_name, value: ConstantValue::Empty, units: None },
+                        locale_preset,
+                        intents,
+                    );
                 }
             });
         });
@@ -473,6 +517,7 @@ fn render_constants_pane(
                             })
                             .inner;
                         if hook_resp.clicked() && enabled {
+                            state.flush_pending_constant(doc, locale_preset, intents);
                             if let Some((draft_id, draft_text)) = state.notes_draft.clone()
                                 && draft_id == info.id
                             {
@@ -511,11 +556,12 @@ fn render_constants_pane(
                     if row_resp.double_clicked() && enabled {
                         state.selected_row = Some(idx);
                         intents.push(crate::egui_shell::UiIntent::OpenInspector);
-                        begin_constant_edit(state, &info.id, constant, locale_preset);
+                        begin_constant_edit(doc, state, &info.id, constant, locale_preset, intents);
                     } else if row_resp.clicked() && enabled {
+                        state.flush_pending_constant(doc, locale_preset, intents);
                         intents.push(crate::egui_shell::UiIntent::OpenInspector);
                         if state.selected_row == Some(idx) {
-                            begin_constant_edit(state, &info.id, constant, locale_preset);
+                            begin_constant_edit(doc, state, &info.id, constant, locale_preset, intents);
                         } else {
                             state.selected_row = Some(idx);
                         }
@@ -533,91 +579,25 @@ fn render_constants_pane(
     hook_badge_count
 }
 
-fn render_file_and_linked_sources_summary(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    doc: &ProjectDocument,
-    info: &InfoSheet,
-    tokens: &Tokens,
-    enabled: bool,
-    meta: &mut FrameInspectMeta,
-) {
-    let heading = tr_or_fallback(tokens.locale, "info.file_sources.heading", "File & Linked Sources");
-    egui::CollapsingHeader::new(RichText::new(heading).small().strong().color(tokens.text_strong))
-        .id_salt(("egui_shell.info.file_sources", info.id.as_str()))
-        .default_open(false)
-        .show(ui, |ui| {
-            let file_name = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or(tr_or_fallback(
-                tokens.locale,
-                "info.file_sources.unsaved",
-                "Unsaved project",
-            ));
-            ui.horizontal_wrapped(|row| {
-                row.label(
-                    RichText::new(tr_or_fallback(tokens.locale, "info.file_sources.project_file", "Project file")).small().color(tokens.text_muted),
-                );
-                row.label(RichText::new(file_name).small().strong().color(tokens.text_primary));
-                let copy_lbl = tr_or_fallback(tokens.locale, "info.file_sources.copy_hook", "Copy {{file:name}}");
-                let copy_resp = row
-                    .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(row, copy_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false));
-                meta.record_response(
-                    row,
-                    &copy_resp,
-                    FrameInspectEntryInput {
-                        widget_id: "info.file_sources.copy_name_hook",
-                        role: "button",
-                        label: copy_lbl,
-                        command_id: None,
-                        value: None,
-                        enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-                if copy_resp.clicked() && enabled {
-                    row.ctx().copy_text(String::from("{{file:name}}"));
-                }
-            });
-
-            let mut linked_sources: Vec<(String, String)> = Vec::new();
-            for ds in &doc.data_sheets {
-                if ds.info_sheet_id.as_ref() != Some(&info.id) && !info.linked_data_sheets.contains(&ds.id) {
-                    continue;
-                }
-                for reg in &ds.linked_regions {
-                    if let Some(raw_path) = reg.spec.source.external_path() {
-                        let base = std::path::Path::new(raw_path).file_name().and_then(|n| n.to_str()).unwrap_or(raw_path);
-                        let loc = match &reg.spec.source {
-                            curvebook_doc::LinkSource::ExternalXlsx { target, .. } => format!("{base} · {}", target.display_label()),
-                            _ => base.to_owned(),
-                        };
-                        linked_sources.push((ds.title.clone(), loc));
-                    }
-                }
-            }
-            if !linked_sources.is_empty() {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(tr_or_fallback(tokens.locale, "info.file_sources.linked_heading", "Linked external data"))
-                        .small()
-                        .color(tokens.text_muted),
-                );
-                for (ds_title, loc) in linked_sources {
-                    ui.label(RichText::new(format!("• {ds_title}: {loc}")).small().color(tokens.text_primary));
-                }
-            }
-        });
-}
-
 struct InlineConstantTarget<'a> {
     info: &'a InfoSheet,
     constant: &'a InfoConstant,
     locale_preset: &'a LocalePreset,
 }
 
-fn begin_constant_edit(state: &mut InfoViewEguiState, info_id: &SheetId, constant: &InfoConstant, locale_preset: &LocalePreset) {
+fn begin_constant_edit(
+    doc: &ProjectDocument,
+    state: &mut InfoViewEguiState,
+    info_id: &SheetId,
+    constant: &InfoConstant,
+    locale_preset: &LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
+    let same_target =
+        state.editing_sheet_id.as_ref() == Some(info_id) && state.editing_key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(&constant.name));
+    if !same_target {
+        state.flush_pending_constant(doc, locale_preset, intents);
+    }
     state.editing_sheet_id = Some(info_id.clone());
     state.editing_key = Some(constant.name.clone());
     state.editing_value = format_localized_constant_value(&constant.value, locale_preset);
@@ -644,7 +624,7 @@ fn render_inline_constant_editor(
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::same(6));
 
-    editor_frame.show(ui, |ui| {
+    let frame_resp = editor_frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.strong(&constant.name);
             for kind in [InfoConstantKind::Auto, InfoConstantKind::Number, InfoConstantKind::Date, InfoConstantKind::Text] {
@@ -774,8 +754,7 @@ fn render_inline_constant_editor(
             let esc_cancel = enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape);
 
             if esc_cancel || (cancel_resp.clicked() && enabled) {
-                state.editing_key = None;
-                state.editing_sheet_id = None;
+                state.clear_constant_edit_state();
             } else if (save_resp.clicked() || enter_commit) && save_enabled {
                 commit_constant_edit(info, constant, state, locale_preset, intents);
             }
@@ -820,6 +799,19 @@ fn render_inline_constant_editor(
             );
         }
     });
+    let outside_click = enabled
+        && state.editing_key.is_some()
+        && ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !frame_resp.response.rect.contains(p)));
+    if outside_click && validate_constant_draft(state.editing_kind, &state.editing_value, locale_preset) {
+        let orig_val = format_localized_constant_value(&constant.value, locale_preset);
+        let orig_units = constant.units.as_deref().unwrap_or("").trim();
+        let orig_kind = InfoConstantKind::from_value(&constant.value);
+        if state.editing_value.trim() != orig_val.trim() || state.editing_units.trim() != orig_units || state.editing_kind != orig_kind {
+            commit_constant_edit(info, constant, state, locale_preset, intents);
+        } else {
+            state.clear_constant_edit_state();
+        }
+    }
 }
 
 fn validate_constant_draft(kind: InfoConstantKind, draft: &str, locale_preset: &LocalePreset) -> bool {
@@ -834,38 +826,12 @@ fn validate_constant_draft(kind: InfoConstantKind, draft: &str, locale_preset: &
     }
 }
 
-/// Validate strict 10-byte ASCII ISO date shape `YYYY-MM-DD` with per-month max days
-/// (`Feb <= 29`, `Apr/Jun/Sep/Nov <= 30`, others `<= 31`; no leap-year arithmetic per `AGENTS.md`).
-pub(crate) fn is_valid_iso_date(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
-    }
-    if !bytes[0..4].iter().all(u8::is_ascii_digit) || !bytes[5..7].iter().all(u8::is_ascii_digit) || !bytes[8..10].iter().all(u8::is_ascii_digit) {
-        return false;
-    }
-    let (Some(y_str), Some(m_str), Some(d_str)) = (raw.get(0..4), raw.get(5..7), raw.get(8..10)) else {
-        return false;
-    };
-    let Ok(year) = y_str.parse::<u16>() else { return false };
-    let Ok(month) = m_str.parse::<u8>() else { return false };
-    let Ok(day) = d_str.parse::<u8>() else { return false };
-    let max_day = match month {
-        2 => 29,
-        4 | 6 | 9 | 11 => 30,
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        _ => return false,
-    };
-    (1..=9999).contains(&year) && (1..=max_day).contains(&day)
-}
-
-fn commit_constant_edit(
+fn build_constant_commit_params(
     info: &InfoSheet,
     constant: &InfoConstant,
-    state: &mut InfoViewEguiState,
+    state: &InfoViewEguiState,
     locale_preset: &LocalePreset,
-    intents: &mut PendingUiIntents,
-) {
+) -> serde_json::Value {
     let trimmed = state.editing_value.trim();
     let units_val = state.editing_units.trim();
     let kind = state.editing_kind;
@@ -891,10 +857,19 @@ fn commit_constant_edit(
     } else if kind == InfoConstantKind::Auto && is_valid_iso_date(trimmed) {
         params.insert(String::from("kind"), json!("date"));
     }
+    serde_json::Value::Object(params)
+}
 
-    intents.push_engine("info.setConstant", serde_json::Value::Object(params));
-    state.editing_key = None;
-    state.editing_sheet_id = None;
+fn commit_constant_edit(
+    info: &InfoSheet,
+    constant: &InfoConstant,
+    state: &mut InfoViewEguiState,
+    locale_preset: &LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
+    let params = build_constant_commit_params(info, constant, state, locale_preset);
+    intents.push_engine("info.setConstant", params);
+    state.clear_constant_edit_state();
 }
 
 fn flush_dirty_notes_if_needed(
@@ -916,21 +891,23 @@ fn flush_dirty_notes_if_needed(
     *notes_dirty = false;
 }
 
-fn sync_notes_draft_with_sheet(doc: &ProjectDocument, state: &mut InfoViewEguiState, info: &InfoSheet, intents: &mut PendingUiIntents) {
+fn sync_notes_draft_with_sheet(
+    doc: &ProjectDocument,
+    state: &mut InfoViewEguiState,
+    info: &InfoSheet,
+    locale_preset: &LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
     let same_sheet = state.notes_draft.as_ref().is_some_and(|(id, _)| id == &info.id);
     if !same_sheet {
+        state.flush_pending_constant(doc, locale_preset, intents);
         if let Some((prev_id, prev_draft)) = state.notes_draft.take() {
             flush_dirty_notes_if_needed(doc, &prev_id, &prev_draft, &mut state.notes_dirty, intents, true);
         }
         state.notes_draft = Some((info.id.clone(), info.notes_markdown.clone()));
         state.notes_dirty = false;
         state.notes_focus_seen = false;
-        state.editing_sheet_id = None;
-        state.editing_key = None;
-        state.editing_value.clear();
-        state.editing_units.clear();
-        state.editing_kind = InfoConstantKind::Auto;
-        state.editing_focus_seen = false;
+        state.clear_constant_edit_state();
         state.selected_row = None;
     } else if !state.notes_dirty
         && let Some((_, text)) = state.notes_draft.as_mut()
@@ -1153,27 +1130,6 @@ fn render_notes_pane(
             state.notes_focus_seen = false;
         }
     });
-}
-
-fn render_formatted_markdown_preview(ui: &mut egui::Ui, markdown: &str, tokens: &Tokens) {
-    if markdown.trim().is_empty() {
-        ui.colored_label(tokens.text_muted, "(No experimental notes recorded yet)");
-        return;
-    }
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            ui.add_space(4.0);
-        } else if let Some(heading) = trimmed.strip_prefix("## ").or_else(|| trimmed.strip_prefix("# ")) {
-            ui.label(RichText::new(heading).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-        } else if let Some(bullet) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
-            ui.label(RichText::new(format!("• {bullet}")).color(tokens.text_primary));
-        } else if let Some(code) = trimmed.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
-            ui.label(RichText::new(code).monospace().color(tokens.text_primary));
-        } else {
-            ui.label(RichText::new(trimmed).color(tokens.text_primary));
-        }
-    }
 }
 
 fn paint_ellipsized_cell_text(ui: &egui::Ui, rect: Rect, text: &str, color: egui::Color32, size_pt: f32) -> bool {
