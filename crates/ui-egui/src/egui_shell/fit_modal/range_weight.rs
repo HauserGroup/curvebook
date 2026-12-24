@@ -68,12 +68,18 @@ pub(super) fn render_fit_range_tab(
             );
 
             if min_resp.changed() || max_resp.changed() {
-                let next_lo =
-                    if state.x_min_draft.trim().is_empty() { Some(None) } else { parse_fit_number(&state.x_min_draft, locale_preset).map(Some) };
-                let next_hi =
-                    if state.x_max_draft.trim().is_empty() { Some(None) } else { parse_fit_number(&state.x_max_draft, locale_preset).map(Some) };
-                let lo_val = next_lo.unwrap_or(cur_lo);
-                let hi_val = next_hi.unwrap_or(cur_hi);
+                // Only re-parse the field that actually changed (`CB-1908`), preserving full IEEE-754
+                // precision on the untouched bound instead of round-tripping its formatted draft text.
+                let lo_val = if min_resp.changed() {
+                    if state.x_min_draft.trim().is_empty() { None } else { parse_fit_number(&state.x_min_draft, locale_preset).map_or(cur_lo, Some) }
+                } else {
+                    cur_lo
+                };
+                let hi_val = if max_resp.changed() {
+                    if state.x_max_draft.trim().is_empty() { None } else { parse_fit_number(&state.x_max_draft, locale_preset).map_or(cur_hi, Some) }
+                } else {
+                    cur_hi
+                };
                 edit_fit_draft(spec, intents, |fit| fit.x_range_filter = Some((lo_val, hi_val)));
             }
         });
@@ -121,23 +127,32 @@ fn render_fit_outlier_controls(
     intents: &mut PendingUiIntents,
 ) {
     let en = ControlEnablement::enabled();
+    let rout_active = matches!(nl.method, FitMethod::RoutOutlierElimination { .. });
+    // Reflect the engine's actual effective outlier handling (ROUT defaults `None` -> `Eliminate`, `CB-1912`).
+    let effective_handling = nl.effective_outlier_handling();
+    let none_en = if rout_active {
+        ControlEnablement::disabled("ROUT always detects outliers; switch the fitting objective to Least Squares to disable outlier detection.")
+    } else {
+        en.clone()
+    };
     form.section_title_with_tooltip(
         tr(locale, "fit.outlier.title"),
         "Optionally detect and exclude extreme residuals automatically during fitting using the ROUT false discovery rate Q.",
     );
     if let Some(mode) = form.segmented_row([
-        SegmentItem::new("fit.outlier.none", tr(locale, "fit.outlier.none"), OutlierHandling::None, nl.outlier_handling == OutlierHandling::None),
+        SegmentItem::new("fit.outlier.none", tr(locale, "fit.outlier.none"), OutlierHandling::None, effective_handling == OutlierHandling::None)
+            .with_enablement(none_en),
         SegmentItem::new(
             "fit.outlier.count_only",
             tr(locale, "fit.outlier.count_only"),
             OutlierHandling::IdentifyAndCountOnly,
-            nl.outlier_handling == OutlierHandling::IdentifyAndCountOnly,
+            effective_handling == OutlierHandling::IdentifyAndCountOnly,
         ),
         SegmentItem::new(
             "fit.outlier.eliminate",
             tr(locale, "fit.outlier.eliminate"),
             OutlierHandling::Eliminate,
-            nl.outlier_handling == OutlierHandling::Eliminate,
+            effective_handling == OutlierHandling::Eliminate,
         ),
     ]) {
         edit_fit_draft(spec, intents, |fit| fit.outlier_handling = mode);
@@ -163,6 +178,10 @@ pub(super) fn render_fit_weight_tab(
 
     super::super::ui_kit::settings_card(ui, tokens, Some("Fitting Objective / Outlier Method"), |ui| {
         let mut form = FormCtx::modal(ui, tokens, meta);
+        let rout_method = match nl.method {
+            FitMethod::RoutOutlierElimination { fdr_q_percent } => FitMethod::RoutOutlierElimination { fdr_q_percent },
+            _ => FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
+        };
         if let Some(method) = form.radio_grid(
             [
                 RadioItem::new("fit.method.ls", "Ordinary / Weighted Least Squares", FitMethod::LeastSquares)
@@ -171,12 +190,18 @@ pub(super) fn render_fit_weight_tab(
                     .with_definition(fit_method_definition(locale, FitMethod::PoissonDeviance)),
                 RadioItem::new("fit.method.robust", "Robust Regression (Cauchy M-estimator)", FitMethod::RobustCauchy)
                     .with_definition(fit_method_definition(locale, FitMethod::RobustCauchy)),
-                RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 })
-                    .with_definition(fit_method_definition(locale, FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 })),
+                RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", rout_method)
+                    .with_definition(fit_method_definition(locale, rout_method)),
             ],
             |m| std::mem::discriminant(&nl.method) == std::mem::discriminant(m),
-        ) {
-            edit_fit_draft(spec, intents, |fit| fit.method = method);
+        ) && std::mem::discriminant(&nl.method) != std::mem::discriminant(&method)
+        {
+            edit_fit_draft(spec, intents, |fit| {
+                fit.method = method;
+                if matches!(method, FitMethod::RoutOutlierElimination { .. }) && fit.outlier_handling == OutlierHandling::None {
+                    fit.outlier_handling = OutlierHandling::Eliminate;
+                }
+            });
         }
 
         if rout_active {

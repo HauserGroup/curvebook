@@ -348,7 +348,7 @@ struct FactorialCellsCacheEntry {
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatsModalPredicateCache {
-    paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, crate::modal_predicates::ControlEnablement)>,
+    paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, Vec<usize>, crate::modal_predicates::ControlEnablement)>,
     incomplete_rm: Option<IncompleteRmCacheEntry>,
     survival_groups: Option<(u64, Option<curvebook_doc::SheetId>, Option<usize>, usize)>,
     factorial_cells: Option<FactorialCellsCacheEntry>,
@@ -400,15 +400,17 @@ impl StatsModalPredicateCache {
         mutation_seq: u64,
         doc: &curvebook_doc::ProjectDocument,
         source_sheet_id: Option<&curvebook_doc::SheetId>,
+        selected_data_sets: &[usize],
     ) -> crate::modal_predicates::ControlEnablement {
-        if let Some((seq, sid, en)) = self.paired_allowed.as_ref()
+        if let Some((seq, sid, sel, en)) = self.paired_allowed.as_ref()
             && *seq == mutation_seq
             && sid.as_ref() == source_sheet_id
+            && sel.as_slice() == selected_data_sets
         {
             return en.clone();
         }
-        let en = crate::modal_predicates::r1_paired_or_matched_allowed(doc, source_sheet_id);
-        self.paired_allowed = Some((mutation_seq, source_sheet_id.cloned(), en.clone()));
+        let en = crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(doc, source_sheet_id, selected_data_sets);
+        self.paired_allowed = Some((mutation_seq, source_sheet_id.cloned(), selected_data_sets.to_vec(), en.clone()));
         en
     }
 

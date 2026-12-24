@@ -17,6 +17,41 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     let mut draft = gctx.app.canvas_dialogs.pairwise.clone();
     let mut dirty = false;
 
+    if !draft.available_result_ids.is_empty() {
+        let doc = gctx.app.document();
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(gctx.body_w);
+            FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default()).label_with_tooltip(
+                "Source Analysis:",
+                "Choose which statistical comparison result sheet supplies pairwise P values and CLD letters.",
+            );
+            for (idx, rid) in draft.available_result_ids.iter().enumerate() {
+                let selected = draft.selected_result_sheet_id.as_ref() == Some(rid);
+                let title = doc.result_sheet(rid).map_or_else(|| rid.as_str().to_owned(), |r| r.title().to_owned());
+                if record_button(
+                    ui,
+                    gctx.meta,
+                    ButtonEntry {
+                        widget_id: &format!("pairwise.source.{idx}"),
+                        label: &title,
+                        command_id: None,
+                        selected,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    gctx.tokens,
+                )
+                .clicked()
+                    && !selected
+                {
+                    draft.selected_result_sheet_id = Some(rid.clone());
+                    dirty = true;
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         if FormCtx::modal(ui, gctx.tokens, gctx.meta)

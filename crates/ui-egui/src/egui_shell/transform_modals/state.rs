@@ -1,6 +1,8 @@
 //! State types and enums for transform and exclusion-with-reason modals.
 
-use curvebook_doc::{ErrorPropagationMode, ExtractRoleBindings, MathTransformPreset, PharmacologyTransformPreset, SheetId, TableKind};
+use curvebook_doc::{
+    ErrorPropagationMode, ExtractRoleBindings, MathTransformPreset, PharmacologyTransformPreset, SheetId, SimulationMode, TableKind,
+};
 use serde_json::Value;
 
 /// Specific data-reshaping / transformation dialog open natively in `egui`.
@@ -81,6 +83,7 @@ pub struct TransformValuesDraft {
     pub standalone_y_preset: Option<String>,
     pub standalone_error_propagation: ErrorPropagationMode,
     pub pharmacology_mode: bool,
+    pub pharmacology_seeded_x: bool,
     pub standalone_pharmacology_preset: Option<PharmacologyTransformPreset>,
     pub hook_picker_open: bool,
 }
@@ -154,7 +157,7 @@ impl Default for TransposePruneDraft {
 }
 
 /// Transient UI state for `Simulate`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SimulateDraft {
     pub seed_draft: String,
     pub row_count_draft: String,
@@ -165,6 +168,8 @@ pub struct SimulateDraft {
     pub params_draft: String,
     pub noise_kind: usize,
     pub noise_param_draft: String,
+    /// Preserved non-XY simulation mode (`Column` or `Contingency2x2`, `CB-1916`).
+    pub simulation_mode: Option<SimulationMode>,
 }
 
 impl Default for SimulateDraft {
@@ -179,6 +184,7 @@ impl Default for SimulateDraft {
             params_draft: String::new(),
             noise_kind: 0,
             noise_param_draft: String::from("5"),
+            simulation_mode: None,
         }
     }
 }

@@ -428,14 +428,14 @@ fn handle_modal_keyboard(
         return;
     }
 
-    let next_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
-        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown);
     let prev_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp);
-    if next_shortcut {
-        step_enabled_tab(ep, state, 1, intents);
-    } else if prev_shortcut {
+    let next_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown);
+    if prev_shortcut {
         step_enabled_tab(ep, state, -1, intents);
+    } else if next_shortcut {
+        step_enabled_tab(ep, state, 1, intents);
     }
 }
 
@@ -495,16 +495,6 @@ fn render_modal_tab_strip(
     {
         state.active_tab = tab;
         intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.legacy_id().to_owned() });
-    }
-    let tab_focused = form.ui.ctx().memory(|mem| mem.focused()).is_some_and(|focused_id| {
-        form.meta.entries.iter().rev().take(tab_specs.len()).any(|e| e.widget_id.starts_with("edit.tab.") && e.egui_id == focused_id)
-    });
-    if tab_focused {
-        if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowRight) {
-            step_enabled_tab(ep, state, 1, intents);
-        } else if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowLeft) {
-            step_enabled_tab(ep, state, -1, intents);
-        }
     }
 }
 

@@ -37,6 +37,8 @@ struct LocalizedNumericStepper<'a> {
     step: f64,
     suffix: &'a str,
     preset: LocalePreset,
+    /// When `true`, text edits commit on focus loss / Enter instead of every keystroke (`CB-1920`).
+    commit_on_blur: bool,
 }
 
 impl egui::Widget for LocalizedNumericStepper<'_> {
@@ -73,9 +75,8 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
                 egui::vec2(text_w, STEPPER_BTN_PT),
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true),
             );
-            if te_resp.changed()
-                && let Some(parsed) = parse_drag_value_localized(&draft, self.suffix, &self.preset)
-            {
+            let should_commit_text = if self.commit_on_blur { te_resp.lost_focus() } else { te_resp.changed() };
+            if should_commit_text && let Some(parsed) = parse_drag_value_localized(&draft, self.suffix, &self.preset) {
                 let clamped = parsed.clamp_or_lo(lo, hi);
                 if (clamped - *self.val).abs() > f64::EPSILON {
                     *self.val = clamped;
@@ -113,7 +114,17 @@ fn localized_drag_value<'a>(
     suffix: &'a str,
     preset: &LocalePreset,
 ) -> LocalizedNumericStepper<'a> {
-    LocalizedNumericStepper { val, range, step: speed, suffix, preset: preset.clone() }
+    LocalizedNumericStepper { val, range, step: speed, suffix, preset: preset.clone(), commit_on_blur: false }
+}
+
+fn localized_drag_value_on_blur<'a>(
+    val: &'a mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+    suffix: &'a str,
+    preset: &LocalePreset,
+) -> LocalizedNumericStepper<'a> {
+    LocalizedNumericStepper { val, range, step: speed, suffix, preset: preset.clone(), commit_on_blur: true }
 }
 
 fn localized_fixed1(val: f64, preset: &LocalePreset) -> String {
@@ -802,7 +813,10 @@ fn render_format_image_geometry(
         ui.label("W:");
         let mut w_val = signed_points_to_unit(draft.bounds_pt.width, active_unit);
         let w_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset))
+            ui.add_sized(
+                egui::vec2(136.0, 24.0),
+                localized_drag_value_on_blur(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset),
+            )
         });
         let w_rec = format!("{}{suffix}", format_drag_value_localized(w_val, &gctx.app.locale_preset));
         gctx.form(ui).record_input(&w_dv, "format_image.width_pt", "Width", &w_rec, true);
@@ -814,7 +828,10 @@ fn render_format_image_geometry(
         ui.label("H:");
         let mut h_val = signed_points_to_unit(draft.bounds_pt.height, active_unit);
         let h_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset))
+            ui.add_sized(
+                egui::vec2(136.0, 24.0),
+                localized_drag_value_on_blur(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset),
+            )
         });
         let h_rec = format!("{}{suffix}", format_drag_value_localized(h_val, &gctx.app.locale_preset));
         gctx.form(ui).record_input(&h_dv, "format_image.height_pt", "Height", &h_rec, true);

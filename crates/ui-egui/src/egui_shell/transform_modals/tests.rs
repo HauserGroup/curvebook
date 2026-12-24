@@ -733,3 +733,29 @@ fn removing_a_filter_rule_updates_the_formula_and_custom_zero_anchor_is_shown() 
         .collect();
     assert!(texts.iter().any(|t| t == "(Custom: 42)"), "{texts:?}");
 }
+
+#[test]
+fn cb_1915_and_cb_1916_pharmacology_clears_k_op_and_simulate_keeps_mode() {
+    use super::simulate::validate_and_build_simulate_spec;
+    use super::state::{ConstantKOp, TransformModalsEguiState};
+    use super::transform_values::apply_standalone_pharmacology_preset;
+    use curvebook_doc::{PharmacologyTransformPreset, SimulationMode};
+
+    // CB-1915: Selecting a pharmacology preset clears any prior selected_k_op so Y*K does not re-apply on OK.
+    let mut st = TransformModalsEguiState::default();
+    st.values.selected_k_op = Some(ConstantKOp::Multiply);
+    st.values.constant_k_draft = String::from("2");
+    apply_standalone_pharmacology_preset(&mut st, Some(PharmacologyTransformPreset::LineweaverBurk), true);
+    assert_eq!(st.values.selected_k_op, None);
+    assert_eq!(st.values.standalone_pharmacology_preset, Some(PharmacologyTransformPreset::LineweaverBurk));
+
+    // CB-1916: validate_and_build_simulate_spec preserves Column / Contingency2x2 simulation_mode even with empty equation_id.
+    let mut sim_st = TransformModalsEguiState::default();
+    let mode = Some(SimulationMode::Contingency2x2(curvebook_doc::ContingencySimulationSpec::default()));
+    sim_st.simulate.simulation_mode = mode.clone();
+    sim_st.simulate.equation_id_draft.clear();
+    sim_st.simulate.x_min_draft = String::from("0");
+    sim_st.simulate.x_max_draft = String::from("0");
+    let built = validate_and_build_simulate_spec(&sim_st, &crate::i18n::LocalePreset::for_locale("en")).expect("valid 2x2 sim");
+    assert!(matches!(built, TransformAnalysisSpec::Simulate { simulation_mode: m, .. } if m == mode));
+}

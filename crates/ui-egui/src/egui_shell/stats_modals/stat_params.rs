@@ -32,6 +32,8 @@ use super::nested_row_t::render_misc_stats_design;
 use super::two_group::render_two_group_design;
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::ui_kit::ModalShellSpec;
+#[cfg(test)]
+pub(super) use stat_params_tabs::dunnett_control_options;
 use stat_params_tabs::{is_secondary_stat_post_hoc_method, render_stat_diagnostics_tab, render_stat_multiplicity_tab, render_stat_options_tab};
 
 // ============================================================================
@@ -878,14 +880,14 @@ pub fn render_stat_params_modal(
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
-        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
-    {
-        step_stat_tab(ep, &tabs, state, 1, intents);
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
     {
         step_stat_tab(ep, &tabs, state, -1, intents);
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
+    {
+        step_stat_tab(ep, &tabs, state, 1, intents);
     }
 
     report.resolved_test_banner = banner;

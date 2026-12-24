@@ -98,23 +98,21 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         if tab_idx == 0 {
             state.values.pharmacology_mode = false;
             state.values.standalone_pharmacology_preset = None;
+            if !from_edit && state.values.pharmacology_seeded_x && state.values.standalone_x_preset.as_deref() == Some("neg_log_m_um") {
+                state.values.standalone_x_preset = None;
+            }
+            state.values.pharmacology_seeded_x = false;
             if from_edit {
                 apply_math_pharmacology_patch(draft_spec.as_mut(), None, intents);
             }
         } else {
             state.values.pharmacology_mode = true;
-            if cur_pharm.is_none() {
-                if from_edit {
-                    apply_math_patch(
-                        draft_spec.as_mut(),
-                        Some(Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 })),
-                        None,
-                        None,
-                        intents,
-                    );
-                } else {
-                    state.values.standalone_x_preset = Some(String::from("neg_log_m_um"));
-                }
+            // Never overwrite an existing X transform when opening the Pharmacology tab (`CB-1914`);
+            // only seed the default `-log10[M]` preset in fresh standalone mode when X is unset, and
+            // undo that seed if the user switches back to Standard Functions.
+            if !from_edit && cur_pharm.is_none() && cur_x.is_none() && state.values.standalone_x_preset.is_none() {
+                state.values.standalone_x_preset = Some(String::from("neg_log_m_um"));
+                state.values.pharmacology_seeded_x = true;
             }
         }
     }
@@ -143,6 +141,7 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         ),
     ];
     if let Some((slug, preset_opt)) = form.radio_grid(x_items, |(_, p)| cur_x == *p) {
+        state.values.pharmacology_seeded_x = false;
         if from_edit {
             apply_math_patch(draft_spec.as_mut(), Some(preset_opt), None, None, intents);
         } else {
@@ -228,7 +227,7 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         {
             apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
         }
-        if modal_secondary_btn(row, "edit.transform.hook_k", "Hook Constant", "Hook Constant") {
+        if modal_secondary_btn(row, "edit.transform.hook_k", "Insert Constant", "Insert Constant Value") {
             state.values.hook_picker_open = !state.values.hook_picker_open;
         }
     });
@@ -409,7 +408,7 @@ pub(super) fn render_inline_hook_picker(ui: &mut Ui, cx: &mut TransformModalCtx<
         .corner_radius(tokens.metrics.radius_md)
         .inner_margin(vec2(tokens.metrics.space_md, tokens.metrics.space_xs))
         .show(ui, |box_ui| {
-            box_ui.label(RichText::new("Link Constant from Info Sheet:").strong().color(tokens.text_primary));
+            box_ui.label(RichText::new("Insert Constant Value from Info Sheet (snapshot):").strong().color(tokens.text_primary));
             let mut found = 0usize;
             for info in &app.document().info_sheets {
                 for c in &info.constants {
@@ -488,6 +487,7 @@ pub(super) fn apply_standalone_pharmacology_preset(
     if preset.is_some() {
         state.values.standalone_x_preset = None;
         state.values.standalone_y_preset = None;
+        state.values.selected_k_op = None;
     }
     if preset == Some(PharmacologyTransformPreset::LineweaverBurk) && !from_edit {
         state.create_new_graph = true;

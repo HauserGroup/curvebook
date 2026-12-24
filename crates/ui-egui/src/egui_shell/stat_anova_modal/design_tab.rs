@@ -7,9 +7,9 @@ use serde_json::json;
 
 use crate::i18n::tr;
 use crate::modal_predicates::{
-    ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled,
-    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method, r2_trimmed_or_robust_raw_allowed,
-    source_table_shape,
+    ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed_for_selection, r1_sphericity_or_reml_control,
+    r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method,
+    r2_trimmed_or_robust_raw_allowed, source_table_shape,
 };
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
@@ -26,8 +26,9 @@ pub(super) fn render_tab_experimental_design(
 ) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
+    let selected_cols = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
     let assume_en = r2_assume_gaussian_allowed(rc.doc, src_id);
-    let paired_en = r1_paired_or_matched_allowed(rc.doc, src_id);
+    let paired_en = r1_paired_or_matched_allowed_for_selection(rc.doc, src_id, selected_cols);
 
     let wide = form.ui.available_width() >= 500.0;
     if wide {

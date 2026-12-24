@@ -42,7 +42,8 @@ pub(super) fn render_factorial_anova_design(
     let tokens = rcx.tokens;
     let meta = &mut *rcx.meta;
     let intents = &mut *rcx.intents;
-    let paired_en = state.predicate_cache.paired_or_matched_allowed(rcx.app.mutation_seq(), doc, spec.source_sheet_id.as_ref());
+    let paired_en =
+        state.predicate_cache.paired_or_matched_allowed(rcx.app.mutation_seq(), doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
     if form.modal_checkbox("edit.paired_or_matched", tr(tokens.locale, "stat_params.label.paired_matched"), ep.paired_or_matched, &paired_en) {
