@@ -1757,11 +1757,7 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
     let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
-    for dlg in [
-        ActiveDialog::ExportFigure { sheet_id: g_xy.clone() },
-        ActiveDialog::Print { sheet_id: Some(g_xy.clone()) },
-        ActiveDialog::ResultViewer { result_sheet_id: SheetId::new("res-esc") },
-    ] {
+    for dlg in [ActiveDialog::ExportFigure { sheet_id: g_xy.clone() }, ActiveDialog::Print { sheet_id: Some(g_xy.clone()) }] {
         driver.state_mut().app.canvas_dialogs.active_dialog = dlg;
         driver.state_mut().app.canvas_dialogs.print = PrintDialogState::default();
         sync_app_to_driver(&mut driver);
@@ -3263,10 +3259,6 @@ fn r2_s10_02_19_exhaustive_modal_contract_and_fail_closed() -> TestRes {
         }),
         ("about", "about", None, |a, _| {
             a.canvas_dialogs.active_dialog = ActiveDialog::About;
-            Ok(())
-        }),
-        ("result_viewer", "result_viewer", None, |a, i| {
-            a.canvas_dialogs.active_dialog = ActiveDialog::ResultViewer { result_sheet_id: i.rs.clone() };
             Ok(())
         }),
     ];

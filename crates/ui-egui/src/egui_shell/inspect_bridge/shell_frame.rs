@@ -22,8 +22,7 @@ use crate::egui_shell::manage_vars_modal::render_manage_vars_modal;
 use crate::egui_shell::power_studio::render_power_studio_modal;
 use crate::egui_shell::stat_anova_modal::render_one_way_anova_modal;
 use crate::egui_shell::stats_modals::{
-    render_analyze_sheet_modal, render_change_data_analyzed_modal, render_dialogs_r9_modal, render_duplicate_analysis_modal,
-    render_result_viewer_modal, render_stat_params_modal,
+    render_analyze_sheet_modal, render_change_data_analyzed_modal, render_dialogs_r9_modal, render_duplicate_analysis_modal, render_stat_params_modal,
 };
 use crate::egui_shell::status_footer::{StatusFooterContext, render_status_footer};
 use crate::egui_shell::top_chrome::{TopChromeContext, TopChromeLiveViews, render_top_chrome};
@@ -391,7 +390,6 @@ pub fn render_egui_shell_frame_with_host(
                 ActiveDialog::RandomizeGroups | ActiveDialog::RandomSampleRows { .. } | ActiveDialog::SimulateDistributions => {
                     record_modal!(render_dialogs_r9_modal(&ctx, app, &mut views.stats_modals, &tokens, meta, intents))
                 }
-                ActiveDialog::ResultViewer { .. } => record_modal!(render_result_viewer_modal(&ctx, app, &tokens, meta, intents)),
                 _ => record_modal!(render_stat_params_modal(&ctx, app, &mut views.stats_modals, &tokens, meta, intents)),
             };
             if !st_rep.resolved_test_banner.is_empty() {

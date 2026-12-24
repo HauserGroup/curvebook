@@ -119,7 +119,6 @@ pub fn evaluate_dialog_button<P>(dialogs: &CanvasDialogState<P>, doc: &ProjectDo
         | ActiveDialog::ImportDataPreview
         | ActiveDialog::ExcludeWithReason { .. }
         | ActiveDialog::ConstantHookPicker { .. }
-        | ActiveDialog::ResultViewer { .. }
         | ActiveDialog::Print { .. }
         | ActiveDialog::CommandPalette
         | ActiveDialog::Checkpoints

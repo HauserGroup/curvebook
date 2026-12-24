@@ -197,9 +197,7 @@ fn resolve_dialog_target_sheet_id(app: &UiApp) -> Option<String> {
         | ActiveDialog::FormatEmbeddedTable { sheet_id, .. }
         | ActiveDialog::FormatImage { sheet_id, .. } => Some(sheet_id),
         ActiveDialog::AnalyzeSheet { source_sheet_id } | ActiveDialog::DuplicateAnalysisPrompt { source_sheet_id, .. } => Some(source_sheet_id),
-        ActiveDialog::EditAnalysisParameters { result_sheet_id }
-        | ActiveDialog::ChangeDataAnalyzed { result_sheet_id }
-        | ActiveDialog::ResultViewer { result_sheet_id } => Some(result_sheet_id),
+        ActiveDialog::EditAnalysisParameters { result_sheet_id } | ActiveDialog::ChangeDataAnalyzed { result_sheet_id } => Some(result_sheet_id),
         ActiveDialog::ConstantHookPicker { target_sheet_id } => Some(target_sheet_id),
         ActiveDialog::ChangeGraphType { graph_sheet_id }
         | ActiveDialog::PairwiseComparisons { graph_sheet_id }

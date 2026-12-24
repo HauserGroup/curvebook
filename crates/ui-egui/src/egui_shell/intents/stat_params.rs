@@ -9,9 +9,7 @@ use curvebook_math::SafeClamp;
 use super::{AnalyzePickerIntent, StatParamsIntent, UiIntentOutcome};
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice, EditAnalysisParametersState};
-use crate::modal_predicates::{
-    r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r3_control_column_picker, r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner,
-};
+use crate::modal_predicates::{r1_sphericity_or_reml_control, r3_control_column_picker, r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner};
 
 fn conflict(msg: impl Into<String>) -> EngineError {
     EngineError::with_code(curvebook_doc::ErrorCode::Conflict, msg.into())
@@ -206,7 +204,8 @@ fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
         AnalysisKind::OneWayAnova(_) | AnalysisKind::TwoGroupComparison(_) => {
             let next = !app.canvas_dialogs.edit_params.paired_or_matched;
             let src = app.canvas_dialogs.edit_params.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
-            if next && !r1_paired_or_matched_allowed(app.document(), src).enabled {
+            let sel = app.canvas_dialogs.edit_params.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+            if next && !crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(app.document(), src, sel).enabled {
                 let mode = &mut app.canvas_dialogs.edit_params.schematic_mode;
                 *mode = if mode == "detail" { String::from("auto") } else { String::from("detail") };
                 return Ok(());
@@ -224,7 +223,8 @@ fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
                 return set_factorial_residual_cov(app, next);
             }
             let src = app.canvas_dialogs.edit_params.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
-            if !r1_paired_or_matched_allowed(app.document(), src).enabled {
+            let sel = app.canvas_dialogs.edit_params.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+            if !crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(app.document(), src, sel).enabled {
                 let mode = &mut app.canvas_dialogs.edit_params.schematic_mode;
                 *mode = if mode == "detail" { String::from("auto") } else { String::from("detail") };
                 return Ok(());

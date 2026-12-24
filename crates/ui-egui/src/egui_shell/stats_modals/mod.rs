@@ -12,7 +12,6 @@ mod helpers;
 mod linear_regression;
 mod model_formula;
 mod nested_row_t;
-mod result_viewer;
 mod stat_params;
 mod term_glossary;
 mod two_group;
@@ -32,7 +31,6 @@ pub(super) use helpers::{
     render_modal_action_button, render_mv_role_badge, render_pvalue_format_controls, render_tex_equation_preview, render_x_scale_warning_banner,
     resolve_source_data_sheet, show_analysis_modal,
 };
-pub use result_viewer::render_result_viewer_modal;
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};
 pub(in crate::egui_shell) use term_glossary::{
     AnovaTerm, TwoGroupOptionTerm, anova_term_definition, fit_compare_definition, fit_method_definition, fit_weighting_definition,

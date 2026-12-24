@@ -760,7 +760,6 @@ pub(in crate::control_io) const fn active_dialog_name(dialog: &ActiveDialog) -> 
         ActiveDialog::DuplicateAnalysisPrompt { .. } => "DuplicateAnalysisPrompt",
         ActiveDialog::EditAnalysisParameters { .. } => "EditAnalysisParameters",
         ActiveDialog::ChangeDataAnalyzed { .. } => "ChangeDataAnalyzed",
-        ActiveDialog::ResultViewer { .. } => "ResultViewer",
         ActiveDialog::ConstantHookPicker { .. } => "ConstantHookPicker",
         ActiveDialog::ChangeGraphType { .. } => "ChangeGraphType",
         ActiveDialog::PairwiseComparisons { .. } => "PairwiseComparisons",

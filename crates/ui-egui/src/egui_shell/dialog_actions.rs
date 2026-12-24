@@ -12,8 +12,7 @@ use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, AnalyzeDuplicateChoice};
 use crate::interaction::{clear_modal_text_buffers, close_active_modal, sync_edit_params_text_buffers};
 use crate::modal_predicates::{
-    evaluate_dialog_button_for_app, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r2_assume_gaussian_allowed,
-    sync_format_points_fallback_targets,
+    evaluate_dialog_button_for_app, r1_sphericity_or_reml_control, r2_assume_gaussian_allowed, sync_format_points_fallback_targets,
 };
 
 fn bad_input(msg: impl Into<String>) -> EngineError {
@@ -343,8 +342,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     app.interaction.text_field_buffers.remove("checkpoints.note");
                     Ok(outcome.payload)
                 }
-                ActiveDialog::ResultViewer { .. }
-                | ActiveDialog::About
+                ActiveDialog::About
                 | ActiveDialog::Cite
                 | ActiveDialog::ImportWarnings
                 | ActiveDialog::ImportProjectMode { .. }
@@ -1313,7 +1311,9 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
         }
         "edit.paired_or_matched" => {
             if !ep.paired_or_matched {
-                let gate = r1_paired_or_matched_allowed(app.document(), ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+                let src = ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
+                let sel = ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+                let gate = crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(app.document(), src, sel);
                 if !gate.enabled {
                     return Err(disabled_err(
                         gate.disabled_reason.unwrap_or_else(|| String::from("Matched / Repeated Measures requires equal N >= 2")),

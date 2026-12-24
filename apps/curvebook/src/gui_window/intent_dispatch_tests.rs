@@ -390,3 +390,74 @@ fn background_blocked_inline_edit_keeps_editor_open_with_draft_and_explains_not_
     assert!(notice.message.contains("not yet applied"), "notice must state edit was not applied: {}", notice.message);
     Ok(())
 }
+
+#[test]
+fn instantiate_template_save_as_on_dirty_untitled_window_saves_and_resumes_cb1864() -> Result<(), String> {
+    use crate::desktop_host::{NativeFileDialogAdapter, NativeFileDialogRequest};
+    use curvebook_platform::sync::Mutex;
+    use curvebook_ui_egui::egui_shell::app_modals::{UnsavedChangesPromptContext, UnsavedCloseAction};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct QueuePicker(Arc<Mutex<std::collections::VecDeque<Option<PathBuf>>>>);
+    impl NativeFileDialogAdapter for QueuePicker {
+        fn pick(&self, _req: &NativeFileDialogRequest) -> Result<Option<PathBuf>, String> {
+            Ok(self.0.lock().map_err(|e| e.to_string())?.pop_front().flatten())
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("cb1864-save-as-resume-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let save_path = tmp_dir.join("saved_before_template.curvebook");
+    let tpl_path = tmp_dir.join("assay.cbtemplate");
+
+    let mut tpl_session = Session::new();
+    tpl_session
+        .execute("sheet.createData", json!({ "sheet_id": "ds-tpl", "title": "Template Assay", "kind": "column", "cols": 2, "rows": 3 }))
+        .map_err(|e| e.to_string())?;
+    tpl_session.execute("project.saveTemplate", json!({ "path": tpl_path.to_string_lossy() })).map_err(|e| e.to_string())?;
+
+    let mut dirty = Session::new();
+    dirty
+        .execute("sheet.createData", json!({ "sheet_id": "ds-unsaved", "title": "Unsaved Work", "kind": "column", "cols": 1, "rows": 2 }))
+        .map_err(|e| e.to_string())?;
+    let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+    let picks = Arc::new(Mutex::new(std::collections::VecDeque::from([None, Some(save_path.clone())])));
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    rt.set_file_dialog_adapter(Arc::new(QueuePicker(Arc::clone(&picks))));
+    let win_id = rt.open_window_with_session(dirty, vp, false).map_err(|e| e.to_string())?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+
+    // 1. Cancelling Save As leaves dirty project intact and clears queued template params.
+    app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().egui_views.app_modals.pending_template_params =
+        Some(json!({ "path": tpl_path.to_string_lossy() }));
+    app.apply_egui_unsaved_close_action(&ctx, win_id, UnsavedCloseAction::Save, Some(UnsavedChangesPromptContext::InstantiateTemplate));
+    {
+        let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
+        assert!(win.has_unsaved_changes());
+        assert!(win.app().document().data_sheet(&curvebook_doc::SheetId::new("ds-unsaved")).is_some());
+        assert!(win.app().egui_views.app_modals.pending_template_params.is_none());
+    }
+
+    // 2. Completing Save As saves the dirty project AND immediately instantiates the template.
+    app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().egui_views.app_modals.pending_template_params =
+        Some(json!({ "path": tpl_path.to_string_lossy() }));
+    app.apply_egui_unsaved_close_action(&ctx, win_id, UnsavedCloseAction::Save, Some(UnsavedChangesPromptContext::InstantiateTemplate));
+    {
+        let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
+        assert!(save_path.exists(), "dirty untitled project must be saved before template instantiation");
+        assert!(win.app().document().data_sheet(&curvebook_doc::SheetId::new("ds-tpl")).is_some(), "template must be instantiated after save");
+        assert!(win.app().document().data_sheet(&curvebook_doc::SheetId::new("ds-unsaved")).is_none());
+        assert!(win.app().egui_views.app_modals.pending_template_params.is_none());
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    Ok(())
+}

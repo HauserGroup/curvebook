@@ -3087,13 +3087,7 @@ fn fa_sec15_i18n_localization_quality_and_dead_scaffolding_removed() {
     }
     assert!(catalog_len() == all_keys().count() && catalog_len() > 0 && missing_translations().is_empty());
     assert!(all_keys().all(|k| !k.starts_with("w6.cjk_rtl.")));
-    for key in [
-        "w6.view.btn.create",
-        "w6.view.status.ready",
-        "w6.view.shell.filter_template",
-        "w6.view.modal.result_viewer",
-        "w6.view.results.status_pending",
-    ] {
+    for key in ["w6.view.btn.create", "w6.view.status.ready", "w6.view.shell.filter_template", "w6.view.results.status_pending"] {
         assert!(!tr("de", key).is_empty(), "live key `{key}` missing");
     }
 }

@@ -213,10 +213,9 @@ fn classify_active_dialog_surface(app: &UiApp) -> HybridModalSurface {
                 HybridModalSurface::EguiStatParams
             }
         }
-        ActiveDialog::RandomizeGroups
-        | ActiveDialog::RandomSampleRows { .. }
-        | ActiveDialog::SimulateDistributions
-        | ActiveDialog::ResultViewer { .. } => HybridModalSurface::EguiStatParams,
+        ActiveDialog::RandomizeGroups | ActiveDialog::RandomSampleRows { .. } | ActiveDialog::SimulateDistributions => {
+            HybridModalSurface::EguiStatParams
+        }
         _ => HybridModalSurface::EguiGraphModal,
     }
 }

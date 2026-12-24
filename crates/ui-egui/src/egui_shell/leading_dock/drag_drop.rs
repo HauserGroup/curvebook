@@ -216,13 +216,11 @@ pub(super) fn evaluate_drag_drop_outcome(
         let Some(drag_full_idx) = full_section_position(doc, drag_section, drag_id) else {
             return DragDropOutcome::None;
         };
-        let Some(target_full_idx) = full_section_position(doc, target_entry.section, &target_entry.sheet_id) else {
+        // Delegate final-index calculation to `curvebook_ui_nav::full_section_reorder_index` (`CB-1890`)
+        // so downward drags and filtered navigator views stay on one canonical contract.
+        let Some(final_index) = curvebook_ui_nav::full_section_reorder_index(doc, drag_id, &target_entry.sheet_id) else {
             return DragDropOutcome::None;
         };
-        // The drop indicator line sits immediately above `target_entry`. Because `sheet.reorder`
-        // removes `drag_id` before inserting at `target_index`, downward drags subtract 1 so
-        // `drag_id` lands directly above `target_entry` even under active search filters (`CB-1890`).
-        let final_index = if drag_full_idx < target_full_idx { target_full_idx - 1 } else { target_full_idx };
         if final_index == drag_full_idx {
             return DragDropOutcome::None;
         }

@@ -440,53 +440,23 @@ fn two_group_exposes_yuen_and_shift_function_and_omits_duplicate_rm_tab() {
 }
 
 #[test]
-fn result_viewer_and_power_studio_expose_accesskit_grids_and_target_power_disable() {
+fn power_studio_exposes_accesskit_grids_and_target_power_disable() {
     use super::super::power_studio::{PowerResultsSubTab, PowerStudioEguiState, render_power_studio_modal};
     use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
-    use super::render_result_viewer_modal;
     use crate::dialogs_canvas::ActiveDialog;
-    use curvebook_doc::{ColumnDesignHint, ColumnTable, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
     use curvebook_stats::power::PowerSolveTarget;
 
-    let mut doc = ProjectDocument::new("Viewer & Power").unwrap();
+    let mut doc = ProjectDocument::new("Power Studio A11y").unwrap();
     let col =
         DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap())).unwrap();
     doc.add_data_sheet(col).unwrap();
-    let mut rs = ResultSheet::new(AnalysisSpec::new("res-1", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
-    let tab = ResultTab {
-        id: String::from("tab-0"),
-        title: String::from("Summary"),
-        kind: ResultTabKind::MainSummary,
-        column_headers: vec![String::from("Group A"), String::from("Group B")],
-        row_labels: vec![String::from("Mean")],
-        rows: vec![vec![ResultCell::Integer(4), ResultCell::Number { value: 12.5, prefix: None, units: None }]],
-        footnotes: Vec::new(),
-    };
-    rs.tabs.push(tab);
-    doc.result_sheets.push(rs);
 
     let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    app.canvas_dialogs.active_dialog = ActiveDialog::ResultViewer { result_sheet_id: SheetId::new("res-1") };
-
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let tokens = Tokens::default();
     let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
-    let mut rv_update = None;
-    for _ in 0..3 {
-        let mut out_rv = ctx.run_ui(raw(), |ui| {
-            let _ = render_result_viewer_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
-        });
-        out_rv.textures_delta.clear();
-        rv_update = out_rv.platform_output.accesskit_update.take();
-    }
-    let rv_update = rv_update.expect("ResultViewer AccessKit update");
-    assert!(rv_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Grid), "ResultViewer must emit AccessKit Grid role");
-    assert!(rv_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Row), "ResultViewer must emit AccessKit Row role");
-    assert!(
-        rv_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Cell && n.row_index().is_some() && n.column_index().is_some()),
-        "ResultViewer must emit AccessKit Cell role with row/column indices"
-    );
 
     // Power Studio: Target Power disabled when solving for Power, and SensitivityMatrix emits Grid/Row/Cell.
     app.canvas_dialogs.power_wizard = crate::power_wizard::PowerWizardState::default();

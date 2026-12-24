@@ -181,33 +181,18 @@ pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModa
         state.hook_search_draft.clear();
         state.inline_hook_options_cache = None;
         state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);
-        let mut applied_holder: Option<AnalysisSpec> = None;
-        let effective_nl = if is_create_mode
-            && let Some(saved) = &state.saved_default_spec
-            && matches!(saved.kind, AnalysisKind::NonlinearRegression(_))
-        {
-            let applied = crate::egui_shell::stats_modals::apply_saved_default_to_create_spec(doc, spec, saved);
-            if applied != *spec {
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied.clone()) });
-            }
-            applied_holder = Some(applied);
-            if let Some(AnalysisKind::NonlinearRegression(applied_nl)) = applied_holder.as_ref().map(|a| &a.kind) { applied_nl } else { nl }
-        } else {
-            nl
-        };
-        state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();
+        state.custom_dsl_enabled = nl.custom_dsl.is_some();
         state.last_builtin_equation_id =
-            if super::builtin_catalog().iter().any(|e| e.id == effective_nl.equation_id) { Some(effective_nl.equation_id.clone()) } else { None };
-        let effective_spec = applied_holder.as_ref().unwrap_or(spec);
-        state.output_advanced_open = !is_create_mode && super::output::count_output_advanced_modifications(effective_spec, effective_nl) > 0;
-        state.weight_advanced_open = !is_create_mode && super::range_weight::count_weight_advanced_modifications(effective_nl) > 0;
+            if super::builtin_catalog().iter().any(|e| e.id == nl.equation_id) { Some(nl.equation_id.clone()) } else { None };
+        state.output_advanced_open = !is_create_mode && super::output::count_output_advanced_modifications(spec, nl) > 0;
+        state.weight_advanced_open = !is_create_mode && super::range_weight::count_weight_advanced_modifications(nl) > 0;
         state.custom_equation_draft =
-            effective_nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
+            nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
         state.user_equations_loaded = false;
         state.user_eq_status_message = None;
         state.user_eq_error_message = None;
         intents.push(UiIntent::FitUserEquation(FitUserEquationIntent::List));
-        sync_localized_fit_drafts(effective_nl, preset, state);
+        sync_localized_fit_drafts(nl, preset, state);
     } else if sep_changed {
         state.open_session_decimal_sep = Some(preset.decimal_separator);
         state.inline_hook_options_cache = None;
