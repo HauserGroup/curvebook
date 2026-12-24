@@ -402,6 +402,9 @@ fn build_non_atomic_stop_result(err: &EngineError, mut outcomes: Vec<Value>, las
         }
         extra.insert(String::from("error"), json!(err.message()));
         extra.insert(String::from("atomic"), json!(false));
+        if err_payload.details.as_ref().and_then(|d| d.get("committed")).and_then(Value::as_bool) == Some(true) {
+            extra.insert(String::from("committed"), json!(true));
+        }
         extra.insert(String::from("results"), Value::Array(results));
         errors::result_from_payload_with_extra(&err_payload, extra)
     };

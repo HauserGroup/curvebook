@@ -791,8 +791,8 @@ fn handle_command_batch(
                         &cmd_id,
                         &msg,
                         BatchFailureMeta {
-                            failed_index: Some(idx),
-                            failed_command_id: Some(&cmd_id),
+                            failed_index: did_rollback.then_some(idx),
+                            failed_command_id: did_rollback.then_some(cmd_id.as_str()),
                             completed_steps,
                             rolled_back: did_rollback,
                             persisted_fs_steps: &persisted_fs_steps,

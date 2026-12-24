@@ -242,7 +242,7 @@ impl Default for GraphInspectorEguiState {
             mv_clamp_min_draft: String::new(),
             mv_clamp_max_draft: String::new(),
             mv_clamp_error: None,
-            mv_out_of_range: InspectorMvOorPolicy::ClampToBounds,
+            mv_out_of_range: InspectorMvOorPolicy::Omit,
             mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             auto_brackets_picker_open: None,

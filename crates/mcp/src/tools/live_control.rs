@@ -263,6 +263,45 @@ pub(super) fn execute_live_command_batch(
             }
 
             let fs_persisted = detail_fs_persisted.unwrap_or(false) || !persisted_fs_steps.is_empty();
+            // `CB-1664`: when the desktop committed steps `0..completed` before hitting the
+            // control-line payload budget (`committed: true`), return the committed payload-free
+            // command summary without appending a contradictory `ok: false` failure entry for `idx`.
+            if detail_committed {
+                let summary_results: Vec<Value> = err_payload
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("completed_results"))
+                    .and_then(Value::as_array)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .enumerate()
+                            .map(|(pos, entry)| {
+                                let idx = entry.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(pos);
+                                let cmd_id = entry
+                                    .get("command")
+                                    .or_else(|| entry.get("command_id"))
+                                    .and_then(Value::as_str)
+                                    .or_else(|| items.get(idx).map(|(c, _)| c.as_str()))
+                                    .unwrap_or("");
+                                let mutated = entry.pointer("/result/mutated").or_else(|| entry.get("mutated")).cloned().unwrap_or(Value::Null);
+                                json!({
+                                    "index": idx,
+                                    "ok": true,
+                                    "command_id": cmd_id,
+                                    "mutated": mutated,
+                                    "outcome_truncated": true,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let committed_count = summary_results.len().max(fs_scan_len);
+                let payload = err_payload.clone().with_retryable(false).with_remediation(
+                    "Do not retry these committed steps: inspect results with `inspect_project` or write large artifacts to a guarded `path` with `return_bytes: false`.",
+                );
+                return Ok(super::batch::build_committed_oversized_batch_result(&payload, false, committed_count, summary_results, true, None));
+            }
             let mut extra = Map::new();
             extra.insert(String::from("failed_index"), json!(failed_index));
             extra.insert(String::from("failed_command_id"), json!(failed_command_id));
@@ -271,9 +310,6 @@ pub(super) fn execute_live_command_batch(
             extra.insert(String::from("rolled_back"), json!(false));
             extra.insert(String::from("session_rolled_back"), json!(false));
             extra.insert(String::from("filesystem_side_effects_persisted"), json!(fs_persisted));
-            if detail_committed {
-                extra.insert(String::from("committed"), json!(true));
-            }
             if !persisted_fs_steps.is_empty() {
                 extra.insert(String::from("persisted_filesystem_steps"), Value::Array(persisted_fs_steps));
             }

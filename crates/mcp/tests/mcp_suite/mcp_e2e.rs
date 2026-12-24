@@ -722,6 +722,145 @@ fn cb_1664_oversized_committed_batch_reports_committed_and_command_summary() {
         assert_eq!(results[1]["command_id"], json!("project.inspect"));
         assert_eq!(results[1]["outcome_truncated"], json!(true));
     }
+
+    // Exercise the desktop `dispatch.rs` non-atomic payload-overflow reply (`detail_committed == true`)
+    // over a real loopback control socket so `live_control.rs` must NOT append a contradictory
+    // `ok: false` duplicate entry for step `idx`.
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let _ = reader.read_line(&mut line);
+            let req: Value = serde_json::from_str(&line).expect("req json");
+            let req_id = req["id"].as_str().unwrap_or("1");
+            let reply = json!({
+                "id": req_id,
+                "ok": false,
+                "error": "command.batch committed steps 0..=1, but the serialized payload exceeds maximum outcome budget",
+                "error_detail": {
+                    "code": "resource_limit",
+                    "category": "resource",
+                    "message": "command.batch committed steps 0..=1, but the serialized payload exceeds maximum outcome budget",
+                    "retryable": false,
+                    "committed": true,
+                    "details": {
+                        "committed": true,
+                        "completed_steps": 2,
+                        "rolled_back": false,
+                        "completed_results": [
+                            { "index": 0, "command": "sheet.createData", "result": { "mutated": true, "outcome_truncated": true } },
+                            { "index": 1, "command": "project.inspect", "result": { "mutated": false, "outcome_truncated": true } }
+                        ]
+                    }
+                }
+            });
+            let _ = writeln!(stream, "{reply}");
+            let _ = stream.flush();
+        });
+
+        let mut live_tcp = McpServerState::with_control_port(port).expect("port");
+        let res = curvebook_mcp::call_tool(
+            &mut live_tcp,
+            "command_batch",
+            json!({
+                "atomic": false,
+                "commands": [
+                    { "command_id": "sheet.createData", "params": { "sheet_id": "d1" } },
+                    { "command_id": "project.inspect", "params": {} }
+                ]
+            }),
+        )
+        .expect("live dispatch detail_committed batch");
+        server.join().expect("server thread");
+
+        assert!(res.is_error);
+        let sc = res.structured_content.as_ref().expect("structuredContent");
+        assert_eq!(sc.get("code"), Some(&json!("resource_limit")));
+        assert_eq!(sc.get("committed"), Some(&json!(true)), "CB-1664 dispatch detail_committed must report committed=true: {sc}");
+        assert!(sc.get("failed_index").is_none(), "CB-1664 dispatch detail_committed must not include contradictory failed_index: {sc}");
+        let results = sc.get("results").and_then(Value::as_array).expect("summary results array");
+        assert_eq!(results.len(), 2, "must not append duplicate failed_entry for index 1: {sc}");
+        assert!(results.iter().all(|r| r.get("ok") == Some(&json!(true))), "all committed entries must be ok=true: {sc}");
+        assert_eq!(results[1]["command_id"], json!("project.inspect"));
+        assert_eq!(results[1]["outcome_truncated"], json!(true));
+    }
+}
+
+#[test]
+fn cb_1664_headless_oversized_committed_batch_reports_committed_and_summary() {
+    use curvebook_engine::services::MAX_BATCH_OUTCOME_BYTES;
+
+    // Exercise BOTH headless `batch.rs` oversized committed-batch paths:
+    // - non-atomic (`atomic=false`): cumulative outcome budget stops after committing steps 0..=idx.
+    // - atomic (`atomic=true`): all steps fit inside `MAX_BATCH_OUTCOME_BYTES` in the engine and commit,
+    //   then the MCP envelope wrapper pushes total bytes past `MAX_MCP_BATCH_RESULT_BYTES`.
+    for atomic in [false, true] {
+        let mut doc = curvebook_doc::ProjectDocument::new("CB-1664 Headless Budget").expect("doc");
+        let mut bytes = Vec::with_capacity(320 * 1024 + 8);
+        bytes.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let mut rng: u64 = 0x1234_5678_9abc_def0;
+        for _ in 0..(320 * 1024) {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            bytes.push((rng >> 33) as u8);
+        }
+        let asset_id = curvebook_doc::content_addressed_asset_id(&bytes);
+        let asset = curvebook_doc::ProjectImageAsset { asset_id, media_type: curvebook_doc::ImageMimeKind::Png, pixel_size: (1, 1), bytes };
+        doc.upsert_image_asset(asset).expect("upsert asset");
+        let mut headless = McpServerState::from_session(curvebook_engine::Session::from_document(doc));
+
+        let mut commands =
+            vec![json!({ "command_id": "sheet.createData", "params": { "sheet_id": "committed-marker", "kind": "column", "cols": 1, "rows": 2 } })];
+        if atomic {
+            let mut probe = headless.session().clone();
+            let create_out = probe
+                .execute("sheet.createData", json!({ "sheet_id": "committed-marker", "kind": "column", "cols": 1, "rows": 2 }))
+                .expect("probe create");
+            let create_bytes = serde_json::to_vec(&create_out).expect("ser").len();
+            let save_bytes =
+                serde_json::to_vec(&probe.execute("project.save", json!({ "return_bytes": true })).expect("probe save")).expect("ser").len();
+            let insp_bytes = serde_json::to_vec(&probe.execute("project.inspect", json!({})).expect("probe inspect")).expect("ser").len();
+            let n_saves = (MAX_BATCH_OUTCOME_BYTES - 150_000) / save_bytes;
+            let used = create_bytes + n_saves * save_bytes;
+            let n_inspects = ((MAX_BATCH_OUTCOME_BYTES - used - 2_000) / insp_bytes).min(950);
+            for _ in 0..n_saves {
+                commands.push(json!({ "command_id": "project.save", "params": { "return_bytes": true } }));
+            }
+            for _ in 0..n_inspects {
+                commands.push(json!({ "command_id": "project.inspect", "params": {} }));
+            }
+        } else {
+            for _ in 0..20 {
+                commands.push(json!({ "command_id": "project.save", "params": { "return_bytes": true } }));
+            }
+        }
+        let expected_len = commands.len();
+        let res = curvebook_mcp::call_tool(&mut headless, "command_batch", json!({ "atomic": atomic, "commands": commands }))
+            .expect("headless oversized batch");
+        assert!(res.is_error, "expected resource_limit error (atomic={atomic})");
+        let sc = res.structured_content.as_ref().expect("structuredContent");
+        assert_eq!(sc.get("code"), Some(&json!("resource_limit")), "expected resource_limit (atomic={atomic}): {sc}");
+        assert_eq!(sc.get("committed"), Some(&json!(true)), "CB-1664 headless batch must report committed=true (atomic={atomic}): {sc}");
+        assert!(
+            headless.session().document().data_sheets.iter().any(|s| s.id.as_str() == "committed-marker"),
+            "CB-1664 headless batch actually committed committed-marker (atomic={atomic})"
+        );
+        let results = sc.get("results").and_then(Value::as_array).expect("summary results");
+        assert!(!results.is_empty());
+        assert_eq!(results[0]["ok"], json!(true));
+        if atomic {
+            assert_eq!(results.len(), expected_len);
+            assert_eq!(results[0]["command_id"], json!("sheet.createData"));
+            assert_eq!(results[0]["outcome_truncated"], json!(true));
+        } else {
+            assert!(results.iter().all(|r| r.get("ok") == Some(&json!(true))), "non-atomic truncated entries must all be ok=true: {sc}");
+        }
+    }
 }
 
 #[test]

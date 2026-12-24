@@ -226,7 +226,7 @@ fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, 
                 hi = col_tbl.data_sets.len() as f64;
             }
             TableArchetype::Column(col_tbl) => {
-                scan_datasets_for_axis(&col_tbl.data_sets, SubcolumnMode::Single, gs, want_y2, seg.scale, &mut lo, &mut hi)
+                scan_datasets_for_axis(&col_tbl.data_sets, col_tbl.subcolumn_mode, gs, want_y2, seg.scale, &mut lo, &mut hi)
             }
             TableArchetype::Grouped(grp) if target == 0 => {
                 lo = 0.0;
@@ -484,5 +484,31 @@ mod tests {
         xy_doc.graph_sheets.push(gs_xy);
         let (y2_lo, y2_hi) = compute_auto_axis_bounds(&xy_doc, &xy_doc.graph_sheets[0], 2, &AxisSegment::default());
         assert!(y2_lo >= 8.0 && y2_hi <= 15.0, "CB-1806 Mean+SD+N must not treat N=500 as a Y value: ({y2_lo}, {y2_hi})");
+
+        // 4. Pre-summarized Column Mean+SD+N on Y2 fallback: N=500 must NOT inflate Y bounds.
+        let mut col_presum_doc = ProjectDocument::new("cb1806-col-presum").unwrap();
+        let mut col_ps = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::PrecomputedError, 1, 2).unwrap();
+        col_ps.data_sets[0].cells[0][0] = Cell::number(20.0);
+        col_ps.data_sets[0].cells[0][1] = Cell::number(2.0);
+        col_ps.data_sets[0].cells[0][2] = Cell::number(500.0); // N, not a Y value!
+        col_ps.data_sets[0].cells[1][0] = Cell::number(24.0);
+        col_ps.data_sets[0].cells[1][1] = Cell::number(2.0);
+        col_ps.data_sets[0].cells[1][2] = Cell::number(500.0);
+        let ds_col_ps = curvebook_doc::DataSheet::new("ds-col-ps", "ColPreSum", TableArchetype::Column(col_ps)).unwrap();
+        let mut col_ps_spec = GraphSpec::default_for_data_sheet(&ds_col_ps);
+        col_ps_spec.series[0].bind_to_right_y2 = true;
+        let gs_col_ps = GraphSheet {
+            id: SheetId::from("gs-col-ps"),
+            title: String::from("ColPreSum"),
+            initialized: true,
+            spec: col_ps_spec,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        col_presum_doc.data_sheets.push(ds_col_ps);
+        col_presum_doc.graph_sheets.push(gs_col_ps);
+        let (c_lo, c_hi) = compute_auto_axis_bounds(&col_presum_doc, &col_presum_doc.graph_sheets[0], 2, &AxisSegment::default());
+        assert!(c_lo >= 0.0 && c_hi <= 30.0, "CB-1806 Column Mean+SD+N must not treat N=500 as a Y value: ({c_lo}, {c_hi})");
     }
 }

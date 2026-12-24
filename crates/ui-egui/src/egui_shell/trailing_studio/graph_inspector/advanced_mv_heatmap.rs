@@ -826,6 +826,8 @@ pub(super) fn render_mv_advanced(
 
     ui.add_space(gap);
     let oor_disabled = (!is_cont_now).then_some(tr(locale, "studio.disabled.switch_color_continuous"));
+    let has_clamp = matches!(&enc.color, ColorChannelMapping::Continuous { domain_clamp: Some(_), .. });
+    state.graph_inspector.mv_out_of_range = if has_clamp { InspectorMvOorPolicy::ClampToBounds } else { InspectorMvOorPolicy::Omit };
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         if studio_chip(
@@ -839,23 +841,18 @@ pub(super) fn render_mv_advanced(
                 148.0,
                 ctx_in.enabled && is_cont_now,
             )
-            .with_selected(is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::ClampToBounds)
+            .with_selected(is_cont_now && has_clamp)
             .with_pick_one(true)
             .with_command_id(Some("graph.setSpec"))
             .with_disabled_reason(oor_disabled),
-        ) {
+        ) && let Ok(Some(pair)) =
+            parse_studio_range_pair(&state.graph_inspector.mv_clamp_min_draft, &state.graph_inspector.mv_clamp_max_draft, "Clamp", &app.locale_preset)
+            && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
+            && *domain_clamp != Some(pair)
+        {
+            *domain_clamp = Some(pair);
             state.graph_inspector.mv_out_of_range = InspectorMvOorPolicy::ClampToBounds;
-            if let Ok(pair_opt) = parse_studio_range_pair(
-                &state.graph_inspector.mv_clamp_min_draft,
-                &state.graph_inspector.mv_clamp_max_draft,
-                "Clamp",
-                &app.locale_preset,
-            ) && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
-                && *domain_clamp != pair_opt
-            {
-                *domain_clamp = pair_opt;
-                enc_changed = true;
-            }
+            enc_changed = true;
         }
         if studio_chip(
             row,
@@ -868,7 +865,7 @@ pub(super) fn render_mv_advanced(
                 160.0,
                 ctx_in.enabled && is_cont_now,
             )
-            .with_selected(is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::Omit)
+            .with_selected(is_cont_now && !has_clamp)
             .with_pick_one(true)
             .with_command_id(Some("graph.setSpec"))
             .with_disabled_reason(oor_disabled),

@@ -347,3 +347,336 @@ fn cb_1807_1813_1817_1818_studio_helpers_match_drawn_state() {
     assert!(graph_inspector::graph_kind_supports_raw_data_for_test(GraphKind::Xy));
     assert!(graph_inspector::graph_kind_supports_error_bars_for_test(GraphKind::Column));
 }
+
+#[test]
+fn cb_1810_regression_overlay_all_series_clear_and_shaded_ribbon_preserve() {
+    use curvebook_doc::{FittedCurveOverlay, LinearRegressionSpec, RegressionOverlaySpec, ResultStatus};
+
+    let mut doc = ProjectDocument::new("cb1810").expect("doc");
+    let ds = DataSheet::new(SheetId::new("ds-xy"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 4).expect("xy"))).expect("ds");
+    let make_fit_rs = |id: &str, ds_idx: usize| -> ResultSheet {
+        let mut spec = AnalysisSpec::new(id, "ds-xy", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("spec");
+        spec.selected_data_sets = vec![ds_idx];
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.status = ResultStatus::UpToDate;
+        rs.fitted_curves.push(FittedCurveOverlay {
+            data_set_index: ds_idx,
+            equation_id: String::from("linear"),
+            converged: true,
+            ambiguous: false,
+            points: vec![
+                curvebook_doc::CurveSamplePoint { x: 0.0, y: 0.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+                curvebook_doc::CurveSamplePoint { x: 1.0, y: 1.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            ],
+        });
+        rs
+    };
+    let rs_a = make_fit_rs("fit-a", 0);
+    let rs_b = make_fit_rs("fit-b", 1);
+    let rs_c = make_fit_rs("fit-c", 0);
+
+    let mut gspec = GraphSpec::default_for_data_sheet(&ds);
+    gspec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-a"),
+        sample_segments: 512,
+        show_confidence_band: true,
+        show_prediction_band: false,
+        shaded_ribbon: true,
+    });
+    gspec.series[1].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-b"),
+        sample_segments: 256,
+        show_confidence_band: true,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let gs = GraphSheet {
+        id: SheetId::new("gs-1"),
+        title: String::from("XY Graph"),
+        initialized: true,
+        spec: gspec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc.data_sheets.push(ds);
+    doc.result_sheets.push(rs_a);
+    doc.result_sheets.push(rs_b);
+    doc.result_sheets.push(rs_c);
+    doc.graph_sheets.push(gs.clone());
+    doc.active_sheet_id = Some(gs.id.clone());
+
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let tokens = Tokens::default();
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+
+    let mut state = TrailingStudioEguiState { graph_tab: GraphStudioTab::Data, ..TrailingStudioEguiState::default() };
+    state.graph_inspector.series_scope_sheet = Some(gs.id.clone());
+    state.graph_inspector.apply_all_series = true;
+
+    let run_studio = |events: Vec<egui::Event>, state: &mut TrailingStudioEguiState| -> (FrameInspectMeta, PendingUiIntents) {
+        let mut meta = FrameInspectMeta::new();
+        let mut intents = PendingUiIntents::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0))), events, ..Default::default() },
+            |ui| {
+                meta.begin_pass(ui.ctx());
+                let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
+                    viewport_w_pt: 1280.0,
+                    viewport_h_pt: 1600.0,
+                    empty_workspace: false,
+                    navigator_open: false,
+                    inspector_open: true,
+                    family_open: false,
+                    leading_user_collapsed: false,
+                    trailing_user_collapsed: false,
+                    leading_width_override_pt: None,
+                    trailing_width_override_pt: None,
+                    host_draws_menu_bar: false,
+                    is_rtl: false,
+                });
+                graph_inspector::render_graph_inspector_studio(
+                    ui,
+                    &app,
+                    &gs,
+                    state,
+                    TrailingStudioContext {
+                        tokens: &tokens,
+                        layout,
+                        enabled: true,
+                        focused: false,
+                        selected_panel_index: None,
+                        selected_graph_annotation: None,
+                    },
+                    &mut meta,
+                    &mut intents,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        (meta, intents)
+    };
+
+    let (meta0, _) = run_studio(Vec::new(), &mut state);
+    let fit_a_rect = meta0.find_by_widget_id("inspector.graph.overlay.attach.0").expect("fit-a chip").clipped_rect;
+    let fit_c_rect = meta0.find_by_widget_id("inspector.graph.overlay.attach.2").expect("fit-c chip").clipped_rect;
+
+    // (a) Click Fit A chip (currently selected on series 0) with "All series" ON:
+    // must emit clear ONLY for series_index 0 (leaving series 1's Fit B intact, never `all_series: true`).
+    let click_at = |pos: Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]
+    };
+    let (_, intents_clear) = run_studio(click_at(fit_a_rect.center()), &mut state);
+    let clear_intent = intents_clear
+        .intents()
+        .iter()
+        .find_map(|it| match it {
+            crate::egui_shell::UiIntent::EngineCommand { command_id, params } if command_id == "graph.setRegressionOverlay" => Some(params.clone()),
+            _ => None,
+        })
+        .expect("fit-a clear intent");
+    assert_eq!(clear_intent.get("clear"), Some(&serde_json::json!(true)));
+    assert_eq!(clear_intent.get("series_index"), Some(&serde_json::json!(0)));
+    assert_eq!(clear_intent.get("result_sheet_id"), Some(&serde_json::json!("fit-a")));
+    assert!(clear_intent.get("all_series").is_none(), "CB-1810: clearing fit-a must not wipe series 1's fit-b: {clear_intent}");
+
+    // (b) Click Fit C chip to replace Fit A on series 0: must forward `shaded_ribbon: true` and `sample_segments: 512`.
+    let (_, intents_replace) = run_studio(click_at(fit_c_rect.center()), &mut state);
+    let replace_intent = intents_replace
+        .intents()
+        .iter()
+        .find_map(|it| match it {
+            crate::egui_shell::UiIntent::EngineCommand { command_id, params } if command_id == "graph.setRegressionOverlay" => Some(params.clone()),
+            _ => None,
+        })
+        .expect("fit-c replace intent");
+    assert_eq!(replace_intent.get("result_sheet_id"), Some(&serde_json::json!("fit-c")));
+    assert_eq!(replace_intent.get("shaded_ribbon"), Some(&serde_json::json!(true)), "CB-1810: must preserve shaded_ribbon: {replace_intent}");
+    assert_eq!(replace_intent.get("sample_segments"), Some(&serde_json::json!(512)), "CB-1810: must preserve sample_segments: {replace_intent}");
+}
+
+#[test]
+fn cb_1816_custom_legend_position_and_unclamped_mv_color_state() {
+    use curvebook_doc::{ColorChannelMapping, ColorScale, MultipleVariablesTable};
+    use curvebook_palette::{ColorRamp, ColormapId};
+
+    // 1. Default GraphInspectorEguiState starts with mv_out_of_range == Omit (never ClampToBounds).
+    assert_eq!(graph_inspector::GraphInspectorEguiState::default().mv_out_of_range, graph_inspector::InspectorMvOorPolicy::Omit);
+
+    // 2. Hand-placed legend (`position_pt` matching no preset) displays "Custom", NOT "Auto".
+    let mut doc_leg = ProjectDocument::new("cb1816-leg").expect("doc");
+    let ds_xy = DataSheet::new(SheetId::new("ds-xy"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy"))).expect("ds");
+    let mut gspec = GraphSpec::default_for_data_sheet(&ds_xy);
+    gspec.legend.visible = true;
+    gspec.legend.position_pt = Some((123.0, 77.0));
+    let gs_leg = GraphSheet {
+        id: SheetId::new("gs-leg"),
+        title: String::from("Legend"),
+        initialized: true,
+        spec: gspec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc_leg.data_sheets.push(ds_xy);
+    doc_leg.graph_sheets.push(gs_leg.clone());
+    doc_leg.active_sheet_id = Some(gs_leg.id.clone());
+
+    let app_leg = UiApp::from_session(curvebook_engine::Session::from_document(doc_leg));
+    let tokens = Tokens::default();
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+
+    let mut state_leg = TrailingStudioEguiState { graph_tab: GraphStudioTab::Legends, ..TrailingStudioEguiState::default() };
+    let mut legend_val = None;
+    let mut out =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1200.0))), ..Default::default() }, |ui| {
+            let mut meta = FrameInspectMeta::new();
+            let mut intents = PendingUiIntents::new();
+            meta.begin_pass(ui.ctx());
+            let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 1200.0,
+                empty_workspace: false,
+                navigator_open: false,
+                inspector_open: true,
+                family_open: false,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            graph_inspector::render_graph_inspector_studio(
+                ui,
+                &app_leg,
+                &gs_leg,
+                &mut state_leg,
+                TrailingStudioContext {
+                    tokens: &tokens,
+                    layout,
+                    enabled: true,
+                    focused: false,
+                    selected_panel_index: None,
+                    selected_graph_annotation: None,
+                },
+                &mut meta,
+                &mut intents,
+            );
+            legend_val = meta.find_by_widget_id("inspector.graph.legend_pos").and_then(|e| e.value.clone());
+        });
+    out.textures_delta.clear();
+    assert_eq!(legend_val, Some(serde_json::json!("Custom")), "CB-1816: hand-placed legend must display Custom, not Auto: {legend_val:?}");
+
+    // 3. Unclamped MV continuous color graph must show Omit selected and ClampToBounds unselected,
+    // even if a previous graph left ClampToBounds cached or after clicking Clamp with empty drafts.
+    let mut doc_mv = ProjectDocument::new("cb1816-mv").expect("doc");
+    let mv_tbl = MultipleVariablesTable::new(3, 4).expect("mv");
+    let ds_mv = DataSheet::new(SheetId::new("ds-mv"), "MV", TableArchetype::MultipleVariables(mv_tbl)).expect("ds");
+    let mut mv_spec = GraphSpec::default_for_data_sheet(&ds_mv);
+    if let Some(ref mut enc) = mv_spec.multivariate {
+        enc.color = ColorChannelMapping::Continuous {
+            column: 2,
+            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+            domain_clamp: None,
+            scale: ColorScale::Linear,
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+            center: None,
+        };
+    }
+    let gs_mv = GraphSheet {
+        id: SheetId::new("gs-mv"),
+        title: String::from("MV"),
+        initialized: true,
+        spec: mv_spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc_mv.data_sheets.push(ds_mv);
+    doc_mv.graph_sheets.push(gs_mv.clone());
+    doc_mv.active_sheet_id = Some(gs_mv.id.clone());
+
+    let app_mv = UiApp::from_session(curvebook_engine::Session::from_document(doc_mv));
+    let mut state_mv = TrailingStudioEguiState { graph_tab: GraphStudioTab::Data, ..TrailingStudioEguiState::default() };
+    state_mv.graph_inspector.data_advanced_open = true;
+    // Simulate stale state from a previously viewed clamped graph.
+    state_mv.graph_inspector.mv_out_of_range = graph_inspector::InspectorMvOorPolicy::ClampToBounds;
+
+    let run_mv = |events: Vec<egui::Event>, st: &mut TrailingStudioEguiState| -> FrameInspectMeta {
+        let mut meta = FrameInspectMeta::new();
+        let mut intents = PendingUiIntents::new();
+        let mut out_mv = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0))), events, ..Default::default() },
+            |ui| {
+                meta.begin_pass(ui.ctx());
+                let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
+                    viewport_w_pt: 1280.0,
+                    viewport_h_pt: 1600.0,
+                    empty_workspace: false,
+                    navigator_open: false,
+                    inspector_open: true,
+                    family_open: false,
+                    leading_user_collapsed: false,
+                    trailing_user_collapsed: false,
+                    leading_width_override_pt: None,
+                    trailing_width_override_pt: None,
+                    host_draws_menu_bar: false,
+                    is_rtl: false,
+                });
+                graph_inspector::render_graph_inspector_studio(
+                    ui,
+                    &app_mv,
+                    &gs_mv,
+                    st,
+                    TrailingStudioContext {
+                        tokens: &tokens,
+                        layout,
+                        enabled: true,
+                        focused: false,
+                        selected_panel_index: None,
+                        selected_graph_annotation: None,
+                    },
+                    &mut meta,
+                    &mut intents,
+                );
+            },
+        );
+        out_mv.textures_delta.clear();
+        meta
+    };
+
+    let meta_mv = run_mv(Vec::new(), &mut state_mv);
+    let clamp_entry = meta_mv.find_by_widget_id("inspector.graph.mv.oor_clamp").expect("oor_clamp chip");
+    let omit_entry = meta_mv.find_by_widget_id("inspector.graph.mv.oor_omit").expect("oor_omit chip");
+    assert_eq!(clamp_entry.value, Some(serde_json::json!({ "selected": false })), "CB-1816: unclamped MV must not select ClampToBounds");
+    assert_eq!(omit_entry.value, Some(serde_json::json!({ "selected": true })), "CB-1816: unclamped MV must select Omit/Auto-scale");
+
+    // Clicking "Clamp to bounds" while min/max drafts are empty must NOT flip the chip to selected.
+    let pos = clamp_entry.clipped_rect.center();
+    let _ = run_mv(
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+        &mut state_mv,
+    );
+    let meta_after = run_mv(Vec::new(), &mut state_mv);
+    assert_eq!(
+        meta_after.find_by_widget_id("inspector.graph.mv.oor_clamp").and_then(|e| e.value.clone()),
+        Some(serde_json::json!({ "selected": false })),
+        "CB-1816: clicking Clamp with empty drafts must stay unselected while domain_clamp is None"
+    );
+}
