@@ -3492,3 +3492,248 @@ No separate finding. CB-1806, CB-1807, CB-1808 and CB-1813 share one cause: the 
 - The desktop app was not run. The code behind each finding was read again before recording. Reproduced in the engine with a temporary probe: that the patches of CB-1809 add lines and symbols, and that limits of 0 to 10 turn a survival axis into percent (CB-1806).
 - Rejected or not settled: formula drafts that may follow the wrong column after a reorder, and renaming an info constant.
 - Reported sound by the reviewer, not rerun: colour and opacity edits, linked axes, scale changes, resets, locale in number fields, Escape, custom colour ramps, and drill-back from results.
+
+#### Section: data grid and import dialogs
+
+##### Pass 1: bugs
+
+### CB-1819 — Paste starts at the end of the selection, not at its first cell
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`; `crates/ui-egui/src/egui_shell/intents/executors/clipboard.rs` (`execute_grid_clipboard_paste_with_transpose`)
+- **Evidence:** Extending a selection moves the active cell to its far end, and paste starts at the active cell. Pasting in the X column does use the first cell.
+- **Trigger / Impact:** Reproduced: with A1 to B3 selected, pasting 777 and 888 writes to B3 and C3. Values land in the wrong cells and overwrite data outside the selection.
+- **Suggested Fix:** Start at the top-left cell of the selection, also for "Paste transpose".
+
+### CB-1820 — "Open Plate Map Editor" puts values in the wrong wells
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/import_state/preview_eval.rs` (`extract_plate_values_for_editor`)
+- **Evidence:** All cells are read as one long list, whatever the width of the block. The plate size follows from the number of cells alone.
+- **Trigger / Impact:** Reproduced: in a block of 8 rows by 10 columns, the value for B1 lands in A11, and B1 gets the value for B3. A plate file with column numbers and row letters opens as a 384-well plate that starts with the numbers 1 to 12.
+- **Suggested Fix:** Place values by row and column, remove labels, and refuse shapes that are not a plate.
+
+### CB-1821 — Row filters in the import wizard also act on the title row
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/preview.rs` (`apply_wizard_grid_transforms`)
+- **Evidence:** The text filter, the row window and "every k-th row" run over all rows. Splitting and row matching do skip the titles.
+- **Trigger / Impact:** Reproduced: with k = 2, titles and rows 1 to 4 become titles, row 2 and row 4; the normal file import keeps rows 1 and 3. A filter text that is not in the titles removes them. By reading: the first remaining data row then becomes the titles.
+- **Suggested Fix:** Apply the three filters below the title row.
+
+### CB-1822 — After a failed import, the wizard keeps changed settings
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/commit.rs` (`commit_wizard_import`)
+- **Evidence:** The wizard state is replaced by the converted text with the filters cleared before the import runs. Nothing restores it after an error. By reading.
+- **Trigger / Impact:** Importing into a frozen table fails. After unfreezing, a second try works on data that was already converted, and transpose or unstack is no longer shown as chosen.
+- **Suggested Fix:** Import from a copy, and keep the wizard as it was on error.
+
+### CB-1823 — "Paste with options" ignores the selected cell
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/source_load.rs` (`open_wizard`)
+- **Evidence:** Opening does not set the start cell or reset the earlier settings. The start cell is row 1, column 1, or the one used last time. By reading.
+- **Trigger / Impact:** With B5 selected, the import overwrites the table from the first cell. The start cell is shown only in step 3.
+- **Suggested Fix:** Start at the selection, and reset the settings for each import.
+
+### CB-1824 — Opening and closing an excluded text cell changes its text and includes it again
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shared/formatting.rs` (`initial_edit_text_for_cell`, `parse_inline_cell_with_exclusion`)
+- **Evidence:** The editor starts with the displayed text, which has a "*" for excluded cells. In text columns the star is kept as text and the exclusion is dropped.
+- **Trigger / Impact:** Reproduced: an excluded "Smith" becomes an included "Smith*" after a double-click and Enter. Analyses then see a new group.
+- **Suggested Fix:** Leave the star out of the editor, and write nothing if the text did not change.
+
+### CB-1825 — An open cell editor scrolled out of view blocks the grid and can lose the value
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs` (`render_standard_inline_editor`, `begin_inline_edit`)
+- **Evidence:** The field is not drawn when its cell is out of view, but the edit stays open. A new edit replaces it without saving. By reading.
+- **Trigger / Impact:** Type a value, scroll away, and undo, copy and paste stop working. Double-clicking another cell discards the typed value without a message.
+- **Suggested Fix:** Save the value when its cell leaves the view.
+
+### CB-1826 — When undo makes a table shorter, Delete can clear the last row
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs` (`selected_visual_subranges`)
+- **Evidence:** The selection is kept after undo, and rows past the end are moved to the last row. By reading.
+- **Trigger / Impact:** Paste 10 rows into a table of 5, click row 8, undo, and press Delete. Row 5 is cleared although nothing is highlighted.
+- **Suggested Fix:** Drop selected cells that no longer exist.
+
+### CB-1827 — The menu on a row title acts on the cells selected before
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/multi_archetype/mod.rs` (row title handler)
+- **Evidence:** A right-click on a row title opens "Row N Actions" without selecting that row.
+- **Trigger / Impact:** Reproduced: with a cell in row 2 selected, "Exclude" in the menu for row 7 excludes the cell in row 2.
+- **Suggested Fix:** Select the row first, as the row number does.
+
+### CB-1828 — A right-click in a block of selected rows reduces it to one row
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/multi_archetype/mod.rs` (`row_already_selected`)
+- **Evidence:** The test for "already selected" reads the list of single cells, which is empty for a continuous block.
+- **Trigger / Impact:** Reproduced: with rows 3 to 8 selected, a right-click on row number 5 leaves only row 5 selected. Excluding or deleting then covers one row.
+- **Suggested Fix:** Test the block as well.
+
+### CB-1829 — Cmd/Ctrl-click after a large selection cuts it to 4,096 cells
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/grid_view/navigation/mod.rs` (`toggle_cmd_selection`)
+- **Evidence:** The selection is turned into a list of at most 4,096 cells. A further cell is not added, but becomes the active one. By reading.
+- **Trigger / Impact:** After selecting 10,000 rows and adding one cell, excluding or deleting covers the first 4,096 cells only, without a message.
+- **Suggested Fix:** Keep blocks as blocks, or refuse the click with a message.
+
+### CB-1830 — "Exclude with reason" covers at most 4,096 cells and no X values
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/exclude_reason.rs`
+- **Evidence:** The dialog uses the same limited list, which has no X cells. By reading.
+- **Trigger / Impact:** With 10,000 rows selected, the rest stay in the analysis; the dialog does show the smaller number. With X cells selected it shows 0, and OK is disabled.
+- **Suggested Fix:** Send blocks, as the plain exclude command does.
+
+### CB-1831 — Save and Quit in the menu ignore a value that is still being typed
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/gui_window/intent_dispatch.rs` (`execute_menu_command_with_params`); `crates/ui-egui/src/egui_shell/inspect_bridge/input.rs` (`commit_active_grid_inline_edit`)
+- **Evidence:** The function that should save an open edit handles an older editor, not the one the grid uses. By reading; the native menu was not run.
+- **Trigger / Impact:** On macOS, type a value and press Cmd+S: the file lacks it. Quitting then gives no warning.
+- **Suggested Fix:** Save the open grid edit before saving, closing and quitting.
+
+### CB-1832 — Choosing another worksheet keeps the title setting of the first one
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/source_load.rs` (`select_single_worksheet`)
+- **Evidence:** The number of title rows is detected again, but only stored as information. The import uses the old number. By reading.
+- **Trigger / Impact:** If the first sheet has titles and the second has not, the first data row of the second becomes titles. The preview shows this.
+- **Suggested Fix:** Use the new number unless the user set it.
+
+### CB-1833 — Ticking "Subtract blank well mean" can replace the plate layout
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/plate_reshape.rs` (blank mean checkbox)
+- **Evidence:** If no well is marked as blank, ticking the box replaces all roles with the default layout. By reading.
+- **Trigger / Impact:** Samples, doses and controls assigned by hand are lost without a message.
+- **Suggested Fix:** Keep the layout and ask for blank wells.
+
+### CB-1834 — The plate import treats row A as blanks by default
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/reshape.rs` (`ImportReshapeState::default`); `crates/ui-egui/src/egui_shell/import_wizard/plate_reshape.rs` (`default_plate_roles`)
+- **Evidence:** Blank subtraction is on by default, and the default layout marks all of row A as blank. The engine's default is off. By reading.
+- **Trigger / Impact:** Pasting 96 values and pressing Import drops row A and subtracts its mean from all other wells. The assumed layout is shown only on another tab.
+- **Suggested Fix:** Start without blanks and without subtraction.
+
+### CB-1835 — Plates with an empty corner well or an empty row are refused
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/reshape.rs` (`parse_plate_values_text_with_locale`); `crates/ui-egui/src/egui_shell/intents/executors/plate_map.rs` (`parse_plate_text_matrix`)
+- **Evidence:** Tabs at the ends of a line are removed, and empty lines are skipped, although both stand for empty wells.
+- **Trigger / Impact:** Reproduced: a full plate with A1 empty gives 95 values, which the plate import does not accept.
+- **Suggested Fix:** Remove only line ends.
+
+### CB-1836 — An invalid row or column range in the wizard imports everything
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/import_wizard/wizard_stages/commit.rs` (`parse_opt_window`)
+- **Evidence:** A range with start after end counts as "no range", and so does text that is not a number. By reading.
+- **Trigger / Impact:** Entering rows 20 to 10 imports the whole source without a message.
+- **Suggested Fix:** Show an error and block the import.
+
+### CB-1837 — Cmd/Ctrl+Arrow moves one cell instead of to the edge of the data
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs` (arrow keys)
+- **Evidence:** `docs/interface-design.md` promises the jump. The grid looks only at Shift. By reading.
+- **Trigger / Impact:** The keyboard route to the end of a long table does not work.
+- **Suggested Fix:** Pass the key on to the existing jump function.
+
+### CB-1838 — Choosing another variable discards planned level changes
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/grid_view/variables_dialog.rs` (`open_for_column`); `crates/ui-egui/src/egui_shell/manage_vars_modal.rs`
+- **Evidence:** New titles are kept per variable until OK; new level names are cleared. By reading.
+- **Trigger / Impact:** Renaming "M" to "Male", clicking another variable and pressing OK loses the new name without a message.
+- **Suggested Fix:** Keep them per variable as well.
+
+##### Pass 2: hardening
+
+### CB-1839 — Cutting X values clears them even if copying failed
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs` (X column copy and cut)
+- **Evidence:** The result of writing to the clipboard is ignored. Cutting Y values does stop on an error. By reading.
+- **Trigger / Impact:** If the clipboard is not available, the values are removed without being copied. Undo restores them.
+- **Suggested Fix:** Stop on an error.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: data grid and import dialogs
+
+- Two reviewers read the grid, the import dialogs, the wizard, the plate editor, find and replace, and variable management. Not read: most of the sample gallery (`welcome_hub/gallery`), `column_profile.rs`, and small parts of five other files.
+- Reproduced with temporary tests, mostly through the interface test harness: CB-1819 to CB-1821, CB-1824, CB-1827, CB-1828 and CB-1835. The code behind the others was read again before recording.
+- Not settled: whether a live link drops the chosen value column, and the cost of the import preview for large files. An attempt to reproduce CB-1826 failed because of an error in the test itself.
+
+#### Section: figure canvas
+
+##### Pass 1: bugs
+
+### CB-1840 — The canvas can keep an old figure after its analysis changes
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs` (`compute_sheet_content_rev_recursive`, `hash_single_sheet_payload`)
+- **Evidence:** A figure is redrawn when its key changes. The key covers the graph and the sheets it refers to. Survival, volcano and diagnostic graphs also look up analyses of the same table, and these are not in the key.
+- **Trigger / Impact:** Reproduced: the key of a survival graph stays the same when the survival analysis of its table is deleted. By reading: after a change of settings, the screen shows the old curves or bands, while an export shows the new ones.
+- **Suggested Fix:** Add the analyses of the graph's table to the key.
+
+### CB-1841 — Resizing a text box has no effect
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs` (`commit_graph_embedded_move`)
+- **Evidence:** Text boxes have resize handles, but only the new position is stored.
+- **Trigger / Impact:** Reproduced: after dragging the lower right handle the size is unchanged, and an undo step was added.
+- **Suggested Fix:** Store the size as well.
+
+### CB-1842 — A layout panel dragged out of view does not finish its move
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs` (panel loop); `crates/ui-egui/src/egui_shell/canvas_view.rs` (edge scrolling)
+- **Evidence:** Panels out of view are skipped, also the one being dragged, so the release is not noticed. Scrolling at the edge does not check whether the button is down. By reading.
+- **Trigger / Impact:** The move is lost, and the page keeps scrolling until Escape or another drag.
+- **Suggested Fix:** Handle the release for skipped panels too, as graphs do.
+
+### CB-1843 — Axis alignment in layouts is wrong for scaled panels
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs` (`collect_layout_snap_plot_origins`, `snap_panel_with_tenth_precision`)
+- **Evidence:** The position of the axis within a graph is used without the panel's scale. The page is drawn with the scale. The second step also ignores the setting that turns alignment off. By reading.
+- **Trigger / Impact:** With panels at half size, the axes end up next to each other instead of in line, and the guide is drawn on neither.
+- **Suggested Fix:** Multiply by the panel scale, and respect the setting.
+
+### CB-1844 — Moving the view of one figure also moves all others
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/workspace.rs` (`CanvasPanDelta`); `crates/ui-egui/src/egui_shell/canvas_view.rs` (`resolve_canvas_pan`)
+- **Evidence:** Without split view, the shift is stored once for the whole app and added for every sheet. By reading.
+- **Trigger / Impact:** After moving graph A by 300 pt, graph B opens shifted and may be mostly out of view.
+- **Suggested Fix:** Store it per sheet.
+
+### CB-1845 — Dragging with the middle button over a panel moves the panel
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs` (panels and their handles)
+- **Evidence:** The panel accepts a drag with any button; the other objects accept only the left one. The middle button is meant for moving the view. By reading.
+- **Trigger / Impact:** A user who wants to move the view changes the layout by accident.
+- **Suggested Fix:** Accept only the left button.
+
+### CB-1846 — After undoing a change of order, another object is selected
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/app_commands.rs` (`reset_ephemeral_project_state`)
+- **Evidence:** The selection is a position in the list, and undo does not adjust it. CB-1565 covers the change of order itself. By reading.
+- **Trigger / Impact:** Bring A in front of B, undo, and press Delete: B is removed.
+- **Suggested Fix:** Clear or adjust the selection on undo and redo.
+
+### CB-1847 — "Duplicate" works only once for a layout panel
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs` (`offset_layout_item`)
+- **Evidence:** The copy always gets the same name, and the engine refuses names that exist. The original stays selected. By reading.
+- **Trigger / Impact:** A second press gives an error instead of a second copy.
+- **Suggested Fix:** Use the existing function that finds a free name.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: figure canvas
+
+- One reviewer read the canvas code, floating notes, split view, inline text and fit range inputs. Partly read: `rasterizer.rs`, `a11y_spatial.rs`, `bottom_banner.rs`, `text_fields.rs`, the command palette and the results hooks.
+- Reproduced with temporary tests: CB-1841, and the unchanged key of CB-1840. The code behind the others was read again before recording.
+- Not settled: repeated work for model equations while an object is selected, colour bar values with a decimal comma, and the click area of rotated images.
