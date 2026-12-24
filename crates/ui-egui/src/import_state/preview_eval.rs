@@ -517,8 +517,7 @@ impl ImportState {
                 SpreadsheetReshapeKind::RowWrapBlock => {
                     let per_row = self.reshape.values_per_row.max(1);
                     // Drop completely blank lines, but keep missing cells inside a line (`CB-1675`).
-                    let flat: Vec<String> = records.into_iter().filter(|row| row.iter().any(|s| !s.trim().is_empty())).flatten().collect();
-                    records = flat.chunks(per_row).map(<[String]>::to_vec).collect();
+                    records = curvebook_transform::wrap_grid_rows_preserving_interior_blanks(records, per_row, |s| s.trim().is_empty());
                     skipped_notices.push(format!("Wrapped values into {per_row} column(s) per row (from {total_before} raw rows)."));
                 }
             }
