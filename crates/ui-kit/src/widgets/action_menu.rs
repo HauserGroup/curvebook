@@ -979,8 +979,10 @@ pub fn action_menu_popup(
     let dismissed = esc_pressed || outside_clicked;
     if clicked_entry.is_some() || clicked_swatch.is_some() {
         super::clear_popover_opener(ctx, spec.area_id);
-    } else if dismissed {
+    } else if esc_pressed {
         let _ = super::restore_popover_opener(ctx, spec.area_id);
+    } else if outside_clicked {
+        super::clear_popover_opener(ctx, spec.area_id);
     }
 
     ActionMenuOutput {
@@ -989,5 +991,72 @@ pub fn action_menu_popup(
         dismissed,
         #[cfg(test)]
         popup_rect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cb_1945_escape_restores_opener_focus_but_outside_click_clears_it() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let area_id = egui::Id::unique("cb_1945_menu");
+        let opener_id = egui::Id::unique("cb_1945_opener");
+        let anchor = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(80.0, 24.0));
+        let entries = [ActionMenuEntry::Item(ActionMenuItem::menu_item("m.a", "Item A"))];
+
+        let run_popup = |raw: egui::RawInput| -> ActionMenuOutput {
+            let mut out = None;
+            let mut full = ctx.run_ui(raw, |ui| {
+                out = Some(action_menu_popup(
+                    ui.ctx(),
+                    &tokens,
+                    None,
+                    ActionMenuSpec::dropdown(area_id, "m", "Menu", ActionMenuAnchor::Trigger(anchor)),
+                    &entries,
+                ));
+            });
+            full.textures_delta.clear();
+            out.expect("action menu output")
+        };
+
+        // 1. Escape dismissal restores focus to opener.
+        super::super::capture_popover_opener(&ctx, area_id, Some(opener_id));
+        let mut raw_open = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))), ..Default::default() };
+        let _ = run_popup(raw_open.clone());
+        assert!(!ctx.memory(|m| m.has_focus(opener_id)));
+        let mut raw_esc = raw_open.clone();
+        raw_esc.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        assert!(run_popup(raw_esc).dismissed);
+        assert!(ctx.memory(|m| m.has_focus(opener_id)), "Escape must restore opener focus");
+
+        // 2. Outside pointer click dismisses menu WITHOUT moving focus back to opener.
+        ctx.memory_mut(|m| m.surrender_focus(opener_id));
+        super::super::capture_popover_opener(&ctx, area_id, Some(opener_id));
+        let _ = run_popup(raw_open.clone());
+        let outside = Pos2::new(350.0, 250.0);
+        raw_open.events.push(egui::Event::PointerMoved(outside));
+        raw_open.events.push(egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        raw_open.events.push(egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        assert!(run_popup(raw_open).dismissed);
+        assert!(!ctx.memory(|m| m.has_focus(opener_id)), "CB-1945: outside click must NOT restore focus to menu opener");
     }
 }
