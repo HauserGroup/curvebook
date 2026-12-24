@@ -2693,3 +2693,142 @@ No finding recorded.
 - One reviewer read the layout commands, `batch.rs` and nearly all analysis specification files. Not viewed: about 150 lines of `table_core.rs`, about 200 lines of `descriptor/types.rs`, and test files.
 - Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all entries, apart from the parts marked as only read. CB-1723 and CB-1731 were reproduced at function level, not in the app.
 - Reported sound by the reviewer, not rerun: panel order and lettering, removing panels, atomic batches with undo, file defaults and the Deming calculation.
+
+#### Section: chart families
+
+##### Pass 1: bugs
+
+### CB-1733 — Survival curves stop early when the time axis is shortened or broken
+- **Severity:** `P1`
+- **Location:** `crates/chart-core/src/survival_cat/survival.rs` (`build_km_step_path`)
+- **Evidence:** The line is drawn from step to step, and the flat part after the last visible step is added only when no later step exists. Reproduced with steps at 10 and 20: with the axis ending at 15, the curve stops at 10. With breaks, the flat part from 10 to 12 is missing, and so is the whole segment from 14 to 18. No warning is given. By reading, the same happens when the next step falls below the Y minimum.
+- **Trigger / Impact:** Setting a maximum follow-up time, which is routine in survival figures. The curve suggests that follow-up ended earlier than it did.
+- **Suggested Fix:** Extend the line at its current level to the end of each axis segment, and draw it in segments without steps.
+
+### CB-1734 — Bars start at the wrong end when zero is not in the first axis segment
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/column_grouped/items.rs` (`render_bar_item_oriented`); `crates/chart-core/src/xy/series.rs` (`render_xy_bars`); `crates/chart/src/multivariate_layout/categorical_summary.rs`
+- **Evidence:** The baseline is zero only if the first segment contains it, and otherwise the bottom of that segment. Reproduced: on a broken axis (-100 to -50 and -10 to 100), a bar of 30 is drawn from -100 up to 30. On an axis from -100 to -50, the bar for -60 is taller than the bar for -90. The copies for XY bars and multiple-variables bars were only read.
+- **Trigger / Impact:** Negative values with a broken axis or limits below zero. The larger effect looks smaller. The broken axis gives only the general advice about bars, and the second case gives none.
+- **Suggested Fix:** Use zero if any segment contains it, otherwise the end nearest zero. Share one function between the three copies.
+
+### CB-1735 — Comparison brackets land on the wrong group when two columns share a title
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/column_grouped/brackets_cld.rs` (`find_ungrouped_slot_for_record`, `find_matched_index`)
+- **Evidence:** Groups are found by title, and the first match wins. Reproduced with columns Ctrl, Drug, Drug: "P = 0.9882" and "P < 0.0001" are both drawn between Ctrl and the first Drug column. The third comparison is missing, and there is no warning.
+- **Trigger / Impact:** A P value is shown for the wrong comparison.
+- **Suggested Fix:** Match by column position first, and use the title only as a check.
+
+### CB-1736 — Horizontal estimation plots show a mean difference labelled Hodges–Lehmann
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/estimation_plot/multi_group.rs` (`build_cumming_contrasts`)
+- **Evidence:** For Brunner-Munzel and Kolmogorov-Smirnov results, the code falls back to a bootstrapped mean difference but keeps the label. Reproduced with 1, 2, 3, 4, 5 against 2, 3, 4, 5, 60: the estimate is drawn at 11.8, the mean difference. The vertical plot states a Hodges–Lehmann difference of 1. The Mann-Whitney plot is correct.
+- **Trigger / Impact:** Turning the plot on its side changes the effect size, most with skewed data.
+- **Suggested Fix:** Calculate the Hodges–Lehmann difference for these methods too, as the vertical plot does.
+
+### CB-1737 — Residual plots are wrong for very small X values
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/mod.rs` (`ols_residuals`)
+- **Evidence:** The slope is set to zero when the spread of X is below a fixed limit of 1e-12. Reproduced: a perfect line with X from 1e-7 to 5e-7 gives residuals from -2 to 2. The same data multiplied by 10⁷ give zero.
+- **Trigger / Impact:** Concentrations in mol/L. A good fit looks badly wrong. This is pitfall 22.
+- **Suggested Fix:** Compare the spread with the size of X, or treat only zero as degenerate.
+
+### CB-1738 — Survival graphs ignore the event codes of the analysis
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/survival_cat/survival.rs` (`build_km_from_survival_table`)
+- **Evidence:** The curve comes from the analysis, but censoring marks and the observations come from the table's own codes. Reproduced: with the codes swapped in the analysis, censoring marks sit on the drops of the curve. With codes 1 and 2, the analysis succeeds, but the graph is empty with a warning about invalid cells.
+- **Trigger / Impact:** Follow-up curves with swapped codes, and data coded 1 and 2.
+- **Suggested Fix:** Read the observations with the codes stored in the linked analysis.
+
+### CB-1739 — P values stay on the graph after the data have changed
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/column_grouped/brackets_cld.rs` (`resolve_brackets`, `resolve_cld_overlay`); `crates/chart-core/src/xy/fit_overlay.rs`
+- **Evidence:** Only failed results are checked, not outdated ones. Reproduced: after freezing the result and changing a column to match the control, the result is marked as frozen and outdated. The graph still shows "P < 0.0001" and gives no warning. Letters and fitted curves were only read.
+- **Trigger / Impact:** An exported figure can combine new data with old statistics.
+- **Suggested Fix:** Add a chart warning for every outdated result that a graph uses.
+
+### CB-1740 — Words in titles and labels change how a forest plot is calculated
+- **Severity:** `P2`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/roc_forest.rs` (`push_validated_forest_entry`, automatic ratio detection)
+- **Evidence:** An axis title that contains "OR", "HR" or "Ratio" anywhere is taken to mean ratios. Reproduced: the title "SCORE change" switches to a log axis, and the pooled estimate changes from 2.00 [1.71, 2.29] to 2.13 [1.84, 2.46]. A row named "Pooled plasma" is drawn as a summary diamond, and the real pooled row disappears.
+- **Trigger / Impact:** Renaming an axis changes a reported number, without a warning.
+- **Suggested Fix:** Match whole words at most, and show the chosen scale as a setting. Mark summary rows explicitly instead of by name.
+
+### CB-1741 — Grouped bars at numeric positions overlap when spacing is uneven
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/column_grouped/mod.rs` (`extract_grouped_items`)
+- **Evidence:** Each cluster is as wide as the gap to the next row, and the last one gets a width of 1. Reproduced with rows at 1, 10 and 100: the first bar of dose 10 is drawn to the left of dose 1, and the bars of dose 100 lie on top of each other.
+- **Trigger / Impact:** XY data converted to a grouped table, with the axis format changed from row titles to numbers.
+- **Suggested Fix:** Use the smallest gap between neighbouring rows for all clusters.
+
+### CB-1742 — Thin slices shift the rest of a stacked fraction bar
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/survival_cat/parts_of_whole.rs`
+- **Evidence:** Slices of 0.5 pt or less are skipped without moving the position forward. Reproduced: after 50 slices of 0.1 %, the 95 % slice starts at 0 instead of 5 %, and the bar ends short of its axis.
+- **Trigger / Impact:** Compositions with many rare parts.
+- **Suggested Fix:** Move the position forward for every slice.
+
+### CB-1743 — Error bars stop at an axis break
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/xy/summary_stats.rs` (`emit_directional_error_bar`)
+- **Evidence:** An error bar is drawn only within the segment that holds the mean. Reproduced: with a mean of 8 and an upper end near 55 on an axis from 0 to 10 and 50 to 100, the bar ends at 10 without a cap.
+- **Trigger / Impact:** Broken axes with large errors. The spread looks smaller than it is, and only the general advice about broken bars is given.
+- **Suggested Fix:** Continue the bar in the later segments.
+
+### CB-1744 — Box plot whiskers can be drawn inside the box
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/column_grouped/items.rs` (`compute_box_whiskers`)
+- **Evidence:** The Tukey whisker ends at the last value within the limit, even if that value lies below the top of the box. Reproduced with 0, 0, 0, 0, 0, 100: the box reaches 25, and the upper whisker runs back down to 0.
+- **Trigger / Impact:** Small samples with one extreme value.
+- **Suggested Fix:** Never let a whisker end inside the box.
+
+### CB-1745 — The caption of nested box plots reports error bars that are not drawn
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/column_grouped/nested.rs` (`nested_graph_unit_summary`)
+- **Evidence:** Reproduced: a nested box plot with error bars set to SD gets the caption "error bars show SD of unit means", but no error bars are drawn. The renderer uses the same function for violin plots.
+- **Trigger / Impact:** Switching a nested bar graph with explicit error bars to boxes.
+- **Suggested Fix:** Skip the error bar text for box, violin and raincloud plots.
+
+### CB-1746 — Shaded ranges disappear when their first limit is off the axis
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/xy/chrome.rs` (`emit_thresholds`)
+- **Evidence:** Reproduced: a range shaded from 0 to 50 is missing when the axis runs from 10 to 60, and no warning mentions it. By reading, the shading also ends at an axis break.
+- **Trigger / Impact:** A normal range or detection limit vanishes after zooming.
+- **Suggested Fix:** Shade the part of the range that is visible in each segment.
+
+### CB-1747 — Excluded points outside the automatic range are not shown
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/xy/series.rs` (`collect_xy_domain_values`); `crates/chart-core/src/column_grouped/mod.rs`; `crates/chart/src/multivariate_layout/categorical_summary.rs`
+- **Evidence:** The axis range ignores excluded points, and marks outside the range are not drawn. Reproduced on an XY graph: excluding the last point ends the axis before it, so no mark is drawn, whatever its Y value. No warning is given. The other graph types were only read.
+- **Trigger / Impact:** Excluded points are drawn so that readers can see them. Extreme values, the most likely to be excluded, are the ones lost.
+- **Suggested Fix:** Include shown excluded points in the range, or warn that some lie outside it.
+
+##### Pass 2: hardening
+
+### CB-1748 — Invalid contingency counts are drawn as zero
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/survival_cat/contingency.rs`
+- **Evidence:** Errors from reading a count are replaced by zero. Reproduced: a cell with 12.5 is drawn as an empty bar, identical to a count of 0, without a warning.
+- **Trigger / Impact:** Percentages or typing errors in a table of counts.
+- **Suggested Fix:** Leave the bar out and warn, naming the cell.
+
+### CB-1749 — Forest plots drop rows with an open confidence limit
+- **Severity:** `P3`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/roc_forest.rs` (`extract_forest_entries`)
+- **Evidence:** By reading. Only intervals with two finite limits are used. Rows with an unbounded limit are skipped without a warning.
+- **Trigger / Impact:** Regression results with a poorly determined coefficient. The least certain row is the one missing.
+- **Suggested Fix:** Draw an arrow at the open end, or warn with the row's name.
+
+##### Pass 3: performance
+
+No finding recorded beyond CB-1542.
+
+##### Pass 4: simplification
+
+No separate finding. The three copies of the bar baseline are part of CB-1734.
+
+#### Coverage: chart families
+
+- One reviewer read the chart families in `crates/chart-core/src` and `crates/chart/src`. Read only in part: `multivariate.rs`, `xy/legend_format.rs`, `heatmap_grid.rs`, `param_corr_heatmap.rs`, `pca_biplot.rs`, `protrusions.rs`, `layout_sheet.rs` and `multivariate_layout/mod.rs`. Test files were not audited.
+- Reproduced from compiled scenes with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1749 and the parts marked as only read. No exported images were inspected.
+- Rejected by the reviewer: XY bars ignoring a chosen median, because no XY preset offers it.
