@@ -3375,3 +3375,120 @@ No finding recorded.
 - Read in full: `interchange.rs`, `relink.rs`, `paste_link.rs`, `plate_map.rs` and `tidy.rs` in `crates/engine/src/cmd/table/import`.
 - All three findings were reproduced with a temporary probe in `curvebook-engine`, removed afterwards.
 - Read as sound: rollback after a failed link, checks for overlaps and cycles, plate sources and roles, and long-format mapping. Long-format import with a comma decimal and mixed JSON numbers and text was also run and is correct.
+
+#### Section: side panel for figures and results
+
+##### Pass 1: bugs
+
+### CB-1806 — Turning off the automatic axis range sets a range that differs from the one shown
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/axes_tab/bounds.rs` (`compute_auto_axis_bounds`, `scan_cell_rows`, `default_manual_bounds_for_scale`)
+- **Evidence:** The panel works out its own range from table cells and applies it at once. It does not ask for the range that is drawn. Survival, contingency, parts-of-whole and nested tables are not handled and get 0 to 10. For the other tables all subcolumns are read, so SD and n count as values. The zero line of bars is not kept.
+- **Trigger / Impact:** One click on "Auto", meant to fine-tune the axis, changes the figure:
+  - Survival data to 60 months: the time axis ends at month 10.
+  - Survival Y axis: the range becomes 0 to 10. The engine then reads the axis as percent, so a curve that ran from 0 to 1.0 is cut at 10%.
+  - Bars of 90, 95 and 100: Y starts at 90, which exaggerates the differences.
+- **Suggested Fix:** Use the limits of the axis as drawn.
+
+### CB-1807 — Turning off the automatic colour range of a heat map sets it to −1…1
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs` (range drafts and the "Auto bounds" switch)
+- **Evidence:** Without stored limits the fields hold the fixed texts −1 and 1, and the switch applies them at once.
+- **Trigger / Impact:** In a heat map with values from 0 to 100, every cell of 1 or more gets the top colour as soon as the switch is turned off.
+- **Suggested Fix:** Start from the range that is drawn.
+
+### CB-1808 — The volcano plot panel shows a fold-change cutoff that is not in use, and 0 does not remove it
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/specialized.rs` (`render_volcano_controls`); `crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs` (`volcano_thresholds`)
+- **Evidence:** Without stored cutoffs the panel shows 1.0. The drawing uses the X-axis reference lines if there are any, no cutoff for plain differences, and ±1 only for log2 values. Entering 0 deletes the stored cutoffs, which brings ±1 back.
+- **Trigger / Impact:** A user who enters 0 to select by *P* value alone still gets the ±1 lines and the up and down counts that depend on them. On a difference plot the panel says 1.0 while nothing is applied. If the two sides differ, only the upper one is shown, and one step overwrites both.
+- **Suggested Fix:** Show the cutoffs in use, add a "no cutoff" choice, and show both sides.
+
+### CB-1809 — With "All series", changing a size or width adds lines or symbols to series that have none
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs` (`build_pending_op_command`); `crates/engine/src/cmd/graph/axis_series_patch.rs` (`apply_marker_to_gdo`, `apply_line_to_gdo`)
+- **Evidence:** The panel sends the new width to every series, and the engine creates a missing line or symbol. Error bars avoid this by changing only the series that have them.
+- **Trigger / Impact:** Series A has points only and series B a line only. Changing the line width for all series joins A's points with a line; changing the symbol size puts symbols on B.
+- **Suggested Fix:** Do the same as for error bars, and let only "show symbols" and the line style create them.
+
+### CB-1810 — Removing one fitted curve with "All series" removes all fitted curves
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/series_controls.rs` (`render_regression_overlay_controls`); `crates/engine/src/cmd/graph/overlays.rs` (`exec_graph_set_regression_overlay`)
+- **Evidence:** Switching a fit off sends "clear, all series", and the engine then clears every series. Switching a fit on does not pass on the shaded band setting, which the engine sets to off.
+- **Trigger / Impact:** Two series have fits from different analyses. Switching off the first also removes the second. Replacing a fit turns a shaded band into outlines.
+- **Suggested Fix:** Clear only the series that use the chosen fit, and pass on all settings of the present one.
+
+### CB-1811 — Setting decimals for one column changes other columns and other tables
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/table_selection.rs` (`render_table_display_decimals_section`); `crates/ui-egui/src/egui_shell/data_grid/shared/formatting.rs` (`effective_column_display_decimals`)
+- **Evidence:** The value is stored for the column and also for the whole session. The grid uses the session value for each column without its own setting.
+- **Trigger / Impact:** After column A is set to 2 decimals, a value of 0.0004 in another table reads "0.00". Undo does not bring it back, and a restart does. Stored values do not change.
+- **Suggested Fix:** Remove the session value.
+
+### CB-1812 — The margin buttons rearrange a hand-made layout
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs` (margin buttons, `arrange_layout_grid_items`, `fit_size_in_cell`); `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs` (`PendingStudioEditOp::LayoutMargin`)
+- **Evidence:** Each click places all graphs and tables in a grid, 2 by 2 if the layout has none. Panels can shrink but not grow back, because their present size counts as their natural size. The margin shown belongs to the session, not to the layout.
+- **Trigger / Impact:** Pressing "+" on a layout placed by hand moves its panels into a grid; undo restores it. In a grid layout, going from 8 to 40 mm and back leaves the graphs small. After a switch to another layout, the panel shows a margin which that page does not have.
+- **Suggested Fix:** Store the margin with the layout, do not rearrange layouts without a grid, and use the graph's own size.
+
+### CB-1813 — The line width field shows 1.5 pt for a line drawn at 1.0 pt
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/series_controls.rs` (`render_line_controls`); `crates/chart-core/src/figure_style.rs` (`resolve_data_line_pt`)
+- **Evidence:** The panel shows the stored width. The drawing treats a stored 1.5 as "use the figure style", which is 1.0 pt by default. Symbol size and error bars show the real value. Related to CB-1463 and CB-1706.
+- **Trigger / Impact:** On a new graph one step down makes the line thicker, from 1.0 to 1.25 pt.
+- **Suggested Fix:** Show and step from the width that is drawn.
+
+### CB-1814 — Clicking into a panel's width or height and out again changes it
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs` (`render_panel_dim_drag_row`)
+- **Evidence:** The field starts with a rounded number, which is saved when the field loses focus.
+- **Trigger / Impact:** A width of 240.9 pt becomes 241 pt, with an undo step, although nothing was typed. Same kind of fault as CB-1525.
+- **Suggested Fix:** Save only after typing.
+
+### CB-1815 — Panel width and height do nothing for graphs in an aligned grid
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs` (panel size controls); `crates/chart/src/multivariate_layout/protrusions.rs` (`compile_protrusion_grid_layout`)
+- **Evidence:** In this mode the size comes from the graph and its scale, but the fields stay active.
+- **Trigger / Impact:** The number changes and the page does not. The new size appears later, when the aligned grid is switched off.
+- **Suggested Fix:** Disable the fields and say why.
+
+### CB-1816 — Two controls show a state that is not in effect
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/legends_annotations_canvas.rs` (`cur_pos_lbl`); `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs` (`mv_out_of_range`)
+- **Evidence:** A legend position that matches no preset is shown as "Auto". The colour range choice of a multivariate graph starts as "Clamp to bounds" and is not reset when there are no bounds.
+- **Trigger / Impact:** A legend placed by hand looks automatic. A graph without colour limits looks limited, and what is shown depends on the graph viewed before.
+- **Suggested Fix:** Add "Custom", and take the second state from the graph.
+
+### CB-1817 — Hiding and showing symbols cuts a series off from the figure style
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/mod.rs` (`restore_or_default_marker`); `crates/engine/src/cmd/graph/axis_series_patch.rs` (`apply_marker_to_gdo`)
+- **Evidence:** Showing symbols again sends every property, and each one sent is marked as chosen by hand.
+- **Trigger / Impact:** Later changes to the marker size in the figure style no longer reach this series.
+- **Suggested Fix:** Send only what was chosen by hand before.
+
+### CB-1818 — Error bar and raw data controls appear for graphs that ignore them
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/mod.rs` (`render_data_tab`)
+- **Evidence:** They are shown for all kinds except heat maps and multiple variables. The code that draws survival, contingency and parts-of-whole graphs does not use them.
+- **Trigger / Impact:** Choosing "SEM" on a survival graph adds an undo step and draws nothing. The control that works is elsewhere in the same tab.
+- **Suggested Fix:** Show them only where they are drawn.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No separate finding. CB-1806, CB-1807, CB-1808 and CB-1813 share one cause: the panel works out the value in effect by itself. Shared functions that return what is drawn would prevent all four.
+
+#### Coverage: side panel for figures and results
+
+- One reviewer read the production code in `trailing_studio` except the last 350 lines of `mod.rs`, part of `helpers/dropdowns.rs` and the end of `link_axes.rs`.
+- The desktop app was not run. The code behind each finding was read again before recording. Reproduced in the engine with a temporary probe: that the patches of CB-1809 add lines and symbols, and that limits of 0 to 10 turn a survival axis into percent (CB-1806).
+- Rejected or not settled: formula drafts that may follow the wrong column after a reorder, and renaming an info constant.
+- Reported sound by the reviewer, not rerun: colour and opacity edits, linked axes, scale changes, resets, locale in number fields, Escape, custom colour ramps, and drill-back from results.
