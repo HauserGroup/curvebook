@@ -631,6 +631,60 @@ pub(super) fn render_layout_zorder_strip(
     });
 }
 
+pub(super) fn render_layout_media_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ls: &LayoutSheet,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let sel = ctx_in.selected_panel_index;
+    let img_idx = sel
+        .filter(|&i| matches!(ls.spec.items.get(i), Some(curvebook_doc::LayoutItem::EmbeddedImage { .. })))
+        .or_else(|| ls.spec.items.iter().position(|it| matches!(it, curvebook_doc::LayoutItem::EmbeddedImage { .. })));
+    let table_idx = sel
+        .filter(|&i| matches!(ls.spec.items.get(i), Some(curvebook_doc::LayoutItem::LiveTable { .. })))
+        .or_else(|| ls.spec.items.iter().position(|it| matches!(it, curvebook_doc::LayoutItem::LiveTable { .. })));
+    super::super::helpers::render_canvas_media_buttons(
+        ui,
+        app,
+        super::super::helpers::MediaControlsSpec {
+            prefix: "layout",
+            sheet_id: &ls.id,
+            insert_cmd: "layout.insertImage",
+            idx_key: "panel_index",
+            img_idx,
+            table_idx,
+        },
+        ctx_in,
+        meta,
+        intents,
+    );
+}
+
+/// Infer a layout sheet's current outer page margin in millimetres (`2..=40`, rounded to an even
+/// mm step) from its placed grid panels so switching layouts shows that page's margin (`CB-1812`).
+pub(super) fn infer_layout_margin_mm(spec: &curvebook_doc::LayoutSpec) -> u16 {
+    let page = spec.page_size_pt();
+    let mut min_edge_pt = f64::INFINITY;
+    for item in &spec.items {
+        let b = match item {
+            curvebook_doc::LayoutItem::LiveGraph { bounds_pt, .. } | curvebook_doc::LayoutItem::LiveTable { bounds_pt, .. } => *bounds_pt,
+            curvebook_doc::LayoutItem::TextCallout { .. } | curvebook_doc::LayoutItem::EmbeddedImage { .. } => continue,
+        };
+        if b.x.is_finite() && b.y.is_finite() && b.width.is_finite() && b.height.is_finite() {
+            min_edge_pt = min_edge_pt.min(b.x).min(b.y).min(page.width - (b.x + b.width)).min(page.height - (b.y + b.height));
+        }
+    }
+    if !min_edge_pt.is_finite() || min_edge_pt < 0.0 {
+        return 8;
+    }
+    let raw_mm = (min_edge_pt * (25.4 / 72.0)).round();
+    let stepped = ((raw_mm / 2.0).round() * 2.0).clamp_or_lo(2.0, 40.0);
+    stepped as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_grid_labels, parse_grid_labels};

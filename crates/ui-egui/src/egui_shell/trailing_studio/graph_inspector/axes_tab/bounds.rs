@@ -1,6 +1,8 @@
 //! Axis range parsing, auto-bounds scanning, segment-seed helpers, and `Min`/`Max`/`Auto` controls.
 
-use curvebook_doc::{AxisSegment, AxisSpec, CellValue, GraphAxisScale, GraphSheet, LogitDomain, ProjectDocument, TableArchetype};
+use curvebook_doc::{
+    AxisSegment, AxisSpec, CellValue, GraphAxisScale, GraphSheet, GraphicalDataObject, LogitDomain, ProjectDocument, SubcolumnMode, TableArchetype,
+};
 use egui::Id;
 
 use crate::UiApp;
@@ -76,15 +78,90 @@ fn default_manual_bounds_for_scale(scale: GraphAxisScale) -> (f64, f64) {
     }
 }
 
-fn scan_cell_rows(rows: &[Vec<curvebook_doc::Cell>], scale: GraphAxisScale, lo: &mut f64, hi: &mut f64) {
+fn scan_cell_rows(rows: &[Vec<curvebook_doc::Cell>], mode: SubcolumnMode, scale: GraphAxisScale, lo: &mut f64, hi: &mut f64) {
+    let mut record = |v: f64| {
+        if is_valid_seeded_min_for_scale(v, scale) {
+            *lo = lo.min(v);
+            *hi = hi.max(v);
+        }
+    };
     for row in rows {
-        for cell in row {
-            if !cell.excluded
-                && let CellValue::Number(v) = cell.value
-                && is_valid_seeded_min_for_scale(v, scale)
-            {
-                *lo = lo.min(v);
-                *hi = hi.max(v);
+        match mode {
+            SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => {
+                for cell in row {
+                    if !cell.excluded
+                        && let CellValue::Number(v) = cell.value
+                    {
+                        record(v);
+                    }
+                }
+            }
+            SubcolumnMode::MeanSd | SubcolumnMode::MeanSem | SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN => {
+                let mean = row.first().filter(|c| !c.excluded).and_then(|c| match c.value {
+                    CellValue::Number(v) => Some(v),
+                    _ => None,
+                });
+                let err = row.get(1).filter(|c| !c.excluded).and_then(|c| match c.value {
+                    CellValue::Number(v) if v.is_finite() => Some(v.abs()),
+                    _ => None,
+                });
+                if let Some(m) = mean {
+                    record(m);
+                    if let Some(e) = err {
+                        record(m - e);
+                        record(m + e);
+                    }
+                }
+            }
+            SubcolumnMode::MeanCvN => {
+                let mean = row.first().filter(|c| !c.excluded).and_then(|c| match c.value {
+                    CellValue::Number(v) => Some(v),
+                    _ => None,
+                });
+                let cv = row.get(1).filter(|c| !c.excluded).and_then(|c| match c.value {
+                    CellValue::Number(v) if v.is_finite() => Some(v.abs()),
+                    _ => None,
+                });
+                if let Some(m) = mean {
+                    record(m);
+                    if let Some(pct) = cv {
+                        let e = (m.abs() * pct) / 100.0;
+                        record(m - e);
+                        record(m + e);
+                    }
+                }
+            }
+            SubcolumnMode::MeanLowHigh => {
+                let mean = row.first().filter(|c| !c.excluded).and_then(|c| match c.value {
+                    CellValue::Number(v) => Some(v),
+                    _ => None,
+                });
+                let lo_e = row.get(1).filter(|c| !c.excluded).and_then(|c| match c.value {
+                    CellValue::Number(v) if v.is_finite() => Some(v.abs()),
+                    _ => None,
+                });
+                let hi_e = row.get(2).filter(|c| !c.excluded).and_then(|c| match c.value {
+                    CellValue::Number(v) if v.is_finite() => Some(v.abs()),
+                    _ => None,
+                });
+                if let Some(m) = mean {
+                    record(m);
+                    if let Some(e) = lo_e {
+                        record(m - e);
+                    }
+                    if let Some(e) = hi_e {
+                        record(m + e);
+                    }
+                }
+            }
+            SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
+                for cell in row.iter().take(3) {
+                    if !cell.excluded
+                        && let CellValue::Number(v) = cell.value
+                    {
+                        record(v);
+                    }
+                }
             }
         }
     }
@@ -92,22 +169,47 @@ fn scan_cell_rows(rows: &[Vec<curvebook_doc::Cell>], scale: GraphAxisScale, lo: 
 
 fn scan_datasets_for_axis(
     datasets: &[curvebook_doc::DataSetColumn],
+    mode: SubcolumnMode,
     gs: &GraphSheet,
     want_y2: bool,
     scale: GraphAxisScale,
     lo: &mut f64,
     hi: &mut f64,
 ) {
+    let mut has_bars = false;
     for series in &gs.spec.series {
         if series.bind_to_right_y2 == want_y2
             && let Some(col) = datasets.get(series.data_set_index)
         {
-            scan_cell_rows(&col.cells, scale, lo, hi);
+            if matches!(series.gdo, GraphicalDataObject::BarWithReplicates { .. }) {
+                has_bars = true;
+            }
+            scan_cell_rows(&col.cells, mode, scale, lo, hi);
         }
+    }
+    if has_bars && matches!(scale, GraphAxisScale::Linear) && lo.is_finite() && hi.is_finite() {
+        *lo = lo.min(0.0);
+        *hi = hi.max(0.0);
     }
 }
 
 fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, seg: &AxisSegment) -> (f64, f64) {
+    // `CB-1806`: ask the chart compiler for the exact drawn domain of primary X/Y axes so turning
+    // off "Auto" seeds from what is actually rendered (survival, bars with zero baseline,
+    // pre-summarized Mean+SD+N, contingency, parts-of-whole, nested, diagnostics, etc.).
+    let axis_scale_matches = match target {
+        0 => gs.spec.x_axis.segments.first().is_some_and(|s| s.scale == seg.scale),
+        1 => gs.spec.y_axis.segments.first().is_some_and(|s| s.scale == seg.scale),
+        _ => false,
+    };
+    if axis_scale_matches
+        && let Ok(scene) = curvebook_chart::compile_graph(gs, doc)
+        && let Some((lo, hi)) = if target == 0 { scene.resolved_x_domain } else { scene.resolved_y_domain }
+        && validate_segment_bounds(seg, Some(lo), Some(hi)).is_ok()
+    {
+        return (lo, hi);
+    }
+
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     let ds_opt = doc
@@ -117,18 +219,20 @@ fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, 
     if let Some(ds) = ds_opt {
         let want_y2 = target == 2;
         match &ds.archetype {
-            TableArchetype::Xy(xy) if target == 0 => scan_cell_rows(&xy.x_cells, seg.scale, &mut lo, &mut hi),
-            TableArchetype::Xy(xy) => scan_datasets_for_axis(&xy.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Xy(xy) if target == 0 => scan_cell_rows(&xy.x_cells, SubcolumnMode::Single, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Xy(xy) => scan_datasets_for_axis(&xy.data_sets, xy.y_subcolumn_mode, gs, want_y2, seg.scale, &mut lo, &mut hi),
             TableArchetype::Column(col_tbl) if target == 0 && !col_tbl.data_sets.is_empty() => {
                 lo = 0.0;
                 hi = col_tbl.data_sets.len() as f64;
             }
-            TableArchetype::Column(col_tbl) => scan_datasets_for_axis(&col_tbl.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Column(col_tbl) => {
+                scan_datasets_for_axis(&col_tbl.data_sets, SubcolumnMode::Single, gs, want_y2, seg.scale, &mut lo, &mut hi)
+            }
             TableArchetype::Grouped(grp) if target == 0 => {
                 lo = 0.0;
                 hi = grp.row_titles.len().max(1) as f64;
             }
-            TableArchetype::Grouped(grp) => scan_datasets_for_axis(&grp.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Grouped(grp) => scan_datasets_for_axis(&grp.data_sets, grp.subcolumn_mode, gs, want_y2, seg.scale, &mut lo, &mut hi),
             TableArchetype::MultipleVariables(mv) => {
                 if let Some(enc) = &gs.spec.multivariate
                     && let Some(var) = mv.variables.get(if target == 0 { enc.x_column } else { enc.y_column })
@@ -302,5 +406,83 @@ mod tests {
             let (lo, hi) = compute_auto_axis_bounds(&doc, &doc.graph_sheets[0], 1, &seg);
             assert!(lo > 0.0 && lo < 1.0e-9 && hi > 1.0e-9 && hi < 1.0e-8, "scale={scale:?}: ({lo}, {hi})");
         }
+    }
+
+    #[test]
+    fn cb_1806_auto_bounds_match_drawn_survival_bars_and_presummarized() {
+        // 1. Survival table to 60 months: X must reach >= 60 (not 10), Y must stay in 0..=1.2 (not 0..10).
+        let mut doc = ProjectDocument::new("cb1806-surv").unwrap();
+        let mut surv = curvebook_doc::SurvivalTable::new(1, 3).unwrap();
+        surv.times[0] = Cell::number(10.0);
+        surv.cohorts[0].cells[0][0] = Cell::number(1.0);
+        surv.times[1] = Cell::number(30.0);
+        surv.cohorts[0].cells[1][0] = Cell::number(1.0);
+        surv.times[2] = Cell::number(60.0);
+        surv.cohorts[0].cells[2][0] = Cell::number(0.0);
+        let ds_surv = curvebook_doc::DataSheet::new("ds-surv", "Survival", TableArchetype::Survival(surv)).unwrap();
+        let gs_surv = GraphSheet {
+            id: SheetId::from("gs-surv"),
+            title: String::from("KM"),
+            initialized: true,
+            spec: GraphSpec::default_for_data_sheet(&ds_surv),
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        doc.data_sheets.push(ds_surv);
+        doc.graph_sheets.push(gs_surv);
+        let (x_lo, x_hi) = compute_auto_axis_bounds(&doc, &doc.graph_sheets[0], 0, &doc.graph_sheets[0].spec.x_axis.segments[0]);
+        let (y_lo, y_hi) = compute_auto_axis_bounds(&doc, &doc.graph_sheets[0], 1, &doc.graph_sheets[0].spec.y_axis.segments[0]);
+        assert!(x_lo <= 0.0 && x_hi >= 60.0, "CB-1806 survival X must cover 0..60: ({x_lo}, {x_hi})");
+        assert!(y_lo <= 0.0 && y_hi <= 1.2, "CB-1806 survival Y must stay on proportion scale, not 0..10: ({y_lo}, {y_hi})");
+
+        // 2. Column bars of 90, 95, 100: Y must keep the zero baseline (lo == 0.0, not 90.0).
+        let mut bar_doc = ProjectDocument::new("cb1806-bars").unwrap();
+        let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 3, 1).unwrap();
+        col.data_sets[0].cells[0][0] = Cell::number(90.0);
+        col.data_sets[1].cells[0][0] = Cell::number(95.0);
+        col.data_sets[2].cells[0][0] = Cell::number(100.0);
+        let ds_bar = curvebook_doc::DataSheet::new("ds-bar", "Bars", TableArchetype::Column(col)).unwrap();
+        let gs_bar = GraphSheet {
+            id: SheetId::from("gs-bar"),
+            title: String::from("Bars"),
+            initialized: true,
+            spec: GraphSpec::default_for_data_sheet(&ds_bar),
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        bar_doc.data_sheets.push(ds_bar);
+        bar_doc.graph_sheets.push(gs_bar);
+        let (bar_lo, bar_hi) = compute_auto_axis_bounds(&bar_doc, &bar_doc.graph_sheets[0], 1, &bar_doc.graph_sheets[0].spec.y_axis.segments[0]);
+        assert!(bar_lo <= 0.0 && bar_hi >= 100.0, "CB-1806 bars must keep 0 baseline: ({bar_lo}, {bar_hi})");
+
+        // 3. Pre-summarized Mean+SD+N on Y2 fallback: N=500 must NOT inflate Y bounds.
+        let mut xy_doc = ProjectDocument::new("cb1806-presum").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 2).unwrap();
+        xy.x_cells[0][0] = Cell::number(1.0);
+        xy.x_cells[1][0] = Cell::number(2.0);
+        xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+        xy.data_sets[0].cells[0][1] = Cell::number(1.0);
+        xy.data_sets[0].cells[0][2] = Cell::number(500.0); // N, not a Y value!
+        xy.data_sets[0].cells[1][0] = Cell::number(12.0);
+        xy.data_sets[0].cells[1][1] = Cell::number(1.0);
+        xy.data_sets[0].cells[1][2] = Cell::number(500.0);
+        let ds_xy = curvebook_doc::DataSheet::new("ds-xy", "PreSum", TableArchetype::Xy(xy)).unwrap();
+        let mut xy_spec = GraphSpec::default_for_data_sheet(&ds_xy);
+        xy_spec.series[0].bind_to_right_y2 = true;
+        let gs_xy = GraphSheet {
+            id: SheetId::from("gs-xy"),
+            title: String::from("PreSum"),
+            initialized: true,
+            spec: xy_spec,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        xy_doc.data_sheets.push(ds_xy);
+        xy_doc.graph_sheets.push(gs_xy);
+        let (y2_lo, y2_hi) = compute_auto_axis_bounds(&xy_doc, &xy_doc.graph_sheets[0], 2, &AxisSegment::default());
+        assert!(y2_lo >= 8.0 && y2_hi <= 15.0, "CB-1806 Mean+SD+N must not treat N=500 as a Y value: ({y2_lo}, {y2_hi})");
     }
 }

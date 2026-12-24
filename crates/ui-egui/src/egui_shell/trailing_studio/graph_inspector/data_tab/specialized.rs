@@ -219,37 +219,81 @@ pub(super) fn render_volcano_controls(
         },
     );
 
-    let fc_cur = cur_vol.fc_upper.or_else(|| cur_vol.fc_lower.map(f64::abs)).unwrap_or(1.0).clamp_or_lo(0.0, 10.0);
-    studio_spec_spinner_row(
+    let active_fc_cuts = resolve_volcano_fc_cutoffs(app.document(), gs, &cur_vol);
+    let no_fc_cutoff = active_fc_cuts.is_none();
+    studio_switch_patch_row(
         ui,
-        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
-        &gs.id,
-        &StudioSpinnerRowSpec {
-            widget_id: "inspector.graph.volcano_fc_cutoff",
-            label: tr(locale, "inspector.graph.volcano_fc_cutoff"),
-            command_id: Some("graph.setSpec"),
-            field: "volcano_fc_cutoff",
-            value: fc_cur,
-            min: 0.0,
-            max: 10.0,
-            step: 0.1,
-            enabled: ctx_in.enabled,
-            kind: StudioSpinnerKind::Numeric { decimals: 2 },
-        },
-        |st| &mut st.graph_inspector.volcano_fc_spinner,
-        |val| val.clamp_or_lo(0.0, 10.0),
-        |_, mag, intents| {
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new("inspector.graph.volcano_fc_none", tr(locale, "inspector.graph.volcano_fc_none"), no_fc_cutoff, ctx_in.enabled),
+        |disable_cutoff| {
             let mut next = cur_vol.clone();
-            if mag <= 1e-9 {
-                next.fc_lower = None;
-                next.fc_upper = None;
+            if disable_cutoff {
+                next.fc_lower = Some(0.0);
+                next.fc_upper = Some(0.0);
             } else {
-                next.fc_lower = Some(-mag);
-                next.fc_upper = Some(mag);
+                next.fc_lower = Some(-1.0);
+                next.fc_upper = Some(1.0);
             }
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },
     );
+
+    if let Some((lo_cur, hi_cur)) = active_fc_cuts {
+        let lo_clamped = lo_cur.clamp_or_lo(-20.0, 0.0);
+        let hi_clamped = hi_cur.clamp_or_lo(0.0, 20.0);
+        studio_spec_spinner_row(
+            ui,
+            &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+            &gs.id,
+            &StudioSpinnerRowSpec {
+                widget_id: "inspector.graph.volcano_fc_lower",
+                label: tr(locale, "inspector.graph.volcano_fc_lower"),
+                command_id: Some("graph.setSpec"),
+                field: "volcano_fc_lower",
+                value: lo_clamped,
+                min: -20.0,
+                max: 0.0,
+                step: 0.1,
+                enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 2 },
+            },
+            |st| &mut st.graph_inspector.volcano_fc_lower_spinner,
+            |val| val.clamp_or_lo(-20.0, 0.0),
+            |_, val, intents| {
+                let mut next = cur_vol.clone();
+                next.fc_lower = Some(val);
+                next.fc_upper = Some(hi_clamped);
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+            },
+        );
+
+        studio_spec_spinner_row(
+            ui,
+            &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+            &gs.id,
+            &StudioSpinnerRowSpec {
+                widget_id: "inspector.graph.volcano_fc_cutoff",
+                label: tr(locale, "inspector.graph.volcano_fc_upper"),
+                command_id: Some("graph.setSpec"),
+                field: "volcano_fc_cutoff",
+                value: hi_clamped,
+                min: 0.0,
+                max: 20.0,
+                step: 0.1,
+                enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 2 },
+            },
+            |st| &mut st.graph_inspector.volcano_fc_spinner,
+            |val| val.clamp_or_lo(0.0, 20.0),
+            |_, val, intents| {
+                let mut next = cur_vol.clone();
+                next.fc_lower = Some(lo_clamped);
+                next.fc_upper = Some(val);
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+            },
+        );
+    }
 
     let label_modes = [
         StudioSegmentedOption::new(
@@ -404,4 +448,51 @@ pub(super) fn render_volcano_controls(
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },
     );
+}
+
+/// Resolve the active fold-change cutoffs `(lower, upper)` in effect for a Volcano plot (`CB-1808`),
+/// matching `volcano_thresholds` in `curvebook-chart`:
+/// - Explicit `(0.0, 0.0)` means "no fold-change cutoff" (`None`).
+/// - Explicit `fc_lower`/`fc_upper` are returned verbatim (preserving asymmetry).
+/// - Otherwise X-axis reference thresholds are used when present.
+/// - Otherwise difference-unit plots have no default cutoff (`None`), and log2FC plots default to `(-1.0, 1.0)`.
+pub(super) fn resolve_volcano_fc_cutoffs(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    volc: &curvebook_doc::VolcanoSpec,
+) -> Option<(f64, f64)> {
+    use curvebook_doc::{AnalysisKind, LognormalRowTestMode};
+
+    match (volc.fc_lower, volc.fc_upper) {
+        (Some(lo), Some(hi)) => {
+            if lo.abs() <= 1e-9 && hi.abs() <= 1e-9 {
+                None
+            } else {
+                Some((lo, hi))
+            }
+        }
+        (Some(lo), None) => (lo.abs() > 1e-9).then_some((-lo.abs(), lo.abs())),
+        (None, Some(hi)) => (hi.abs() > 1e-9).then_some((-hi.abs(), hi.abs())),
+        (None, None) => {
+            let mut fc_cuts: Vec<f64> = gs.spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
+            fc_cuts.sort_by(f64::total_cmp);
+            match fc_cuts.as_slice() {
+                [neg, pos, ..] => Some((*neg, *pos)),
+                [one] => Some((-one.abs(), one.abs())),
+                [] => {
+                    let is_difference_units = doc.result_sheet(&gs.spec.primary_source_sheet_id).map_or_else(
+                        || {
+                            let low = gs.spec.x_axis.title.to_ascii_lowercase();
+                            low.contains("difference") && !low.contains("log2")
+                        },
+                        |rs| match &rs.analysis.kind {
+                            AnalysisKind::MultipleRowTTests(mr) => mr.lognormal_mode == LognormalRowTestMode::None,
+                            _ => false,
+                        },
+                    );
+                    (!is_difference_units).then_some((-1.0, 1.0))
+                }
+            }
+        }
+    }
 }

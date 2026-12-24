@@ -127,13 +127,9 @@ pub(super) fn render_heatmap_advanced(
     {
         state.graph_inspector.heatmap_synced_key = Some(sync_key);
         state.graph_inspector.heatmap_auto_range = cur_clamp.is_none();
-        if let Some((lo, hi)) = cur_clamp {
-            state.graph_inspector.heatmap_min_draft = format_localized_draft_f64(lo, &app.locale_preset);
-            state.graph_inspector.heatmap_max_draft = format_localized_draft_f64(hi, &app.locale_preset);
-        } else {
-            state.graph_inspector.heatmap_min_draft = format_localized_draft_f64(-1.0, &app.locale_preset);
-            state.graph_inspector.heatmap_max_draft = format_localized_draft_f64(1.0, &app.locale_preset);
-        }
+        let (lo, hi) = cur_clamp.unwrap_or_else(|| super::colormap_controls::compute_drawn_heatmap_range(app.document(), gs));
+        state.graph_inspector.heatmap_min_draft = format_localized_draft_f64(lo, &app.locale_preset);
+        state.graph_inspector.heatmap_max_draft = format_localized_draft_f64(hi, &app.locale_preset);
     }
 
     studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.heatmap.color_mapping"), tr(locale, "tooltip.studio.heatmap.color_mapping"));
@@ -223,14 +219,16 @@ pub(super) fn render_heatmap_advanced(
     ) {
         state.graph_inspector.heatmap_auto_range = !state.graph_inspector.heatmap_auto_range;
         state.graph_inspector.heatmap_range_error = None;
-        if !state.graph_inspector.heatmap_auto_range
-            && let Ok(Some(pair)) = parse_studio_range_pair(
+        if !state.graph_inspector.heatmap_auto_range {
+            let pair = parse_studio_range_pair(
                 &state.graph_inspector.heatmap_min_draft,
                 &state.graph_inspector.heatmap_max_draft,
                 "Heatmap",
                 &app.locale_preset,
             )
-        {
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| super::colormap_controls::compute_drawn_heatmap_range(app.document(), gs));
             let enc = build_heatmap_encoding(gs, cur_ramp.clone(), Some(pair));
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
         }
@@ -566,6 +564,7 @@ pub(super) fn render_mv_advanced(
         } else {
             state.graph_inspector.mv_clamp_min_draft.clear();
             state.graph_inspector.mv_clamp_max_draft.clear();
+            state.graph_inspector.mv_out_of_range = InspectorMvOorPolicy::Omit;
         }
     }
 

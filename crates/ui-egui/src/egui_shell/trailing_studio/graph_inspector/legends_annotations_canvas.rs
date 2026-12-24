@@ -137,7 +137,7 @@ pub(super) fn render_legends_tab(
             };
             matched.then_some(*lbl)
         })
-        .unwrap_or_else(|| tr(locale, "axes.auto"));
+        .unwrap_or_else(|| if legend.position_pt.is_some() { tr(locale, "inspector.legend.pos.custom") } else { tr(locale, "axes.auto") });
     let pos_opts: Vec<StudioDropdownOption<'_, Option<(f64, f64)>>> = presets
         .into_iter()
         .map(|(wid, lbl, pos_opt)| {
