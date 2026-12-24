@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use curvebook_doc::{CategoricalLevelSummary, DataSheet, LevelOrderKind, LevelOrderSpec, SheetId, TableArchetype, VariableRole, VariableSource};
 use curvebook_palette::Rgba8;
@@ -32,20 +32,57 @@ pub struct VariableRoleHeader {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct VariablesDialogState {
     pub open: bool,
+    #[serde(default)]
+    pub open_sheet_id: Option<SheetId>,
     pub selected_column: Option<usize>,
     pub pending_role: Option<VariableRole>,
     pub recode_mappings: Vec<(String, String)>,
+    #[serde(default)]
+    pub staged_recodes_by_col: BTreeMap<usize, Vec<(String, String)>>,
     pub level_order: LevelOrderSpec,
     pub ordered_levels: Vec<CategoricalLevelSummary>,
 }
 
 impl VariablesDialogState {
     /// Open and populate the inspector for `col_idx` on `sheet`.
+    ///
+    /// Preserves staged `recode_mappings` per variable while switching columns within the same
+    /// open `Manage Variables...` session (`CB-1838`), and clears stale mappings on fresh open or
+    /// sheet switch.
     pub fn open_for_column(&mut self, sheet: &DataSheet, col_idx: usize) {
+        let same_open_session = self.open && self.open_sheet_id.as_ref() == Some(&sheet.id);
+        if same_open_session {
+            if let Some(prev_col) = self.selected_column
+                && prev_col != col_idx
+            {
+                if self.recode_mappings.is_empty() {
+                    self.staged_recodes_by_col.remove(&prev_col);
+                } else {
+                    let prev_mappings = std::mem::take(&mut self.recode_mappings);
+                    self.staged_recodes_by_col.insert(prev_col, prev_mappings);
+                }
+                self.recode_mappings = self.staged_recodes_by_col.remove(&col_idx).unwrap_or_default();
+            }
+        } else {
+            self.recode_mappings.clear();
+            self.staged_recodes_by_col.clear();
+            self.open_sheet_id = Some(sheet.id.clone());
+        }
         self.open = true;
         self.selected_column = Some(col_idx);
-        self.recode_mappings.clear();
         self.sync_from_sheet(sheet);
+    }
+
+    /// Return all staged recode mappings across every variable column in this session (`CB-1838`).
+    #[must_use]
+    pub fn all_staged_recodes_by_col(&self) -> BTreeMap<usize, Vec<(String, String)>> {
+        let mut out = self.staged_recodes_by_col.clone();
+        if let Some(col) = self.selected_column
+            && !self.recode_mappings.is_empty()
+        {
+            out.insert(col, self.recode_mappings.clone());
+        }
+        out
     }
 
     /// Refresh level counts and role metadata from `sheet`.
@@ -313,5 +350,45 @@ fn preview_natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, TableArchetype, VariableRole};
+
+    use super::*;
+
+    #[test]
+    fn switching_variable_preserves_staged_recodes_until_closed_cb1838() {
+        let mut mv = MultipleVariablesTable::new(2, 2).expect("mv");
+        mv.variables[0].title = String::from("Treatment");
+        mv.variables[0].lock_role(VariableRole::Categorical);
+        mv.variables[0].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")].into();
+        mv.variables[1].title = String::from("Sex");
+        mv.variables[1].lock_role(VariableRole::Categorical);
+        mv.variables[1].cells = vec![Cell::text("F"), Cell::text("M")].into();
+        let ds = DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+
+        let mut vd = VariablesDialogState::default();
+        vd.open_for_column(&ds, 0);
+        vd.add_recode_mapping("Ctrl", "Control");
+        assert_eq!(vd.recode_mappings, vec![(String::from("Ctrl"), String::from("Control"))]);
+
+        // Switch to variable 1, stage a recode, switch back to 0: both columns' staged recodes survive.
+        vd.open_for_column(&ds, 1);
+        assert!(vd.recode_mappings.is_empty());
+        vd.add_recode_mapping("F", "Female");
+        let all = vd.all_staged_recodes_by_col();
+        assert_eq!(all.get(&0), Some(&vec![(String::from("Ctrl"), String::from("Control"))]));
+        assert_eq!(all.get(&1), Some(&vec![(String::from("F"), String::from("Female"))]));
+
+        vd.open_for_column(&ds, 0);
+        assert_eq!(vd.recode_mappings, vec![(String::from("Ctrl"), String::from("Control"))]);
+
+        // Closing and reopening clears staged recodes.
+        vd.open = false;
+        vd.open_for_column(&ds, 0);
+        assert!(vd.all_staged_recodes_by_col().is_empty());
     }
 }

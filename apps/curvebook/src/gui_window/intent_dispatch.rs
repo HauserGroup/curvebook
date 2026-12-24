@@ -215,6 +215,21 @@ impl CurveBookNativeApp {
         }
     }
 
+    pub(super) fn flush_pending_grid_inline_edit(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) -> Result<(), String> {
+        let Ok(win) = self.runtime.window_mut(window_id) else {
+            return Ok(());
+        };
+        let mut intents = curvebook_ui_egui::egui_shell::data_grid::take_active_grid_inline_edit_intents(win.app_mut(), ctx);
+        if intents.is_empty() {
+            return Ok(());
+        }
+        win.commit_ui_intent_batch(&mut intents).map(|_| ()).map_err(|err| {
+            let msg = err.to_string();
+            self.set_window_notice(window_id, NoticeSeverity::Error, msg.clone(), None, Some(NoticeKey::RecoveryJournal));
+            msg
+        })
+    }
+
     pub(super) fn flush_pending_studio_edit(&mut self, window_id: DesktopWindowId) -> Result<(), String> {
         self.flush_studio_edits_at(window_id, None, false)
     }
@@ -564,7 +579,7 @@ impl CurveBookNativeApp {
             self.notify_background_task_busy(window_id);
             return false;
         }
-        if self.flush_pending_studio_edit(window_id).is_err() {
+        if self.flush_pending_grid_inline_edit(ctx, window_id).is_err() || self.flush_pending_studio_edit(window_id).is_err() {
             return false;
         }
         if command_id == "app.preferences" {
@@ -591,7 +606,7 @@ impl CurveBookNativeApp {
         }
         if matches!(command_id, "app.quit" | "file.quit") {
             for win_id in self.runtime.window_ids() {
-                if self.flush_pending_studio_edit(win_id).is_err() {
+                if self.flush_pending_grid_inline_edit(ctx, win_id).is_err() || self.flush_pending_studio_edit(win_id).is_err() {
                     return false;
                 }
             }

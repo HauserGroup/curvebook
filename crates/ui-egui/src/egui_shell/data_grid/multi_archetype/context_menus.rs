@@ -432,12 +432,12 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                     && (r0..=r1).contains(&tgt.row)
                     && (s0..=s1).contains(&tgt.subcol)
                 {
-                    copy_x_range_to_clipboard(ui, app, ds, r0, r1, s0, s1);
+                    let _ = copy_x_range_to_clipboard(ui, app, ds, r0, r1, s0, s1);
                 } else {
-                    copy_x_range_to_clipboard(ui, app, ds, tgt.row, tgt.row, tgt.subcol, tgt.subcol);
+                    let _ = copy_x_range_to_clipboard(ui, app, ds, tgt.row, tgt.row, tgt.subcol, tgt.subcol);
                 }
             } else if let Some((xr0, xr1, xs0, xs1)) = selected_x_bounds {
-                copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
+                let _ = copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
             } else {
                 clear_x_clipboard_cache(ui);
                 intents.push(UiIntent::GridCopySelection);
@@ -460,7 +460,7 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                 let start_coord = cell_ctx
                     .filter(|t| !t.is_x)
                     .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
-                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id));
+                    .or_else(|| app.grid.paste_anchor_for_sheet(&ds.id));
                 if let Some(c) = start_coord
                     && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
@@ -475,7 +475,7 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                 let start_coord = cell_ctx
                     .filter(|t| !t.is_x)
                     .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
-                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
+                    .or_else(|| app.grid.paste_anchor_for_sheet(&ds.id))
                     .or(Some(GridCellCoord::new(row, 0, 0)));
                 if let Some(c) = start_coord
                     && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
@@ -742,8 +742,9 @@ fn handle_grid_ctx_cut(
         selected_x_bounds
     };
     if let Some((xr0, xr1, xs0, xs1)) = x_target_bounds {
-        copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
-        push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, intents);
+        if copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1).is_ok() {
+            push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, intents);
+        }
         return None;
     }
     if ds.frozen {

@@ -567,3 +567,49 @@ fn capture_data_table_integrity_screenshots_when_env_set() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn display_decimals_stay_per_column_and_inline_edit_flushes_before_commands_cb1811_cb1831() -> TestRes {
+    let mut app = UiApp::new();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-a", "title": "A", "kind": "column", "cols": 2, "rows": 2, "auto_graph": false }))?;
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-b", "title": "B", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }))?;
+    exec(&mut app, "table.setCell", json!({ "sheet_id": "ds-a", "row": 0, "col": 0, "value": 1.23456 }))?;
+    exec(&mut app, "table.setCell", json!({ "sheet_id": "ds-a", "row": 0, "col": 1, "value": 9.87654 }))?;
+    exec(&mut app, "table.setCell", json!({ "sheet_id": "ds-b", "row": 0, "col": 0, "value": 4.56789 }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-a" }))?;
+    // Set display decimals ONLY on column 0 of ds-a.
+    exec(&mut app, "table.setDisplayDecimals", json!({ "sheet_id": "ds-a", "col": 0, "decimals": 2 }))?;
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.state_mut().views.trailing_collapsed_rail = false;
+    // Select col 0 -> inspector reports 2 decimals.
+    driver.state_mut().app.grid.select_single_for_sheet(&SheetId::new("ds-a"), GridCellCoord::new(0, 0, 0));
+    driver.run_settled();
+    ensure(driver.state().views.trailing_studio.table_decimals == Some(2), "col 0 must show 2 decimals")?;
+
+    // Switch to col 1 -> inspector must revert to Auto (None), NOT inherit 2 (`CB-1811`).
+    driver.state_mut().app.grid.select_single_for_sheet(&SheetId::new("ds-a"), GridCellCoord::new(0, 1, 0));
+    driver.run_settled();
+    ensure(driver.state().views.trailing_studio.table_decimals.is_none(), "col 1 must stay Auto (None)")?;
+
+    // Switch to table B -> must also be Auto (None).
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "ds-b" }))?;
+    driver.state_mut().app.grid.select_single_for_sheet(&SheetId::new("ds-b"), GridCellCoord::new(0, 0, 0));
+    driver.run_settled();
+    ensure(driver.state().views.trailing_studio.table_decimals.is_none(), "table B must stay Auto (None)")?;
+
+    // Active egui grid inline edit is flushed by `take_active_grid_inline_edit_intents` (`CB-1831`).
+    driver.state_mut().app.egui_views.column_grid.inline_edit = Some(curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer {
+        target: curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget::Cell(GridCellCoord::new(1, 0, 0)),
+        draft: String::from("42.25"),
+        focused_once: true,
+    });
+    let mut intents = curvebook_ui_egui::egui_shell::data_grid::take_active_grid_inline_edit_intents(&mut driver.state_mut().app, None);
+    let _ = intents.commit_all_if_settled(&mut driver.state_mut().app, false);
+    let ds_b = driver.state().app.document().data_sheet(&SheetId::new("ds-b")).ok_or("missing ds-b")?;
+    ensure(
+        ds_b.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()) == Some(42.25),
+        "flushing active grid inline edit must commit typed value to document",
+    )?;
+    Ok(())
+}

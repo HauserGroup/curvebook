@@ -28,6 +28,20 @@ impl GridViewState {
             self.quick_stats = None;
             return;
         }
+        if !self.selected_ranges.is_empty() {
+            let total: usize = self.selected_ranges.iter().fold(0usize, |acc, r| {
+                let rows = r.end.row.saturating_sub(r.start.row).saturating_add(1);
+                let cols = r.end.col.saturating_sub(r.start.col).saturating_add(1);
+                let subs = r.end.subcol.saturating_sub(r.start.subcol).saturating_add(1);
+                acc.saturating_add(rows.saturating_mul(cols).saturating_mul(subs))
+            });
+            if total <= MAX_QUICK_STATS_CELLS_FOR_CLONE_PASS {
+                self.refresh_selection_stats_slice(sheet);
+            } else {
+                self.quick_stats = None;
+            }
+            return;
+        }
         if !self.selected_coords.is_empty() {
             self.refresh_selection_stats_slice(sheet);
             return;
