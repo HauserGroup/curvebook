@@ -204,7 +204,9 @@ fn resolve_github_login(name: &str, email: &str, overrides: &BTreeMap<String, Pe
             return Some(login.to_owned());
         }
     }
-    (is_handle(name) || overrides.contains_key(&name.to_ascii_lowercase())).then(|| name.to_owned())
+    // CB-1996: Do not credit an arbitrary one-word author name as a GitHub account unless
+    // explicitly listed in `contributors/people.toml`.
+    (is_handle(name) && overrides.contains_key(&name.to_ascii_lowercase())).then(|| name.to_owned())
 }
 
 #[must_use]
@@ -255,17 +257,17 @@ mod tests {
     fn overrides_repo_slug_log_summary_and_fail_closed_git_guards() {
         let overrides =
             parse_people_toml("[people.ada-lovelace]\nreal_name = \"Ada Lovelace\"\ndisplay_name = \"Ada\"\n\n[people.quiet-dev]\nunlisted = true\n");
-        let log = "Ada Lovelace\x1f12345+ada-lovelace@users.noreply.github.com\x1fAda Lovelace <12345+ada-lovelace@users.noreply.github.com>\x1fGrace Hopper <42+grace-hopper@users.noreply.github.com>\nAda Lovelace\x1fada-lovelace@users.noreply.github.com\nQuiet\x1f999+quiet-dev@users.noreply.github.com\nLocal User\x1flocal@example.org\n";
+        let log = "Ada Lovelace\x1f12345+ada-lovelace@users.noreply.github.com\x1fAda Lovelace <12345+ada-lovelace@users.noreply.github.com>\x1fGrace Hopper <42+grace-hopper@users.noreply.github.com>\nAda Lovelace\x1fada-lovelace@users.noreply.github.com\nQuiet\x1f999+quiet-dev@users.noreply.github.com\nLocal User\x1flocal@example.org\nAnna\x1fanna@example.org\nada-lovelace\x1fada@example.org\n";
         let (total, unattributed, entries) = summarize_log(log, &overrides);
         assert_eq!(
             (total, unattributed, &entries),
             (
-                4,
-                1,
+                6,
+                2,
                 &vec![
                     ContributorEntry {
                         login: "ada-lovelace".into(),
-                        commits: 2,
+                        commits: 3,
                         display_name: Some("Ada".into()),
                         real_name: Some("Ada Lovelace".into())
                     },

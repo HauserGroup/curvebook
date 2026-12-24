@@ -964,6 +964,14 @@ fn cb_1946_1949_1950_1951_ci_mutants_flatpak_and_worktree_cleanup_contracts() ->
     );
     assert!(flatpak_manifest.contains("install -Dm644 licenses/THIRD-PARTY-LICENSES.html /app/share/doc/curvebook/THIRD-PARTY-LICENSES.html"));
 
+    // CB-1998: Oracle workflow must run test_oracle_drift.py unit tests before check_oracle_drift.py.
+    let oracles_yml = fs::read_to_string(root.join(".github/workflows/oracles.yml")).map_err(|e| e.to_string())?;
+    let test_idx = oracles_yml
+        .find("python3 -m unittest discover -s crates/testkit/reference -p \"test_*.py\" -v")
+        .ok_or("oracles.yml missing test_oracle_drift.py unittest step")?;
+    let check_idx = oracles_yml.find("python3 crates/testkit/reference/check_oracle_drift.py").ok_or("oracles.yml missing check_oracle_drift.py")?;
+    assert!(test_idx < check_idx, "oracles.yml must run oracle drift unit tests before check_oracle_drift.py");
+
     // CB-1951: clean-worktrees.sh must pass bash -n and protect newly created worktrees without commits.
     #[cfg(unix)]
     {

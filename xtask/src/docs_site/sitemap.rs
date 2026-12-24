@@ -503,6 +503,9 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
                         broken_links: std::cell::RefCell::new(Vec::new()),
                     };
                     let out = render_markdown(&md_src, &resolver);
+                    if let Some(first) = out.errors.first() {
+                        return Err(format!("{repo_path}: {first}"));
+                    }
                     if let Some(first) = resolver.broken_links.into_inner().into_iter().next() {
                         return Err(first);
                     }
