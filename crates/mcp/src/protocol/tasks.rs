@@ -424,7 +424,15 @@ impl TaskRegistry {
             (state_snapshot, commit)
         };
 
-        if let PendingCommit::Install { session, sheet_inventory_changed } = commit {
+        if let PendingCommit::Install { mut session, sheet_inventory_changed } = commit {
+            // `CB-1667`: preserve any save-file path/fingerprint recorded on the active session
+            // while this task ran or waited to be collected (keeping `dirty = true` because the
+            // task's document mutations were not part of that earlier save).
+            let cur_path = state.session().file_path().map(std::path::Path::to_path_buf);
+            let cur_fp = state.session().file_fingerprint().cloned();
+            if session.file_path() != cur_path.as_deref() || session.file_fingerprint() != cur_fp.as_ref() {
+                session.set_file_path_with_fingerprint(cur_path, cur_fp, false);
+            }
             state.install_session(*session);
             if sheet_inventory_changed {
                 state.queue_resources_list_changed();

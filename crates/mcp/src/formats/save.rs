@@ -391,7 +391,7 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         NativeSavePrep::Ready(p) => p,
         NativeSavePrep::ErrorResult(res) => return Ok(res),
     };
-    let save_res = state.mutate_active_session(|session| session.execute(prep.cmd_id, prep.cmd_params));
+    let save_res = state.try_mutate_active_session(false, |session| session.execute(prep.cmd_id, prep.cmd_params));
     if let Err(err) = save_res {
         return Ok(errors::result_from_engine_error(&err));
     }

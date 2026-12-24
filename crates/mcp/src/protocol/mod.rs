@@ -836,22 +836,32 @@ fn extract_progress_token(map: &Map<String, Value>) -> Result<Option<Value>, &'s
     }
 }
 
+fn spec_params_may_rename_sheet(cmd_id: &str, params: Option<&Value>) -> bool {
+    matches!(cmd_id, "graph.setSpec" | "layout.setSpec")
+        && params.is_some_and(|p| p.get("title").is_some_and(|v| !v.is_null()) || p.pointer("/spec/title").is_some_and(|v| !v.is_null()))
+}
+
 fn tool_may_change_sheet_inventory(name: &str, arguments: &Value) -> bool {
     match crate::tools::canonical_core_tool_name(name) {
         "inspect_project" | "list_commands" | "list_toolsets" | "enable_toolset" | "render_preview" | "export_file" | "save_file" | "ui_inspect"
         | "ui_screenshot" | "ui_switch_tab" => false,
         "create_project" | "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
-        "run_command" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_change_sheet_inventory),
+        "run_command" => arguments
+            .get("command_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(|cmd| command_id_may_change_sheet_inventory(cmd) || spec_params_may_rename_sheet(cmd, arguments.get("params"))),
         "run_command_batch" => arguments.get("commands").and_then(Value::as_array).is_none_or(|items| {
             items.iter().any(|item| {
                 item.get("command_id")
                     .or_else(|| item.get("command"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .is_none_or(command_id_may_change_sheet_inventory)
+                    .is_none_or(|cmd| command_id_may_change_sheet_inventory(cmd) || spec_params_may_rename_sheet(cmd, item.get("params")))
             })
         }),
-        _ => crate::toolsets::find_command_spec_by_tool_name(name).is_none_or(|spec| command_id_may_change_sheet_inventory(spec.id)),
+        _ => crate::toolsets::find_command_spec_by_tool_name(name)
+            .is_none_or(|spec| command_id_may_change_sheet_inventory(spec.id) || spec_params_may_rename_sheet(spec.id, Some(arguments))),
     }
 }
 
@@ -886,6 +896,7 @@ fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
                 | "table.importPlateMap"
                 | "table.importTidyLong"
                 | "table.simulateDistributions"
+                | "table.simulateXy"
                 | "analysis.add"
                 | "analysis.run"
                 | "analyze.run"
@@ -893,6 +904,7 @@ fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
                 | "fit.run"
                 | "transform.run"
                 | "graph.create"
+                | "graph.initialize"
                 | "graph.duplicate"
                 | "layout.create"
                 | "layout.duplicate"
@@ -963,7 +975,9 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
     let may_change_sheets = tool_may_change_sheet_inventory(name, &arguments);
     let is_non_atomic_batch =
         crate::tools::canonical_core_tool_name(name) == "run_command_batch" && arguments.get("atomic").and_then(Value::as_bool) != Some(true);
-    let before_hash = if may_change_sheets && state.control_port().is_none() { Some(state.sheet_inventory_hash()) } else { None };
+    // `CB-1670`: in headless mode, always compare the in-memory sheet inventory hash before and
+    // after every tool call so no command that creates, deletes, or renames sheets can be missed.
+    let before_hash = if state.control_port().is_none() { Some(state.sheet_inventory_hash()) } else { None };
     let prev_progress = state.set_active_progress_token(progress_token);
     let call_res = call_tool(state, name, arguments);
     let _ = state.set_active_progress_token(prev_progress);

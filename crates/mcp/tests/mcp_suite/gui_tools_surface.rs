@@ -366,3 +366,25 @@ fn gui_tools_worst_case_annotations_cover_all_seven_tools() {
         assert_eq!(wire_tool["annotations"], expected_json, "wire tools/list mismatch for {name}");
     }
 }
+
+#[test]
+fn cb_1669_large_screenshot_saved_to_path_succeeds_without_inline_limit_error() {
+    let tmp = crate::common::TempDir::new("cb1669-shot").expect("temp dir");
+    let shot_path = tmp.child("large.png");
+    let huge_b64 = "A".repeat((curvebook_mcp::MAX_INLINE_EXPORT_BYTES / 3 + 500) * 4);
+    let mut state = McpServerState::with_control_port(49888).expect("port").with_control_handler(move |method, params| {
+        assert_eq!(method, "ui.screenshot");
+        Ok(json!({
+            "path": params["path"],
+            "width_px": 4096,
+            "height_px": 2160,
+            "data_base64": huge_b64,
+        }))
+    });
+    call_ok_json(&mut state, "enable_toolset", json!({ "group": "gui" })).expect("enable gui");
+    let res = call_tool(&mut state, "ui_screenshot", json!({ "path": shot_path.display().to_string() })).expect("ui_screenshot");
+    assert!(!res.is_error, "CB-1669: large screenshot with path must not fail with inline limit: {:?}", res.structured_content);
+    let sc = res.structured_content.as_ref().expect("structuredContent");
+    assert_eq!(sc.get("path").and_then(Value::as_str), Some(shot_path.to_string_lossy().as_ref()));
+    assert!(sc.get("data_base64").is_none());
+}

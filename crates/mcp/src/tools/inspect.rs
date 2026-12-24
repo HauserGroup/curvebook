@@ -162,7 +162,7 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
             };
             let doc_summary = match state.send_live_control("doc.inspect", json!({})) {
                 Ok(v) => v,
-                Err(_) => json!({}),
+                Err(payload) => return Ok(errors::result_from_payload(&payload)),
             };
             state.seed_live_inventory_hash(&doc_summary);
             let mut out = build_live_overview_summary(state, doc_summary, &snapshot, detail, sections.as_ref(), max_scalars);
