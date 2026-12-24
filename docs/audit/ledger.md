@@ -2832,3 +2832,46 @@ No separate finding. The three copies of the bar baseline are part of CB-1734.
 - One reviewer read the chart families in `crates/chart-core/src` and `crates/chart/src`. Read only in part: `multivariate.rs`, `xy/legend_format.rs`, `heatmap_grid.rs`, `param_corr_heatmap.rs`, `pca_biplot.rs`, `protrusions.rs`, `layout_sheet.rs` and `multivariate_layout/mod.rs`. Test files were not audited.
 - Reproduced from compiled scenes with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1749 and the parts marked as only read. No exported images were inspected.
 - Rejected by the reviewer: XY bars ignoring a chosen median, because no XY preset offers it.
+
+#### Section: splines and shared transform helpers (left over from earlier sections)
+
+##### Pass 1: bugs
+
+### CB-1750 — Values far outside the data are reported as "Interpolated" when the plotted range is wider than the data
+- **Severity:** `P2`
+- **Location:** `crates/transform-curve/src/spline/execute.rs` (`execute_spline_lowess_cancellable`, `append_interpolated_unknown_rows`)
+- **Evidence:** The check for "in domain" uses the plotted range (`plot_x_min`, `plot_x_max`), not the range of the data. Outside the data a spline continues as a straight line, and LOWESS uses its nearest window. Neither is interpolation. The same range is used to solve X from Y.
+- **Trigger / Impact:** X = 1, 2, 3 with Y = 1, 3, 2, a natural cubic spline, `plot_x_max = 100`, and an unknown at X = 50. The table gives Y = −80.25 with the status "Interpolated" and no checklist note. Without `plot_x_max` the same row correctly says "Out of domain". Widening a plot therefore changes which unknowns get a value.
+- **Suggested Fix:** Compare with the model's data domain, and label values between that and the plotted range "Extrapolated".
+
+### CB-1751 — One column with too few points stops the spline or LOWESS fit of every other column
+- **Severity:** `P3`
+- **Location:** `crates/transform-curve/src/spline/execute.rs` (`execute_spline_lowess_cancellable`, `obs.len() < 2` and `distinct_x < 2`)
+- **Evidence:** A series with fewer than two usable points returns an error for the whole analysis. Area under the curve, in the same crate, marks such a series "Unavailable" and continues. Linear regression also stops with an error (`insufficient_data`), without naming the column.
+- **Trigger / Impact:** An XY table with two complete columns and a third with a single value: the spline analysis fails, area under the curve succeeds. The user has to find and deselect the column by hand.
+- **Suggested Fix:** Keep the series with an "Unavailable" reason, as `auc.rs` does, and fail only when no series can be fitted.
+
+### CB-1752 — Several X solutions for small concentrations are all listed as "0.000000"
+- **Severity:** `P3`
+- **Location:** `crates/transform-curve/src/spline/execute.rs` (`append_interpolated_unknown_rows`, `format!("{v:.6}")` and `{x_lo:.4}`)
+- **Evidence:** The status text uses six fixed decimals for the solutions and four for the domain limits, whatever the size of X.
+- **Trigger / Impact:** X = 1e-9, 2e-9, 3e-9 with Y = 1, 3, 1 and an unknown Y = 2: the status is "Multiple crossings (2): 0.000000, 0.000000". The second solution, 2.5e-9, cannot be read anywhere in the result.
+- **Suggested Fix:** Use the significant-digit formatter that `auc.rs` already has (`format_compact_f64`).
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: splines and shared transform helpers
+
+- Read in full: the rest of `crates/transform-curve` (`auc.rs` from line 880, natural, Akima, point-to-point and smoothing splines, inverse solving), `crates/transform-core/src/sheet_helpers.rs`, and the end of `crates/stats-anova/src/results.rs`, which only holds type definitions.
+- Reproduced with a temporary probe in `curvebook-engine`, removed afterwards: all three findings, apart from the LOWESS part of CB-1750.
+- Read as sound: the natural-spline equations, Akima end conditions, the smoothing penalty, effective df and its search, scaling of lambda back to X units, cubic root finding, area tables and checklist, hook lookup and coordinate remapping.
