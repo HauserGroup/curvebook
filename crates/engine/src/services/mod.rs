@@ -23,6 +23,7 @@ pub use equation_library::{
     USER_EQUATION_LIBRARY_SCHEMA_VERSION, UserEquationEntry, UserEquationLibrary, UserEquationStoreFile, ValidatedUserEquation,
     clone_builtin_equation_template, normalize_user_equation_id, validate_user_equation_dsl, validate_user_equation_id,
 };
+pub(crate) use export::pending_result_sheet_warning;
 pub use export::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, DEFAULT_EXPORT_DPI, DEFAULT_PREVIEW_DPI, DocumentExportFormat,
     DocxExportRequest, EmfSheetKind, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, ExportedArtifact,

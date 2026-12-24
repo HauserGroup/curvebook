@@ -35,9 +35,10 @@ pub use options::{
 use pdf::{PdfExportParams, export_pdf_artifact};
 use raster::{RasterCodec, RasterExportParams, export_emf_artifact, export_raster_artifact};
 use resolve::{
-    append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, compile_visual_scene_for_export_with_typography,
-    resolve_visual_scene,
+    append_emf_transparency_warning, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled,
+    compile_visual_scene_for_export_with_typography, resolve_visual_scene,
 };
+pub(crate) use resolve::pending_result_sheet_warning;
 pub use resolve::{
     compile_visual_scene_for_sheet, compile_visual_scene_for_sheet_with_typography, find_sheet_id_by_name, resolve_csv_export_target,
     resolve_csv_export_target_with_tab_index, resolve_json_target_by_name_or_id, resolve_preview_sheet_id, resolve_strict_raster_target,

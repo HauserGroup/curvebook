@@ -1009,7 +1009,11 @@ pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<C
     let (csv_text, warnings) = if let Some(ds) = doc.data_sheet(&id) {
         (export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?, Vec::new())
     } else if let Some(res) = doc.result_sheet(&id) {
-        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?
+        let (text, mut warns) = try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?;
+        if let Some(w) = crate::services::pending_result_sheet_warning(res) {
+            warns.push(format!("{}: {}", w.code, w.message));
+        }
+        (text, warns)
     } else {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("data or result sheet `{id}` not found"))
             .with_remediation("Provide an existing data or result sheet ID."));

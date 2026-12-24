@@ -413,6 +413,10 @@ pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJ
     let pretty = params.pretty.unwrap_or(true);
     let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let json_text = export_result_sheet_json(res, pretty)?;
+    let mut warnings = Vec::new();
+    if let Some(w) = crate::services::pending_result_sheet_warning(res) {
+        warnings.push(format!("{}: {}", w.code, w.message));
+    }
     let payload = json!({ "sheet_id": id.as_str(), "byte_len": json_text.len(), "path": params.path });
     write_export_outcome(
         ctx,
@@ -424,7 +428,7 @@ pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJ
             path: params.path.as_deref(),
             return_bytes,
             text: &json_text,
-            warnings: Vec::new(),
+            warnings,
         },
         payload,
     )
@@ -448,7 +452,7 @@ pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCs
 
     let neutralize_formulas = params.neutralize_formulas.unwrap_or(true);
     let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
-    let (csv, warnings) = if let Some(ref tab_id) = params.tab_id {
+    let (csv, mut warnings) = if let Some(ref tab_id) = params.tab_id {
         let tab = res
             .tabs
             .iter()
@@ -464,6 +468,9 @@ pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCs
     } else {
         try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &opts, neutralize_formulas)?
     };
+    if let Some(w) = crate::services::pending_result_sheet_warning(res) {
+        warnings.push(format!("{}: {}", w.code, w.message));
+    }
 
     let payload = json!({ "sheet_id": id.as_str(), "byte_len": csv.len(), "path": params.path });
     write_export_outcome(

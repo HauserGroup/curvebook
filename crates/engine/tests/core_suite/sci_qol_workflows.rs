@@ -1235,3 +1235,191 @@ fn layout_equalize_resize_spec_panel_options_and_image_crop_regressions() {
         assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4, "CB-1722: locked-aspect layout image must stay square (got {}x{})", bounds_pt.width, bounds_pt.height);
     }
 }
+
+#[test]
+fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regressions() {
+    use curvebook_doc::{GraphAnnotation, ResultStatus};
+    use curvebook_engine::services::{
+        DocxExportRequest, ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy,
+        export_document_artifact, export_docx_artifact, resolve_strict_raster_target,
+    };
+    use curvebook_format::{CsvOptions, OoxmlVectorFormat};
+    use curvebook_format::zip::ZipArchive;
+    use curvebook_palette::{LineDashStyle, Rgba8};
+    use curvebook_pdf::PdfExportOptions;
+
+    let mut s = Session::new();
+
+    // Seed column data with values around 12340..12400 for CB-1771 & Welch ANOVA for CB-1688.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "c_big", "kind": "column", "cols": 3, "rows": 4 }));
+    for (r, v) in [12345.6, 12340.1, 12399.2, 12377.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "c_big", "row": r, "col": 0, "value": v }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "c_big", "row": r, "col": 1, "value": 12344.0 + r as f64 * 10.0 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "c_big", "row": r, "col": 2, "value": 12500.0 + r as f64 * 25.0 }));
+    }
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "desc1", "source_sheet_id": "c_big", "kind": "descriptive" }));
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "welch1", "source_sheet_id": "c_big", "kind": "welch_anova", "multiplicity": "games_howell" }));
+
+    let mk_docx = |figs: Vec<SheetId>, results: Vec<SheetId>, include_methods: bool, vector_format: OoxmlVectorFormat| DocxExportRequest {
+        figure_sheet_ids: figs,
+        result_sheet_ids: results,
+        include_methods,
+        methods_scope: curvebook_engine::methods_report::ReportScope::FullReport,
+        title: None,
+        vector_format,
+        outline_text: false,
+        dpi: 300,
+    };
+
+    // CB-1771: Word export does not round 12365.475 / 12340.1 / 12399.2 before the decimal point.
+    let docx_desc = export_docx_artifact(
+        s.document(),
+        &mk_docx(Vec::new(), vec![SheetId::new("desc1")], false, OoxmlVectorFormat::PngWithSvg),
+        None,
+        "test",
+    ).unwrap();
+    let desc_zip = ZipArchive::from_bytes(&docx_desc.bytes).unwrap();
+    let desc_xml = std::str::from_utf8(desc_zip.get("word/document.xml").unwrap()).unwrap();
+    assert!(desc_xml.contains("12365.475"), "CB-1771: Word export must keep exact mean 12365.475:\n{desc_xml}");
+    assert!(desc_xml.contains("12340.1"), "CB-1771: Word export must keep exact min 12340.1");
+    assert!(desc_xml.contains("12399.2"), "CB-1771: Word export must keep exact max 12399.2");
+
+    // CB-1688: Word export writes result table footnotes below each table (including with FullReport).
+    let welch_notes: Vec<String> = s.document().result_sheet(&SheetId::new("welch1")).unwrap().tabs.iter().flat_map(|t| t.footnotes.clone()).collect();
+    assert!(!welch_notes.is_empty(), "Welch ANOVA should produce table footnotes");
+    let docx_welch = export_docx_artifact(
+        s.document(),
+        &mk_docx(Vec::new(), vec![SheetId::new("welch1")], true, OoxmlVectorFormat::PngWithSvg),
+        None,
+        "test",
+    ).unwrap();
+    let welch_zip = ZipArchive::from_bytes(&docx_welch.bytes).unwrap();
+    let welch_xml = std::str::from_utf8(welch_zip.get("word/document.xml").unwrap()).unwrap();
+    assert!(
+        welch_xml.contains("Note: ") && welch_notes.iter().any(|n| welch_xml.contains(n.split_whitespace().next().unwrap_or(""))),
+        "CB-1688: Word export must include result table footnotes below the table"
+    );
+
+    // CB-1779 & CB-1788: resolve_strict_raster_target calculates effective DPI from width_px when dpi is None.
+    let scene_3_5in = curvebook_chart::ChartScene::new("fig", "Fig", 252.0, 180.0, None);
+    let strict_target = resolve_strict_raster_target(&scene_3_5in, Some(2400), None, None).unwrap();
+    assert_eq!(strict_target.width_px, 2400);
+    assert_eq!(strict_target.dpi, 686, "CB-1779: 2400px on 3.5in (252pt) must compute 686 DPI, got {}", strict_target.dpi);
+    let explicit_dpi_target = resolve_strict_raster_target(&scene_3_5in, Some(2400), None, Some(300)).unwrap();
+    assert_eq!(explicit_dpi_target.dpi, 300, "explicit DPI must still be honored");
+
+    // CB-1694: CSV, TSV, JSON, table.exportCsv, analysis.exportCsv, and analysis.exportJson all warn on pending/dirty result sheet.
+    let mut dirty_doc = s.document().clone();
+    dirty_doc.result_sheet_mut(&SheetId::new("desc1")).unwrap().status = ResultStatus::Dirty;
+    let mut s = Session::from_document(dirty_doc);
+    assert_eq!(s.document().result_sheet(&SheetId::new("desc1")).unwrap().status, ResultStatus::Dirty);
+
+    let csv_cmd = ok_cmd(&mut s, "table.exportCsv", json!({ "sheet_id": "desc1" }));
+    assert!(csv_cmd.warnings.iter().any(|w| w.contains("pending_result_sheet")), "CB-1694: table.exportCsv must warn pending_result_sheet, got {:?}", csv_cmd.warnings);
+    let acsv_cmd = ok_cmd(&mut s, "analysis.exportCsv", json!({ "sheet_id": "desc1" }));
+    assert!(acsv_cmd.warnings.iter().any(|w| w.contains("pending_result_sheet")), "CB-1694: analysis.exportCsv must warn pending_result_sheet");
+    let ajson_cmd = ok_cmd(&mut s, "analysis.exportJson", json!({ "sheet_id": "desc1" }));
+    assert!(ajson_cmd.warnings.iter().any(|w| w.contains("pending_result_sheet")), "CB-1694: analysis.exportJson must warn pending_result_sheet");
+
+    let tsv_art = export_document_artifact(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::Explicit(SheetId::new("desc1")),
+            ExportArtifactFormat::Csv { options: CsvOptions::tsv(), tab_id: None, tab_index: None, tidy: false },
+        ),
+        None,
+        "test",
+    ).unwrap();
+    assert!(tsv_art.warnings.iter().any(|w| w.code == "pending_result_sheet"), "CB-1694: TSV export must emit pending_result_sheet warning");
+    let json_art = export_document_artifact(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::Explicit(SheetId::new("desc1")),
+            ExportArtifactFormat::Json { pretty: false },
+        ),
+        None,
+        "test",
+    ).unwrap();
+    assert!(json_art.warnings.iter().any(|w| w.code == "pending_result_sheet"), "CB-1694: JSON export must emit pending_result_sheet warning");
+
+    // CB-1703 & CB-1781: unified PDF multi-page route + shared EMF transparency warning detects translucent lines AND text.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g_emf", "data_sheet_id": "c_big", "kind": "column" }));
+    let mut gspec = s.document().graph_sheet(&SheetId::new("g_emf")).unwrap().spec.clone();
+    gspec.annotations.push(GraphAnnotation::LineOrArrow {
+        start_pt: (20.0, 20.0),
+        end_pt: (120.0, 80.0),
+        arrowhead: false,
+        dash: LineDashStyle::Solid,
+        color: Rgba8::rgba(200, 30, 30, 128),
+        width_pt: Some(2.0),
+    });
+    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g_emf", "spec": gspec }));
+
+    let emf_art = export_document_artifact(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::Explicit(SheetId::new("g_emf")),
+            ExportArtifactFormat::Emf { require_kind: None },
+        ),
+        None,
+        "test",
+    ).unwrap();
+    assert!(
+        emf_art.warnings.iter().any(|w| w.code == "emf_translucent_fill_flattened"),
+        "CB-1781: standalone EMF export must warn on translucent stroke/line"
+    );
+    let docx_emf = export_docx_artifact(
+        s.document(),
+        &mk_docx(vec![SheetId::new("g_emf")], Vec::new(), false, OoxmlVectorFormat::Emf),
+        None,
+        "test",
+    ).unwrap();
+    assert!(
+        docx_emf.warnings.iter().any(|w| w.code == "emf_translucent_fill_flattened"),
+        "CB-1781 & CB-1703: OOXML EMF export must share transparency check and warn on translucent stroke/line"
+    );
+
+    // CB-1703: sheet_ids and all_graphs PDF exports both work through the unified route and fall back to project title.
+    let pdf_all = export_document_artifact(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::AutoOrExplicit(None),
+            ExportArtifactFormat::Pdf { options: PdfExportOptions::default(), all_graphs: true, sheet_ids: None },
+        ),
+        None,
+        "test",
+    ).unwrap();
+    let pdf_ids = export_document_artifact(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::AutoOrExplicit(None),
+            ExportArtifactFormat::Pdf { options: PdfExportOptions::default(), all_graphs: false, sheet_ids: Some(vec![SheetId::new("g_emf")]) },
+        ),
+        None,
+        "test",
+    ).unwrap();
+    assert_eq!(pdf_all.page_count, 1);
+    assert_eq!(pdf_ids.page_count, 1);
+    assert_eq!(pdf_all.bytes, pdf_ids.bytes, "CB-1703: all_graphs and sheet_ids must produce identical PDF via one unified route");
+
+    // Verify export_document_artifact PNG with width_px and dpi=None reports effective DPI in RasterMetadata.
+    let png_art = export_document_artifact(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::Explicit(SheetId::new("g_emf")),
+            ExportArtifactFormat::Png {
+                width_px: Some(1200),
+                height_px: None,
+                dpi: None,
+                sizing: RasterSizingPolicy::StrictLimits,
+                transparent_bg: false,
+                grayscale: false,
+            },
+        ),
+        None,
+        "test",
+    ).unwrap();
+    let png_meta = png_art.raster.unwrap();
+    let expected_dpi = ((1200.0 / png_art.width_pt.unwrap()) * 72.0).round() as u16;
+    assert_eq!(png_meta.dpi, expected_dpi, "CB-1779: PNG export with width_px only must mark effective DPI {expected_dpi}, got {}", png_meta.dpi);
+}

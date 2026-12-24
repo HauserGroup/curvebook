@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
-use curvebook_chart::{ChartScene, ChartWarning, ScenePrimitive};
+use curvebook_chart::{ChartScene, ChartWarning};
 use curvebook_doc::{CiBound, ErrorCode, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId};
 use curvebook_format::{
     DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, OoxmlFigure, OoxmlFigureImage, OoxmlVectorFormat, PptxExportOptions,
@@ -21,8 +21,8 @@ use crate::EngineError;
 
 use super::{
     DocxExportRequest, ExportedArtifact, MAX_DOCX_FIGURES, MAX_DOCX_RESULT_TABLES, MAX_OOXML_TOTAL_PRIMITIVES, MAX_PPTX_SLIDES, PptxExportRequest,
-    append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, compile_visual_scene_for_export_with_typography,
-    resolve_strict_raster_target, validate_dpi,
+    append_emf_transparency_warning, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled,
+    compile_visual_scene_for_export_with_typography, pending_result_sheet_warning, resolve_strict_raster_target, validate_dpi,
 };
 
 fn sheet_exists_in_document(doc: &ProjectDocument, id: &SheetId) -> bool {
@@ -86,14 +86,7 @@ fn render_ooxml_figure(
         }
         OoxmlVectorFormat::Emf => {
             let emf_bytes = encode_emf_with_typography(scene, typography, Some(&mut fallbacks))?;
-            let has_translucent_fill =
-                scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
-            if has_translucent_fill {
-                warnings.push(ChartWarning::new(
-                    "emf_translucent_fill_flattened",
-                    "EMF vector export flattens translucent fills against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
-                ));
-            }
+            append_emf_transparency_warning(&mut warnings, scene);
             OoxmlFigureImage::Emf { emf_bytes }
         }
         OoxmlVectorFormat::PngOnly => {
@@ -191,21 +184,37 @@ fn append_report_blocks_to_docx(blocks: Vec<ReportBlock>, items: &mut Vec<DocxIt
     }
 }
 
-fn format_docx_number(value: f64) -> String {
+/// Format numbers without ever rounding digits before the decimal point (`CB-1771`).
+fn format_docx_number(value: f64, sig_figs: Option<u8>) -> String {
     if !value.is_finite() {
         return String::new();
     }
     let clean = if value == 0.0 { 0.0 } else { value };
-    if clean.fract() == 0.0 && clean.abs() < 1e12 { format_exact_float(clean) } else { format_sig_figs_trimmed(clean, 4) }
+    if let Some(d) = sig_figs {
+        return curvebook_doc::format_significant_digits(clean, d);
+    }
+    let abs = clean.abs();
+    if clean.fract() == 0.0 && abs < 1e12 {
+        format_exact_float(clean)
+    } else if abs >= 1_000.0 && abs < 1e12 {
+        // Keep all digits before the decimal point and up to 4 trimmed fractional digits.
+        if (clean - clean.round()).abs() < 1e-9 {
+            format!("{:.0}", clean.round())
+        } else {
+            format!("{clean:.4}").trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    } else {
+        format_sig_figs_trimmed(clean, 4)
+    }
 }
 
-fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars: bool) -> String {
+fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars: bool, sig_figs: Option<u8>) -> String {
     match cell {
         ResultCell::Empty => String::new(),
         ResultCell::Number { value, prefix, units } => {
             let pre = prefix.as_deref().unwrap_or("");
             let suf = units.as_deref().map_or_else(String::new, |u| format!(" {u}"));
-            format!("{pre}{}{suf}", format_docx_number(*value))
+            format!("{pre}{}{suf}", format_docx_number(*value, sig_figs))
         }
         ResultCell::Integer(n) => n.to_string(),
         ResultCell::ConfidenceInterval { lower, upper } => {
@@ -213,7 +222,7 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars
                 String::from("Unavailable")
             } else {
                 let fmt_bound = |bound: &CiBound, is_lower: bool| match bound {
-                    CiBound::Finite(v) => format_docx_number(*v),
+                    CiBound::Finite(v) => format_docx_number(*v, sig_figs),
                     CiBound::Open => String::from(if is_lower { "-\u{221e}" } else { "+\u{221e}" }),
                     CiBound::Unavailable => String::from("Unavailable"),
                 };
@@ -243,13 +252,21 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars
     }
 }
 
-fn result_sheet_to_docx_tabs(sheet: &ResultSheet) -> Vec<DocxTable> {
+/// Convert a [`ResultSheet`] into ordered [`DocxItem`]s including per-tab footnotes below each table (`CB-1688`).
+///
+/// NOTE(@integrator): populate `DocxTable.footnotes` directly once `fix/wave2-formats` merges.
+fn result_sheet_to_docx_items(sheet: &ResultSheet) -> Vec<DocxItem> {
     let p_format = sheet.analysis.p_value_format;
     let show_stars = sheet.analysis.show_significance_stars
         || sheet.is_imported()
         || matches!(sheet.analysis.kind, curvebook_doc::AnalysisKind::ImportedSnapshot(_));
+    let sig_figs = match &sheet.analysis.kind {
+        curvebook_doc::AnalysisKind::NonlinearRegression(nl) => nl.output_significant_digits,
+        _ => None,
+    };
     let multi_tab = sheet.tabs.len() > 1;
-    let mut tables = Vec::with_capacity(sheet.tabs.len());
+    let mut items = Vec::with_capacity(sheet.tabs.len());
+    let mut emitted_title = false;
     for tab in &sheet.tabs {
         if tab.column_headers.is_empty() && tab.rows.is_empty() {
             continue;
@@ -271,16 +288,33 @@ fn result_sheet_to_docx_tabs(sheet: &ResultSheet) -> Vec<DocxTable> {
                 out_row.push(tab.row_labels.get(r_idx).cloned().unwrap_or_default());
             }
             for c_idx in 0..data_col_count {
-                let cell_text = row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format, show_stars));
+                let cell_text = row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format, show_stars, sig_figs));
                 out_row.push(cell_text);
             }
             rows.push(out_row);
         }
 
         let subtitle = if multi_tab && !tab.title.trim().is_empty() { Some(tab.title.clone()) } else { None };
-        tables.push(DocxTable { subtitle, headers, rows });
+        let title = if !emitted_title {
+            emitted_title = true;
+            sheet.title().to_owned()
+        } else {
+            String::new()
+        };
+        items.push(DocxItem::ResultTable { title, tabs: vec![DocxTable { subtitle, headers, rows }] });
+        for note in &tab.footnotes {
+            let trimmed = note.trim();
+            if !trimmed.is_empty() {
+                items.push(DocxItem::Paragraph {
+                    runs: vec![DocxTextRun::Italic(String::from("Note: ")), DocxTextRun::Plain(trimmed.to_owned())],
+                });
+            }
+        }
     }
-    tables
+    if items.is_empty() {
+        items.push(DocxItem::ResultTable { title: sheet.title().to_owned(), tabs: Vec::new() });
+    }
+    items
 }
 
 struct OoxmlFigureBatchOpts<'a> {
@@ -551,7 +585,7 @@ pub(super) fn export_docx_artifact_with_typography(
     let mut warnings = fig_batch.warnings;
     let first_dims = fig_batch.first_dims;
     let mut warned_result_ids: Vec<SheetId> = Vec::new();
-    let mut cached_result_tabs: BTreeMap<SheetId, (String, Vec<DocxTable>)> = BTreeMap::new();
+    let mut cached_result_items: BTreeMap<SheetId, Vec<DocxItem>> = BTreeMap::new();
 
     for (sheet_title, figure) in fig_batch.figures {
         items.push(DocxItem::Figure { caption: Some(sheet_title), figure });
@@ -559,8 +593,8 @@ pub(super) fn export_docx_artifact_with_typography(
 
     for (idx, sid) in req.result_sheet_ids.iter().enumerate() {
         check_cancelled(cancelled, context)?;
-        if let Some((title, tabs)) = cached_result_tabs.get(sid) {
-            items.push(DocxItem::ResultTable { title: title.clone(), tabs: tabs.clone() });
+        if let Some(sheet_items) = cached_result_items.get(sid) {
+            items.extend(sheet_items.iter().cloned());
             continue;
         }
         let ptr = format!("/result_sheet_ids/{idx}");
@@ -582,16 +616,12 @@ pub(super) fn export_docx_artifact_with_typography(
             warnings.push(super::imported_result_warning(rs, msg));
             warned_result_ids.push(sid.clone());
         }
-        if matches!(rs.status, ResultStatus::Dirty) {
-            warnings.push(ChartWarning::new(
-                "pending_result_sheet",
-                format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id),
-            ));
+        if let Some(w) = pending_result_sheet_warning(rs) {
+            warnings.push(w);
         }
-        let title = rs.title().to_owned();
-        let tabs = result_sheet_to_docx_tabs(rs);
-        cached_result_tabs.insert(sid.clone(), (title.clone(), tabs.clone()));
-        items.push(DocxItem::ResultTable { title, tabs });
+        let sheet_items = result_sheet_to_docx_items(rs);
+        cached_result_items.insert(sid.clone(), sheet_items.clone());
+        items.extend(sheet_items);
     }
 
     if req.include_methods && !methods_target_ids.is_empty() {
