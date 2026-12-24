@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use curvebook_doc::error::{MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES};
@@ -9,12 +10,12 @@ use curvebook_doc::{
 use crate::error::{FormatError, ImportWarning};
 use crate::import_common::{
     TabularGridSource, TabularMatchFilterSpec, TabularSplitSpec, assemble_tabular_datasheet, build_preamble_info_if_present,
-    filter_tabular_rows_by_match, split_tabular_rows_by_column,
+    filter_tabular_rows_by_match, split_tabular_rows_by_column, strip_known_subcolumn_suffix,
 };
 
 use super::{
     CsvOptions, MAX_IMPORT_CELLS, ParsedCsvField, collect_xy_temporal_x_warnings, map_csv_scan_error, parse_csv_field_cell,
-    parse_csv_field_cell_with_mode, parse_delimited_records_with_quotes_and_limits, strip_csv_formula_guard_str,
+    parse_csv_field_cell_with_mode, parse_delimited_records_with_quotes_and_limits, strip_csv_formula_guard_str, strip_sep_directive,
 };
 
 /// Detect contiguous multi-subcolumn `X` headers (`X:Mean/X:SD/X:N`, `X:Mean/X:Lower/X:Upper`,
@@ -127,7 +128,7 @@ pub fn import_csv_to_datasheet(
         id,
         title,
         input,
-        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts, max_cells: MAX_IMPORT_CELLS },
+        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts, max_cells: MAX_IMPORT_CELLS, step: 1 },
     )
 }
 
@@ -146,7 +147,7 @@ pub fn import_csv_to_datasheet_with_x_mode(
         id,
         title,
         input,
-        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: x_subcolumn_mode, opts, max_cells: MAX_IMPORT_CELLS },
+        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: x_subcolumn_mode, opts, max_cells: MAX_IMPORT_CELLS, step: 1 },
     )
 }
 
@@ -248,7 +249,11 @@ pub fn import_csv_sheets_with_filter(
 
     let base_id = base_id.into();
     let base_title = base_title.into();
+    let (sep_override, effective_input) = strip_sep_directive(input);
     let mut parse_opts = opts.clone();
+    if let Some(sep) = sep_override {
+        parse_opts.delimiter = sep;
+    }
     parse_opts.parse_asterisk_exclusions = filter.parse_asterisk_exclusions;
     let (max_cols, max_fields) = csv_column_and_field_limits(
         target_kind,
@@ -264,7 +269,7 @@ pub fn import_csv_sheets_with_filter(
     let c_start = filter.col_window.map_or(0, |(s, _)| s);
     let capture_preamble = extract_preamble_info_flag && r_start > 0;
     let scanned = parse_delimited_window_with_quotes_and_limits(
-        input,
+        effective_input,
         &parse_opts,
         filter.row_window,
         filter.col_window,
@@ -327,9 +332,23 @@ pub fn import_csv_sheets_with_filter(
         for block in blocks {
             let sheet_id = make_deterministic_split_id(base_id.as_str(), &block.label, &mut used_ids);
             let title = clamp_csv_title(&format!("{base_title} — {}", block.label));
-            let import_ctx =
-                CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS };
-            let mut ds = build_datasheet_from_parsed_csv(sheet_id.clone(), title, &split_headers, &block.rows, header_count, &import_ctx)?;
+            let import_ctx = CsvImportContext {
+                target_kind,
+                subcolumn_mode,
+                explicit_x_subcolumn_mode: None,
+                opts: &parse_opts,
+                max_cells: MAX_IMPORT_CELLS,
+                step: 1,
+            };
+            let mut ds = build_datasheet_from_parsed_csv_with_warnings(
+                sheet_id.clone(),
+                title,
+                &split_headers,
+                &block.rows,
+                header_count,
+                &import_ctx,
+                &mut warnings,
+            )?;
             if let Some(ref info) = info_sheet {
                 ds.info_sheet_id = Some(info.id.clone());
             }
@@ -347,7 +366,7 @@ pub fn import_csv_sheets_with_filter(
     }
 
     let import_ctx =
-        CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS };
+        CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS, step: 1 };
     let mut ds = if let Some(ref rm) = filter.row_match {
         let rel_col = rm
             .column
@@ -365,10 +384,11 @@ pub fn import_csv_sheets_with_filter(
                 }
             },
         )?;
-        build_datasheet_from_parsed_csv(base_id.clone(), base_title, &eff_headers, &eff_rows, header_count, &import_ctx)?
+        build_datasheet_from_parsed_csv_with_warnings(base_id.clone(), base_title, &eff_headers, &eff_rows, header_count, &import_ctx, &mut warnings)?
     } else {
         let raw_data_rows = active_rows.get(header_count..).unwrap_or(&[]);
-        build_datasheet_from_parsed_csv_with_step(base_id.clone(), base_title, &headers, raw_data_rows, step, header_count, &import_ctx)?
+        let step_ctx = CsvImportContext { step, ..import_ctx };
+        build_datasheet_from_parsed_csv_with_warnings(base_id.clone(), base_title, &headers, raw_data_rows, header_count, &step_ctx, &mut warnings)?
     };
     if target_kind == TableKind::Xy {
         warnings.extend(collect_xy_temporal_x_warnings(&ds));
@@ -550,7 +570,7 @@ pub fn import_csv_to_datasheet_with_budget(
         id,
         title,
         input,
-        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts, max_cells },
+        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts, max_cells, step: 1 },
     )
 }
 
@@ -561,6 +581,7 @@ struct CsvImportContext<'a> {
     explicit_x_subcolumn_mode: Option<SubcolumnMode>,
     opts: &'a CsvOptions,
     max_cells: usize,
+    step: usize,
 }
 
 fn import_csv_to_datasheet_with_context(
@@ -569,7 +590,7 @@ fn import_csv_to_datasheet_with_context(
     input: &str,
     ctx: &CsvImportContext<'_>,
 ) -> Result<DataSheet, FormatError> {
-    let CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts, max_cells } = *ctx;
+    let CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts, max_cells, .. } = *ctx;
     subcolumn_mode.validate()?;
     if !target_kind.allows_subcolumn_mode(subcolumn_mode) {
         return Err(FormatError::Doc(curvebook_doc::DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: subcolumn_mode }));
@@ -580,14 +601,32 @@ fn import_csv_to_datasheet_with_context(
             return Err(FormatError::Doc(curvebook_doc::DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: x_sub }));
         }
     }
-    let (max_cols, max_fields) =
-        csv_column_and_field_limits(target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, opts.header_rows, false, max_cells);
-    let records = parse_delimited_records_with_quotes_and_limits(input, opts, max_cols, max_fields)?;
+    let (sep_override, effective_input) = strip_sep_directive(input);
+    let eff_opts_owned;
+    let eff_opts = if let Some(sep) = sep_override {
+        let mut cloned = opts.clone();
+        cloned.delimiter = sep;
+        eff_opts_owned = cloned;
+        &eff_opts_owned
+    } else {
+        opts
+    };
+    let (max_cols, max_fields) = csv_column_and_field_limits(
+        target_kind,
+        subcolumn_mode,
+        explicit_x_subcolumn_mode,
+        eff_opts.has_row_titles,
+        eff_opts.header_rows,
+        false,
+        max_cells,
+    );
+    let records = parse_delimited_records_with_quotes_and_limits(effective_input, eff_opts, max_cols, max_fields)?;
 
-    let header_count = opts.header_rows.min(records.len());
+    let header_count = eff_opts.header_rows.min(records.len());
     let headers = collapse_delimited_headers(records.get(..header_count).unwrap_or(&[]));
     let data_rows = records.get(header_count..).unwrap_or(&[]);
-    build_datasheet_from_parsed_csv(id.into(), title.into(), &headers, data_rows, header_count, ctx)
+    let eff_ctx = CsvImportContext { opts: eff_opts, ..*ctx };
+    build_datasheet_from_parsed_csv(id.into(), title.into(), &headers, data_rows, header_count, &eff_ctx)
 }
 
 struct CsvGridSource<'a> {
@@ -598,6 +637,7 @@ struct CsvGridSource<'a> {
     opts: &'a CsvOptions,
     err_line: usize,
     max_cells: usize,
+    warnings: RefCell<Vec<ImportWarning>>,
 }
 
 impl TabularGridSource for CsvGridSource<'_> {
@@ -618,7 +658,7 @@ impl TabularGridSource for CsvGridSource<'_> {
             return Ok(None);
         };
         let unguarded = strip_csv_formula_guard_str(&raw_header.text);
-        let base = if strip_subcol_suffix { unguarded.rsplit_once(':').map_or(unguarded, |(lhs, _)| lhs) } else { unguarded };
+        let base = if strip_subcol_suffix { strip_known_subcolumn_suffix(unguarded) } else { unguarded };
         let formatted = if raw_header.quoted {
             validate_title(base)?;
             base.to_owned()
@@ -659,6 +699,10 @@ impl TabularGridSource for CsvGridSource<'_> {
     fn overflow_error(&self) -> FormatError {
         FormatError::CsvParse { line: self.err_line, reason: String::from("table cell count overflow") }
     }
+
+    fn record_warning(&self, warning: ImportWarning) {
+        self.warnings.borrow_mut().push(warning);
+    }
 }
 
 fn build_datasheet_from_parsed_csv(
@@ -669,23 +713,35 @@ fn build_datasheet_from_parsed_csv(
     header_count: usize,
     ctx: &CsvImportContext<'_>,
 ) -> Result<DataSheet, FormatError> {
-    build_datasheet_from_parsed_csv_with_step(id, title, headers, data_rows, 1, header_count, ctx)
+    let mut ignored = Vec::new();
+    build_datasheet_from_parsed_csv_with_warnings(id, title, headers, data_rows, header_count, ctx, &mut ignored)
 }
 
-fn build_datasheet_from_parsed_csv_with_step(
+fn build_datasheet_from_parsed_csv_with_warnings(
     id: SheetId,
     title: String,
     headers: &[ParsedCsvField],
     data_rows: &[Vec<ParsedCsvField>],
-    step: usize,
     header_count: usize,
     ctx: &CsvImportContext<'_>,
+    warnings: &mut Vec<ImportWarning>,
 ) -> Result<DataSheet, FormatError> {
-    let CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts, max_cells } = *ctx;
+    let CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts, max_cells, step } = *ctx;
     let eff_step = step.max(1);
     let raw_col_count = headers.len().max(data_rows.iter().step_by(eff_step).map(Vec::len).max().unwrap_or(0));
-    let src = CsvGridSource { headers, data_rows, step: eff_step, raw_col_count, opts, err_line: header_count.saturating_add(1), max_cells };
-    assemble_tabular_datasheet(id, title, target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, &src)
+    let src = CsvGridSource {
+        headers,
+        data_rows,
+        step: eff_step,
+        raw_col_count,
+        opts,
+        err_line: header_count.saturating_add(1),
+        max_cells,
+        warnings: RefCell::new(Vec::new()),
+    };
+    let ds = assemble_tabular_datasheet(id, title, target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, &src)?;
+    warnings.extend(src.warnings.into_inner());
+    Ok(ds)
 }
 
 fn check_csv_cell_limit(total_cells: usize, line: usize, max_cells: usize) -> Result<(), FormatError> {
@@ -926,5 +982,68 @@ mod tests {
         assert_eq!(col.data_sets.len(), 3);
         assert_eq!(col.data_sets[0].cell(0, 0).map(|c| c.value.clone()), Some(CellValue::Number(2.0)));
         assert_eq!(col.data_sets[0].cell(1, 0).map(|c| c.value.clone()), Some(CellValue::Empty));
+    }
+
+    #[test]
+    fn csv_known_subcol_suffix_sep_directive_and_mv_asterisk_warning() {
+        use super::import_csv_to_datasheet;
+
+        // CB-1772: Ratio titles containing colons are preserved while known `:Y1` suffixes strip cleanly.
+        let grouped_csv = "Dilution 1:10,Dilution 1:10,Dilution 1:100,Dilution 1:100,Control:Y1,Control:Y2\n1,2,3,4,5,6\n";
+        let grp_ds =
+            import_csv_to_datasheet("g1", "Grouped", grouped_csv, TableKind::Grouped, SubcolumnMode::RawReplicates(2), &CsvOptions::csv()).unwrap();
+        let TableArchetype::Grouped(grp) = &grp_ds.archetype else { panic!("expected Grouped") };
+        let titles: Vec<&str> = grp.data_sets.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, vec!["Dilution 1:10", "Dilution 1:100", "Control"]);
+
+        // CB-1777: Leading `sep=;` directive sets delimiter and is skipped before headers.
+        let sep_csv = "sep=;\nDose;Resp\n1;10\n2;20\n";
+        let detected = CsvOptions::detect(sep_csv);
+        assert_eq!(detected.delimiter, ';');
+        let xy_ds = import_csv_to_datasheet("s1", "Sep", sep_csv, TableKind::Xy, SubcolumnMode::Single, &CsvOptions::csv()).unwrap();
+        let TableArchetype::Xy(xy) = &xy_ds.archetype else { panic!("expected Xy") };
+        assert_eq!(xy.x_title, "Dose");
+        assert_eq!(xy.data_sets[0].title, "Resp");
+        assert_eq!(xy.x_cells[0][0].active_number(), Some(1.0));
+        assert_eq!(xy.data_sets[0].cell(1, 0).and_then(|c| c.active_number()), Some(20.0));
+
+        let sep_filtered = import_csv_sheets_with_filter(
+            "s2",
+            "SepFiltered",
+            "\u{FEFF}\"sep=;\"\r\nDose;Resp\r\n1;10\r\n",
+            &CsvFilteredImportSpec {
+                target_kind: TableKind::Xy,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &CsvOptions::csv(),
+                filter: &ImportFilterSpec::default(),
+                split_by_column: None,
+                extract_preamble_info: false,
+            },
+        )
+        .unwrap();
+        let TableArchetype::Xy(xy2) = &sep_filtered.sheets[0].archetype else { panic!("expected Xy") };
+        assert_eq!(xy2.x_title, "Dose");
+        assert_eq!(xy2.data_sets[0].title, "Resp");
+
+        // CB-1770: Unquoted trailing-asterisk tokens in an MV categorical column emit an explicit warning.
+        let mv_res = import_csv_sheets_with_filter(
+            "mv1",
+            "MV Asterisk",
+            "Reading\n5.1\n5.3*\nn/d*\n",
+            &CsvFilteredImportSpec {
+                target_kind: TableKind::MultipleVariables,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &CsvOptions::csv(),
+                filter: &ImportFilterSpec::default(),
+                split_by_column: None,
+                extract_preamble_info: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            mv_res.warnings.iter().any(|w| w.message.contains("Reading") && w.message.contains("2 trailing-asterisk")),
+            "expected warning for dropped asterisk exclusions in MV categorical column, got {:?}",
+            mv_res.warnings
+        );
     }
 }

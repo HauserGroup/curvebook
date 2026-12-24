@@ -1424,3 +1424,35 @@ fn save_and_validate_limits_reject_manifest_exceeding_max_manifest_bytes() {
     );
     assert!(matches!(save_project_bytes(&doc), Err(FormatError::ZipBomb { .. })), "save_project_bytes must reject >4 MiB manifest.json");
 }
+
+#[test]
+fn open_archive_normalizes_and_prunes_dangling_layout_panel_settings() {
+    use super::{open_project_bytes_with_warnings, open_project_json_bytes_with_warnings, save_project_bytes};
+    use curvebook_doc::{GridPanelPlacement, LayoutSheet, LayoutSpec};
+
+    let mut doc = ProjectDocument::new("Stale Panel Settings").unwrap();
+    let mut spec = LayoutSpec::default();
+    spec.keep_own_axis_label_panel_ids.push(String::from("panel-2"));
+    spec.protrusion_grid.placements.push(GridPanelPlacement {
+        item_id: String::from("panel-2"),
+        row: 0,
+        col: 1,
+        row_span: 1,
+        col_span: 1,
+        tell_width: false,
+        tell_height: false,
+    });
+    doc.add_layout_sheet(LayoutSheet::new("l1", "Layout 1", spec).unwrap()).unwrap();
+
+    let saved = save_project_bytes(&doc).unwrap();
+    let (reopened, warnings) = open_project_bytes_with_warnings(&saved).unwrap();
+    assert!(reopened.layout_sheets[0].spec.keep_own_axis_label_panel_ids.is_empty());
+    assert!(reopened.layout_sheets[0].spec.protrusion_grid.placements.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("layout `l1`") && w.contains("stale")), "warnings={warnings:?}");
+
+    let json_bytes = serde_json::to_vec(&doc).unwrap();
+    let (reopened_json, json_warnings) = open_project_json_bytes_with_warnings(&json_bytes).unwrap();
+    assert!(reopened_json.layout_sheets[0].spec.keep_own_axis_label_panel_ids.is_empty());
+    assert!(reopened_json.layout_sheets[0].spec.protrusion_grid.placements.is_empty());
+    assert!(json_warnings.iter().any(|w| w.contains("layout `l1`") && w.contains("stale")), "warnings={json_warnings:?}");
+}

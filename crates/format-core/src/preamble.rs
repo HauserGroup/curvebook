@@ -23,6 +23,22 @@ impl PreambleInfo {
     }
 }
 
+/// Return `true` when `trimmed` represents an ordinary scalar number rather than an identifier
+/// code with leading zeros (`007`), scientific-notation plate/batch code (`12E4`), leading `+`,
+/// or `> 15` significant digits that `f64` would round (`CB-1776`).
+fn is_lossless_preamble_number(trimmed: &str, decimal_separator: char) -> bool {
+    if trimmed.contains(['e', 'E']) || trimmed.starts_with('+') {
+        return false;
+    }
+    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let int_part = body.split(decimal_separator).next().unwrap_or(body);
+    if int_part.len() > 1 && int_part.starts_with('0') {
+        return false;
+    }
+    let sig_digits = body.bytes().filter(u8::is_ascii_digit).skip_while(|&b| b == b'0').count();
+    sig_digits <= 15
+}
+
 /// Parse a raw metadata value token into a typed [`ConstantValue`] honoring `decimal_separator`.
 #[must_use]
 pub fn parse_preamble_constant_value(raw: &str, decimal_separator: char) -> ConstantValue {
@@ -30,7 +46,8 @@ pub fn parse_preamble_constant_value(raw: &str, decimal_separator: char) -> Cons
     if trimmed.is_empty() {
         return ConstantValue::Empty;
     }
-    if let Some(num) = parse_import_number(trimmed, decimal_separator, None)
+    if is_lossless_preamble_number(trimmed, decimal_separator)
+        && let Some(num) = parse_import_number(trimmed, decimal_separator, None)
         && num.is_finite()
     {
         return ConstantValue::Number(num);
@@ -212,5 +229,29 @@ mod tests {
             .expect("info sheet present");
         assert!(info.notes_markdown.len() <= MAX_INFO_NOTES_BYTES);
         info.validate().expect("truncated info sheet must pass InfoSheet::validate");
+    }
+
+    #[test]
+    fn preamble_preserves_leading_zero_and_exponent_codes_as_text() {
+        let rows = vec![
+            vec![String::from("Batch: 007")],
+            vec![String::from("Plate: 12E4")],
+            vec![String::from("Barcode: 12345678901234567890")],
+            vec![String::from("Temp: 37.5")],
+            vec![String::from("Zero: 0")],
+            vec![String::from("Frac: 0.5")],
+        ];
+        let info = extract_preamble_info(&rows, '.');
+        assert_eq!(
+            info.constants,
+            vec![
+                (String::from("Batch"), ConstantValue::Text(String::from("007"))),
+                (String::from("Plate"), ConstantValue::Text(String::from("12E4"))),
+                (String::from("Barcode"), ConstantValue::Text(String::from("12345678901234567890"))),
+                (String::from("Temp"), ConstantValue::Number(37.5)),
+                (String::from("Zero"), ConstantValue::Number(0.0)),
+                (String::from("Frac"), ConstantValue::Number(0.5)),
+            ]
+        );
     }
 }
