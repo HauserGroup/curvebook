@@ -2060,3 +2060,96 @@ No finding recorded.
 - Reproduced with temporary probes in `curvebook-engine` and `curvebook-math`, removed afterwards: all eleven findings, apart from the parts marked as only read.
 - Seen, not recorded as a finding: `0 < A < 10` is read as `(0 < A) < 10`, which is always true for a non-missing A. The documentation does not say how chained comparisons behave.
 - Reported sound by the reviewer, not rerun: error, gamma, beta and Bessel functions, normal, t, F and chi-square tails, noncentral distributions, studentized range, normality constants, quantiles, root finding, matrix decompositions, random number generation, formula budgets and cancellation, window frames, and iteration seeds.
+
+#### Section: file access, export and automation
+
+##### Pass 1: bugs
+
+### CB-1661 — A save that reached the disk can be reported as a retryable failure
+- **Severity:** `P2`
+- **Location:** `crates/platform/src/fs/atomic.rs` and `crates/platform/src/confined_fs.rs` (`write_atomic_guarded_with_hook`), `crates/engine/src/path_policy/mod.rs` (`map_write_platform_err`), `crates/engine/src/cmd/project/io.rs` (`exec_project_save`)
+- **Evidence:** By reading. After the rename, syncing the folder and reading the file's metadata can still fail. That error is mapped to `io_error` with `retryable: true`, and the session keeps the old file fingerprint.
+- **Trigger / Impact:** A disk error or full disk right after the rename. The new file is in place, but the save is reported as failed, and a retry is refused because the file was "modified externally".
+- **Suggested Fix:** Treat failures after the rename as a successful save with a durability warning, and store the new fingerprint.
+
+### CB-1662 — Saving to a relative path removes the portable path of every linked file
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/project/io.rs` (`exec_project_save`), `crates/engine/src/cmd/table/import/provenance.rs` (`refresh_external_link_relative_paths`, `compute_project_relative_link_path`)
+- **Evidence:** Without a path restriction the save path is used as typed, and a folder that is not absolute gives no relative link path. Reproduced: a project saved with an absolute path keeps `book.xlsx`; saved again through a relative path, the link's relative path is gone in memory and in the file. By reading: the links are changed before the write, so a failed save changes them too.
+- **Trigger / Impact:** Command-line and scripted saves with a relative path. If the project folder is later moved, the links no longer find files that moved with it.
+- **Suggested Fix:** Make the save path absolute first, and change the links only after the write succeeds.
+
+### CB-1663 — A live atomic batch is reported as rolled back when the connection was lost
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/tools/live_control.rs` (`execute_live_command_batch`)
+- **Evidence:** Reproduced with a test desktop that reads the batch and closes the connection: the reply has `rolled_back: true`, `session_rolled_back: true` and `failed_index: 0`, while its own advice says the desktop may have applied the request.
+- **Trigger / Impact:** Connection loss or timeout after the batch was sent. A client that trusts the flags repeats a batch that may already have been applied.
+- **Suggested Fix:** Report the outcome as unknown when no reply was received.
+
+### CB-1664 — A batch that ran is reported only as too large when its reply does not fit
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/tools/live_control.rs` (`execute_live_command_batch`), `crates/mcp/src/tools/batch.rs` (`execute_batch_items`), `crates/ui-egui/src/control_io/dispatch.rs` (`handle_command_batch`)
+- **Evidence:** Reproduced on the live route, atomic and not: the test desktop returns a successful but oversized reply, and the result is `resource_limit` with advice to split the batch. Nothing says the commands ran. The headless and desktop routes were only read.
+- **Trigger / Impact:** Batches with large results. Following the advice applies the commands twice.
+- **Suggested Fix:** State that the batch was committed, and return the list of completed commands without their payloads.
+
+### CB-1665 — A live CSV import that succeeded can be returned as a retryable error
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/open.rs` (`apply_csv_import_live`)
+- **Evidence:** After the import, the document is inspected, and a failure of that step is returned as the result of the tool. Reproduced for append and replace: the test desktop accepts the import and then disappears; the tool returns `io_error` with `retryable: true`. The equivalent function for other formats ignores the failure.
+- **Trigger / Impact:** Connection loss between the two steps. Retrying an append adds the data twice.
+- **Suggested Fix:** Return success without the inspection details.
+
+### CB-1666 — `inspect_project` shows an empty project when the desktop cannot be inspected
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/tools/inspect.rs` (`handle_doc_inspect`)
+- **Evidence:** An error from the live inspection is replaced by an empty object. Reproduced: the tool succeeds with an empty title, `dirty: false` and `total_sheet_count: 0`.
+- **Trigger / Impact:** Connection loss or a failed inspection. A client can conclude that there is no unsaved work and replace the project.
+- **Suggested Fix:** Return the error.
+
+### CB-1667 — Saving discards finished background results that have not been collected
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/tools/mod.rs` (`mutate_active_session`), `crates/mcp/src/formats/save.rs`, `crates/mcp/src/formats/open.rs`
+- **Evidence:** The change counter is raised before the operation runs. Reproduced: a finished analysis task is readable, but after a save it becomes a `conflict` saying the project was modified while the task was running. By reading: a failed save or failed append import has the same effect.
+- **Trigger / Impact:** A client that saves before collecting a result loses it and is told to run the task again.
+- **Suggested Fix:** Use `try_mutate_active_session`, and do not discard tasks that already finished.
+
+### CB-1668 — Saves inside a permitted folder drop macOS file metadata
+- **Severity:** `P3`
+- **Location:** `crates/platform/src/confined_fs.rs` (`write_atomic_guarded_with_hook`)
+- **Evidence:** The function ignores `preserve_os_metadata`, which `crates/engine/src/path_policy/mod.rs` requests. Reproduced by overwriting a file that has an extended attribute: the unrestricted write keeps it, the confined write loses it.
+- **Trigger / Impact:** Finder tags, comments and access rules disappear when automation overwrites a file.
+- **Suggested Fix:** Copy the metadata before the rename, as `fs/atomic.rs` does.
+
+### CB-1669 — A large screenshot saved to a file is returned as an error that advises saving to a file
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/gui_tools.rs` (`format_screenshot_result`)
+- **Evidence:** The inline size limit is applied even when `path` was given. Reproduced at this function with an image just above 6 MiB: `resource_limit`, "Pass `path` to write the PNG screenshot to disk". That the desktop has already written the file was only read.
+- **Trigger / Impact:** Large screenshots. The file exists but the call fails.
+- **Suggested Fix:** Skip the inline limit and return the path when one was given.
+
+### CB-1670 — Clients are not told when some commands add or rename sheets
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/protocol/mod.rs` (`command_id_may_change_sheet_inventory`)
+- **Evidence:** The commands are listed by hand. Reproduced: `table.simulateXy`, `graph.setSpec`, `graph.initialize` and `layout.setSpec` change the resource list without a `resources/list_changed` notification; `sheet.createData` sends one.
+- **Trigger / Impact:** Clients that cache the list show missing sheets or old titles.
+- **Suggested Fix:** Compare the sheet list before and after each command.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: file access, export and automation
+
+- One reviewer read the engine's path policy, crash guard, export, project, image, access and effect code and the parts of `Session` that use them; all production code in `crates/platform`; and `crates/mcp` except the generated `ui_catalog.rs`. `tools/catalog.rs`, `prompts.rs` and the end of `tools/inspect.rs` were skimmed. Tests were not audited.
+- Reproduced with temporary probes, removed afterwards: CB-1662 to CB-1670, apart from the parts marked as only read. CB-1661 was only read.
+- Not settled: finished task results are limited by number, not size; opening a folder on Windows when the path contains spaces needs a check on Windows.
+- Reported sound by the reviewer, not rerun: private files, the subprocess runner, control authentication, locks, task states, cancellation, single-command replies, separate read and write roots, and resources.
