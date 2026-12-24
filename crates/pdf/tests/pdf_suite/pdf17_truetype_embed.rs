@@ -2,11 +2,10 @@
 //! `/FontDescriptor`, `FlateDecode` `/FontFile2`) embedding, BiDi/RTL visual text ordering,
 //! and `--no-default-features` / empty-`BUNDLED_FONTS` Core-14 & outlined fallback.
 
-use std::time::Instant;
-
 use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 use curvebook_palette::{OKABE_ITO_BLUE, Rgba8};
 use curvebook_pdf::{PdfExportOptions, PdfVersion, render_pdf, render_pdf_pages};
+use curvebook_testkit::Requirement;
 use curvebook_text::{BUNDLED_FONTS, RichText, build_minimal_truetype_font, parse_markup, parse_truetype_font_info};
 use serde::Deserialize;
 use serde::de::value::{Error as DeValueError, MapDeserializer};
@@ -260,28 +259,21 @@ fn empty_bundled_fonts_core14_and_outlined_fallback_is_fast() {
     let scene1 = sample_scientific_scene("Fallback Page 1");
     let scene2 = sample_scientific_scene("Fallback Page 2");
     let opts = PdfExportOptions { embedded_truetype_font: None, ..PdfExportOptions::default() };
-
-    let t0 = Instant::now();
     let pdf = render_pdf_pages(&[scene1.clone(), scene2.clone()], &opts).expect("render fallback PDF");
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse multi-page fallback PDF");
     let objs: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
-
+    assert_eq!(parsed.page_content_streams().len(), 2, "expected 2 fallback pages");
     if BUNDLED_FONTS.is_empty() {
-        assert!(!objs.contains("/Subtype /TrueType"), "empty BUNDLED_FONTS must stay Core-14 without /Subtype /TrueType");
-        assert!(!objs.contains("/FontFile2"), "empty BUNDLED_FONTS must not emit /FontFile2");
-        assert!(objs.contains("/BaseFont /Helvetica /Encoding /WinAnsiEncoding"));
-        assert!(objs.contains("/BaseFont /Symbol >>"));
+        assert!(!objs.contains("/Subtype /TrueType") && !objs.contains("/FontFile2"), "empty BUNDLED_FONTS must stay Core-14");
+        assert!(objs.contains("/BaseFont /Helvetica /Encoding /WinAnsiEncoding") && objs.contains("/BaseFont /Symbol >>"));
+        assert!(parsed.objects.len() <= 20 && pdf.len() < 16_384, "Core-14 2-page PDF bounded: {} objs, {} B", parsed.objects.len(), pdf.len());
     }
-
     let outline_opts = PdfExportOptions { outline_text: true, ..opts };
     let outlined_pdf = render_pdf_pages(&[scene1, scene2], &outline_opts).expect("render outlined fallback PDF");
     let outlined_parsed = parse_pdf_strict(&outlined_pdf, b"%PDF-1.7\n").expect("parse outlined fallback PDF");
     let p1_outlined = String::from_utf8(outlined_parsed.streams[0].2.clone()).expect("UTF-8 stream");
     assert!(!p1_outlined.contains(" Tj\n"));
-    assert!(p1_outlined.contains(" m\n") && p1_outlined.contains("f\n"));
-
-    println!("PDF17_FALLBACK_METRICS: bundled_fonts={}, elapsed_ms={elapsed_ms:.3}", BUNDLED_FONTS.len());
+    assert!(p1_outlined.contains(" m\n") && p1_outlined.contains("f\n") && outlined_parsed.objects.len() <= 20);
 }
 
 #[test]
@@ -1191,6 +1183,8 @@ fn r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction() {
 
     let typo = ExportTypography::global_default();
     if !typo.has_primary_face() {
+        Requirement::new("CURVEBOOK_REQUIRE_EXPORT_FONTS")
+            .skip("r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction", "no staged export font loaded");
         return;
     }
 
@@ -1541,6 +1535,8 @@ fn r32_4_bundled_liberation_sans_subset_tags_gids_tounicode_and_poppler_qa() {
 
     let typo = ExportTypography::global_default();
     if !typo.uses_bundled_export_faces() {
+        Requirement::new("CURVEBOOK_REQUIRE_EXPORT_FONTS")
+            .skip("r32_4_bundled_liberation_sans_subset_tags_gids_tounicode_and_poppler_qa", "no bundled export fonts staged");
         return;
     }
 

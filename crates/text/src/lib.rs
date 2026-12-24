@@ -101,7 +101,13 @@ mod tests {
 
     #[test]
     fn bundled_fonts_slice_is_accessible() {
-        let _ = BUNDLED_FONTS.len();
+        if !super::has_bundled_fonts_feature() {
+            assert!(BUNDLED_FONTS.is_empty(), "cleanroom build without bundled-fonts must expose empty BUNDLED_FONTS");
+        }
+        for &(name, bytes) in BUNDLED_FONTS {
+            assert!(!name.is_empty(), "bundled font entry must have a non-empty name");
+            assert!(bytes.len() >= 12, "bundled font '{name}' must carry a valid SFNT header");
+        }
     }
 
     #[test]

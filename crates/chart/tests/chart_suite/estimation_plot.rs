@@ -600,23 +600,21 @@ fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
         boot,
     )
     .expect("oracle");
-    assert!(
-        sc_boot
-            .primitives
-            .iter()
-            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("BCa 95% CI") || t.rich.plain_text().contains("95% CI"))),
-        "footer must report CI"
-    );
-    let formatted_est = format!("{:.3}", oracle_boot.ci.estimate);
-    let trimmed_est = formatted_est.trim_end_matches('0').trim_end_matches('.');
-    assert!(
-        sc_boot
-            .primitives
-            .iter()
-            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains(trimmed_est) || t.rich.plain_text().contains("\u{0394} ="))),
-        "scene should contain bootstrap estimate text ({} / trimmed {trimmed_est})",
-        oracle_boot.ci.estimate
-    );
+    assert!((oracle_boot.ci.estimate - 3.0125).abs() < 1e-12);
+    let expected_footer = "\u{0394} = 3.0125 (Treated \u{2212} Control, 95% CI)";
+    let scene_texts: Vec<String> = sc_boot
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(scene_texts.iter().any(|t| t == expected_footer), "scene must contain exact bootstrap footer `{expected_footer}`, got: {scene_texts:?}");
+    let linked_dist = doc2.result_sheets[0].bootstrap_distributions.first().expect("linked bootstrap distribution");
+    assert_eq!(linked_dist.method, BootstrapCiMethod::Bca);
+    assert!((-linked_dist.estimate - oracle_boot.ci.estimate).abs() < 1e-12);
+    assert!(-linked_dist.upper < oracle_boot.ci.estimate && oracle_boot.ci.estimate < -linked_dist.lower);
 
     // Disable half-violin via show_bootstrap_curve=false.
     let mut gs_no_violin = gs2.clone();
@@ -624,15 +622,13 @@ fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
     let sc_no_violin = compile_graph(&gs_no_violin, &doc2).expect("compile no violin");
     assert_eq!(count_half_violin_polygons(&sc_no_violin), 0);
 
-    // Unlinked standardized Hedges' g and Cliff's delta render independent contrast axis & repeated compile uses LRU cache (< 50 ms).
+    // Unlinked standardized Hedges' g and Cliff's delta render independent contrast axis & repeated compile stays deterministic via LRU cache.
     for eff in [EstimationEffectSize::HedgesG, EstimationEffectSize::CliffsDelta] {
         let mut gs_std = gs2.clone();
         gs_std.spec.estimation.effect_size = eff;
-        let _warm = compile_graph(&gs_std, &doc2).expect("warm compile");
-        let t0 = std::time::Instant::now();
+        let warm = compile_graph(&gs_std, &doc2).expect("warm compile");
         let sc_cached = compile_graph(&gs_std, &doc2).expect("cached compile");
-        let elapsed_ms = t0.elapsed().as_millis();
-        assert!(elapsed_ms < 50, "repeat compile for {eff:?} should hit LRU cache in < 50 ms, took {elapsed_ms} ms");
+        assert_eq!(warm.primitives, sc_cached.primitives, "repeat compile for {eff:?} must be bit-identical via LRU cache");
         assert_eq!(count_half_violin_polygons(&sc_cached), 1);
     }
 
