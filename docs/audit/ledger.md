@@ -2582,3 +2582,114 @@ No finding recorded.
 - Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all except CB-1718 and the parts marked as only read.
 - Not settled: custom model parameters named like fit statistics (AUC, BIC) may be shown as symbols in equation boxes.
 - Reported sound by the reviewer, not rerun: tick placement, clipping, error-bar limits, colour and bubble mapping, hatching, image budgets, equation parsing and linked axes.
+
+#### Section: layouts and analysis specifications
+
+##### Pass 1: bugs
+
+### CB-1720 — Units in column titles are ignored when they set a fit constant
+- **Severity:** `P1`
+- **Location:** `crates/doc/src/analysis/hook_parser.rs` (`parse_strict_number_with_unit`); `crates/fit/src/solver/layout.rs`
+- **Evidence:** The unit after the number is accepted and then dropped. Reproduced with competitive inhibition and columns "0 nM", "100 nM" and "1 uM": the fit converges with Ki 0.054, where the data were made with 50. With the last title written "1000 nM", Ki is 50. No warning is given. The user guide lists `nM` and `uM` among the accepted suffixes.
+- **Trigger / Impact:** Mixed units across inhibitor columns, a common way to label a dilution series. The reported constant is about 1,000 times too small. The only trace is that the constant is listed as 1 for "1 uM".
+- **Suggested Fix:** Convert to a common unit, or stop the fit when the titles use different units.
+
+### CB-1721 — Equalize Scaling reports equal plot sizes that are not drawn
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/layout/panels.rs` (`exec_layout_equalize_scaling`); `crates/chart/src/multivariate_layout/layout_sheet.rs`
+- **Evidence:** Reproduced on two graphs with different left margins: both panels are reported at 157.1 pt plot width, but one is drawn at 111.7 pt. With the alignment grid switched on, 157.1 pt is reported and 110 pt drawn.
+- **Trigger / Impact:** Panels meant for comparison keep different scales while the command reports success.
+- **Suggested Fix:** Use one shared calculation for sizing and drawing, and report the drawn width.
+
+### CB-1722 — Pictures with a locked aspect ratio are distorted by page changes
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`resize_layout_spec`); `crates/engine/src/cmd/graph/helpers.rs`
+- **Evidence:** Width and height are scaled separately without checking the lock. Reproduced: a locked square picture becomes 103.4 × 200 pt after a layout page change. On a graph, 60 × 60 pt becomes 121.5 × 226.8 pt with a full-page preset.
+- **Trigger / Impact:** Blots, micrographs and structures are stretched when the page size changes.
+- **Suggested Fix:** Scale locked pictures by one factor and centre them.
+
+### CB-1723 — Suggested reviewer text describes methods that were not used
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/analysis/assumptions.rs` (`default_rationales_for_kind`); `crates/ui-egui/src/egui_shell/results_interpret.rs`
+- **Evidence:** The texts are chosen from the type of analysis, not from what ran. Reproduced at function level: a classical repeated-measures ANOVA with unadjusted Fisher LSD tests returns the texts for REML with Kenward-Roger and for family-wise error control. That the results drawer shows and copies them was only read.
+- **Trigger / Impact:** The copied sentence states, for example, that comparisons controlled the family-wise error rate when they did not.
+- **Suggested Fix:** Choose the texts from the executed method stored with the result.
+
+### CB-1724 — Mixed-model results still list the assumptions of the classical test
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/analysis/assumptions.rs` (`one_way_assumptions`); `crates/stats-core/src/common.rs`
+- **Evidence:** Reproduced: with one blank cell, the repeated-measures analysis switches to mixed-effects REML and says so in its title, but the assumptions still say that the classical F test assumes sphericity. The factorial version was only read.
+- **Trigger / Impact:** Repeated measures with missing values. The assumptions describe a test that did not run.
+- **Suggested Fix:** Build the assumptions from the executed method, together with CB-1723.
+
+### CB-1725 — Setting a page size on a landscape layout can swap width and height
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`layout.setSpec`)
+- **Evidence:** Reproduced on a landscape layout: `spec` with width 100 and height 200 gives a page of 200 × 100 mm. The same numbers as top-level parameters give 100 × 200 mm.
+- **Trigger / Impact:** Scripts that send a partial `spec`. The reply reports success.
+- **Suggested Fix:** Treat both forms alike, and set the orientation from the size.
+
+### CB-1726 — Changing the unit of a layout changes its physical size
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`layout.setSpec`)
+- **Evidence:** Reproduced: a layout 174 mm wide becomes 174 inches wide (12,528 pt) when only the unit is changed.
+- **Trigger / Impact:** Automation that switches units without repeating the size.
+- **Suggested Fix:** Convert the stored size when only the unit changes.
+
+### CB-1727 — Resizing a cropped picture changes the crop or fails
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/image.rs`
+- **Evidence:** Crop margins are kept in points. Reproduced: a crop of 50 out of 200 pt stays 50 pt when the width is halved, so half the picture is hidden instead of a quarter. A width of 40 pt gives an error about the crop margins.
+- **Trigger / Impact:** Shrinking a cropped picture to fit a panel.
+- **Suggested Fix:** Scale the crop margins with the picture.
+
+### CB-1728 — Deming regression is titled "Simple linear regression"
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/analysis` (`derive_auto_title`)
+- **Evidence:** Reproduced: a Deming analysis without a given title gets this name.
+- **Trigger / Impact:** The two methods cannot be told apart in the sheet list.
+- **Suggested Fix:** Add a title for Deming regression.
+
+### CB-1729 — Adding a layout panel drops some options
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/layout/panels.rs` (`layout.addPanel`)
+- **Evidence:** Reproduced: `badge_override` and `scale_percent` are ignored for tables, and `markdown` is ignored for graphs. The reply gives no `panel_id`.
+- **Trigger / Impact:** Scripts believe the panel was labelled or scaled, and must search for its identifier.
+- **Suggested Fix:** Apply or reject each option, and return the identifier.
+
+### CB-1730 — Panel settings survive when a layout's panels are replaced
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/layout/mod.rs` (`layout.setSpec`); `crates/format-core/src/archive/mod.rs`
+- **Evidence:** Reproduced: after `spec: {"items": []}`, the list of panels that keep their own axis label still holds "panel-2". The next panels are named panel-1 and panel-2, so the new second panel inherits the setting. By reading, opening a file has the same gap.
+- **Trigger / Impact:** A rebuilt layout behaves as if old settings were chosen for the new panels.
+- **Suggested Fix:** Remove settings for panels that no longer exist, as `layout.removePanel` does.
+
+### CB-1731 — Repeated-measures ANOVA gives two answers about grouped tables
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/analysis/descriptor` (`is_compatible_with`)
+- **Evidence:** Reproduced at function level: the compatibility check accepts grouped tables, while the listed table types are only column and multiple-variables tables. By reading, the Analyze dialog follows the list.
+- **Trigger / Impact:** Automation accepts a combination that the dialog hides.
+- **Suggested Fix:** Derive both answers from one table.
+
+##### Pass 2: hardening
+
+### CB-1732 — Outlier removal is ignored for Poisson and robust fits without notice
+- **Severity:** `P3`
+- **Location:** `crates/fit/src/solver/results.rs` (`effective_outlier_handling`)
+- **Evidence:** Reproduced: with outlier removal requested, the results of Poisson and robust fits do not mention outliers at all. The least-squares results do.
+- **Trigger / Impact:** The user believes outliers were checked and removed.
+- **Suggested Fix:** Reject the combination, or state in the results that the option was not used.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: layouts and analysis specifications
+
+- One reviewer read the layout commands, `batch.rs` and nearly all analysis specification files. Not viewed: about 150 lines of `table_core.rs`, about 200 lines of `descriptor/types.rs`, and test files.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all entries, apart from the parts marked as only read. CB-1723 and CB-1731 were reproduced at function level, not in the app.
+- Reported sound by the reviewer, not rerun: panel order and lettering, removing panels, atomic batches with undo, file defaults and the Deming calculation.
