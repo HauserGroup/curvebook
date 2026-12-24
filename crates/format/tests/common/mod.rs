@@ -100,6 +100,20 @@ pub fn make_nested_empty_array_json(prefix: &str, count: usize, suffix: &str) ->
 pub fn make_array_bomb_json(count: usize) -> Vec<u8> {
     make_nested_empty_array_json("[", count, "]")
 }
+
+/// CB-1955: Serialize a real valid XY `ProjectDocument`, verify the unmutated archive opens
+/// cleanly at `schema_version`, then replace only `x_cells` with `count` empty arrays.
+pub fn make_valid_xy_x_cells_bomb(title: &str, schema_version: u32, count: usize) -> Vec<u8> {
+    let mut doc = ProjectDocument::new(title).unwrap();
+    doc.add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 0, 1).unwrap())).unwrap()).unwrap();
+    let mut val = serde_json::to_value(&doc).unwrap();
+    val["schema_version"] = json!(schema_version);
+    let base_json = serde_json::to_string(&val).unwrap();
+    assert!(curvebook_format::open_project_bytes(&build_archive_zip(base_json.as_bytes(), schema_version, "Project", title)).is_ok());
+    let needle = format!(r#""x_cells":{}"#, serde_json::to_string(&val["data_sheets"][0]["archetype"]["Xy"]["x_cells"]).unwrap());
+    let (prefix, suffix) = base_json.split_once(&needle).expect("serialized valid XY x_cells");
+    make_nested_empty_array_json(&format!(r#"{prefix}"x_cells":["#), count, &format!("]{suffix}"))
+}
 pub fn pzfx_doc(inner: &str) -> String {
     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PrismFile>{inner}</PrismFile>")
 }

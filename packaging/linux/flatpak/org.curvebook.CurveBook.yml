@@ -1,6 +1,7 @@
 # Flatpak from-source manifest for CurveBook (Flathub submission).
 #
 # Local build:
+#   cargo xtask licenses --html
 #   python3 packaging/linux/flatpak/generate-cargo-sources.py
 #   flatpak-builder --user --install-deps-from=flathub --force-clean \
 #     build-flatpak packaging/linux/flatpak/org.curvebook.CurveBook.yml
@@ -49,6 +50,9 @@ modules:
       - install -Dm755 target/release/curvebook-cli /app/bin/curvebook-cli
       - install -Dm644 LICENSE-MIT /app/share/licenses/org.curvebook.CurveBook/LICENSE-MIT
       - install -Dm644 LICENSE-APACHE /app/share/licenses/org.curvebook.CurveBook/LICENSE-APACHE
+      - test -s licenses/THIRD-PARTY-LICENSES.html
+      - install -Dm644 licenses/THIRD-PARTY-LICENSES.html /app/share/licenses/org.curvebook.CurveBook/THIRD-PARTY-LICENSES.html
+      - install -Dm644 licenses/THIRD-PARTY-LICENSES.html /app/share/doc/curvebook/THIRD-PARTY-LICENSES.html
       - install -Dm644 /run/build/curvebook/fonts-stage/fonts/LiberationSans/OFL.txt /app/share/licenses/org.curvebook.CurveBook/OFL-LiberationSans.txt
       - install -Dm644 /run/build/curvebook/fonts-stage/fonts/LiberationSans/OFL.txt /app/share/doc/curvebook/OFL-LiberationSans.txt
       - install -Dm644 NOTICE /app/share/doc/curvebook/NOTICE

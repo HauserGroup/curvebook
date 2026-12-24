@@ -306,15 +306,16 @@ fn format_pzfx_export_reimport_and_decimal_comma_locale_equivalence() {
 
     // In `de-DE` `.pzfx` columns without a `Decimals` attribute, a single dot-grouped integer
     // (`"10.000"` at row 1, col 1) is currently parsed as `10.0` despite `"1.234,56"` and `"-2.500,25"`
-    // in the same column. Guard that known divergence with a strict xfail (`CB-125`) and verify
+    // in the same column. Guard that known divergence with an exact xfail (`CB-1956`) and verify
     // every other cell, header, exclusion flag, blank row, and paired subject ID matches.
     let de_sheet = &rep_de.document.data_sheets[0];
     let TableArchetype::Column(de_col) = &de_sheet.archetype else { panic!("expected Column") };
     let de_cell_1_1 = de_col.data_sets[1].cell(1, 0).cloned().unwrap_or_else(Cell::empty);
-    assert!(
-        !cells_equal(&de_cell_1_1, &Cell::number(10_000.0)),
-        "STRICT XFAIL UNEXPECTED PASS [CB-125] (PZFX direct de-DE `10.000` thousands parsing): \
-         tracked divergence is fixed — promote to full `assert_matches_canonical`"
+    assert_eq!(
+        de_cell_1_1,
+        Cell::number(10.0),
+        "STRICT XFAIL [CB-1956] (PZFX direct de-DE `10.000` thousands parsing): expected current value `10.0`; \
+         if this now parses as `10_000.0`, promote to full `assert_matches_canonical`"
     );
 
     let de_headers: Vec<&str> = de_col.data_sets.iter().map(|d| d.title.as_str()).collect();
