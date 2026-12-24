@@ -25,7 +25,10 @@ const TEST_READ_DOCS_FILES: &[&str] = &[
     "docs/file-formats.md",
     "docs/images/curvebook.png",
     "docs/index.html",
+    "docs/linux.html",
+    "docs/mcp-for-beginners.md",
     "docs/open-pzfx-files.html",
+    "docs/privacy.html",
     "docs/pzfx-format-specification.html",
     "docs/release/github-pages.md",
     "docs/release/releasing.md",
@@ -435,7 +438,10 @@ mod tests {
         assert_eq!(ci_prefixes, local_prefixes, "CB-1947: TEST_READ_DOCS_PREFIXES diverged between ci.yml and xtask/src/ci_quick.rs");
         assert!(is_workspace_wide("docs/reference/using-the-app.md"));
         assert!(is_workspace_wide("docs/file-formats.md"));
+        assert!(is_workspace_wide("docs/linux.html"));
+        assert!(is_workspace_wide("docs/mcp-for-beginners.md"));
         assert!(is_workspace_wide("docs/open-pzfx-files.html"));
+        assert!(is_workspace_wide("docs/privacy.html"));
         assert!(!is_workspace_wide("docs/ROADMAP.md"));
 
         // CB-1948: All three git-diff callers must pass `--no-renames`, and `changed_files` must emit both old and new paths.
