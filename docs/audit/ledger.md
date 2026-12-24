@@ -2271,3 +2271,161 @@ No finding recorded.
 - One reviewer read all production code in `crates/transform`, and in `crates/transform-curve` the calculus, smoothing and LOWESS code and `auc.rs` to about line 900. The rest of `auc.rs`, the other spline files and the tests were not read.
 - Reproduced with temporary probes in `curvebook-engine`, removed afterwards: all fourteen findings, apart from the parts marked as only read.
 - Reported sound by the reviewer, not rerun: area under the curve, derivatives, smoothing, curve extraction, randomization, simulation, link cycles and limits, and the other conversions.
+
+#### Section: analysis and graph commands
+
+##### Pass 1: bugs
+
+### CB-1685 — Changing the selected columns of an analysis can leave the old variable in use
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/analysis/spec_build.rs` (`persist_default_mv_columns`), `compare_groups.rs`, `survival_multivariate.rs` and `regression_fit/mod.rs` in the same folder
+- **Evidence:** For Multiple Variables tables, the columns chosen by default are stored in separate fields that override the selection. Reproduced with Group, Weight and Height: a Welch t test uses Height (P = 1.0). `analysis.updateParams` with columns 0 and 1 succeeds and stores that selection, but still tests Height. A new analysis of the same columns tests Weight (P = 0.0012). Survival, regression and `analysis.retargetData` were only read.
+- **Trigger / Impact:** The update is reported as successful, but the result is for a variable the user did not choose.
+- **Suggested Fix:** Clear the default columns when the selection or source changes, or record which ones the user set.
+
+### CB-1686 — A custom equation is reported under the name of the built-in model it replaced
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/analysis/regression_fit/mod.rs` (`reconcile_updated_nonlinear_equation_id`), `crates/methods-report/src/describe_regression.rs` (`resolve_equation_description`)
+- **Evidence:** Reproduced: a 4PL fit updated with `custom_dsl: "Y = A*X + B"` fits the line, but the title still says 4PL, and the methods report names the four-parameter model followed by "Equation: Y = A*X + B".
+- **Trigger / Impact:** Contradictory methods text that can be copied into a paper.
+- **Suggested Fix:** Replace the equation ID when only the equation text changes, and name it as custom in the report.
+
+### CB-1687 — The histogram's Y title can describe a different quantity than the bars
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/graph/runners/mod.rs` (`configure_histogram_from_frequency_spec`), `crates/engine/src/cmd/graph_presets.rs` (`apply_graph_preset_inner`), `crates/chart-core/src/histogram.rs` (`extract_from_frequency_result`)
+- **Evidence:** The title comes from the analysis, while the bars follow the graph's cumulative setting. Reproduced in the stored graph: counts with the cumulative preset are titled "Number of values", and cumulative counts with the plain preset are titled "Cumulative count". That the drawing follows the graph setting was read.
+- **Trigger / Impact:** Choosing a preset that differs from the analysis gives a mislabelled figure.
+- **Suggested Fix:** Set the title from the quantity that is drawn, unless the user wrote their own.
+
+### CB-1688 — Word export leaves out the notes under result tables
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/ooxml.rs` (`result_sheet_to_docx_tabs`, `append_report_blocks_to_docx`), `crates/format-xlsx/src/ooxml/docx.rs`
+- **Evidence:** Reproduced with a Welch ANOVA: the notes naming the test and the Games–Howell correction are missing from the document, also with the full report included. No warning is given.
+- **Trigger / Impact:** Every exported result with notes. Information about corrections and assumptions is lost.
+- **Suggested Fix:** Write the notes below each table.
+
+### CB-1689 — `graph.setSpec` ignores linked axes
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/graph/runners/mod.rs` (`exec_graph_set_spec`)
+- **Evidence:** Reproduced with two graphs whose Y axes are linked. A logarithmic scale is refused by `graph.setAxes`, but `graph.setSpec` applies it to one graph only. New limits of 1 to 50 update both graphs through `setAxes`. Through `setSpec` they apply to one graph (1–50 against 0–70), or, when the link has fixed limits, are stored but not drawn.
+- **Trigger / Impact:** Scripted edits. Panels presented as sharing an axis no longer do.
+- **Suggested Fix:** Apply the checks and synchronisation of `setAxes`.
+
+### CB-1690 — Linking axes does not align graphs that have their own limits
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/runners/axes_advisories.rs` (`exec_graph_link_axes`)
+- **Evidence:** Reproduced with limits 0–10 and 0–100: linking succeeds, and the graphs are still drawn with those different ranges.
+- **Trigger / Impact:** Linked panels with different scales, without a warning.
+- **Suggested Fix:** Use a shared range, or warn.
+
+### CB-1691 — Choosing a multiple-comparison method by name changes the control group
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/analysis/compare_groups.rs` (`apply_multiplicity_override`)
+- **Evidence:** Reproduced with the third group as control: changing Holm to Dunnett makes the first group the control. Changing Dunnett, with the third group as control, to Holm removes the control, so 3 comparisons are reported instead of 2.
+- **Trigger / Impact:** The method change silently changes which comparisons are made.
+- **Suggested Fix:** Carry the control over when both methods support one.
+
+### CB-1692 — Clearing a one-sided alternative leaves a one-sided test in the other direction
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/analysis/compare_groups.rs` (`apply_compare_groups_overrides`), `crates/doc/src/analysis/biostats.rs` (`effective_alternative`)
+- **Evidence:** Reproduced with an unpaired t test: P is 0.0025 two-sided and 0.0013 with `alternative: "less"`. Setting `alternative: null` then gives 0.9987, the "greater" test. By reading: `two_tailed: true` together with `"less"` is accepted.
+- **Trigger / Impact:** Scripts that reset the option by sending null.
+- **Suggested Fix:** Return to a two-sided test on null, and refuse contradictory options.
+
+### CB-1693 — `analyze.run` does not mention failed analyses
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/analysis/mod.rs` (`exec_analyze_run`)
+- **Evidence:** Only the number of recalculated sheets is returned. Reproduced with a t test that failed because its data were removed: the command succeeds with `recalculated_sheets: 0` and nothing else.
+- **Trigger / Impact:** Scripts take the project to be up to date.
+- **Suggested Fix:** Return the failed sheets and warnings, as other commands do.
+
+### CB-1694 — CSV export does not warn that a result is out of date
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/export/tabular.rs` (`export_csv_artifact`)
+- **Evidence:** Reproduced with a result waiting for recalculation: Word export returns `pending_result_sheet`, `table.exportCsv` returns no warning.
+- **Trigger / Impact:** Outdated numbers can be exported unnoticed.
+- **Suggested Fix:** Add the same warning to CSV, TSV and JSON export.
+
+### CB-1695 — Marker changes on raincloud plots are accepted but not applied
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/axis_series_patch.rs` (`apply_marker_to_gdo`)
+- **Evidence:** Plot types without a listed case are checked against a temporary marker that is then discarded. Reproduced: setting the size to 13 pt succeeds, and the series is unchanged.
+- **Trigger / Impact:** Raincloud plots, which do have markers.
+- **Suggested Fix:** Handle raincloud, and return an error for types without markers.
+
+### CB-1696 — An error bar choice is dropped on stacked graphs
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph_presets.rs` (`validate_graph_preset_options`, `apply_graph_preset_inner`)
+- **Evidence:** The option is checked against the default arrangement but applied to the current one. Reproduced: `graph.setKind` with `kind: "grouped"` and `error_bar_metric: "Sem"` on a stacked graph succeeds and returns `error_bar_metric: null`.
+- **Trigger / Impact:** The request is ignored without a reason.
+- **Suggested Fix:** Check against the arrangement that will be used.
+
+### CB-1697 — An invalid graph type is ignored when a preset is given
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/runners/mod.rs` (`exec_graph_set_kind`, `exec_graph_create`)
+- **Evidence:** Reproduced with `graph.setKind` and the preset `col.violin`: both `kind: "no_such_kind"` and `kind: "survival"` succeed and give a column graph. `graph.create` was only read.
+- **Trigger / Impact:** Mistakes in scripts stay hidden.
+- **Suggested Fix:** Refuse unknown types and types the preset does not support.
+
+### CB-1698 — Resetting the style keeps the old palette position
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph_presets.rs` (`apply_graph_preset_inner`)
+- **Evidence:** Reproduced: a series bound to palette position 3 gets the colour of position 0 after a reset, but stays bound to 3. By reading: the style override flags are kept too, and a later palette change can use the old position.
+- **Trigger / Impact:** Colours can jump on the next palette change.
+- **Suggested Fix:** Reset the position and the flags with the colour.
+
+### CB-1699 — Comparison brackets can be added for groups that do not exist
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/overlays.rs` (`exec_graph_add_comparison_brackets`)
+- **Evidence:** Reproduced with a three-group ANOVA: a bracket between groups 7 and 9 is accepted and counted as added.
+- **Trigger / Impact:** The command reports success for a comparison the result does not contain.
+- **Suggested Fix:** Require the pair to be in the result.
+
+### CB-1700 — Proportional resizing leaves the width of lines and arrows unchanged
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/graph/helpers.rs` (`resize_graph_annotation`, `resize_graph_spec`)
+- **Evidence:** Reproduced: axis and bar outlines are scaled by 0.99, while a 2 pt arrow stays at 2 pt. By reading: the font of embedded tables and the sizes in the figure style are not scaled either.
+- **Trigger / Impact:** Proportions change, most visibly with large size changes.
+- **Suggested Fix:** Scale every stored size in this mode.
+
+##### Pass 2: hardening
+
+### CB-1701 — Two programs can overwrite each other's saved equations
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/equation_library.rs` (`save`, `delete`, `persist_store`)
+- **Evidence:** By reading. The library is loaded, changed and written back without a lock or a check that the file is unchanged.
+- **Trigger / Impact:** The desktop app and an automation server saving equations at the same moment. One equation is lost.
+- **Suggested Fix:** Write only if the file still matches what was loaded, and otherwise load it again and retry.
+
+##### Pass 3: performance
+
+### CB-1702 — Exporting linked graphs takes quadratic time
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/lib.rs` (`resolve_linked_graph_for_compile`)
+- **Evidence:** Every graph recalculates the range of all graphs in its link group. Reproduced with 3 × 400 values per graph, development build, one run:
+
+  | Graphs | Preparing all, unlinked | Preparing all, linked | PDF, unlinked | PDF, linked |
+  |---|---|---|---|---|
+  | 5 | 8.5 ms | 16.9 ms | 89 ms | 82 ms |
+  | 10 | 11.2 ms | 57.8 ms | 165 ms | 188 ms |
+  | 20 | 22.4 ms | 202.9 ms | 313 ms | 500 ms |
+- **Trigger / Impact:** Noticeable only with many linked graphs or large tables.
+- **Suggested Fix:** Calculate each group's range once per export.
+
+##### Pass 4: simplification
+
+### CB-1703 — Export code is duplicated, and one PDF route is used only by tests
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/export/pdf.rs`, `raster.rs` and `ooxml.rs`
+- **Evidence:** By reading. The `all_graphs` and `sheet_ids` routes repeat the same work, and only the first falls back to the project title. No production code sets `all_graphs`. The check for transparent fills is written twice.
+- **Trigger / Impact:** The copies already differ.
+- **Suggested Fix:** Turn `all_graphs` into a list of sheets and use one route. Share the transparency check.
+
+#### Coverage: analysis and graph commands
+
+- One reviewer read the apply pipeline, the end of graph remapping, the analysis, graph and info commands, and the engine services except `batch.rs`. Tests were not audited.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1685 to CB-1700 and CB-1702, apart from the parts marked as only read. CB-1701 and CB-1703 were only read.
+- The reviewer rated CB-1685 as P2. It is recorded as P1 because an explicit choice of variable is ignored without an error.
+- Rejected: a project with an unknown file extension reporting an unrelated error. Tried with a newer file version and with damaged content; both gave the right message.
+- Not settled: the histogram setup when one graph is created per data set, and `graph.setSeries` entries that name no series.
+- Reported sound by the reviewer, not rerun: protection of frozen results, overlay source checks, point style remapping, image insertion, constants, fit diagnostics, strict export, and export size limits.
