@@ -95,7 +95,14 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
                 let compatible = draft.source_table_kind.is_none_or(|k| opt.compatible_tables.contains(&k));
                 let resp = render_graph_type_card(ui, gctx, opt, card_w, selected, compatible);
                 if resp.clicked() && !selected {
+                    let prev_supports_eb = curvebook_engine::cmd::graph_presets::find_graph_preset(&draft.selected_option_id)
+                        .is_some_and(|p| p.supports_error_bars_for(p.graph_kind, p.grouped_arrangement));
+                    let next_supports_eb = curvebook_engine::cmd::graph_presets::find_graph_preset(opt.id)
+                        .is_some_and(|p| p.supports_error_bars_for(p.graph_kind, p.grouped_arrangement));
                     draft.selected_option_id = opt.id.to_owned();
+                    if !prev_supports_eb && next_supports_eb && !draft.error_bar_enabled {
+                        draft.error_bar_enabled = true;
+                    }
                     dirty = true;
                 }
             }

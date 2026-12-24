@@ -1185,8 +1185,9 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     .into();
     doc_rv.result_sheets.push(rrv);
     let mut arv = app_from_doc(doc_rv);
-    arv.canvas_dialogs.result_view.active_tab_index = 99;
     let rv_rs = arv.document().result_sheet(&SheetId::new("rv-1")).unwrap().clone();
+    arv.canvas_dialogs.result_view.sync_with_result(&rv_rs);
+    arv.canvas_dialogs.result_view.active_tab_index = 99;
     arv.canvas_dialogs.result_view.sync_with_result(&rv_rs);
     assert_eq!(arv.canvas_dialogs.result_view.active_tab_index, 1);
 
