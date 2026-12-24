@@ -5192,3 +5192,5 @@ No finding recorded.
 #### Coverage: remaining tooling and test-helper files
 
 Read: nearly all of the remaining `xtask` modules and the shared test helpers. Not read: the end of `scan_util.rs`, `null_oracle.rs`, `render_parity.rs` and the separate test files of two gates (some of these were covered in the first tooling section). Checked and in order: generated-file checks, the build lock, the archive reader, the brand scan and the number and hash helpers. The page builder was not run here.
+
+_Remediation: every finding in this wave (`CB-1985`–`CB-1998`: 14 findings — 0 `P1`, 4 `P2`, 10 `P3`; combined across Waves 1–4 completing all 497/497 findings `CB-1502`–`CB-1998`: 29 `P1`, 212 `P2`, 256 `P3`) is fixed and verified on branch `fix/post-66bcaf8d-wave` (descended from ledger-only `audit/post-66bcaf8d-wave`)._
