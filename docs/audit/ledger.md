@@ -3042,3 +3042,293 @@ No finding recorded. Two texts are out of date: `analyses/registry.rs:105` and `
 - Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1761, CB-1762 and CB-1767 to CB-1769. CB-1763 to CB-1766 were only read; no archive with these features was built.
 - Reported sound by the reviewer, not rerun: mapping of post-tests, control columns and selected pairs, one-tailed designs, FDR levels, read-only marking, disagreement warnings, error order, and archive limits.
 - Not settled: whether blank lines in the stored data can shift row exclusions, and how files with CV values are read.
+
+#### Section: delimited text, spreadsheets and Word tables
+
+##### Pass 1: bugs
+
+### CB-1770 — Excluded text cells become active again after a CSV round trip
+- **Severity:** `P2`
+- **Location:** `crates/format-core/src/csv/mod.rs` (`write_cell`, `can_export_excluded_text_unquoted`); `crates/format-core/src/import_common.rs` (`assemble_tabular_datasheet`); `crates/doc/src/delimited.rs` (`parse_delimited_field_cell_with_mode`)
+- **Evidence:** The export marks an excluded text cell with an asterisk. The import of a text column in a "multiple variables" table keeps the asterisk as part of the text and does not exclude the cell. There is no warning.
+- **Trigger / Impact:** A group column "ctrl", "drug" and an excluded "ctrl" comes back as "ctrl", "drug" and an active "ctrl\*". An analysis by group now has an extra group and an extra observation. Similarly, `5.1`, `5.3*`, `n/d*` import as three active texts.
+- **Suggested Fix:** Treat a trailing asterisk as an exclusion in text columns too, and escape a real one on export; at least warn.
+
+### CB-1771 — Result tables in Word show rounded values
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/ooxml.rs` (`format_docx_number`)
+- **Evidence:** Every number that is not whole is rounded to four significant figures. Whole numbers keep all digits.
+- **Trigger / Impact:** For the values 12345.6, 12340.1, 12399.2 and 12377 the exported table gives the mean as 12370 (correct: 12365.475), the minimum as 12340 (12340.1) and the maximum as 12400 (12399.2). In the next column the minimum is 12344, exact, but its 25% percentile is 12340. The rounding looks like real digits, and nothing in the document mentions it.
+- **Suggested Fix:** Use the number format of the results view. If digits must be limited, never round before the decimal point.
+
+### CB-1772 — Column titles lose everything after their last colon when replicates are chosen
+- **Severity:** `P2`
+- **Location:** `crates/format-core/src/csv/import.rs` (title assembly, `strip_subcol_suffix`); `crates/format-xlsx/src/xlsx/builder.rs` (`format_header_title`)
+- **Evidence:** With more than one subcolumn, a title is cut at its last colon, meant for "Control:Y1", without checking that a known subcolumn name follows.
+- **Trigger / Impact:** A grouped table with two replicates and the headings "Dilution 1:10" and "Dilution 1:100" gets two data sets with the same name, "Dilution 1". No warning. The groups can no longer be told apart. Excel import uses the same rule (by reading).
+- **Suggested Fix:** Cut only when a known subcolumn name follows the colon.
+
+### CB-1773 — Date headings in Excel files are imported as serial numbers
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/xlsx/builder.rs` (`bounded_header_text`, `emit_date_time_column_warning`)
+- **Evidence:** Headings use the raw number. The check for date formats starts below the header.
+- **Trigger / Impact:** Headings 1 March and 2 March 2024 give data sets named "45352" and "45353", without a warning.
+- **Suggested Fix:** Format date headings as dates.
+
+### CB-1774 — Rows hidden in Excel are imported without a notice
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/xlsx/worksheet.rs` (`parse_row_attr`)
+- **Evidence:** Only the row number is read; `hidden` is ignored.
+- **Trigger / Impact:** A row with the value 999 that is hidden, for example by a filter, becomes a normal data row, with no warning.
+- **Suggested Fix:** Keep the rows, and warn with their number.
+
+### CB-1775 — One error cell changes the kind of table that Excel import creates
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/xlsx/builder.rs` (`infer_xlsx_table_kind`)
+- **Evidence:** Error cells count as text when the kind is chosen.
+- **Trigger / Impact:** Columns X and Y with one `#DIV/0!` in Y become a "multiple variables" table with a categorical Y. With that cell empty the same sheet becomes an XY table. A warning names the error cell but not this consequence.
+- **Suggested Fix:** Treat error cells as empty when choosing the kind.
+
+### CB-1776 — Codes in a file's opening lines are changed into numbers
+- **Severity:** `P3`
+- **Location:** `crates/format-core/src/preamble.rs` (`parse_preamble_constant_value`)
+- **Evidence:** Any value that reads as a number is stored as one.
+- **Trigger / Impact:** With "read details from the opening lines" on, `Batch: 007` is stored as 7 and `Plate: 12E4` as 120000. The original text is not kept, and there is no warning.
+- **Suggested Fix:** Keep the text when it starts with a zero or contains an exponent.
+
+### CB-1777 — A "sep=;" line is read as the heading row
+- **Severity:** `P3`
+- **Location:** `crates/format-core/src/csv/import.rs`
+- **Evidence:** This first line, which spreadsheet programs use to state the separator, is not recognised.
+- **Trigger / Impact:** `sep=;` followed by "Dose;Resp" gives an X column titled "sep=" and a first data row holding the texts "Dose" and "Resp".
+- **Suggested Fix:** Recognise the line, use the separator and skip the line.
+
+##### Pass 2: hardening
+
+### CB-1778 — Word export allows more columns than Word can open
+- **Severity:** `P3`
+- **Location:** `crates/format-xlsx/src/ooxml/docx.rs` (`write_native_table`)
+- **Evidence:** The limit is 9,360 columns. Word documents a limit of 63. By reading; no file was opened in Word.
+- **Trigger / Impact:** A wide correlation matrix may give a document that Word refuses or repairs.
+- **Suggested Fix:** Split tables above 63 columns, or refuse with a clear message.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: delimited text, spreadsheets and Word tables
+
+- One reviewer read the production code for CSV, Excel import, Word and PowerPoint export, plate files, the format registry, versioned files, workspaces, thumbnails and images. The last 75 lines of `schemas.rs` were not read.
+- Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1770 to CB-1777.
+- Rejected after checking: "result CSV holds only the first tab". The desktop and command-line exports include all tabs unless one is chosen.
+- Reported sound by the reviewer, not rerun: number parsing, text decoding, 1904 dates, shared strings, long-format CSV, JSON and plate files.
+
+#### Section: figure export (SVG, PDF, images, EMF)
+
+##### Pass 1: bugs
+
+### CB-1779 — An image exported with a pixel width opens at the wrong physical size
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/resolve.rs` (`resolve_strict_raster_target`)
+- **Evidence:** When only the pixel size is given, the file is still marked as 300 dpi. The other sizing function calculates the real value.
+- **Trigger / Impact:** `export.png` of a 3.5-inch figure with `width_px: 2400` is marked 300 dpi and so opens 8 inches wide; the real resolution is 686 dpi. Placed at "actual size", all text and lines are 2.3 times too large.
+- **Suggested Fix:** Calculate the dpi from pixels and figure size when none is given, and share one function.
+
+### CB-1780 — A font chosen inside a text is ignored in PDF and image exports, without a warning
+- **Severity:** `P2`
+- **Location:** `crates/text/src/shaping/ot_shape.rs` (`resolve_export_face_tier`); `crates/pdf/src/writer/fonts.rs` (`split_span_into_pdf_segments`)
+- **Evidence:** The main export font is always tried first, without looking at the font asked for. SVG and EMF write the requested name. By reading.
+- **Trigger / Impact:** `<font="Georgia">Dose</font>` is Georgia in SVG but the standard font in PDF and PNG. The same figure differs by format, and no message says so.
+- **Suggested Fix:** Look for the named font first; if it is missing, warn.
+
+### CB-1781 — EMF export draws see-through lines and text as solid without a warning
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/services/export/raster.rs` (`export_emf_artifact`); `crates/engine/src/services/export/ooxml.rs` (`render_ooxml_figure`)
+- **Evidence:** The warning about lost transparency looks only at fills, not at lines or text. By reading. Related to CB-1703.
+- **Trigger / Impact:** Overlapping half-transparent curves are replaced by solid mixed colours, also in Word and PowerPoint exports, without a message.
+- **Suggested Fix:** Include lines and text in the check.
+
+### CB-1782 — Right-to-left text may be reversed in EMF files
+- **Severity:** `P3`
+- **Location:** `crates/render/src/emf/text.rs` (`emit_text`)
+- **Evidence:** Letters are written in display order without telling the reader so. Windows normally orders right-to-left text itself, which would reverse it a second time. By reading; no file was opened on Windows. A test in `raster_and_emf_fidelity.rs` expects the present order.
+- **Trigger / Impact:** Hebrew or Arabic labels could be mirrored in Office.
+- **Suggested Fix:** Check one file on Windows; then write logical order, or draw such text as outlines.
+
+### CB-1783 — Sharp corners differ between export formats
+- **Severity:** `P3`
+- **Location:** `crates/pdf/src/writer/stream.rs` (`emit_stroke_style`); `crates/render/src/emf/handles.rs` (`acquire_pen`); `crates/render/src/rasterizer/vello_backend.rs` (`MITER_LIMIT`)
+- **Evidence:** Images and SVG cut off sharp corners at a limit of 4. PDF and EMF never set the limit, so their default of 10 applies. By reading.
+- **Trigger / Impact:** A sharp peak in a thick line is flat in PNG and SVG and has a long spike in PDF, up to five line widths.
+- **Suggested Fix:** Write the limit of 4 in PDF and EMF.
+
+### CB-1784 — Large pictures look jagged in image exports but smooth on screen
+- **Severity:** `P3`
+- **Location:** `crates/render/src/rasterizer/vello_backend.rs` (`draw_raster_image`)
+- **Evidence:** Gradual shrinking is switched on only for the screen. Exports sample the full picture directly, and copy all its pixels for each draw. By reading.
+- **Trigger / Impact:** A 4000-pixel micrograph in a small panel can show jagged edges and moiré in the published PNG or TIFF.
+- **Suggested Fix:** Use the screen method for exports too.
+
+### CB-1785 — EMF files do not choose how pictures are scaled
+- **Severity:** `P3`
+- **Location:** `crates/render/src/emf/mod.rs` (`emit_setup_records`)
+- **Evidence:** No stretch mode is written. The Windows default keeps the darker pixels when it shrinks a colour picture. By reading; not opened on Windows.
+- **Trigger / Impact:** Placed images may look dark or coarse in Office.
+- **Suggested Fix:** Write the half-tone mode at the start of the file.
+
+### CB-1786 — See-through colours in EMF are mixed with the wrong background after 512 filled shapes
+- **Severity:** `P3`
+- **Location:** `crates/render/src/emf/path.rs`; `crates/render/src/emf/mod.rs` (`effective_under_color`)
+- **Evidence:** Only the first 512 filled shapes are remembered. Later ones are ignored when a colour is mixed. By reading.
+- **Trigger / Impact:** In a dense figure, a pale band over a dark bar drawn as shape 600 is mixed with white. The general flattening warning does appear.
+- **Suggested Fix:** Keep the latest shapes instead of the first.
+
+##### Pass 2: hardening
+
+### CB-1787 — Two export limits are reported or described wrongly
+- **Severity:** `P3`
+- **Location:** `crates/svg/src/writer/path.rs` (`write_path_d_into`); `crates/render/src/emf/mod.rs` (`MAX_EMF_CLIP_DEPTH`)
+- **Evidence:** An SVG path that is too long gives "invalid scene" instead of "resource limit". The EMF limit for nested clips is 64, although its comment says that it equals the image limit, which is 256.
+- **Trigger / Impact:** Callers cannot tell a size limit from a damaged figure, and a deeply nested figure exports as PNG but not as EMF.
+- **Suggested Fix:** Return the limit error, and share one constant.
+
+##### Pass 3: performance
+
+No separate finding. See the picture copy in CB-1784.
+
+##### Pass 4: simplification
+
+### CB-1788 — Unused and repeated code in figure export
+- **Severity:** `P3`
+- **Location:** `crates/pdf/src/writer/stream.rs` (`has_close`); `crates/engine/src/services/export/resolve.rs` and `crates/render/src/rasterizer/mod.rs` (`from_scene_capped`)
+- **Evidence:** Glyph outlines are always closed, so the branch that strokes them never runs. The image size is calculated in two places, which led to CB-1779.
+- **Trigger / Impact:** Maintenance cost, and rules that differ.
+- **Suggested Fix:** Remove the branch and keep one sizing function.
+
+#### Coverage: figure export (SVG, PDF, images, EMF)
+
+- One reviewer read the production code of `crates/svg`, `crates/pdf` and `crates/render` except the end of `mipmap.rs`, the scene types, and the engine's export services. No exported file was opened in another program.
+- Reproduced with a temporary probe: CB-1779. The code behind the others was read again before recording.
+- Reported sound by the reviewer, not rerun: PDF cross-references, widths and text maps, EMF record sizes, TIFF tags, fill rules, clipping, line caps, rotation, superscripts and transparency in PDF and SVG.
+
+#### Section: text, labels and fonts
+
+##### Pass 1: bugs
+
+### CB-1789 — Footnote and significance stars disappear from labels
+- **Severity:** `P2`
+- **Location:** `crates/text/src/markup/parser.rs` (`handle_asterisk_run`, `find_closing_star_run`)
+- **Evidence:** A star directly after a word and before punctuation may start italic text. The function promises to keep unpaired significance stars, but two marked words form a pair.
+- **Trigger / Impact:** "Drug A\*, Drug B\*" is shown as "Drug A, Drug B", with ", Drug B" in italics. "IC50\*, EC50\*" loses both stars. This applies to legends, tick labels, titles and annotations.
+- **Suggested Fix:** Let a star before punctuation open italics only at the start or after a space or punctuation.
+
+### CB-1790 — "10^-6.5" is drawn as 10⁻⁶ followed by ".5"
+- **Severity:** `P2`
+- **Location:** `crates/text/src/markup/parser.rs` (`scan_script_token`)
+- **Evidence:** A superscript without braces ends at the decimal point. `10^{-6.5}` is correct.
+- **Trigger / Impact:** The label "10^-6.5 M", a common half-log dose, shows 10⁻⁶.5 M. The figure states another number.
+- **Suggested Fix:** Continue over a point that is followed by a digit.
+
+### CB-1791 — Fractions next to other text change their value
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/parser.rs` (`emit_parsed_fraction`, `needs_fraction_parens`)
+- **Evidence:** Fractions are written on one line as "a/b" without looking at the text around them.
+- **Trigger / Impact:** `3\frac{1}{2}` is shown as "31/2". `\frac{1}{2}x` and `\frac{1}{2x}` both become "1/2x".
+- **Suggested Fix:** Add parentheses when a letter or digit touches the fraction, and around a denominator with several factors.
+
+### CB-1792 — Moving by word gets stuck on letters with an accent mark, such as x̄
+- **Severity:** `P3`
+- **Location:** `crates/text/src/edit/cursor.rs` (`move_word_right`); `crates/text/src/edit/mod.rs` (`is_word_char`, `next_word`, `word_at`)
+- **Evidence:** The word ends between the letter and its mark, and the cursor is then moved back to the start of the letter.
+- **Trigger / Impact:** In "x̄ value" with the cursor at the start, Option+Right does not move it. By reading, deleting a word there removes only the "x" and leaves the bar.
+- **Suggested Fix:** Count marks as part of the word before them.
+
+### CB-1793 — Right-to-left labels are measured with other letter shapes than are drawn
+- **Severity:** `P3`
+- **Location:** `crates/text/src/shaping/ot_shape.rs` (`measure_span_line_em_with_ctx`)
+- **Evidence:** Drawing reorders the text first; measuring does not, so the shaper chooses starting and ending forms the wrong way round. By reading.
+- **Trigger / Impact:** Centring and legend boxes for Arabic labels use a wrong width. The size of the error depends on the font.
+- **Suggested Fix:** Reorder before measuring too.
+
+### CB-1794 — Persian words are joined wrongly in exported figures
+- **Severity:** `P3`
+- **Location:** `crates/text/src/glyph_paths/mod.rs`; `crates/text/src/metrics/mod.rs` (`is_invisible_ignorable_char`)
+- **Evidence:** The invisible characters that prevent or force joining are removed before the letters are shaped. The screen path keeps their effect. By reading.
+- **Trigger / Impact:** The export joins letters that the screen shows apart, which is a spelling error in Persian.
+- **Suggested Fix:** Pass these two characters to the shaper with zero width.
+
+### CB-1795 — `\varepsilon` and `\varphi` show the wrong form of the letter
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/entities.rs` (`lookup_greek_escape`)
+- **Evidence:** They give ϵ and ϕ; in TeX they mean ε and φ. The methods report writes ε as `\varepsilon`.
+- **Trigger / Impact:** Text copied from a methods report into a label changes its symbol.
+- **Suggested Fix:** Swap the backslash forms and leave the HTML names.
+
+### CB-1796 — Dollar signs disappear when a label holds two prices per unit
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/parser.rs` (`is_math_mode_content`)
+- **Evidence:** The text between two dollar signs counts as mathematics if it contains "/" or "-".
+- **Trigger / Impact:** "Cost ($/kg) and Price ($/L)" becomes "Cost (/kg) and Price (/L)".
+- **Suggested Fix:** Reject a match with unbalanced parentheses.
+
+### CB-1797 — Some font names print the formatting code in the figure
+- **Severity:** `P3`
+- **Location:** `crates/text/src/markup/textbox.rs` (`sanitize_font_family_attr`); `crates/text/src/markup/parser.rs`
+- **Evidence:** The writer accepts names that the reader refuses: commas, letters outside ASCII, and more than 48 characters.
+- **Trigger / Impact:** Setting the font "Foo, Bar" through `ui.text.setFont` shows `<font="Foo, Bar">Label` in the figure.
+- **Suggested Fix:** Use one rule for both, and return an error for a refused name.
+
+### CB-1798 — Antilog tick labels show nine digits
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/ticks.rs` (`format_tick_series_rich`)
+- **Evidence:** The limit of four digits applies to natural-log and reciprocal axes only. By reading.
+- **Trigger / Impact:** A tick at −6.5 reads 3.16227766×10⁻⁷. Such labels collide and suggest precision that is not there.
+- **Suggested Fix:** Use four digits here too.
+
+### CB-1799 — ¼, ½ and ¾ look the same when no font has them
+- **Severity:** `P3`
+- **Location:** `crates/text/src/glyph_paths/stroke_tables.rs` (line 348)
+- **Evidence:** One drawing, a slash with two dots, serves all three, and they are reported as available.
+- **Trigger / Impact:** "¼ dose" and "¾ dose" cannot be told apart in the built-in fallback.
+- **Suggested Fix:** Draw the digits, or report the characters as missing.
+
+### CB-1800 — Backspace splits flags and emoji with a skin tone
+- **Severity:** `P3`
+- **Location:** `crates/text/src/edit/cursor.rs` (`is_cluster_extender`)
+- **Evidence:** Skin tones and flag pairs are not treated as one character. For a flag, moving left stops in its middle.
+- **Trigger / Impact:** Half a character is left behind.
+- **Suggested Fix:** Add both rules.
+
+##### Pass 2: hardening
+
+No finding recorded.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+### CB-1801 — A second reader for font substitution tables is used only by tests
+- **Severity:** `P3`
+- **Location:** `crates/text/src/opentype.rs`; `crates/text/src/metrics/sfnt_parse.rs` (`script_metrics`)
+- **Evidence:** `substitute_single`, `resolve_script_run` and `substitute_tabular_numerals` have no caller outside the crate's own files and tests.
+- **Trigger / Impact:** Extra code to maintain, with tests that protect no drawn output.
+- **Suggested Fix:** Remove it.
+
+### CB-1802 — Tick number formats are written twice and have drifted apart
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/ticks.rs`; `crates/text/src/number.rs`
+- **Evidence:** Both have power-of-ten, scientific and engineering formats, one with three decimals and one with up to nine.
+- **Trigger / Impact:** The same value shows a different number of digits by format.
+- **Suggested Fix:** Keep the version in `curvebook-text` and pass the number of digits.
+
+#### Coverage: text, labels and fonts
+
+- One reviewer read all production code in `crates/text` except part of `stroke_tables.rs` (Greek and Cyrillic shapes) and the start of `opentype.rs`.
+- Reproduced with a temporary probe: CB-1789 to CB-1792, CB-1795 to CB-1797 and CB-1800. For CB-1797 only the label was drawn; the command was read.
+- Reported sound by the reviewer, not rerun: rounding and exponents in numbers, locale separators, limits for damaged fonts, font embedding, and style runs during editing.
