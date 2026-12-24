@@ -11,8 +11,8 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    AnalysisSpec, Cell, CurveCalculusOp, CurveCalculusSpec, DataSheet, MAX_TITLE_BYTES, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
+    AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CurveCalculusOp, CurveCalculusSpec, DataSheet, MAX_TITLE_BYTES, ResultCell,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
 };
 use curvebook_math::{normalize_zero, sum};
 
@@ -187,16 +187,25 @@ pub fn execute_curve_calculus_cancellable(
     let data_id = ctx.output_id.clone().unwrap_or_else(|| bounded_suffixed_str(analysis.id.as_str(), "-curve", MAX_SHEET_ID_BYTES));
     let data_title =
         ctx.output_title.clone().unwrap_or_else(|| bounded_suffixed_str(analysis.effective_title(), " (Curve Calculus)", MAX_TITLE_BYTES));
-    let (derived_sheet, series_curves) = apply_curve_calculus_selected(xy, &active_cols, op, &data_id, &data_title, cancelled)?;
+    let (derived_sheet, series_curves, skipped_series) = apply_curve_calculus_selected(xy, &active_cols, op, &data_id, &data_title, cancelled)?;
 
     let op_label = curve_calculus_op_label(spec.operation);
-    let summary_tab = build_curve_calculus_summary_tab(xy, &active_cols, &series_curves, &op_label);
+    let summary_tab = build_curve_calculus_summary_tab(xy, &active_cols, &series_curves, &skipped_series, &op_label);
     let values_tab = build_curve_calculus_values_tab(&derived_sheet, &op_label);
 
     let mut sheet = ResultSheet::new(analysis.clone())?;
     sheet.status = ResultStatus::UpToDate;
     sheet.tabs.push(summary_tab);
     sheet.tabs.push(values_tab);
+    for (ds_idx, title, reason) in &skipped_series {
+        sheet.checklist.push(ChecklistItem {
+            assumption: format!("Curve calculus series availability ({title})"),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(format!("Series #{}: Unavailable", ds_idx + 1)),
+            explanation: format!("Series `{title}` was skipped and left empty: {reason}."),
+            remediation: None,
+        });
+    }
     for (&ds_idx, curve) in active_cols.iter().zip(series_curves.iter()) {
         #[allow(clippy::cast_precision_loss)]
         sheet.scalars.push(ResultScalarEntry {
@@ -239,12 +248,30 @@ fn curve_calculus_op_label(op: CurveCalculusOp) -> String {
     }
 }
 
-fn build_curve_calculus_summary_tab(xy: &XyTable, active_cols: &[usize], series_curves: &[Vec<(usize, f64, f64)>], op_label: &str) -> ResultTab {
+fn build_curve_calculus_summary_tab(
+    xy: &XyTable,
+    active_cols: &[usize],
+    series_curves: &[Vec<(usize, f64, f64)>],
+    skipped_series: &[(usize, String, String)],
+    op_label: &str,
+) -> ResultTab {
     let mut row_labels = Vec::with_capacity(active_cols.len());
     let mut rows = Vec::with_capacity(active_cols.len());
     for (&ds_idx, curve) in active_cols.iter().zip(series_curves.iter()) {
         let title = xy.data_sets.get(ds_idx).map_or_else(String::new, |ds| ds.title.clone());
         row_labels.push(title);
+        if let Some((_, _, reason)) = skipped_series.iter().find(|(idx, _, _)| *idx == ds_idx) {
+            rows.push(vec![
+                ResultCell::Text(format!("Unavailable ({reason})")),
+                auc_num_cell(0.0),
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+            ]);
+            continue;
+        }
         #[allow(clippy::cast_precision_loss)]
         let n_pts = curve.len() as f64;
         let start_x = curve.first().map(|&(_, x, _)| x);
@@ -262,6 +289,11 @@ fn build_curve_calculus_summary_tab(xy: &XyTable, active_cols: &[usize], series_
             end_y.map_or(ResultCell::Empty, auc_num_cell),
         ]);
     }
+    let mut footnotes = vec![format!("Applied {op_label} independently to {} selected XY series.", active_cols.len())];
+    if !skipped_series.is_empty() {
+        let desc: Vec<String> = skipped_series.iter().map(|(_, t, r)| format!("`{t}` ({r})")).collect();
+        footnotes.push(format!("Skipped unusable series: {}.", desc.join("; ")));
+    }
     ResultTab {
         id: String::from("curve-calculus-summary"),
         title: String::from("Curve calculus summary"),
@@ -277,7 +309,7 @@ fn build_curve_calculus_summary_tab(xy: &XyTable, active_cols: &[usize], series_
         ],
         row_labels,
         rows,
-        footnotes: vec![format!("Applied {op_label} independently to {} selected XY series.", active_cols.len())],
+        footnotes,
     }
 }
 
@@ -351,11 +383,12 @@ pub fn apply_curve_calculus_to_sheet_cancellable(
     let all_cols: Vec<usize> = (0..xy.data_sets.len()).collect();
     let data_id = bounded_suffixed_str(sheet.id.as_str(), "-curve", MAX_SHEET_ID_BYTES);
     let data_title = bounded_suffixed_str(&sheet.title, " (Curve)", MAX_TITLE_BYTES);
-    let (out, _) = apply_curve_calculus_selected(xy, &all_cols, op, &data_id, &data_title, cancelled)?;
+    let (out, _, _) = apply_curve_calculus_selected(xy, &all_cols, op, &data_id, &data_title, cancelled)?;
     Ok(out)
 }
 
 type IndexedCurveSeries = Vec<(usize, f64, f64)>;
+type SkippedSeriesRecord = (usize, String, String);
 
 fn apply_curve_calculus_selected(
     xy: &XyTable,
@@ -364,11 +397,33 @@ fn apply_curve_calculus_selected(
     data_id: &str,
     data_title: &str,
     cancelled: Option<&AtomicBool>,
-) -> Result<(DataSheet, Vec<IndexedCurveSeries>), TransformError> {
+) -> Result<(DataSheet, Vec<IndexedCurveSeries>, Vec<SkippedSeriesRecord>), TransformError> {
     let mut series_curves = Vec::with_capacity(active_cols.len());
+    let mut skipped: Vec<SkippedSeriesRecord> = Vec::new();
+    let mut first_err: Option<TransformError> = None;
+    let mut usable_count = 0_usize;
     for &ds_idx in active_cols {
         check_cancelled(cancelled)?;
-        series_curves.push(transform_dataset_curve(xy, ds_idx, op, cancelled)?);
+        let title = xy.data_sets.get(ds_idx).map_or_else(|| format!("Series {}", ds_idx + 1), |ds| ds.title.clone());
+        match transform_dataset_curve(xy, ds_idx, op, cancelled) {
+            Ok(curve) => {
+                usable_count += 1;
+                series_curves.push(curve);
+            }
+            Err(err @ (TransformError::Cancelled | TransformError::InvalidSpec { .. })) => return Err(err),
+            Err(TransformError::InvalidInput { message }) => {
+                let named_msg = format!("series `{title}`: {message}");
+                if first_err.is_none() {
+                    first_err = Some(TransformError::InvalidInput { message: named_msg });
+                }
+                skipped.push((ds_idx, title, message));
+                series_curves.push(Vec::new());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    if usable_count == 0 {
+        return Err(first_err.unwrap_or_else(|| TransformError::InvalidInput { message: String::from("no usable series for curve calculus") }));
     }
 
     let (x_grid, row_map) = build_aligned_x_grid(&series_curves);
@@ -397,7 +452,7 @@ fn apply_curve_calculus_selected(
 
     let out_sheet = DataSheet::new(data_id, data_title, TableArchetype::Xy(out_xy))?;
     out_sheet.validate()?;
-    Ok((out_sheet, series_curves))
+    Ok((out_sheet, series_curves, skipped))
 }
 
 /// Curve-calculus operation applicable to an entire `XyTable`.

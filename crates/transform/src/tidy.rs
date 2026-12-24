@@ -101,7 +101,7 @@ pub fn pivot_tidy_long_to_datasheet_with_warnings(
     }
     validate_tidy_mapping(headers, mapping, target_kind)?;
     let (records, skipped) = collect_tidy_records(rows, mapping, target_kind, decimal_sep)?;
-    let warnings = skipped.warnings();
+    let mut warnings = skipped.warnings();
     if records.is_empty() {
         let message = if warnings.is_empty() {
             String::from("no valid non-empty tidy rows found to pivot")
@@ -112,7 +112,7 @@ pub fn pivot_tidy_long_to_datasheet_with_warnings(
     }
 
     let mut sheet = match target_kind {
-        TargetArchetypeKind::Column => pivot_tidy_to_column(title, mapping, &records),
+        TargetArchetypeKind::Column => pivot_tidy_to_column(title, headers, mapping, &records, &mut warnings),
         TargetArchetypeKind::Xy => pivot_tidy_to_xy(title, headers, mapping, &records, decimal_sep),
         TargetArchetypeKind::Grouped => pivot_tidy_to_grouped(title, headers, mapping, &records, decimal_sep),
         TargetArchetypeKind::MultipleVariables => pivot_tidy_to_mv(title, headers, mapping, &records, decimal_sep),
@@ -120,11 +120,12 @@ pub fn pivot_tidy_long_to_datasheet_with_warnings(
             Err(TransformError::IncompatibleTable { operation: "pivot_tidy_long_to_datasheet", kind: TableKind::Contingency })
         }
     }?;
-    if !warnings.is_empty() {
+    if skipped.total() > 0 {
+        let skipped_warnings = skipped.warnings();
         sheet.floating_notes.push(FloatingNote::new(
             format!("{}-tidy-skipped", sheet.id.as_str()),
             RectPt::new(12.0, 12.0, 280.0, 96.0),
-            format!("Skipped {} row(s) during tidy import:\n{}", skipped.total(), warnings.join("\n")),
+            format!("Skipped {} row(s) during tidy import:\n{}", skipped.total(), skipped_warnings.join("\n")),
         ));
     }
     Ok((sheet, warnings))
@@ -317,7 +318,13 @@ fn allocate_named_rep_slot(
     }
 }
 
-fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[TidyRecord]) -> Result<DataSheet, TransformError> {
+fn pivot_tidy_to_column(
+    title: &str,
+    headers: &[String],
+    mapping: &TidyColumnMapping,
+    records: &[TidyRecord],
+    warnings: &mut Vec<String>,
+) -> Result<DataSheet, TransformError> {
     let mut group_names: Vec<String> = Vec::new();
     let mut group_map: BTreeMap<String, usize> = BTreeMap::new();
     for rec in records {
@@ -421,6 +428,26 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
     let mut sheet = DataSheet::new(make_sheet_id("tidy", title), title, TableArchetype::Column(col))?;
     sheet.exclusion_notes = notes;
     append_tidy_collision_note(&mut sheet, collisions, "overflow rows");
+    if let Some(x_idx) = mapping.x_col
+        && mapping.replicate_col.is_none()
+    {
+        let mut x_per_group: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for rec in records {
+            if let Some(tok) = rec.x_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                x_per_group.entry(rec.group.as_str()).or_default().insert(tok);
+            }
+        }
+        let pooled_groups: Vec<&str> = x_per_group.iter().filter_map(|(&g, xs)| (xs.len() > 1).then_some(g)).collect();
+        if !pooled_groups.is_empty() {
+            let x_name = headers.get(x_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("X");
+            let msg = format!(
+                "Column table ignores mapped X column `{x_name}` without a replicate column; observations across multiple `{x_name}` values were pooled into replicates for group(s): {}. Use target_kind `Xy` or `Grouped` to preserve `{x_name}`.",
+                pooled_groups.join(", ")
+            );
+            warnings.push(msg.clone());
+            sheet.floating_notes.push(FloatingNote::new(format!("{}-tidy-x-pooled", sheet.id.as_str()), RectPt::new(12.0, 84.0, 320.0, 72.0), msg));
+        }
+    }
     Ok(sheet)
 }
 

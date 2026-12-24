@@ -219,3 +219,125 @@ fn rv_64_kleene_three_valued_logic_minmax_missing_and_internal_result_short_row_
         (0..4).map(|r| (dst_mv.variables[0].cells[r].active_number(), dst_mv.variables[1].cells[r].active_number())).collect();
     assert_eq!(grid, vec![(Some(1.0), Some(2.0)), (None, None), (Some(10.0), None), (Some(30.0), Some(40.0))]);
 }
+
+#[test]
+fn math_non_monotone_interval_subset_asymmetric_ci_and_select_derived_order() {
+    use curvebook_doc::{
+        AsymmetricCiTransformPolicy, ColumnDesignHint, ColumnTable, ErrorPropagationMode, MathTransformPreset, SubcolumnMode, XyTable,
+    };
+
+    // 1. CB-1671: Reciprocal of mean 1, SD 0.5, n 3 under AsymmetricEndpoints crosses 0 -> blank limits + warning.
+    let mut col_rec = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 1).unwrap();
+    col_rec.data_sets[0].cells[0] = vec![num(1.0), num(0.5), num(3.0)];
+    let ds_rec = DataSheet::new("cb1671-rec", "Rec", TableArchetype::Column(col_rec)).unwrap();
+    let rec_spec = TransformAnalysisSpec::Math {
+        x_transform: None,
+        y_transform: Some(MathTransformPreset::Reciprocal),
+        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+        pharmacology_preset: None,
+        interchange_xy: false,
+        asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+        zero_x_substitute: None,
+    };
+    let rec_out = execute_transform(&ds_rec, &rec_spec, &TransformContext::default()).unwrap();
+    let TableArchetype::Column(rec_col) = &rec_out.data_sheet.archetype else { panic!("expected Column") };
+    assert_approx(rec_col.data_sets[0].cells[0][0].active_number().unwrap(), 1.0, 1e-12);
+    assert!(rec_col.data_sets[0].cells[0][1].is_empty(), "discontinuous lower CI must be blanked");
+    assert!(rec_col.data_sets[0].cells[0][2].is_empty(), "discontinuous upper CI must be blanked");
+    assert!(rec_out.warnings.iter().any(|w| w.contains("discontinuity")), "warnings={:?}", rec_out.warnings);
+
+    // Square of mean 0, SD 1, n 5 under AsymmetricEndpoints includes turning point 0 -> [0.0, 1.54...] + warning.
+    let mut col_sq = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 1).unwrap();
+    col_sq.data_sets[0].cells[0] = vec![num(0.0), num(1.0), num(5.0)];
+    let ds_sq = DataSheet::new("cb1671-sq", "Sq", TableArchetype::Column(col_sq)).unwrap();
+    let sq_asym_spec = TransformAnalysisSpec::Math {
+        x_transform: None,
+        y_transform: Some(MathTransformPreset::Square),
+        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+        pharmacology_preset: None,
+        interchange_xy: false,
+        asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+        zero_x_substitute: None,
+    };
+    let sq_asym = execute_transform(&ds_sq, &sq_asym_spec, &TransformContext::default()).unwrap();
+    let TableArchetype::Column(sq_col) = &sq_asym.data_sheet.archetype else { panic!("expected Column") };
+    let est = sq_col.data_sets[0].cells[0][0].active_number().unwrap();
+    let lo = sq_col.data_sets[0].cells[0][1].active_number().unwrap();
+    let hi = sq_col.data_sets[0].cells[0][2].active_number().unwrap();
+    assert_approx(est, 0.0, 1e-12);
+    assert_approx(lo, 0.0, 1e-12);
+    assert!(hi > 1.5 && est >= lo && est <= hi, "est={est}, lo={lo}, hi={hi}");
+    assert!(sq_asym.warnings.iter().any(|w| w.contains("turning point")), "warnings={:?}", sq_asym.warnings);
+
+    // Square of mean 0, SD 1, n 5 under default FirstOrderDeltaMethod blanks degenerate SD=0 with warning.
+    let sq_def_spec = TransformAnalysisSpec::Math {
+        x_transform: None,
+        y_transform: Some(MathTransformPreset::Square),
+        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+        pharmacology_preset: None,
+        interchange_xy: false,
+        asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        zero_x_substitute: None,
+    };
+    let sq_def = execute_transform(&ds_sq, &sq_def_spec, &TransformContext::default()).unwrap();
+    let TableArchetype::Column(sq_def_col) = &sq_def.data_sheet.archetype else { panic!("expected Column") };
+    assert!(sq_def_col.data_sets[0].cells[0][1].is_empty(), "degenerate f'(0)=0 SD must be blanked");
+    assert!(sq_def.warnings.iter().any(|w| w.contains("turning point")), "warnings={:?}", sq_def.warnings);
+
+    // Explicit limits crossing 0 under Reciprocal and Square.
+    let mut xy_lim = XyTable::new(SubcolumnMode::UpperLowerLimits, 1, 2).unwrap();
+    xy_lim.x_cells[0][0] = num(1.0);
+    xy_lim.x_cells[1][0] = num(2.0);
+    xy_lim.data_sets[0].cells[0] = vec![num(1.0), num(-0.5), num(2.0)];
+    xy_lim.data_sets[0].cells[1] = vec![num(0.0), num(-1.0), num(2.0)];
+    let ds_lim = DataSheet::new("cb1671-lim", "Lim", TableArchetype::Xy(xy_lim)).unwrap();
+    let lim_rec = execute_transform(&ds_lim, &rec_spec, &TransformContext::default()).unwrap();
+    assert!(as_xy(&lim_rec.data_sheet).data_sets[0].cells[0][1].is_empty());
+    assert!(as_xy(&lim_rec.data_sheet).data_sets[0].cells[0][2].is_empty());
+    let lim_sq = execute_transform(&ds_lim, &sq_def_spec, &TransformContext::default()).unwrap();
+    assert_approx(as_xy(&lim_sq.data_sheet).data_sets[0].cells[1][1].active_number().unwrap(), 0.0, 1e-12);
+    assert_approx(as_xy(&lim_sq.data_sheet).data_sets[0].cells[1][2].active_number().unwrap(), 4.0, 1e-12);
+
+    // 2. CB-1672: AsymmetricEndpoints with partial column selection returns InvalidSpec instead of silently falling back.
+    let mut col3 = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 3, 1).unwrap();
+    for c in 0..3 {
+        col3.data_sets[c].cells[0] = vec![num(10.0), num(2.0), num(4.0)];
+    }
+    let ds_col3 = DataSheet::new("cb1672", "Col3", TableArchetype::Column(col3)).unwrap();
+    let log_asym_spec = TransformAnalysisSpec::Math {
+        x_transform: None,
+        y_transform: Some(MathTransformPreset::Log10),
+        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+        pharmacology_preset: None,
+        interchange_xy: false,
+        asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+        zero_x_substitute: None,
+    };
+    let partial_ctx = TransformContext { selected_data_sets: vec![0, 1], ..Default::default() };
+    assert!(matches!(execute_transform(&ds_col3, &log_asym_spec, &partial_ctx), Err(TransformError::InvalidSpec { .. })));
+
+    // 3. CB-1673: Derived column evaluates before filter regardless of whether filter mentions it.
+    let mv_src = mv_sheet("cb1673", &[("A", &[num(1.0), num(2.0), num(10.0)]), ("B", &[num(1.0), num(1.0), num(0.0)])]);
+    let mk_sel = |pred: &str| TransformAnalysisSpec::SelectAndTransform {
+        filter_formula: Some(String::from(pred)),
+        target_archetype: TableKind::MultipleVariables,
+        derived_columns: vec![DerivedColumnFormula::new("D", "A / max(A) OVER ()")],
+        complete_rows_only: false,
+        subject_column: None,
+        row_title_column: None,
+        contingency_count_column: None,
+        include_variable_name_prefixes: false,
+        roles: None,
+    };
+    let o1 = execute_transform(&mv_src, &mk_sel("B > 0"), &TransformContext::default()).unwrap();
+    let o2 = execute_transform(&mv_src, &mk_sel("B > 0 and D >= 0"), &TransformContext::default()).unwrap();
+    let d1: Vec<f64> = as_mv(&o1.data_sheet).variables[2].cells.iter().map(|c| c.active_number().unwrap()).collect();
+    let d2: Vec<f64> = as_mv(&o2.data_sheet).variables[2].cells.iter().map(|c| c.active_number().unwrap()).collect();
+    assert_eq!(d1.len(), 2);
+    assert_eq!(d1.len(), d2.len());
+    for (v1, v2) in d1.iter().zip(&d2) {
+        assert_approx(*v1, *v2, 1e-12);
+    }
+    assert_approx(d1[0], 0.1, 1e-12);
+    assert_approx(d1[1], 0.2, 1e-12);
+}

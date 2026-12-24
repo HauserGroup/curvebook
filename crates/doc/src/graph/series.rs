@@ -706,21 +706,24 @@ pub(super) fn default_gdo_for_archetype(archetype: &TableArchetype, color: Rgba8
 
 pub(super) fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
     match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+        GraphicalDataObject::ScatterAndLine { marker, line, area_fill, .. } => {
             if let Some(m) = marker {
-                m.fill_color = swatch;
-                m.stroke_color = swatch;
+                m.fill_color = swatch.with_alpha(m.fill_color.a);
+                m.stroke_color = swatch.with_alpha(m.stroke_color.a);
             }
             if let Some(l) = line {
-                l.color = swatch;
+                l.color = swatch.with_alpha(l.color.a);
+            }
+            if let Some(af) = area_fill {
+                af.fill_color = swatch.with_alpha(af.fill_color.a);
             }
         }
         GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
         }
         GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            marker.fill_color = swatch;
-            marker.stroke_color = swatch;
+            marker.fill_color = swatch.with_alpha(marker.fill_color.a);
+            marker.stroke_color = swatch.with_alpha(marker.stroke_color.a);
         }
         GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
@@ -729,18 +732,18 @@ pub(super) fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
             *fill_color = swatch.with_alpha(fill_color.a);
             if let Some(m) = marker {
                 m.fill_color = swatch.with_alpha(m.fill_color.a);
-                m.stroke_color = swatch;
+                m.stroke_color = swatch.with_alpha(m.stroke_color.a);
             }
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            *line_color = swatch;
+            *line_color = swatch.with_alpha(line_color.a);
             if let Some(m) = marker {
-                m.fill_color = swatch;
-                m.stroke_color = swatch;
+                m.fill_color = swatch.with_alpha(m.fill_color.a);
+                m.stroke_color = swatch.with_alpha(m.stroke_color.a);
             }
         }
         GraphicalDataObject::KaplanMeierStep { line_color, .. } => {
-            *line_color = swatch;
+            *line_color = swatch.with_alpha(line_color.a);
         }
         GraphicalDataObject::PartsOfWhole { .. } => {}
     }

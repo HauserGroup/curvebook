@@ -9,10 +9,10 @@
 use curvebook_palette::{LineDashStyle, PaletteId, Rgba8};
 
 use crate::error::DocError;
-use crate::figure_style::{FigureStyle, FigureStyleDefaults, figure_style_defaults};
+use crate::figure_style::{FigureStyle, figure_style_defaults};
 use crate::graph::{
-    AspectMode, AxisSpec, BreakOrnament, FramePreset, GraphAxisScale, GraphKind, GraphSpec, GraphicalDataObject, LegendSpec, MultivariatePlotMode,
-    TickDirection, TickLabelFormat,
+    AspectMode, AxisSpec, BreakOrnament, FramePreset, GraphAxisScale, GraphKind, GraphSpec, GraphicalDataObject, LegendSpec, StyleCopyGroups,
+    TickDirection, TickLabelFormat, apply_figure_style_roles, donor_y_error_bars, is_pure_numeric_tick_format,
 };
 use crate::ids::SizePt;
 
@@ -26,24 +26,6 @@ const fn default_axis_stroke_width_pt() -> f64 {
 
 const fn default_axis_gap_width_pt() -> f64 {
     8.0
-}
-
-fn is_pure_numeric_tick_format(fmt: TickLabelFormat) -> bool {
-    matches!(fmt, TickLabelFormat::Decimal | TickLabelFormat::PowerOfTenSuperscript | TickLabelFormat::ScientificE | TickLabelFormat::EngineeringSi)
-}
-
-fn copy_role_field(donor_override: Option<f64>, donor_default: f64, target_default: f64) -> Option<f64> {
-    const EPS: f64 = 1e-9;
-    match donor_override {
-        Some(v) => Some(v),
-        None => {
-            if (donor_default - target_default).abs() <= EPS {
-                None
-            } else {
-                Some(donor_default)
-            }
-        }
-    }
 }
 
 /// Visual formatting snapshot for a single graph axis (`x_axis`, `y_axis`, or `y2_axis`).
@@ -265,7 +247,7 @@ impl GraphStyleSnapshot {
 }
 
 /// Stored widths and sizes at which an unflagged series inherits the figure's role.
-const INHERITED_LINE_WIDTH_PT: f64 = 1.5;
+pub(crate) const INHERITED_LINE_WIDTH_PT: f64 = 1.5;
 const INHERITED_MARKER_SIZE_PT: f64 = 5.0;
 
 /// Line width set on the first series that sets one. A series that only stores the inherited value
@@ -291,64 +273,12 @@ fn first_series_marker_size_pt(spec: &GraphSpec) -> Option<f64> {
     })
 }
 
-fn first_y_error_bar(spec: &GraphSpec) -> Option<crate::graph::ErrorBarSpec> {
-    spec.series.first().and_then(|s| s.y_error_bars).or_else(|| match spec.multivariate.as_ref().map(|m| &m.plot_mode) {
-        Some(MultivariatePlotMode::CategoricalSummary { y_error_bars, .. }) => *y_error_bars,
-        _ => None,
-    })
-}
-
-fn apply_figure_style_roles(
-    target: &mut FigureStyle,
-    donor: &FigureStyle,
-    donor_defaults: &FigureStyleDefaults,
-    target_defaults: &FigureStyleDefaults,
-) {
-    let d_tr = &donor.type_roles;
-    let t_tr = &mut target.type_roles;
-    t_tr.title_pt = copy_role_field(d_tr.title_pt, donor_defaults.title_pt, target_defaults.title_pt);
-    t_tr.axis_title_pt = copy_role_field(d_tr.axis_title_pt, donor_defaults.axis_title_pt, target_defaults.axis_title_pt);
-    t_tr.tick_pt = copy_role_field(d_tr.tick_pt, donor_defaults.tick_pt, target_defaults.tick_pt);
-    t_tr.legend_pt = copy_role_field(d_tr.legend_pt, donor_defaults.legend_pt, target_defaults.legend_pt);
-    t_tr.annotation_pt = copy_role_field(d_tr.annotation_pt, donor_defaults.annotation_pt, target_defaults.annotation_pt);
-    t_tr.dense_pt = copy_role_field(d_tr.dense_pt, donor_defaults.dense_pt, target_defaults.dense_pt);
-    t_tr.badge_pt = copy_role_field(d_tr.badge_pt, donor_defaults.badge_pt, target_defaults.badge_pt);
-
-    let d_sr = &donor.stroke_roles;
-    let t_sr = &mut target.stroke_roles;
-    t_sr.axis_pt = copy_role_field(d_sr.axis_pt, donor_defaults.axis_pt, target_defaults.axis_pt);
-    t_sr.tick_length_pt = copy_role_field(d_sr.tick_length_pt, donor_defaults.tick_length_pt, target_defaults.tick_length_pt);
-    t_sr.error_bar_pt = copy_role_field(d_sr.error_bar_pt, donor_defaults.error_bar_pt, target_defaults.error_bar_pt);
-    t_sr.error_cap_width_pt = copy_role_field(d_sr.error_cap_width_pt, donor_defaults.error_cap_width_pt, target_defaults.error_cap_width_pt);
-    t_sr.error_bar_dash = d_sr.error_bar_dash;
-    t_sr.data_line_pt = copy_role_field(d_sr.data_line_pt, donor_defaults.data_line_pt, target_defaults.data_line_pt);
-    t_sr.fit_curve_pt = copy_role_field(d_sr.fit_curve_pt, donor_defaults.fit_curve_pt, target_defaults.fit_curve_pt);
-    t_sr.reference_pt = copy_role_field(d_sr.reference_pt, donor_defaults.reference_pt, target_defaults.reference_pt);
-    t_sr.grid_pt = copy_role_field(d_sr.grid_pt, donor_defaults.grid_pt, target_defaults.grid_pt);
-    t_sr.arrow_pt = copy_role_field(d_sr.arrow_pt, donor_defaults.arrow_pt, target_defaults.arrow_pt);
-    t_sr.leader_pt = copy_role_field(d_sr.leader_pt, donor_defaults.leader_pt, target_defaults.leader_pt);
-
-    let d_mr = &donor.marker_role;
-    let t_mr = &mut target.marker_role;
-    t_mr.diameter_pt = copy_role_field(d_mr.diameter_pt, donor_defaults.marker_diameter_pt, target_defaults.marker_diameter_pt);
-    t_mr.outline_pt = copy_role_field(d_mr.outline_pt, donor_defaults.marker_outline_pt, target_defaults.marker_outline_pt);
-    t_mr.shape_cycle.clone_from(&d_mr.shape_cycle);
-
-    let d_sp = &donor.spacing;
-    let t_sp = &mut target.spacing;
-    t_sp.xs_pt = copy_role_field(d_sp.xs_pt, donor_defaults.spacing_xs_pt, target_defaults.spacing_xs_pt);
-    t_sp.sm_pt = copy_role_field(d_sp.sm_pt, donor_defaults.spacing_sm_pt, target_defaults.spacing_sm_pt);
-    t_sp.md_pt = copy_role_field(d_sp.md_pt, donor_defaults.spacing_md_pt, target_defaults.spacing_md_pt);
-    t_sp.lg_pt = copy_role_field(d_sp.lg_pt, donor_defaults.spacing_lg_pt, target_defaults.spacing_lg_pt);
-    t_sp.xl_pt = copy_role_field(d_sp.xl_pt, donor_defaults.spacing_xl_pt, target_defaults.spacing_xl_pt);
-}
-
 impl GraphSpec {
     /// Extract a serializable visual [`GraphStyleSnapshot`] from this graph without capturing
     /// data bindings, titles, axis ranges, regression overlays, or annotations.
     #[must_use]
     pub fn extract_style(&self) -> GraphStyleSnapshot {
-        let eb = first_y_error_bar(self);
+        let eb = donor_y_error_bars(self);
         GraphStyleSnapshot {
             palette: self.palette,
             paper_fill: self.paper_fill,
@@ -399,7 +329,7 @@ impl GraphSpec {
 
         self.legend = snapshot.legend;
 
-        apply_figure_style_roles(&mut self.figure_style, &snapshot.figure_style, &donor_defaults, &target_defaults);
+        apply_figure_style_roles(&mut self.figure_style, &snapshot.figure_style, &donor_defaults, &target_defaults, StyleCopyGroups::ALL);
 
         if let Some(w) = snapshot.default_line_width_pt.filter(|v| v.is_finite() && *v > 0.0) {
             self.figure_style.stroke_roles.data_line_pt = Some(w);

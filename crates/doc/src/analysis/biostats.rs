@@ -589,6 +589,26 @@ impl TwoGroupSpec {
     pub const fn effective_brunner_munzel_alternative(&self) -> AlternativeHypothesis {
         self.effective_alternative()
     }
+
+    /// Set [`Self::alternative`] while keeping the legacy [`Self::two_tailed`] flag consistent.
+    ///
+    /// Passing `None` resets to a two-sided test (`two_tailed = true`) rather than leaving a
+    /// stale `two_tailed = false` flag that would silently flip to an upper-tail one-sided test.
+    pub fn set_alternative(&mut self, alternative: Option<AlternativeHypothesis>) {
+        self.alternative = alternative;
+        self.two_tailed = !matches!(alternative, Some(AlternativeHypothesis::Greater | AlternativeHypothesis::Less));
+    }
+
+    /// Return `true` when [`Self::two_tailed`] and [`Self::alternative`] contradict each other
+    /// (for example `two_tailed = true` with `alternative = Some(Less)` or `two_tailed = false`
+    /// with `alternative = Some(TwoSided)`).
+    #[must_use]
+    pub const fn has_contradictory_tail_options(&self) -> bool {
+        matches!(
+            (self.two_tailed, self.alternative),
+            (true, Some(AlternativeHypothesis::Greater | AlternativeHypothesis::Less)) | (false, Some(AlternativeHypothesis::TwoSided))
+        )
+    }
 }
 
 /// Bland-Altman method-comparison specification (`column_a` vs `column_b`; Bland & Altman 1986, 1999).

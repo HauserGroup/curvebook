@@ -52,38 +52,32 @@ pub(crate) fn push_pairwise_outputs_with_footnote(
     push_pairwise_outputs_with_effective_method(out, details, (tab_id, title), p_fmt, confidence, None, extra_footnote);
 }
 
-/// Resolve the multiplicity procedure that actually executes for a [`curvebook_doc::OneWayAnovaSpec`],
-/// accounting for runtime fallbacks: rank tests -> Dunn's rank-sum test (Dunn 1964),
-/// Welch/Brown–Forsythe pooled-range -> Games–Howell (Games & Howell 1976), and Yuen trimmed-means
-/// Studentized-range/Dunnett -> Dunnett's T3 Studentized maximum modulus (Yuen 1974; Dunnett 1980;
-/// Wilcox 2017).
+/// Resolve the multiplicity procedure that actually executes for a [`curvebook_doc::OneWayAnovaSpec`]
+/// (Dunn 1964; Games & Howell 1976; Yuen 1974; Dunnett 1980; Wilcox 2017).
 #[must_use]
 pub fn executed_one_way_multiplicity_method(spec: &curvebook_doc::OneWayAnovaSpec) -> MultiplicityMethod {
-    let requested = spec.multiplicity.method;
+    use MultiplicityMethod as M;
+    let req = spec.multiplicity.method;
     match spec.method {
-        curvebook_doc::OneWayMethod::KruskalWallis | curvebook_doc::OneWayMethod::Friedman
-            if !matches!(requested, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) && !requested.is_fdr() =>
-        {
-            MultiplicityMethod::DunnRankSum
-        }
-        m if m.uses_welch_unequal_variances()
-            && matches!(requested, MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan) =>
-        {
-            MultiplicityMethod::GamesHowell
-        }
+        curvebook_doc::OneWayMethod::KruskalWallis => match req {
+            M::None | M::FisherLsd => M::None,
+            M::TamhaneT2 => M::Sidak,
+            m if m.is_pairwise_adjustment() => m,
+            _ => M::DunnRankSum,
+        },
+        curvebook_doc::OneWayMethod::Friedman => match req {
+            M::None | M::FisherLsd => M::None,
+            M::DunnRankSum | M::Dunnett { .. } => M::DunnRankSum,
+            m if m.is_pairwise_adjustment() => m,
+            _ => M::None,
+        },
+        m if m.uses_welch_unequal_variances() && matches!(req, M::TukeyHsd | M::NewmanKeuls | M::Duncan) => M::GamesHowell,
         curvebook_doc::OneWayMethod::TrimmedMeansAnova
-            if matches!(
-                requested,
-                MultiplicityMethod::TukeyHsd
-                    | MultiplicityMethod::GamesHowell
-                    | MultiplicityMethod::Dunnett { .. }
-                    | MultiplicityMethod::NewmanKeuls
-                    | MultiplicityMethod::Duncan
-            ) =>
+            if matches!(req, M::TukeyHsd | M::GamesHowell | M::Dunnett { .. } | M::NewmanKeuls | M::Duncan) =>
         {
-            MultiplicityMethod::DunnettT3
+            M::DunnettT3
         }
-        _ => requested,
+        _ => req,
     }
 }
 

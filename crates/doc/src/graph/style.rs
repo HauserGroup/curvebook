@@ -43,7 +43,7 @@ pub struct ApplyStyleOutcome {
     pub reset_override_count: usize,
 }
 
-fn is_pure_numeric_tick_format(fmt: TickLabelFormat) -> bool {
+pub(crate) fn is_pure_numeric_tick_format(fmt: TickLabelFormat) -> bool {
     matches!(fmt, TickLabelFormat::Decimal | TickLabelFormat::PowerOfTenSuperscript | TickLabelFormat::ScientificE | TickLabelFormat::EngineeringSi)
 }
 
@@ -75,11 +75,70 @@ fn error_bar_has_style_override(
         || eb.cap_width_pt.is_some_and(|c| (c - role_defaults.1).abs() > EPS)
 }
 
-fn donor_y_error_bars(donor: &GraphSpec) -> Option<ErrorBarSpec> {
+pub(crate) fn donor_y_error_bars(donor: &GraphSpec) -> Option<ErrorBarSpec> {
     donor.series.first().and_then(|s| s.y_error_bars).or_else(|| match donor.multivariate.as_ref().map(|m| &m.plot_mode) {
         Some(MultivariatePlotMode::CategoricalSummary { y_error_bars, .. }) => *y_error_bars,
         _ => None,
     })
+}
+
+pub(crate) fn apply_figure_style_roles(
+    target: &mut crate::figure_style::FigureStyle,
+    donor: &crate::figure_style::FigureStyle,
+    donor_defaults: &crate::figure_style::FigureStyleDefaults,
+    target_defaults: &crate::figure_style::FigureStyleDefaults,
+    groups: StyleCopyGroups,
+) {
+    if groups.frame_and_axes {
+        let d_tr = &donor.type_roles;
+        let t_tr = &mut target.type_roles;
+        t_tr.title_pt = copy_role_field(d_tr.title_pt, donor_defaults.title_pt, target_defaults.title_pt);
+        t_tr.axis_title_pt = copy_role_field(d_tr.axis_title_pt, donor_defaults.axis_title_pt, target_defaults.axis_title_pt);
+        t_tr.tick_pt = copy_role_field(d_tr.tick_pt, donor_defaults.tick_pt, target_defaults.tick_pt);
+        t_tr.badge_pt = copy_role_field(d_tr.badge_pt, donor_defaults.badge_pt, target_defaults.badge_pt);
+
+        let d_sr = &donor.stroke_roles;
+        let t_sr = &mut target.stroke_roles;
+        t_sr.axis_pt = copy_role_field(d_sr.axis_pt, donor_defaults.axis_pt, target_defaults.axis_pt);
+        t_sr.tick_length_pt = copy_role_field(d_sr.tick_length_pt, donor_defaults.tick_length_pt, target_defaults.tick_length_pt);
+        t_sr.grid_pt = copy_role_field(d_sr.grid_pt, donor_defaults.grid_pt, target_defaults.grid_pt);
+    }
+    if groups.error_bars_and_legend {
+        target.type_roles.legend_pt = copy_role_field(donor.type_roles.legend_pt, donor_defaults.legend_pt, target_defaults.legend_pt);
+        let d_sr = &donor.stroke_roles;
+        let t_sr = &mut target.stroke_roles;
+        t_sr.error_bar_pt = copy_role_field(d_sr.error_bar_pt, donor_defaults.error_bar_pt, target_defaults.error_bar_pt);
+        t_sr.error_cap_width_pt = copy_role_field(d_sr.error_cap_width_pt, donor_defaults.error_cap_width_pt, target_defaults.error_cap_width_pt);
+        t_sr.error_bar_dash = d_sr.error_bar_dash;
+    }
+    if groups.marks_and_annotations {
+        let d_mr = &donor.marker_role;
+        let t_mr = &mut target.marker_role;
+        t_mr.diameter_pt = copy_role_field(d_mr.diameter_pt, donor_defaults.marker_diameter_pt, target_defaults.marker_diameter_pt);
+        t_mr.outline_pt = copy_role_field(d_mr.outline_pt, donor_defaults.marker_outline_pt, target_defaults.marker_outline_pt);
+        t_mr.shape_cycle.clone_from(&d_mr.shape_cycle);
+
+        let d_sr = &donor.stroke_roles;
+        let t_sr = &mut target.stroke_roles;
+        t_sr.data_line_pt = copy_role_field(d_sr.data_line_pt, donor_defaults.data_line_pt, target_defaults.data_line_pt);
+        t_sr.fit_curve_pt = copy_role_field(d_sr.fit_curve_pt, donor_defaults.fit_curve_pt, target_defaults.fit_curve_pt);
+        t_sr.reference_pt = copy_role_field(d_sr.reference_pt, donor_defaults.reference_pt, target_defaults.reference_pt);
+        t_sr.arrow_pt = copy_role_field(d_sr.arrow_pt, donor_defaults.arrow_pt, target_defaults.arrow_pt);
+        t_sr.leader_pt = copy_role_field(d_sr.leader_pt, donor_defaults.leader_pt, target_defaults.leader_pt);
+
+        let d_tr = &donor.type_roles;
+        let t_tr = &mut target.type_roles;
+        t_tr.annotation_pt = copy_role_field(d_tr.annotation_pt, donor_defaults.annotation_pt, target_defaults.annotation_pt);
+        t_tr.dense_pt = copy_role_field(d_tr.dense_pt, donor_defaults.dense_pt, target_defaults.dense_pt);
+
+        let d_sp = &donor.spacing;
+        let t_sp = &mut target.spacing;
+        t_sp.xs_pt = copy_role_field(d_sp.xs_pt, donor_defaults.spacing_xs_pt, target_defaults.spacing_xs_pt);
+        t_sp.sm_pt = copy_role_field(d_sp.sm_pt, donor_defaults.spacing_sm_pt, target_defaults.spacing_sm_pt);
+        t_sp.md_pt = copy_role_field(d_sp.md_pt, donor_defaults.spacing_md_pt, target_defaults.spacing_md_pt);
+        t_sp.lg_pt = copy_role_field(d_sp.lg_pt, donor_defaults.spacing_lg_pt, target_defaults.spacing_lg_pt);
+        t_sp.xl_pt = copy_role_field(d_sp.xl_pt, donor_defaults.spacing_xl_pt, target_defaults.spacing_xl_pt);
+    }
 }
 
 fn copy_error_bar_stroke_roles(
@@ -168,9 +227,10 @@ fn rgb_eq(a: Rgba8, b: Rgba8) -> bool {
 
 fn gdo_matches_palette_swatch(gdo: &GraphicalDataObject, swatch: Rgba8) -> bool {
     match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+        GraphicalDataObject::ScatterAndLine { marker, line, area_fill, .. } => {
             marker.as_ref().is_none_or(|m| rgb_eq(m.fill_color, swatch) && rgb_eq(m.stroke_color, swatch))
                 && line.as_ref().is_none_or(|l| rgb_eq(l.color, swatch))
+                && area_fill.as_ref().is_none_or(|af| rgb_eq(af.fill_color, swatch))
         }
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. }
@@ -316,7 +376,7 @@ impl GraphSpec {
             let old_primary = old_palette.color_at(0);
             let new_primary = self.palette.color_at(0);
             match &mut mv.color {
-                ColorChannelMapping::Constant(color) if rgb_eq(*color, old_primary) => *color = new_primary,
+                ColorChannelMapping::Constant(color) if rgb_eq(*color, old_primary) => *color = new_primary.with_alpha(color.a),
                 ColorChannelMapping::Categorical { palette, .. } => *palette = self.palette,
                 _ => {}
             }
@@ -358,28 +418,17 @@ impl GraphSpec {
             self.palette = donor.palette;
             self.paper_fill = donor.paper_fill;
         }
+        apply_figure_style_roles(&mut self.figure_style, &donor.figure_style, &donor_defaults, &target_defaults, groups);
         if groups.frame_and_axes {
             self.canvas_size_pt = donor.canvas_size_pt;
             self.frame_preset = donor.frame_preset;
+            self.aspect_mode = donor.aspect_mode;
             copy_axis_style(&mut self.x_axis, &donor.x_axis);
             copy_axis_style(&mut self.y_axis, &donor.y_axis);
             if let Some(target_y2) = &mut self.y2_axis {
                 let donor_y2 = donor.y2_axis.as_ref().unwrap_or(&donor.y_axis);
                 copy_axis_style(target_y2, donor_y2);
             }
-
-            let d_tr = &donor.figure_style.type_roles;
-            let t_tr = &mut self.figure_style.type_roles;
-            t_tr.title_pt = copy_role_field(d_tr.title_pt, donor_defaults.title_pt, target_defaults.title_pt);
-            t_tr.axis_title_pt = copy_role_field(d_tr.axis_title_pt, donor_defaults.axis_title_pt, target_defaults.axis_title_pt);
-            t_tr.tick_pt = copy_role_field(d_tr.tick_pt, donor_defaults.tick_pt, target_defaults.tick_pt);
-            t_tr.badge_pt = copy_role_field(d_tr.badge_pt, donor_defaults.badge_pt, target_defaults.badge_pt);
-
-            let d_sr = &donor.figure_style.stroke_roles;
-            let t_sr = &mut self.figure_style.stroke_roles;
-            t_sr.axis_pt = copy_role_field(d_sr.axis_pt, donor_defaults.axis_pt, target_defaults.axis_pt);
-            t_sr.tick_length_pt = copy_role_field(d_sr.tick_length_pt, donor_defaults.tick_length_pt, target_defaults.tick_length_pt);
-            t_sr.grid_pt = copy_role_field(d_sr.grid_pt, donor_defaults.grid_pt, target_defaults.grid_pt);
         }
         if groups.error_bars_and_legend {
             self.legend.bordered = donor.legend.bordered;
@@ -387,38 +436,7 @@ impl GraphSpec {
             self.legend.reverse_order = donor.legend.reverse_order;
             self.legend.mode = donor.legend.mode;
             self.legend.position_pt = donor.legend.position_pt;
-
-            self.figure_style.type_roles.legend_pt =
-                copy_role_field(donor.figure_style.type_roles.legend_pt, donor_defaults.legend_pt, target_defaults.legend_pt);
             copy_error_bar_stroke_roles(self, donor, &donor_defaults, &target_defaults);
-        }
-        if groups.marks_and_annotations {
-            let d_mr = &donor.figure_style.marker_role;
-            let t_mr = &mut self.figure_style.marker_role;
-            t_mr.diameter_pt = copy_role_field(d_mr.diameter_pt, donor_defaults.marker_diameter_pt, target_defaults.marker_diameter_pt);
-            t_mr.outline_pt = copy_role_field(d_mr.outline_pt, donor_defaults.marker_outline_pt, target_defaults.marker_outline_pt);
-            t_mr.shape_cycle.clone_from(&d_mr.shape_cycle);
-
-            let d_sr = &donor.figure_style.stroke_roles;
-            let t_sr = &mut self.figure_style.stroke_roles;
-            t_sr.data_line_pt = copy_role_field(d_sr.data_line_pt, donor_defaults.data_line_pt, target_defaults.data_line_pt);
-            t_sr.fit_curve_pt = copy_role_field(d_sr.fit_curve_pt, donor_defaults.fit_curve_pt, target_defaults.fit_curve_pt);
-            t_sr.reference_pt = copy_role_field(d_sr.reference_pt, donor_defaults.reference_pt, target_defaults.reference_pt);
-            t_sr.arrow_pt = copy_role_field(d_sr.arrow_pt, donor_defaults.arrow_pt, target_defaults.arrow_pt);
-            t_sr.leader_pt = copy_role_field(d_sr.leader_pt, donor_defaults.leader_pt, target_defaults.leader_pt);
-
-            let d_tr = &donor.figure_style.type_roles;
-            let t_tr = &mut self.figure_style.type_roles;
-            t_tr.annotation_pt = copy_role_field(d_tr.annotation_pt, donor_defaults.annotation_pt, target_defaults.annotation_pt);
-            t_tr.dense_pt = copy_role_field(d_tr.dense_pt, donor_defaults.dense_pt, target_defaults.dense_pt);
-
-            let d_sp = &donor.figure_style.spacing;
-            let t_sp = &mut self.figure_style.spacing;
-            t_sp.xs_pt = copy_role_field(d_sp.xs_pt, donor_defaults.spacing_xs_pt, target_defaults.spacing_xs_pt);
-            t_sp.sm_pt = copy_role_field(d_sp.sm_pt, donor_defaults.spacing_sm_pt, target_defaults.spacing_sm_pt);
-            t_sp.md_pt = copy_role_field(d_sp.md_pt, donor_defaults.spacing_md_pt, target_defaults.spacing_md_pt);
-            t_sp.lg_pt = copy_role_field(d_sp.lg_pt, donor_defaults.spacing_lg_pt, target_defaults.spacing_lg_pt);
-            t_sp.xl_pt = copy_role_field(d_sp.xl_pt, donor_defaults.spacing_xl_pt, target_defaults.spacing_xl_pt);
         }
 
         if reset_target_overrides {
@@ -459,10 +477,14 @@ impl GraphSpec {
         });
 
         if let Some(mv) = &mut self.multivariate {
+            let old_primary = old_palette.color_at(0);
             let primary_swatch = self.palette.color_at(0);
             if groups.palette {
                 match &mut mv.color {
-                    ColorChannelMapping::Constant(color) => *color = primary_swatch,
+                    ColorChannelMapping::Constant(color) if reset_target_overrides || rgb_eq(*color, old_primary) => {
+                        *color = primary_swatch.with_alpha(color.a);
+                    }
+                    ColorChannelMapping::Constant(_) => {}
                     ColorChannelMapping::Categorical { palette, .. } => *palette = self.palette,
                     ColorChannelMapping::Continuous { ramp, color_bins, lowclip, highclip, nan_color, center, .. } => {
                         if let Some((d_ramp, d_bins, d_lo, d_hi, d_nan, d_center)) = donor_continuous {
@@ -478,7 +500,7 @@ impl GraphSpec {
                 }
             }
             if let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mut mv.plot_mode {
-                if groups.palette {
+                if groups.palette && (reset_target_overrides || gdo_matches_palette_swatch(gdo, old_primary)) {
                     recolor_gdo(gdo, primary_swatch);
                 }
                 if groups.error_bars_and_legend
@@ -511,6 +533,15 @@ impl GraphSpec {
                 m.size_pt = target_defaults.marker_diameter_pt;
                 m.stroke_width_pt = target_defaults.marker_outline_pt;
             }
+            match &mut series.gdo {
+                GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => {
+                    l.stroke_width_pt = crate::graph_style_patch::INHERITED_LINE_WIDTH_PT;
+                }
+                GraphicalDataObject::BeforeAfterLines { stroke_width_pt, .. } | GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => {
+                    *stroke_width_pt = crate::graph_style_patch::INHERITED_LINE_WIDTH_PT;
+                }
+                _ => {}
+            }
             if let Some(eb) = &mut series.y_error_bars {
                 reset_error_bar_style(eb, target_defaults);
             }
@@ -519,10 +550,17 @@ impl GraphSpec {
             }
         }
 
-        if let Some(mv) = &mut self.multivariate
-            && let MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mut mv.plot_mode
-        {
-            reset_error_bar_style(eb, target_defaults);
+        if let Some(mv) = &mut self.multivariate {
+            let primary = self.palette.color_at(0);
+            if let ColorChannelMapping::Constant(color) = &mut mv.color {
+                *color = primary.with_alpha(color.a);
+            }
+            if let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mut mv.plot_mode {
+                recolor_gdo(gdo, primary);
+                if let Some(eb) = y_error_bars {
+                    reset_error_bar_style(eb, target_defaults);
+                }
+            }
         }
 
         for cmp in &mut self.comparisons {
@@ -606,11 +644,23 @@ impl GraphSpec {
             }
         }
 
-        if let Some(mv) = &self.multivariate
-            && let MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mv.plot_mode
-            && error_bar_has_style_override(eb, target_defaults, target_role_defaults)
-        {
-            count = count.saturating_add(1);
+        if let Some(mv) = &self.multivariate {
+            let old_primary = old_palette.color_at(0);
+            if let ColorChannelMapping::Constant(color) = &mv.color
+                && !rgb_eq(*color, old_primary)
+            {
+                count = count.saturating_add(1);
+            }
+            if let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mv.plot_mode {
+                if !gdo_matches_palette_swatch(gdo, old_primary) {
+                    count = count.saturating_add(1);
+                }
+                if let Some(eb) = y_error_bars
+                    && error_bar_has_style_override(eb, target_defaults, target_role_defaults)
+                {
+                    count = count.saturating_add(1);
+                }
+            }
         }
 
         for cmp in &self.comparisons {
@@ -751,5 +801,95 @@ mod tests {
         {
             assert_eq!(*center, None);
         }
+    }
+
+    #[test]
+    fn apply_style_preserves_multivariate_custom_color_resets_line_width_and_copies_aspect_and_alpha() {
+        use crate::graph::series::{AreaFillSpec, ConnectingLineStyle, LineConnectionKind, ReplicateLineMode, SizeChannelMapping};
+        use crate::graph::{AspectMode, MultivariateGraphEncoding};
+
+        let xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+        let ds = DataSheet::new("ds", "Data", TableArchetype::Xy(xy)).expect("ds");
+
+        // CB-1706 & CB-1709: aspect_mode copied; reset_target_overrides resets stored line stroke width.
+        let mut donor = GraphSpec::default_for_data_sheet(&ds);
+        donor.aspect_mode = AspectMode::DataAspect;
+        let mut target = GraphSpec::default_for_data_sheet(&ds);
+        target.series[0].style_overrides.line_stroke_width_pt = true;
+        target.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: Some(MarkerStyle {
+                shape: MarkerShape::Circle,
+                fill_mode: MarkerFillMode::Filled,
+                size_pt: 5.0,
+                fill_color: target.palette.color_at(0).with_alpha(102),
+                stroke_color: target.palette.color_at(0).with_alpha(102),
+                stroke_width_pt: 1.0,
+            }),
+            line: Some(ConnectingLineStyle {
+                kind: LineConnectionKind::PointToPoint,
+                dash_style: LineDashStyle::Solid,
+                stroke_width_pt: 3.0,
+                color: target.palette.color_at(0).with_alpha(102),
+            }),
+            area_fill: Some(AreaFillSpec { baseline_y: 0.0, fill_color: target.palette.color_at(0).with_alpha(64) }),
+            replicate_lines: ReplicateLineMode::SummaryCenter,
+        };
+
+        // CB-1708: palette change keeps translucent alpha and recolors area_fill.
+        target.set_palette(PaletteId::PaulTolMuted);
+        let new_primary = PaletteId::PaulTolMuted.color_at(0);
+        if let GraphicalDataObject::ScatterAndLine { marker: Some(m), line: Some(l), area_fill: Some(af), .. } = &target.series[0].gdo {
+            assert_eq!(m.fill_color, new_primary.with_alpha(102));
+            assert_eq!(m.stroke_color, new_primary.with_alpha(102));
+            assert_eq!(l.color, new_primary.with_alpha(102));
+            assert_eq!(af.fill_color, new_primary.with_alpha(64));
+        } else {
+            panic!("expected ScatterAndLine");
+        }
+
+        // CB-1706: resetting overrides clears both flag and stored line width.
+        let outcome = target.apply_style_from_with_reset(&donor, StyleCopyGroups::ALL, true);
+        assert!(outcome.reset_override_count >= 1);
+        assert_eq!(target.aspect_mode, AspectMode::DataAspect);
+        assert!(!target.series[0].style_overrides.line_stroke_width_pt);
+        if let GraphicalDataObject::ScatterAndLine { line: Some(l), .. } = &target.series[0].gdo {
+            assert!((l.stroke_width_pt - crate::graph_style_patch::INHERITED_LINE_WIDTH_PT).abs() < 1e-9);
+        }
+
+        // CB-1705: custom MV Constant color and CategoricalSummary color are preserved unless reset.
+        let custom = Rgba8::rgb(0x0C, 0x22, 0x38);
+        let mut mv_target = GraphSpec::default_for_data_sheet(&ds);
+        mv_target.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::CategoricalSummary {
+                gdo: GraphicalDataObject::BarWithReplicates {
+                    summary: crate::graph::SummaryMeasure::Mean,
+                    fill_color: custom.with_alpha(200),
+                    border_color: Rgba8::BLACK,
+                    border_width_pt: 1.0,
+                    replicate_overlay: None,
+                },
+                y_error_bars: None,
+            },
+            x_column: 0,
+            y_column: 1,
+            color: ColorChannelMapping::Constant(custom),
+            size: SizeChannelMapping::Constant { radius_pt: 5.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        let kept = mv_target.apply_style_from(&donor);
+        assert_eq!(kept.preserved_override_count, 2);
+        let mv = mv_target.multivariate.as_ref().expect("mv");
+        assert_eq!(mv.color, ColorChannelMapping::Constant(custom));
+        if let MultivariatePlotMode::CategoricalSummary { gdo: GraphicalDataObject::BarWithReplicates { fill_color, .. }, .. } = &mv.plot_mode {
+            assert_eq!(*fill_color, custom.with_alpha(200));
+        }
+
+        let reset = mv_target.apply_style_from_with_reset(&donor, StyleCopyGroups::ALL, true);
+        assert_eq!(reset.reset_override_count, 2);
+        let mv = mv_target.multivariate.as_ref().expect("mv");
+        assert_eq!(mv.color, ColorChannelMapping::Constant(donor.palette.color_at(0)));
     }
 }

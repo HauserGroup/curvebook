@@ -2,7 +2,7 @@
 //!
 //! Reference: Ratkowsky, D. A. (1990). *Handbook of Nonlinear Regression Models*. Marcel Dekker.
 
-use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, ResultSheet, TableArchetype};
+use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, NonlinearFitSpec, OutlierHandling, ResultSheet, TableArchetype};
 use curvebook_math::format_adaptive_scalar;
 
 use super::tabs::{dataset_display_names, dataset_failure_short_status};
@@ -250,11 +250,24 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
     vec![item]
 }
 
-pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &NonlinearFitResult, is_robust: bool) {
+pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &NonlinearFitResult, nl_spec: &NonlinearFitSpec, is_robust: bool) {
     if let Some(conv_item) = solver_convergence_item(fit) {
         result.checklist.push(conv_item);
     }
     result.checklist.extend(parameter_identifiability_checklist_items(fit, is_robust));
+
+    if nl_spec.outlier_handling != OutlierHandling::None && nl_spec.effective_outlier_handling() == OutlierHandling::None {
+        result.checklist.push(ChecklistItem {
+            assumption: "ROUT outlier handling".to_owned(),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(format!("Requested {:?} with {:?}", nl_spec.outlier_handling, nl_spec.method)),
+            explanation: format!(
+                "ROUT outlier handling ({:?}) applies only to Gaussian least-squares fits and was not performed under {:?}; all active observations were retained. Switch fit method to LeastSquares or RoutOutlierElimination to apply ROUT outlier handling.",
+                nl_spec.outlier_handling, nl_spec.method
+            ),
+            remediation: None,
+        });
+    }
 
     if !is_robust && fit.is_predicted_y_irls_withheld() {
         result.checklist.push(ChecklistItem {

@@ -429,9 +429,7 @@ fn infer_from_evidence(ev: &NumberSeparatorEvidence, delimiter: char) -> (char, 
         let thousands = (ev.us_thousands_hits > 0 || (ev.comma_decimal_candidates > 0 && ev.comma_non3_decimal_hits == 0)).then_some(',');
         return ('.', thousands);
     }
-    if ev.comma_non3_decimal_hits > ev.dot_non3_decimal_hits
-        || (ev.comma_decimal_candidates > 0 && ev.dot_decimal_candidates == 0 && ev.dot_non3_decimal_hits == 0)
-    {
+    if ev.comma_non3_decimal_hits > ev.dot_non3_decimal_hits {
         let thousands = (ev.eu_thousands_hits > 0 || (ev.dot_decimal_candidates > 0 && ev.dot_non3_decimal_hits == 0)).then_some('.');
         return (',', thousands);
     }
@@ -441,6 +439,9 @@ fn infer_from_evidence(ev: &NumberSeparatorEvidence, delimiter: char) -> (char, 
     }
     if delimiter == ';' && ev.comma_decimal_candidates > 0 {
         return (',', None);
+    }
+    if ev.comma_decimal_candidates > 0 && ev.comma_non3_decimal_hits == 0 {
+        return ('.', Some(','));
     }
     ('.', None)
 }

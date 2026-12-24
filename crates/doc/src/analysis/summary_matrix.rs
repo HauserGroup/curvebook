@@ -449,20 +449,21 @@ impl SummaryModeProcedure {
     }
 
     const fn from_one_way(method: OneWayMethod, table_kind: TableKind) -> Option<Self> {
-        if !matches!(table_kind, TableKind::Column) {
-            return None;
+        match table_kind {
+            TableKind::Column => Some(match method {
+                OneWayMethod::OrdinaryAnova | OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch => Self::OneWayAnovaParametricSummary,
+                OneWayMethod::RepeatedMeasures { .. }
+                | OneWayMethod::KruskalWallis
+                | OneWayMethod::Friedman
+                | OneWayMethod::LognormalOrdinary
+                | OneWayMethod::LognormalWelch
+                | OneWayMethod::LognormalWelchBf
+                | OneWayMethod::LognormalRepeatedMeasures { .. }
+                | OneWayMethod::TrimmedMeansAnova => Self::OneWayAnovaRawOnly,
+            }),
+            TableKind::Grouped if matches!(method, OneWayMethod::RepeatedMeasures { .. }) => Some(Self::OneWayAnovaRawOnly),
+            _ => None,
         }
-        Some(match method {
-            OneWayMethod::OrdinaryAnova | OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch => Self::OneWayAnovaParametricSummary,
-            OneWayMethod::RepeatedMeasures { .. }
-            | OneWayMethod::KruskalWallis
-            | OneWayMethod::Friedman
-            | OneWayMethod::LognormalOrdinary
-            | OneWayMethod::LognormalWelch
-            | OneWayMethod::LognormalWelchBf
-            | OneWayMethod::LognormalRepeatedMeasures { .. }
-            | OneWayMethod::TrimmedMeansAnova => Self::OneWayAnovaRawOnly,
-        })
     }
 
     const fn from_nonlinear(method: FitMethod, outlier_handling: OutlierHandling, weighting: WeightingScheme, table_kind: TableKind) -> Option<Self> {
@@ -708,7 +709,7 @@ pub const SUMMARY_MODE_MATRIX: [SummaryModeMatrixRow; SummaryModeProcedure::COUN
         procedure: SummaryModeProcedure::OneWayAnovaRawOnly,
         analysis_kind_id: AnalysisKindId::OneWayAnova,
         label: "One-way repeated-measures or nonparametric ANOVA (RM / Kruskal-Wallis / Friedman)",
-        table_kinds: COL_ONLY,
+        table_kinds: &[TableKind::Column, TableKind::Grouped],
         reference_citation: "Kruskal & Wallis (1952); Friedman (1937); Geisser & Greenhouse (1958) (requires raw observations)",
         cells: SummaryModeRowCells::all(SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates)),
     },

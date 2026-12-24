@@ -14,6 +14,7 @@ pub(super) const COL_XY_MV: &[TableKind] = &[TableKind::Column, TableKind::Xy, T
 pub(super) const MV_XY_COL: &[TableKind] = &[TableKind::MultipleVariables, TableKind::Xy, TableKind::Column];
 pub(super) const MV_XY: &[TableKind] = &[TableKind::MultipleVariables, TableKind::Xy];
 pub(super) const COL_MV: &[TableKind] = &[TableKind::Column, TableKind::MultipleVariables];
+pub(super) const COL_GROUPED_MV: &[TableKind] = &[TableKind::Column, TableKind::Grouped, TableKind::MultipleVariables];
 pub(super) const GROUPED_MV: &[TableKind] = &[TableKind::Grouped, TableKind::MultipleVariables];
 pub(super) const SURVIVAL_MV: &[TableKind] = &[TableKind::Survival, TableKind::MultipleVariables];
 pub(super) const CONTINGENCY_TABLES: &[TableKind] = &[TableKind::Contingency, TableKind::PartsOfWhole, TableKind::Column];

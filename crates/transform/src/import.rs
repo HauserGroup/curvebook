@@ -198,7 +198,13 @@ pub fn apply_import_link_pipeline(
         matches!(payload, ImportSourcePayload::WorkbookGrid { .. }) && matches!(spec.source, LinkSource::ExternalXlsx { has_row_titles: true, .. });
     let has_internal_row_titles = matches!(payload, ImportSourcePayload::InternalData(_)) && spec.filter.unstack_group_column.is_none();
     let needs_literal_reparse = target_needs_literal_reparse(target, spec, opts);
-    let retain_raw = needs_literal_reparse || spec.filter.row_match.is_some();
+    let promote_first_row_header =
+        is_tabular_header_source && spec.placement.propagate_title_header && !spec.placement.transpose && spec.filter.unstack_group_column.is_none();
+    let promote_post_transpose_header =
+        is_tabular_header_source && spec.placement.propagate_title_header && spec.placement.transpose && spec.filter.unstack_group_column.is_none();
+    let retain_raw = needs_literal_reparse
+        || spec.filter.row_match.is_some()
+        || (matches!(payload, ImportSourcePayload::DelimitedText { .. }) && (promote_first_row_header || promote_post_transpose_header));
     let decimal_separator = match (&spec.source, &payload) {
         (LinkSource::ExternalDelimitedFile { decimal_separator, .. }, _) => *decimal_separator,
         (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { decimal_separator, .. }) => *decimal_separator,
@@ -208,10 +214,6 @@ pub fn apply_import_link_pipeline(
         extract_stage1(&spec.source, &spec.filter, payload, retain_raw)?;
 
     // Stage 2: Row/column window, decimation, unstacking, baseline, and exclusion rules.
-    let promote_first_row_header =
-        is_tabular_header_source && spec.placement.propagate_title_header && !spec.placement.transpose && spec.filter.unstack_group_column.is_none();
-    let promote_post_transpose_header =
-        is_tabular_header_source && spec.placement.propagate_title_header && spec.placement.transpose && spec.filter.unstack_group_column.is_none();
     let stage2_ctx = Stage2TargetContext {
         target,
         placement: &spec.placement,
@@ -241,7 +243,8 @@ pub fn apply_import_link_pipeline(
         shaped = transpose_cell_grid(&shaped);
         // Delimited horizontal tables carry series titles in column 0, which becomes row 0 after transpose.
         if promote_post_transpose_header && header_row.is_empty() && !shaped.is_empty() {
-            header_row = shaped.remove(0);
+            let parsed_hdr = shaped.remove(0);
+            header_row = if !row_headers.is_empty() { std::mem::take(&mut row_headers) } else { parsed_hdr };
         } else if has_internal_row_titles {
             header_row = std::mem::take(&mut row_headers);
         }
@@ -270,23 +273,8 @@ pub fn apply_import_link_pipeline(
     let propagate_headers = spec.placement.propagate_title_header
         && ((rows_placed > 0 && cols_placed > 0) || header_only_clipboard)
         && (!spec.placement.transpose || promote_post_transpose_header || has_internal_row_titles);
-    let validated_headers: Vec<Option<String>> = if propagate_headers {
-        let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
-        for hdr in header_row.iter().take(header_col_limit) {
-            let title_opt = header_cell_title(hdr).map(|title| {
-                let is_group_header = subcolumns_at_column(&target.archetype, 0) > 1 || matches!(target.archetype, TableArchetype::Nested(_));
-                if spec.placement.import_layout && is_group_header {
-                    title.rsplit_once(':').map_or(title.clone(), |(base, _)| base.trim().to_owned())
-                } else {
-                    title
-                }
-            });
-            if let Some(ref title) = title_opt {
-                validate_title(title)?;
-            }
-            titles.push(title_opt);
-        }
-        titles
+    let validated_headers = if propagate_headers {
+        validate_propagated_headers(&header_row, header_col_limit, &target.archetype, spec.placement.import_layout)?
     } else {
         Vec::new()
     };
@@ -761,10 +749,12 @@ fn apply_stage2_filter(
     }
 
     if ctx.promote_first_row_header && header_row.is_empty() && !grid.is_empty() {
-        *header_row = grid.remove(0);
-        if !raw_fields.is_empty() {
-            let _ = raw_fields.remove(0);
-        }
+        let parsed_hdr = grid.remove(0);
+        *header_row = if !raw_fields.is_empty() {
+            raw_fields.remove(0).into_iter().map(|(raw, _)| raw_header_token_to_cell(&raw)).collect()
+        } else {
+            parsed_hdr
+        };
         if !row_headers.is_empty() {
             let _ = row_headers.remove(0);
         }
@@ -789,7 +779,7 @@ fn apply_stage2_filter(
         }
     }
 
-    if !ctx.needs_literal_reparse {
+    if !ctx.needs_literal_reparse && !ctx.promote_post_transpose_header {
         raw_fields.clear();
     }
 
@@ -815,13 +805,28 @@ fn apply_stage2_filter(
     }
 
     if let Some((base_col, op)) = opts.baseline.or(filter.baseline) {
+        if !row_headers.is_empty() {
+            let mut kept_headers = Vec::with_capacity(row_headers.len());
+            for (row, hdr) in grid.iter().zip(std::mem::take(row_headers)) {
+                if !row.iter().all(Cell::is_empty) {
+                    kept_headers.push(hdr);
+                }
+            }
+            *row_headers = kept_headers;
+        }
         apply_grid_baseline(&mut grid, base_col, op)?;
         raw_fields.clear();
+    }
+
+    if ctx.promote_post_transpose_header && header_row.is_empty() && !raw_fields.is_empty() && row_headers.is_empty() {
+        *row_headers = raw_fields.iter().map(|r| r.first().map_or_else(Cell::empty, |(raw, _)| raw_header_token_to_cell(raw))).collect();
     }
 
     if ctx.needs_literal_reparse && !raw_fields.is_empty() {
         let raw_header_offset = usize::from(ctx.promote_post_transpose_header && header_row.is_empty());
         reparse_target_literal_text_columns(ctx.target, ctx.placement, &mut grid, &raw_fields, filter.parse_asterisk_exclusions, raw_header_offset);
+        raw_fields.clear();
+    } else if !raw_fields.is_empty() {
         raw_fields.clear();
     }
 
@@ -941,6 +946,37 @@ fn apply_filter_pattern(grid: &mut [Vec<Cell>], pattern: Option<&str>, decimal_s
     }
 }
 
+/// Reshape a 2D row-major grid by dropping completely blank rows while preserving empty cells
+/// inside non-blank rows, then wrapping the flattened sequence into rows of `values_per_row`
+/// (`CB-1675`).
+#[must_use]
+pub fn wrap_grid_rows_preserving_interior_blanks<T, F>(rows: Vec<Vec<T>>, values_per_row: usize, is_empty_cell: F) -> Vec<Vec<T>>
+where
+    F: Fn(&T) -> bool,
+{
+    let per_row = values_per_row.max(1);
+    let mut flat = Vec::new();
+    for row in rows {
+        if row.iter().all(&is_empty_cell) {
+            continue;
+        }
+        flat.extend(row);
+    }
+    if flat.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(flat.len().div_ceil(per_row));
+    let mut iter = flat.into_iter();
+    loop {
+        let chunk: Vec<T> = iter.by_ref().take(per_row).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        out.push(chunk);
+    }
+    out
+}
+
 fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Result<Vec<Vec<Cell>>, TransformError> {
     match reshape {
         ImportReshapeMode::None => Ok(grid),
@@ -952,11 +988,11 @@ fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Re
             if let Some(0) = wrap_after_rows {
                 return Err(TransformError::InvalidSpec { message: String::from("reshape.wrap_after_rows must be >= 1") });
             }
-            let flat: Vec<Cell> = grid.into_iter().flatten().collect();
-            if flat.is_empty() {
-                return Ok(Vec::new());
-            }
             if let Some(max_rows) = *wrap_after_rows {
+                let flat: Vec<Cell> = grid.into_iter().filter(|r| !r.iter().all(Cell::is_empty)).flatten().collect();
+                if flat.is_empty() {
+                    return Ok(Vec::new());
+                }
                 let block_cells = per_row
                     .checked_mul(max_rows)
                     .ok_or_else(|| TransformError::InvalidSpec { message: String::from("reshape block size overflow") })?;
@@ -980,11 +1016,14 @@ fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Re
                 }
                 Ok(out)
             } else {
-                let out_rows = flat.len().div_ceil(per_row);
-                validate_rows(out_rows)?;
+                let out = wrap_grid_rows_preserving_interior_blanks(grid, per_row, Cell::is_empty);
+                if out.is_empty() {
+                    return Ok(Vec::new());
+                }
+                validate_rows(out.len())?;
                 validate_data_sets(per_row)?;
-                check_transform_cell_budget(out_rows.checked_mul(per_row), "reshaped import")?;
-                Ok(flat.chunks(per_row).map(<[Cell]>::to_vec).collect())
+                check_transform_cell_budget(out.len().checked_mul(per_row), "reshaped import")?;
+                Ok(out)
             }
         }
         ImportReshapeMode::ByColumns { values_per_col } => {
@@ -995,12 +1034,10 @@ fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Re
             if max_cols == 0 {
                 return Ok(Vec::new());
             }
-            let mut flat = Vec::new();
+            let mut flat = Vec::with_capacity(grid.len().saturating_mul(max_cols));
             for c in 0..max_cols {
                 for row in &grid {
-                    if let Some(cell) = row.get(c) {
-                        flat.push(cell.clone());
-                    }
+                    flat.push(row.get(c).cloned().unwrap_or_else(Cell::empty));
                 }
             }
             if flat.is_empty() {
@@ -1042,15 +1079,16 @@ fn cell_display_trimmed(cell: &Cell) -> String {
 }
 
 fn unstack_grid_by_group(grid: &[Vec<Cell>], group_col: usize) -> Result<(Vec<Vec<Cell>>, Vec<Cell>), TransformError> {
-    let max_width = grid.iter().map(Vec::len).max().unwrap_or(0);
-    if !grid.is_empty() && max_width > 2 {
+    let non_blank: Vec<&Vec<Cell>> = grid.iter().filter(|row| !row.iter().all(Cell::is_empty)).collect();
+    let max_width = non_blank.iter().map(|r| r.len()).max().unwrap_or(0);
+    if !non_blank.is_empty() && max_width > 2 {
         return Err(TransformError::InvalidSpec {
             message: format!(
                 "unstack_group_column requires a 2-column (group, value) window, found {max_width} columns; narrow with col_window first"
             ),
         });
     }
-    if !grid.is_empty() && max_width < 2 {
+    if !non_blank.is_empty() && max_width < 2 {
         return Err(TransformError::InvalidSpec {
             message: String::from("unstack_group_column requires at least one value column alongside the group column"),
         });
@@ -1059,7 +1097,7 @@ fn unstack_grid_by_group(grid: &[Vec<Cell>], group_col: usize) -> Result<(Vec<Ve
     let mut group_order: Vec<String> = Vec::new();
     let mut buckets: BTreeMap<String, Vec<Cell>> = BTreeMap::new();
 
-    for row in grid {
+    for row in non_blank {
         let Some(g_cell) = row.get(group_col) else {
             return Err(TransformError::InvalidSpec { message: format!("unstack_group_column {group_col} out of bounds") });
         };
@@ -1103,7 +1141,8 @@ fn unstack_grid_by_group(grid: &[Vec<Cell>], group_col: usize) -> Result<(Vec<Ve
     Ok((out, header))
 }
 
-fn apply_grid_baseline(grid: &mut [Vec<Cell>], base_col: usize, op: BaselineOperation) -> Result<(), TransformError> {
+fn apply_grid_baseline(grid: &mut Vec<Vec<Cell>>, base_col: usize, op: BaselineOperation) -> Result<(), TransformError> {
+    grid.retain(|row| !row.iter().all(Cell::is_empty));
     for row in grid.iter_mut() {
         let Some(base_val) = row.get(base_col).and_then(Cell::active_number) else {
             return Err(TransformError::InvalidInput { message: format!("baseline column {base_col} missing active numeric value") });
@@ -1311,7 +1350,13 @@ fn place_grid(
     let existing_rows = target.archetype.row_count();
     let start_row = match mode {
         PlacementMode::Overwrite | PlacementMode::InsertRows => anchor.row,
-        PlacementMode::AppendRows => existing_rows,
+        PlacementMode::AppendRows => {
+            if matches!(&target.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. })) {
+                existing_rows
+            } else {
+                curvebook_doc::sheet_populated_row_count(target)
+            }
+        }
         PlacementMode::AppendColumns => anchor.row,
     };
     let start_col = match mode {
@@ -1551,6 +1596,31 @@ fn set_column_title_if_possible(arch: &mut TableArchetype, col: usize, title: &s
             }
         }
     }
+}
+
+fn raw_header_token_to_cell(raw: &str) -> Cell {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
+}
+
+fn validate_propagated_headers(
+    header_row: &[Cell],
+    header_col_limit: usize,
+    arch: &TableArchetype,
+    import_layout: bool,
+) -> Result<Vec<Option<String>>, TransformError> {
+    let is_group_header = subcolumns_at_column(arch, 0) > 1 || matches!(arch, TableArchetype::Nested(_));
+    let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
+    for hdr in header_row.iter().take(header_col_limit) {
+        let title_opt = header_cell_title(hdr).map(|title| {
+            if import_layout && is_group_header { title.rsplit_once(':').map_or(title.clone(), |(base, _)| base.trim().to_owned()) } else { title }
+        });
+        if let Some(ref title) = title_opt {
+            validate_title(title)?;
+        }
+        titles.push(title_opt);
+    }
+    Ok(titles)
 }
 
 fn header_cell_title(cell: &Cell) -> Option<String> {

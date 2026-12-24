@@ -15,7 +15,7 @@ use curvebook_doc::{
 use curvebook_math::{SafeClamp, sum};
 use curvebook_transform_core::{TransformError, check_cancelled};
 
-use crate::curve::compute_xy_observation_accounting;
+use crate::curve::{compute_xy_observation_accounting, format_compact_f64};
 
 use super::akima_cubic::{count_distinct_x, fit_akima_subspline, fit_natural_cubic_spline, fit_point_to_point};
 use super::lowess::fit_lowess_curve_cancellable;
@@ -85,6 +85,8 @@ pub fn execute_spline_lowess_cancellable(
     let mut coord_series: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
     let mut interp_rows: Vec<Vec<ResultCell>> = Vec::new();
     let mut interp_row_labels: Vec<String> = Vec::new();
+    let mut fitted_count = 0_usize;
+    let mut first_unavailable_err: Option<String> = None;
 
     for &ds_idx in &active_cols {
         check_cancelled(cancelled)?;
@@ -93,13 +95,29 @@ pub fn execute_spline_lowess_cancellable(
         let obs = extracted.obs;
         let forward_unknowns = extracted.forward_unknowns;
         let inverse_unknowns = extracted.inverse_unknowns;
-        if obs.len() < 2 {
-            return Err(TransformError::InvalidInput { message: format!("dataset `{ds_title}` has fewer than 2 active finite (X, Y) observations") });
-        }
         let n_obs = obs.len();
         let distinct_x = count_distinct_x(&obs);
-        if distinct_x < 2 {
-            return Err(TransformError::InvalidInput { message: format!("dataset `{ds_title}` requires at least 2 distinct finite X values") });
+        let unavailable_reason = if n_obs < 2 {
+            Some(format!("dataset `{ds_title}` has fewer than 2 active finite (X, Y) observations"))
+        } else if distinct_x < 2 {
+            Some(format!("dataset `{ds_title}` requires at least 2 distinct finite X values"))
+        } else {
+            None
+        };
+        if let Some(reason) = unavailable_reason {
+            if first_unavailable_err.is_none() {
+                first_unavailable_err = Some(reason.clone());
+            }
+            sheet.checklist.push(ChecklistItem {
+                assumption: format!("Spline / LOWESS series availability ({ds_title})"),
+                status: ChecklistStatus::Warn,
+                diagnostic_metric: Some(format!("N = {n_obs}, G = {distinct_x}")),
+                explanation: format!("Series `{ds_title}` could not be fitted: {reason}."),
+                remediation: None,
+            });
+            summary_cols.push(ds_title);
+            series_summaries.push(SeriesFitSummary::unavailable(n_obs, distinct_x, reason));
+            continue;
         }
 
         let effective_segments = if spec.method == SplineLowessMethod::Lowess {
@@ -134,7 +152,26 @@ pub fn execute_spline_lowess_cancellable(
             });
         }
 
-        let (model, smoothing_df_opt, smoothing_lambda_opt) = fit_single_series(&obs, spec, cancelled)?;
+        let (model, smoothing_df_opt, smoothing_lambda_opt) = match fit_single_series(&obs, spec, cancelled) {
+            Ok(fitted) => fitted,
+            Err(TransformError::InvalidInput { message }) => {
+                if first_unavailable_err.is_none() {
+                    first_unavailable_err = Some(message.clone());
+                }
+                sheet.checklist.push(ChecklistItem {
+                    assumption: format!("Spline / LOWESS series availability ({ds_title})"),
+                    status: ChecklistStatus::Warn,
+                    diagnostic_metric: Some(format!("N = {n_obs}, G = {distinct_x}")),
+                    explanation: format!("Series `{ds_title}` could not be fitted: {message}."),
+                    remediation: None,
+                });
+                summary_cols.push(ds_title);
+                series_summaries.push(SeriesFitSummary::unavailable(n_obs, distinct_x, message));
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        fitted_count += 1;
         let (data_x_min, data_x_max) = model.domain();
         let eval_x_min = spec.plot_x_min.unwrap_or(data_x_min);
         let eval_x_max = spec.plot_x_max.unwrap_or(data_x_max);
@@ -205,15 +242,28 @@ pub fn execute_spline_lowess_cancellable(
         }
 
         if spec.interpolate_unknowns {
-            append_interpolated_unknown_rows(
+            let extrap_count = append_interpolated_unknown_rows(
                 &ds_title,
                 &model,
-                (eval_x_min, eval_x_max),
+                DomainBounds { data: (data_x_min, data_x_max), eval: (eval_x_min, eval_x_max) },
                 UnknownsPair { forward: &forward_unknowns, inverse: &inverse_unknowns },
                 &mut interp_row_labels,
                 &mut interp_rows,
                 cancelled,
             )?;
+            if extrap_count > 0 {
+                sheet.checklist.push(ChecklistItem {
+                    assumption: format!("Unknown extrapolation ({ds_title})"),
+                    status: ChecklistStatus::Warn,
+                    diagnostic_metric: Some(format!("{extrap_count} extrapolated")),
+                    explanation: format!(
+                        "{extrap_count} unknown value(s) for `{ds_title}` lie outside the fitted data domain [{}, {}] (within the widened plot range) and were extrapolated rather than interpolated.",
+                        format_compact_f64(data_x_min),
+                        format_compact_f64(data_x_max),
+                    ),
+                    remediation: None,
+                });
+            }
         }
 
         summary_cols.push(ds_title);
@@ -227,6 +277,13 @@ pub fn execute_spline_lowess_cancellable(
             rmse,
             effective_df: smoothing_df_opt,
             smoothing_lambda: smoothing_lambda_opt,
+            unavailable_reason: None,
+        });
+    }
+
+    if fitted_count == 0 {
+        return Err(TransformError::InvalidInput {
+            message: first_unavailable_err.unwrap_or_else(|| String::from("no dataset had enough observations to fit")),
         });
     }
 
@@ -251,12 +308,12 @@ pub fn execute_spline_lowess_cancellable(
             row_labels: interp_row_labels,
             rows: interp_rows,
             footnotes: vec![String::from(
-                "Forward interpolation evaluates S(X) for (X, blank Y) rows; inverse interpolation solves S(X) = Y across the fitted curve domain for (blank X, Y) rows.",
+                "Forward interpolation evaluates S(X) for (X, blank Y) rows; inverse interpolation solves S(X) = Y across the fitted data domain for (blank X, Y) rows. Values outside the data domain but within a widened plot range are marked Extrapolated.",
             )],
         });
     }
 
-    let analyzed: usize = series_summaries.iter().map(|s| s.n_obs).sum();
+    let analyzed: usize = series_summaries.iter().filter(|s| s.unavailable_reason.is_none()).map(|s| s.n_obs).sum();
     sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, Some(analyzed), None, None, spec.interpolate_unknowns));
     Ok(sheet)
 }
@@ -271,6 +328,24 @@ struct SeriesFitSummary {
     rmse: f64,
     effective_df: Option<f64>,
     smoothing_lambda: Option<f64>,
+    unavailable_reason: Option<String>,
+}
+
+impl SeriesFitSummary {
+    fn unavailable(n_obs: usize, distinct_x: usize, reason: String) -> Self {
+        Self {
+            n_obs,
+            distinct_x,
+            effective_segments: 0,
+            x_min: f64::NAN,
+            x_max: f64::NAN,
+            rss: f64::NAN,
+            rmse: f64::NAN,
+            effective_df: None,
+            smoothing_lambda: None,
+            unavailable_reason: Some(reason),
+        }
+    }
 }
 
 fn validate_spline_spec(spec: &SplineLowessSpec) -> Result<(), TransformError> {
@@ -440,10 +515,16 @@ fn build_main_summary_tab(spec: &SplineLowessSpec, col_headers: Vec<String>, sum
         String::from("Root mean square error (RMSE)"),
     ];
     let mut rows: Vec<Vec<ResultCell>> = vec![
-        summaries.iter().map(|_| ResultCell::Text(spec.method.label().to_owned())).collect(),
+        summaries
+            .iter()
+            .map(|s| match &s.unavailable_reason {
+                Some(reason) => ResultCell::Text(format!("Unavailable ({reason})")),
+                None => ResultCell::Text(spec.method.label().to_owned()),
+            })
+            .collect(),
         summaries.iter().map(|s| num_cell(s.n_obs as f64)).collect(),
         summaries.iter().map(|s| num_cell(s.distinct_x as f64)).collect(),
-        summaries.iter().map(|s| num_cell(s.effective_segments as f64)).collect(),
+        summaries.iter().map(|s| if s.unavailable_reason.is_some() { ResultCell::Empty } else { num_cell(s.effective_segments as f64) }).collect(),
         summaries.iter().map(|s| num_cell(s.x_min)).collect(),
         summaries.iter().map(|s| num_cell(s.x_max)).collect(),
         summaries.iter().map(|s| num_cell(s.rss)).collect(),
@@ -549,25 +630,40 @@ struct UnknownsPair<'a> {
     inverse: &'a [(usize, f64)],
 }
 
+struct DomainBounds {
+    data: (f64, f64),
+    eval: (f64, f64),
+}
+
 fn append_interpolated_unknown_rows(
     ds_title: &str,
     model: &FittedCurveModel,
-    (x_lo, x_hi): (f64, f64),
+    domains: DomainBounds,
     unknowns: UnknownsPair<'_>,
     row_labels: &mut Vec<String>,
     rows: &mut Vec<Vec<ResultCell>>,
     cancelled: Option<&AtomicBool>,
-) -> Result<(), TransformError> {
+) -> Result<usize, TransformError> {
+    let (data_lo, data_hi) = domains.data;
+    let (eval_lo, eval_hi) = domains.eval;
+    let data_lo_str = format_compact_f64(data_lo);
+    let data_hi_str = format_compact_f64(data_hi);
     let UnknownsPair { forward: forward_unknowns, inverse: inverse_unknowns } = unknowns;
+    let mut extrapolated_count = 0_usize;
+
     for &(row_idx, x_unk) in forward_unknowns {
         check_cancelled(cancelled)?;
         row_labels.push(format!("Row {}", row_idx + 1));
-        let in_domain = x_unk >= x_lo && x_unk <= x_hi;
+        let in_data = x_unk >= data_lo && x_unk <= data_hi;
+        let in_eval = x_unk >= eval_lo && x_unk <= eval_hi;
         let y_hat = model.eval(x_unk);
-        let (val_cell, status) = if in_domain && y_hat.is_finite() {
+        let (val_cell, status) = if in_data && y_hat.is_finite() {
             (num_cell(y_hat), String::from("Interpolated"))
+        } else if in_eval && y_hat.is_finite() {
+            extrapolated_count += 1;
+            (num_cell(y_hat), format!("Extrapolated (outside data domain [{data_lo_str}, {data_hi_str}])"))
         } else if y_hat.is_finite() {
-            (ResultCell::Empty, format!("Out of domain [{x_lo:.4}, {x_hi:.4}]"))
+            (ResultCell::Empty, format!("Out of domain [{data_lo_str}, {data_hi_str}]"))
         } else {
             (ResultCell::Empty, String::from("Undefined"))
         };
@@ -580,19 +676,37 @@ fn append_interpolated_unknown_rows(
         ]);
     }
 
-    let lowess_grid = if inverse_unknowns.is_empty() { None } else { model.precompute_lowess_inverse_grid(x_lo, x_hi, cancelled)? };
+    let lowess_data_grid = if inverse_unknowns.is_empty() { None } else { model.precompute_lowess_inverse_grid(data_lo, data_hi, cancelled)? };
+    let has_wider_eval = eval_lo < data_lo || eval_hi > data_hi;
+    let lowess_eval_grid =
+        if inverse_unknowns.is_empty() || !has_wider_eval { None } else { model.precompute_lowess_inverse_grid(eval_lo, eval_hi, cancelled)? };
 
     for &(row_idx, y_unk) in inverse_unknowns {
         check_cancelled(cancelled)?;
         row_labels.push(format!("Row {}", row_idx + 1));
-        let roots = model.solve_inverse_with_grid(y_unk, x_lo, x_hi, lowess_grid.as_ref());
-        let (val_cell, status) = match roots.as_slice() {
-            [] => (ResultCell::Empty, String::from("Out of curve range")),
+        let data_roots = model.solve_inverse_with_grid(y_unk, data_lo, data_hi, lowess_data_grid.as_ref());
+        let (val_cell, status) = match data_roots.as_slice() {
             [x_sol] => (num_cell(*x_sol), String::from("Interpolated")),
             [first, rest @ ..] => {
-                let all_str: Vec<String> = std::iter::once(*first).chain(rest.iter().copied()).map(|v| format!("{v:.6}")).collect();
-                (num_cell(*first), format!("Multiple crossings ({}): {}", roots.len(), all_str.join(", ")))
+                let all_str: Vec<String> = std::iter::once(*first).chain(rest.iter().copied()).map(format_compact_f64).collect();
+                (num_cell(*first), format!("Multiple crossings ({}): {}", data_roots.len(), all_str.join(", ")))
             }
+            [] if has_wider_eval => {
+                let eval_roots = model.solve_inverse_with_grid(y_unk, eval_lo, eval_hi, lowess_eval_grid.as_ref());
+                match eval_roots.as_slice() {
+                    [] => (ResultCell::Empty, String::from("Out of curve range")),
+                    [x_sol] => {
+                        extrapolated_count += 1;
+                        (num_cell(*x_sol), format!("Extrapolated (outside data domain [{data_lo_str}, {data_hi_str}])"))
+                    }
+                    [first, rest @ ..] => {
+                        extrapolated_count += 1;
+                        let all_str: Vec<String> = std::iter::once(*first).chain(rest.iter().copied()).map(format_compact_f64).collect();
+                        (num_cell(*first), format!("Multiple crossings ({}, extrapolated): {}", eval_roots.len(), all_str.join(", ")))
+                    }
+                }
+            }
+            [] => (ResultCell::Empty, String::from("Out of curve range")),
         };
         rows.push(vec![
             ResultCell::Text(ds_title.to_owned()),
@@ -602,7 +716,7 @@ fn append_interpolated_unknown_rows(
             ResultCell::Text(status),
         ]);
     }
-    Ok(())
+    Ok(extrapolated_count)
 }
 
 fn num_cell(value: f64) -> ResultCell {

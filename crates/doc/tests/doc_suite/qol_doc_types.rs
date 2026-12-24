@@ -225,6 +225,12 @@ fn generated_sequence_x_exclusion_and_nested_clone_and_thousands_grouping() -> T
     }
     assert_eq!(infer_number_separators(["0,000.5", "0,123"].into_iter(), ';'), (',', None));
     assert_eq!(infer_number_separators(["1,234.56", "2,000.00"].into_iter(), ';'), ('.', Some(',')));
+    // CB-1704 & CB-1709: tab-separated thousands-grouped counts stay dot-decimal with comma thousands,
+    // while semicolon-delimited European CSV with ambiguous 3-digit comma fractions stays comma-decimal.
+    assert_eq!(infer_number_separators(["1,234", "12,345", "2,500", "10,100"].into_iter(), '\t'), ('.', Some(',')));
+    assert_eq!(infer_number_separators(["1,234", "12,345", "999", "800"].into_iter(), '\t'), ('.', Some(',')));
+    assert_eq!(infer_number_separators(["1,5", "2,75"].into_iter(), '\t'), (',', None));
+    assert_eq!(infer_number_separators(["1,234", "2,500"].into_iter(), ';'), (',', None));
     Ok(())
 }
 
