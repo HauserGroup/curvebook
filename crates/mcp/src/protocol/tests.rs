@@ -1302,7 +1302,8 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         "newer synchronous mutation must remain intact after task conflict"
     );
 
-    // Cooperative `tasks/cancel` acknowledges with `{}` on a known task.
+    // Cooperative `tasks/cancel` deterministically cancels an active task held at worker start (`CB-1960`).
+    let (worker_entered_rx, worker_release_tx) = state.task_registry().arm_next_worker_start_gate();
     let create_cancel = super::dispatch_json_value(
         json!({
             "jsonrpc": "2.0",
@@ -1323,6 +1324,7 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
     )
     .expect("create cancel task");
     let cancel_id = create_cancel["result"]["taskId"].as_str().expect("cancel taskId").to_owned();
+    worker_entered_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("cancel task worker must enter before tasks/cancel");
     let cancel_ack = super::dispatch_json_value(
         json!({
             "jsonrpc": "2.0",
@@ -1333,10 +1335,8 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         &mut state,
     )
     .expect("cancel ack");
-    let cancel_accepted = cancel_ack.get("result") == Some(&json!({}));
-    if !cancel_accepted {
-        assert_eq!(cancel_ack["error"]["code"], json!(ERR_INVALID_PARAMS), "already-terminal task must reject tasks/cancel: {cancel_ack}");
-    }
+    assert_eq!(cancel_ack.get("result"), Some(&json!({})), "in-flight task must accept tasks/cancel: {cancel_ack}");
+    let _ = worker_release_tx.send(());
 
     let mut cancel_poll = Value::Null;
     for _ in 0..200 {
@@ -1356,11 +1356,11 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    if cancel_accepted {
-        assert_eq!(cancel_poll["result"]["status"], json!("cancelled"), "accepted cancel must never commit as completed: {cancel_poll}");
-    } else {
-        assert_eq!(cancel_poll["result"]["status"], json!("completed"), "rejected cancel must correspond to already-completed task: {cancel_poll}");
-    }
+    assert_eq!(cancel_poll["result"]["status"], json!("cancelled"), "accepted cancel must always finish cancelled: {cancel_poll}");
+    assert!(
+        state.session().document().result_sheet(&curvebook_doc::SheetId::new("cancel_t_0")).is_none(),
+        "cancelled task must not commit any result sheet into the live session"
+    );
 }
 
 #[test]

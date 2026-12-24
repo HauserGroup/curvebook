@@ -140,11 +140,19 @@ fn evicted_session_failure_outcome() -> TaskOutcome {
     TaskOutcome::Failed { message, error_payload: payload }
 }
 
+#[cfg(test)]
+struct TestWorkerStartGate {
+    entered_tx: std::sync::mpsc::Sender<()>,
+    release_rx: std::sync::mpsc::Receiver<()>,
+}
+
 #[derive(Default)]
 struct TaskRegistryInner {
     next_id: u64,
     latest_known_generation: u64,
     tasks: VecDeque<TaskRecord>,
+    #[cfg(test)]
+    next_worker_gate: Option<TestWorkerStartGate>,
 }
 
 impl TaskRegistryInner {
@@ -256,6 +264,19 @@ impl TaskRegistry {
         }
     }
 
+    /// Test-only synchronization hook: holds the next spawned task worker thread right before
+    /// execution begins until the test releases it, eliminating timing races in `tasks/cancel`
+    /// tests (`CB-1960`).
+    #[cfg(test)]
+    pub(crate) fn arm_next_worker_start_gate(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.next_worker_gate = Some(TestWorkerStartGate { entered_tx, release_rx });
+        }
+        (entered_rx, release_tx)
+    }
+
     /// Submit a headless task-eligible `tools/call` invocation onto a background worker thread,
     /// returning the immediate MCP `CreateTaskResult` JSON payload.
     pub(crate) fn submit_tool_task(
@@ -302,11 +323,19 @@ impl TaskRegistry {
             id
         };
 
+        #[cfg(test)]
+        let test_gate = self.inner.lock().ok().and_then(|mut guard| guard.next_worker_gate.take());
+
         let worker_snapshot = state.snapshot_for_async_task();
         let registry_ref = Arc::clone(&self.inner);
         let worker_task_id = task_id.clone();
         let worker_cancel = Arc::clone(&cancel_token);
         let spawn_res = std::thread::Builder::new().name(format!("mcp-{task_id}")).spawn(move || {
+            #[cfg(test)]
+            if let Some(gate) = test_gate {
+                let _ = gate.entered_tx.send(());
+                let _ = gate.release_rx.recv_timeout(Duration::from_secs(5));
+            }
             let outcome = if worker_cancel.load(Ordering::Acquire) {
                 drop(worker_snapshot);
                 TaskOutcome::Cancelled { message: String::from("task cancelled") }
