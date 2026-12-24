@@ -1392,6 +1392,11 @@ fn oracle_contingency_fisher_chi2_mcnemar_kappa_and_ratios() {
 
     let m3_mod = vec![vec![8, 3, 2], vec![3, 9, 3], vec![2, 2, 9]];
     let p_mc_mod = fisher_exact_rxc(&m3_mod).unwrap();
+    // CB-1982: cross-check deterministic RxC sampler against exact R 4.6.1 fisher.test on a
+    // moderate-P 3x3 table (p = 0.26118460876784444; MC SE ~= 0.0044 at 10,000 draws).
+    let m3_bal = vec![vec![6, 3, 2], vec![3, 6, 3], vec![2, 3, 6]];
+    let p_mc_bal = fisher_exact_rxc(&m3_bal).unwrap();
+    assert_approx_eq(p_mc_bal, 0.261_184_608_767_844_44, 0.015, 0.0, "Fisher 3x3 moderate-P exact vs MC");
     let m3x3 = vec![vec![10, 4, 2], vec![3, 12, 5], vec![1, 3, 14]];
     assert!(fisher_exact_rxc(&m3x3).unwrap() < 0.0005);
 

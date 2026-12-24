@@ -333,9 +333,39 @@ fn oracle_linear_glm_interactions_poly_sqrt_noint_nested_wls_diagnostics_oos() {
     )
     .unwrap();
     assert_lm_params_match(&res_wls_y2, &oracles, "r23_5_glm_5_4.linear_wls_inv_y2");
-    for scheme in [WeightingScheme::Relative, WeightingScheme::GeneralPowerY(1.5), WeightingScheme::InverseX, WeightingScheme::InverseX2] {
+    // Exact R 4.6.1 `stats::lm(y ~ x1 + x2 + grp, weights = ...)` references for all four
+    // remaining analytical WLS schemes (CB-1982).
+    let wls_scheme_refs: [(WeightingScheme, [f64; 4], [f64; 4]); 4] = [
+        (
+            WeightingScheme::Relative,
+            [1.752_938_276_850_781, 3.658_091_547_040_847, 0.149_405_898_090_705, 4.392_963_256_160_614],
+            [0.604_880_831_535_471, 0.140_114_154_398_336, 0.287_541_207_425_527, 0.602_619_272_376_108],
+        ),
+        (
+            WeightingScheme::GeneralPowerY(1.5),
+            [2.184_731_325_941_728, 3.571_445_850_811_795, -0.038_100_826_751_329, 4.091_520_384_382_752],
+            [0.538_741_179_398_675, 0.140_103_596_388_421, 0.265_574_570_578_511, 0.571_076_242_234_834],
+        ),
+        (
+            WeightingScheme::InverseX,
+            [2.003_030_948_813_149, 3.678_243_063_872_448, -0.053_652_803_202_096, 4.021_269_011_609_374],
+            [0.578_078_490_782_185, 0.139_870_215_937_353, 0.281_769_251_281_557, 0.588_468_404_264_782],
+        ),
+        (
+            WeightingScheme::InverseX2,
+            [2.764_841_731_245_431, 3.552_823_835_310_649, -0.451_712_915_032_230, 3.290_795_974_637_097],
+            [0.411_840_582_030_138, 0.138_562_123_841_483, 0.205_379_723_274_179, 0.439_444_053_975_798],
+        ),
+    ];
+    for (scheme, exp_beta, exp_se) in wls_scheme_refs {
         let r = run_glm(&sheet, GlmSpec { weights: GlmWeightSpec::Scheme(scheme), ..glm_base(GlmFamily::Linear, 4, "A") }).unwrap();
         assert_all_sheet_numbers_finite(&r, "wls_scheme");
+        let p_tab = tab_by_id(&r, "glm-linear-params");
+        assert_eq!(p_tab.rows.len(), 4, "{scheme:?} param row count");
+        for j in 0..4 {
+            assert_approx_eq(cell_num(&p_tab.rows[j][0]), exp_beta[j], 1e-10, 1e-10, &format!("{scheme:?} beta[{j}]"));
+            assert_approx_eq(cell_num(&p_tab.rows[j][1]), exp_se[j], 1e-10, 1e-10, &format!("{scheme:?} se[{j}]"));
+        }
     }
     // Independent `statsmodels` OLS(cov_type="HC1") robust sandwich SE oracle
     // (`crates/stats/tests/reference/stats_blackbox_python_oracles.py` §1).
