@@ -104,6 +104,7 @@ pub enum UnsavedChangesPromptContext {
     WindowClose,
     ImportDataOpenAsNewProject,
     NewProject,
+    InstantiateTemplate,
     OpenExample {
         id: curvebook_engine::ExampleProjectId,
         mode: curvebook_engine::ExampleOpenMode,
@@ -259,6 +260,7 @@ pub struct AppModalsEguiState {
     pub unsaved_changes_context: UnsavedChangesPromptContext,
     pub pending_unsaved_action: Option<UnsavedCloseAction>,
     pub pending_unsaved_context: Option<UnsavedChangesPromptContext>,
+    pub pending_template_params: Option<serde_json::Value>,
     pub write_conflict_prompt: Option<WriteConflictPrompt>,
     pub pending_write_conflict_action: Option<(WriteConflictAction, WriteConflictPrompt)>,
     pub find_replace_open: bool,
@@ -285,6 +287,7 @@ impl Default for AppModalsEguiState {
             unsaved_changes_context: UnsavedChangesPromptContext::WindowClose,
             pending_unsaved_action: None,
             pending_unsaved_context: None,
+            pending_template_params: None,
             write_conflict_prompt: None,
             pending_write_conflict_action: None,
             find_replace_open: false,
@@ -321,6 +324,7 @@ impl AppModalsEguiState {
             self.preferences.active_category = cat;
         }
         self.preferences.draft_languages_open = None;
+        self.preferences.reset_scale_spinner();
         self.preferences.begin_shortcut_session(shortcuts);
         self.preferences_open = true;
     }
@@ -348,6 +352,7 @@ impl AppModalsEguiState {
         self.preferences_open = false;
         self.unsaved_changes_open = false;
         self.unsaved_changes_context = UnsavedChangesPromptContext::WindowClose;
+        self.pending_template_params = None;
         self.write_conflict_prompt = None;
         self.pending_write_conflict_action = None;
         self.find_replace_open = false;

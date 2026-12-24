@@ -105,6 +105,13 @@ fn prompt_unsaved_for_new_project(app: &mut UiApp) -> UiIntentOutcome {
     UiIntentOutcome::ShellUpdated
 }
 
+fn prompt_unsaved_for_instantiate_template(app: &mut UiApp, params: serde_json::Value) -> UiIntentOutcome {
+    app.egui_views.app_modals.pending_template_params = Some(params);
+    app.egui_views.app_modals.unsaved_changes_context = crate::egui_shell::app_modals::UnsavedChangesPromptContext::InstantiateTemplate;
+    app.egui_views.app_modals.unsaved_changes_open = true;
+    UiIntentOutcome::ShellUpdated
+}
+
 fn execute_remove_graph_annotation(app: &mut UiApp, sheet_id: SheetId, removed_idx: usize) -> Result<UiIntentOutcome, EngineError> {
     let mut next_annots = app
         .session
@@ -128,12 +135,23 @@ fn execute_remove_graph_annotation(app: &mut UiApp, sheet_id: SheetId, removed_i
 pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::Exec(mut cmd) => {
-            if matches!(*cmd, curvebook_engine::EngineCommand::ProjectNew(_) | curvebook_engine::EngineCommand::FileNew(_)) && app.session.is_dirty()
-            {
-                return Ok(prompt_unsaved_for_new_project(app));
-            }
-            if matches!(*cmd, curvebook_engine::EngineCommand::ProjectOpen(_)) && app.session.is_dirty() {
-                return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
+            let cmd_id = cmd.command_id();
+            if crate::control_io::host_routing::command_replaces_project(cmd_id, &serde_json::Value::Null) && app.session.is_dirty() {
+                match cmd.as_ref() {
+                    curvebook_engine::EngineCommand::ProjectNew(_) | curvebook_engine::EngineCommand::FileNew(_) => {
+                        return Ok(prompt_unsaved_for_new_project(app));
+                    }
+                    curvebook_engine::EngineCommand::ProjectInstantiateTemplate(p) => {
+                        let params = serde_json::to_value(p).unwrap_or_else(|_| serde_json::json!({}));
+                        return Ok(prompt_unsaved_for_instantiate_template(app, params));
+                    }
+                    _ => {
+                        return Err(EngineError::with_code(
+                            ErrorCode::Conflict,
+                            "unsaved changes exist; save or discard before replacing the current project",
+                        ));
+                    }
+                }
             }
             let active_id = app.session.document().active_sheet_id.clone();
             super::fill_default_sheet_id_for_exec(&mut cmd, active_id.as_ref());
@@ -143,14 +161,15 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             Ok(UiIntentOutcome::Engine { command_id, outcome })
         }
         UiIntent::EngineCommand { command_id, mut params } => {
-            if matches!(command_id.as_str(), "project.new" | "file.new")
+            if crate::control_io::host_routing::command_replaces_project(&command_id, &params)
                 && app.session.is_dirty()
                 && params.get("force").and_then(serde_json::Value::as_bool) != Some(true)
             {
-                return Ok(prompt_unsaved_for_new_project(app));
-            }
-            if command_id == "project.open" && app.session.is_dirty() && params.get("force").and_then(serde_json::Value::as_bool) != Some(true) {
-                return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
+                return match command_id.as_str() {
+                    "project.new" | "file.new" => Ok(prompt_unsaved_for_new_project(app)),
+                    "project.instantiateTemplate" => Ok(prompt_unsaved_for_instantiate_template(app, params)),
+                    _ => Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project")),
+                };
             }
             let prev_active_id = app.session.document().active_sheet_id.clone();
             super::fill_default_sheet_id_for_wire(&command_id, &mut params, prev_active_id.as_ref());
@@ -390,5 +409,48 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
         UiIntent::StatParams(action) => super::stat_params::apply_stat_params_intent(app, action),
         UiIntent::FitUserEquation(action) => crate::egui_shell::fit_modal::apply_fit_user_equation_intent(app, action),
         other => workspace::apply_shell_workspace_intent(app, other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::apply_single_ui_intent;
+    use crate::UiApp;
+    use crate::egui_shell::UiIntent;
+    use crate::egui_shell::app_modals::{UnsavedChangesPromptContext, UnsavedCloseAction};
+
+    #[test]
+    fn instantiate_template_prompts_when_project_has_unsaved_edits_cb1864() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "title": "Unsaved Work", "kind": "column", "cols": 1, "rows": 2 })).expect("dirty project");
+        assert!(app.session.is_dirty());
+
+        let _ =
+            apply_single_ui_intent(&mut app, UiIntent::EngineCommand { command_id: String::from("project.instantiateTemplate"), params: json!({}) })
+                .expect("prompt");
+        assert!(app.egui_views.app_modals.unsaved_changes_open, "dirty project must prompt before template instantiation");
+        assert_eq!(app.egui_views.app_modals.unsaved_changes_context, UnsavedChangesPromptContext::InstantiateTemplate);
+        assert_eq!(app.document().data_sheets.len(), 1, "unsaved project must remain intact while prompt is open");
+
+        let _ = apply_single_ui_intent(&mut app, UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Cancel }).expect("cancel");
+        assert!(!app.egui_views.app_modals.unsaved_changes_open);
+        assert_eq!(app.document().data_sheets.len(), 1);
+    }
+
+    #[test]
+    fn saving_preferences_does_not_reapply_stale_ui_scale_cb1869() {
+        let mut app = UiApp::new();
+        let _ = apply_single_ui_intent(&mut app, UiIntent::OpenPreferences { category: None }).expect("open prefs 1");
+        app.egui_views.app_modals.preferences.ui_scale_spinner.last_committed_value = Some(150.0);
+        let _ = apply_single_ui_intent(&mut app, UiIntent::ClosePreferences { save: true }).expect("save prefs 1");
+        assert!((app.ui_scale() - 1.5).abs() < 1e-3);
+
+        // User resets zoom via shortcut, then re-opens Preferences and saves without touching scale.
+        let _ = app.set_ui_scale(1.0);
+        let _ = apply_single_ui_intent(&mut app, UiIntent::OpenPreferences { category: None }).expect("open prefs 2");
+        let _ = apply_single_ui_intent(&mut app, UiIntent::ClosePreferences { save: true }).expect("save prefs 2");
+        assert!((app.ui_scale() - 1.0).abs() < 1e-3, "stale 150% scale must not come back, got {}", app.ui_scale());
     }
 }

@@ -735,7 +735,9 @@ pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHu
                         map.insert(String::from("title"), json!(title_trim));
                     }
                     intents.push_engine("project.instantiateTemplate", obj);
-                    intents.push(UiIntent::SetLauncherOpen { open: false });
+                    if !app.session.is_dirty() {
+                        intents.push(UiIntent::SetLauncherOpen { open: false });
+                    }
                 }
                 Err(err) => {
                     state.template_error = Some(format!("Failed to load starter template `{}`: {err}", tpl.title));

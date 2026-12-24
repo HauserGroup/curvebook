@@ -151,9 +151,23 @@ pub(super) fn dispatch_ui_open_formula_bar(app: &mut UiApp, params: &Value) -> R
     }))
 }
 
+fn pick_unique_cluster_column_title(mv: &MultipleVariablesTable, base_title: &str) -> String {
+    if mv.find_variable(base_title).is_none() {
+        return base_title.to_owned();
+    }
+    for suffix in 2_usize..=10_000 {
+        let candidate = format!("{base_title} ({suffix})");
+        if mv.find_variable(&candidate).is_none() {
+            return candidate;
+        }
+    }
+    format!("{base_title} ({})", mv.variables.len() + 1)
+}
+
 pub(super) fn dispatch_ui_append_cluster_column(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    let col_title = opt_non_empty_str_param(params, &["column_title", "title"])?.unwrap_or("Cluster");
-    let (rs_id, source_id, assigned, assigned_count, existing_col, var_count) = {
+    let requested_title_opt = opt_non_empty_str_param(params, &["column_title", "title"])?;
+    let requested_title = requested_title_opt.unwrap_or("Cluster");
+    let (rs_id, source_id, assigned, assigned_count, existing_col, resolved_title, var_count) = {
         let doc = app.session.document();
         let rs_id = resolve_target_result_sheet_id(doc, params)?;
         let rs = doc.result_sheet(&rs_id).ok_or_else(|| format!("result sheet `{}` not found", rs_id.as_str()))?;
@@ -175,7 +189,18 @@ pub(super) fn dispatch_ui_append_cluster_column(app: &mut UiApp, params: &Value)
         if assigned_count == 0 {
             return Err(EngineError::with_code(ErrorCode::BadInput, "clustering `kmeans-assignments` tab has no cluster assignments").into());
         }
-        (rs_id, source_id, assigned, assigned_count, mv.find_variable(col_title), mv.variables.len())
+        // Only reuse a column previously created by this command for `(source_id, rs_id)` so a
+        // user's own variable titled `"Cluster"` is never silently overwritten (`CB-1885`).
+        let tracked_title = app.shell.appended_cluster_columns.get(&(source_id.clone(), rs_id.clone())).cloned();
+        let reusable_col = tracked_title.as_deref().and_then(|tracked| {
+            let matches_request = requested_title_opt.is_none_or(|req| req.eq_ignore_ascii_case(tracked));
+            matches_request.then(|| mv.find_variable(tracked).map(|idx| (idx, tracked.to_owned()))).flatten()
+        });
+        let (existing_col, resolved_title) = match reusable_col {
+            Some((idx, title)) => (Some(idx), title),
+            None => (None, pick_unique_cluster_column_title(mv, requested_title)),
+        };
+        (rs_id, source_id, assigned, assigned_count, existing_col, resolved_title, mv.variables.len())
     };
 
     let (column, updated_existing) = if let Some(col_idx) = existing_col {
@@ -192,20 +217,34 @@ pub(super) fn dispatch_ui_append_cluster_column(app: &mut UiApp, params: &Value)
         let rows: Vec<Vec<Value>> = assigned.iter().map(|opt| vec![opt.as_ref().map_or(Value::Null, |s| Value::String(s.clone()))]).collect();
         app.execute_atomic_group(|a| {
             a.execute_command("table.paste", json!({ "sheet_id": source_id.as_str(), "mode": "append_columns", "rows": rows }))?;
-            a.execute_command("table.setGroupTitles", json!({ "sheet_id": source_id.as_str(), "col": target_col, "title": col_title }))?;
+            a.execute_command("table.setGroupTitles", json!({ "sheet_id": source_id.as_str(), "col": target_col, "title": resolved_title }))?;
             a.execute_command("table.setVariableRole", json!({ "sheet_id": source_id.as_str(), "col": target_col, "role": "categorical" }))?;
             Ok::<(), EngineError>(())
         })?;
         (target_col, false)
     };
+    app.shell.appended_cluster_columns.insert((source_id.clone(), rs_id.clone()), resolved_title.clone());
     Ok(json!({
         "result_sheet_id": rs_id.as_str(),
         "source_sheet_id": source_id.as_str(),
         "column": column,
-        "title": col_title,
+        "title": resolved_title,
         "updated_existing": updated_existing,
         "assigned_rows": assigned_count,
     }))
+}
+
+fn parse_source_row_index(cell: Option<&ResultCell>, row_count: usize) -> Option<usize> {
+    let one_based = match cell? {
+        ResultCell::Integer(n) if *n >= 1 => usize::try_from(*n).ok()?,
+        ResultCell::Number { value, .. } if value.is_finite() && *value >= 1.0 => {
+            let rounded = value.round();
+            if (rounded - *value).abs() <= 1e-6 { rounded as usize } else { return None }
+        }
+        _ => return None,
+    };
+    let zero_based = one_based.checked_sub(1)?;
+    (zero_based < row_count).then_some(zero_based)
 }
 
 fn resolve_cluster_assignment_column_labels(rs: &ResultSheet, mv: &MultipleVariablesTable) -> Result<(Vec<Option<String>>, usize), String> {
@@ -215,13 +254,17 @@ fn resolve_cluster_assignment_column_labels(rs: &ResultSheet, mv: &MultipleVaria
         .find(|t| t.id == "kmeans-assignments")
         .ok_or_else(|| String::from("Clustering result sheet has no `kmeans-assignments` tab; enable K-means (`k_means_k`) first"))?;
     let row_count = mv.row_count();
+    let source_row_col = tab.column_headers.iter().position(|h| h.trim().eq_ignore_ascii_case("source row"));
     let mut assigned = vec![None; row_count];
     let mut assigned_count = 0usize;
     for (k, row) in tab.rows.iter().enumerate() {
         let Some(cluster_label) = format_cluster_assignment_cell(row.first()) else {
             continue;
         };
-        let Some(target_row) = map_cluster_row_label_to_mv_row(tab.row_labels.get(k).map(String::as_str), k, mv, &assigned) else {
+        let target_row = source_row_col
+            .and_then(|c| parse_source_row_index(row.get(c), row_count))
+            .or_else(|| map_cluster_row_label_to_mv_row(tab.row_labels.get(k).map(String::as_str), k, mv, &assigned));
+        let Some(target_row) = target_row else {
             continue;
         };
         if let Some(slot) = assigned.get_mut(target_row) {
@@ -704,4 +747,76 @@ pub(super) fn dispatch_ui_layout_distribute(app: &mut UiApp, params: &Value) -> 
 
     let out = app.execute_command("layout.distribute", Value::Object(payload)).map_err(|e| e.message().to_owned())?;
     Ok(out.payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, DataSheet, MultipleVariablesTable, MultivariateSpec, ProjectDocument, ResultCell,
+        ResultSheet, ResultTab, ResultTabKind, SheetId, TableArchetype, VariableColumn, VariableRole,
+    };
+    use curvebook_engine::Session;
+    use serde_json::json;
+
+    use super::dispatch_ui_append_cluster_column;
+    use crate::UiApp;
+
+    fn mv_with_duplicate_titles_and_user_cluster_col() -> ProjectDocument {
+        let mut doc = ProjectDocument::default();
+        let mut mv = MultipleVariablesTable::new(3, 4).expect("mv");
+        mv.row_titles = vec![String::from("ctrl"), String::from("ctrl"), String::from("ctrl"), String::from("ctrl")];
+        let mut v_x = VariableColumn::new("X", 4).expect("X");
+        v_x.cells = vec![Cell::number(1.0), Cell::empty(), Cell::number(9.0), Cell::number(10.0)].into();
+        let mut v_y = VariableColumn::new("Y", 4).expect("Y");
+        v_y.cells = vec![Cell::number(2.0), Cell::number(5.0), Cell::number(18.0), Cell::number(19.0)].into();
+        let mut v_user = VariableColumn::new("Cluster", 4).expect("Cluster");
+        v_user.role = VariableRole::Categorical;
+        v_user.cells = vec![Cell::text("UserA"), Cell::text("UserB"), Cell::text("UserC"), Cell::text("UserD")].into();
+        mv.variables = vec![v_x, v_y, v_user];
+        doc.add_data_sheet(DataSheet::new("mv1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add ds");
+
+        let mv_spec: MultivariateSpec = serde_json::from_value(json!({ "Clustering": { "k_means_k": 2 } })).expect("clustering spec");
+        let spec = AnalysisSpec::new("cl1", "mv1", AnalysisKind::Multivariate(mv_spec)).expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.tabs.push(ResultTab {
+            id: String::from("kmeans-assignments"),
+            title: String::from("k-means++ observation cluster assignments"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Assigned cluster"), String::from("Distance"), String::from("Source row")],
+            row_labels: vec![String::from("ctrl"), String::from("ctrl"), String::from("ctrl")],
+            rows: vec![
+                vec![ResultCell::Integer(1), ResultCell::Number { value: 0.0, prefix: None, units: None }, ResultCell::Integer(1)],
+                vec![ResultCell::Integer(2), ResultCell::Number { value: 0.0, prefix: None, units: None }, ResultCell::Integer(3)],
+                vec![ResultCell::Integer(2), ResultCell::Number { value: 0.0, prefix: None, units: None }, ResultCell::Integer(4)],
+            ],
+            footnotes: Vec::new(),
+        });
+        doc.add_result_sheet(rs).expect("add rs");
+        doc
+    }
+
+    #[test]
+    fn append_cluster_uses_source_row_and_preserves_user_cluster_column_cb1878_cb1885() {
+        let mut app = UiApp::from_session(Session::from_document(mv_with_duplicate_titles_and_user_cluster_col()));
+        let out1 = dispatch_ui_append_cluster_column(&mut app, &json!({ "sheet_id": "cl1" })).map_err(|e| e.message).expect("append 1");
+        assert_eq!(out1["updated_existing"], json!(false));
+        assert_eq!(out1["title"], json!("Cluster (2)"), "must not overwrite user's existing `Cluster` column");
+        let col_idx = out1["column"].as_u64().expect("col") as usize;
+        assert_eq!(col_idx, 3);
+
+        let ds = app.document().data_sheet(&SheetId::new("mv1")).expect("mv1");
+        // User's original `Cluster` column (col 2) is completely untouched.
+        assert_eq!(ds.cell(CellCoord::new(0, 2, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("UserA"))));
+        assert_eq!(ds.cell(CellCoord::new(1, 2, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("UserB"))));
+        // New cluster column (col 3) maps via 1-based Source row (rows 0, 2, 3), leaving missing row 1 empty.
+        assert_eq!(ds.cell(CellCoord::new(0, col_idx, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("Cluster 1"))));
+        assert_eq!(ds.cell(CellCoord::new(1, col_idx, 0)).map(|c| &c.value), Some(&CellValue::Empty));
+        assert_eq!(ds.cell(CellCoord::new(2, col_idx, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("Cluster 2"))));
+
+        // Re-running reuses our own `Cluster (2)` column in place.
+        let out2 = dispatch_ui_append_cluster_column(&mut app, &json!({ "sheet_id": "cl1" })).map_err(|e| e.message).expect("append 2");
+        assert_eq!(out2["updated_existing"], json!(true));
+        assert_eq!(out2["column"], json!(3));
+        assert_eq!(out2["title"], json!("Cluster (2)"));
+    }
 }

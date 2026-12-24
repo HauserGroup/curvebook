@@ -63,6 +63,11 @@ pub(super) fn render_unsaved_modal(
                     "dialog.unsaved.new_project_prompt",
                     "You have unsaved changes. Save before creating a new project?",
                 ),
+                UnsavedChangesPromptContext::InstantiateTemplate => crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.unsaved.new_project_prompt",
+                    "You have unsaved changes. Save before replacing the current project with a template?",
+                ),
                 UnsavedChangesPromptContext::OpenExample { .. } => crate::i18n::tr_or_fallback(
                     locale,
                     "dialog.unsaved.open_example_prompt",

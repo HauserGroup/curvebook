@@ -315,6 +315,10 @@ fn is_pure_engine_batch_step(cmd_id: &str) -> bool {
         && lookup_sheet_dialog(cmd_id).is_none()
         && lookup_ui_command_handler(cmd_id).is_none()
         && !cmd_id.starts_with("ui.")
+        // Project lifecycle commands need UI pre-flush (pending notes/edits) and post-reset
+        // of ephemeral drafts (`CB-1886`), so never bypass `execute_control_command`.
+        && !cmd_id.starts_with("project.")
+        && !cmd_id.starts_with("file.")
         && !matches!(
             cmd_id,
             "app.about"
@@ -1039,4 +1043,43 @@ fn handle_doc_inspect(doc: &ProjectDocument, dirty: bool, file_path: Option<&std
     }
     obj.insert(String::from("hooks"), Value::Array(hooks));
     Ok(val)
+}
+
+#[cfg(test)]
+mod batch_lifecycle_tests {
+    use serde_json::json;
+
+    use super::{ControlRequest, dispatch_request, is_pure_engine_batch_step};
+    use crate::UiApp;
+
+    #[test]
+    fn project_lifecycle_commands_bypass_pure_engine_fast_path_and_flush_notes_cb1886() {
+        assert!(!is_pure_engine_batch_step("project.save"));
+        assert!(!is_pure_engine_batch_step("project.open"));
+        assert!(!is_pure_engine_batch_step("project.new"));
+        assert!(!is_pure_engine_batch_step("file.new"));
+        assert!(is_pure_engine_batch_step("sheet.select"));
+
+        let mut doc = curvebook_doc::ProjectDocument::default();
+        doc.add_info_sheet(curvebook_doc::InfoSheet::new_preseeded("info-1", "Lab Notes").expect("info")).expect("add info");
+        let info_id = curvebook_doc::SheetId::new("info-1");
+        doc.select_in_navigator(&info_id).expect("select info");
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let widget_id = format!("info.notes.{info_id}");
+        app.interaction.text_field_buffers.insert(widget_id.clone(), crate::interaction::TextFieldEditState::new("unsaved batch note", true));
+        app.interaction.pending_info_notes_commit = Some(widget_id);
+
+        let req = ControlRequest {
+            id: serde_json::Value::String(String::from("b1")),
+            method: String::from("command.batch"),
+            params: json!({
+                "atomic": true,
+                "commands": [{ "command": "project.save", "params": { "return_bytes": true } }]
+            }),
+        };
+        let (resp, _) = dispatch_request(&mut app, req);
+        assert!(resp.ok, "batch project.save must succeed: {resp:?}");
+        let note_text = app.document().info_sheet(&info_id).map(|i| i.notes_markdown.as_str());
+        assert_eq!(note_text, Some("unsaved batch note"), "pending info notes must be flushed before batch project.save");
+    }
 }

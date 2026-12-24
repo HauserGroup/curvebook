@@ -14,6 +14,7 @@ pub use classify::{
     is_read_only_control_method, is_read_only_ui_command, next_locale_code, next_preview_filter_name, next_supported_locale_code,
     next_theme_mode_name, normalize_control_request_params, split_variant_command,
 };
+pub(crate) use command_routes::build_table_exclude_cells_params;
 pub use command_routes::{HostCommandRoute, HostDialogOpener, match_routed_host_shortcut, open_host_dialog, resolve_host_command_route};
 pub(crate) use context_params::{
     build_brush_point_params, build_brush_point_params_for_doc, build_canvas_preset_params, build_shared_sheet_engine_params,

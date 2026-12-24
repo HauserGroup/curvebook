@@ -303,7 +303,73 @@ fn first_editable_col_idx(ds: &curvebook_doc::DataSheet) -> usize {
     0
 }
 
+pub(crate) fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocument) -> Result<Value, String> {
+    let id = resolve_data_sheet_id(doc).ok_or_else(|| String::from("no data sheet available for `table.excludeCells`"))?;
+    let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
+    let total_rows = ds.archetype.row_count();
+    let total_cols = ds.archetype.column_count();
+    if total_rows == 0 || total_cols == 0 {
+        return Err(format!("data sheet `{id}` has no data cells for `table.excludeCells`"));
+    }
+    if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&id)
+        && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
+    {
+        let row = x_row.min(total_rows - 1);
+        let cur_excl = ds.x_or_time_cell(row, x_subcol).is_some_and(|c| c.excluded);
+        return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": row, "subcol": x_subcol, "excluded": !cur_excl }));
+    }
+    let fallback_col = first_editable_col_idx(ds).min(total_cols - 1);
+    let active = app.grid.active_cell_for_sheet(&id).unwrap_or_default();
+    let row = active.row.min(total_rows - 1);
+    let col = if active.col < total_cols { active.col } else { fallback_col };
+    let max_subcol = crate::grid_view::data_set_subcolumn_count(&ds.archetype, col).saturating_sub(1);
+    let subcol = active.subcol.min(max_subcol);
+
+    use crate::egui_shell::data_grid::shortcuts::{ResolvedGridSelection, resolve_grid_selection};
+    if let Some(selection) = resolve_grid_selection(app, ds) {
+        match selection {
+            ResolvedGridSelection::Discontiguous(coords) if !coords.is_empty() => {
+                let next_excl = !ds.cell(CellCoord::from(coords[0])).is_some_and(|c| c.excluded);
+                let cells: Vec<Value> = coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect();
+                Ok(json!({ "sheet_id": id.as_str(), "cells": cells, "excluded": next_excl }))
+            }
+            ResolvedGridSelection::Ranges(ranges) if !ranges.is_empty() => {
+                let next_excl = !ds.cell(ranges[0].start).is_some_and(|c| c.excluded);
+                if let [single] = ranges.as_slice() {
+                    Ok(json!({ "sheet_id": id.as_str(), "excluded": next_excl, "range": single }))
+                } else {
+                    let mut cells = Vec::new();
+                    for range in &ranges {
+                        let r_end = range.end.row.min(total_rows - 1);
+                        let c_end = range.end.col.min(total_cols - 1);
+                        for r in range.start.row..=r_end {
+                            for c in range.start.col..=c_end {
+                                let max_sc = crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).saturating_sub(1);
+                                let sc_end = range.end.subcol.min(max_sc);
+                                for sc in range.start.subcol..=sc_end {
+                                    cells.push(json!({ "row": r, "col": c, "subcol": sc }));
+                                }
+                            }
+                        }
+                    }
+                    Ok(json!({ "sheet_id": id.as_str(), "cells": cells, "excluded": next_excl }))
+                }
+            }
+            _ => {
+                let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
+                Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
+            }
+        }
+    } else {
+        let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
+        Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
+    }
+}
+
 fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<Value, String> {
+    if cmd == "table.excludeCells" {
+        return build_table_exclude_cells_params(app, doc);
+    }
     if cmd == "table.setXCells" {
         let id = resolve_xy_or_data_sheet_id(doc).ok_or_else(|| format!("no data sheet available for `{cmd}`"))?;
         let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
@@ -322,16 +388,6 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
         return Err(format!("data sheet `{id}` has no data cells for `{cmd}`"));
     }
 
-    if cmd == "table.excludeCells"
-        && let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&id)
-        && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
-    {
-        let row = x_row.min(total_rows - 1);
-        let cur_excl = ds.x_or_time_cell(row, x_subcol).is_some_and(|c| c.excluded);
-        return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": row, "subcol": x_subcol, "excluded": !cur_excl }));
-    }
-
-    let bounds = app.grid.selection_bounds_for_sheet(&id);
     let fallback_col = first_editable_col_idx(ds).min(total_cols - 1);
     let active = app.grid.active_cell_for_sheet(&id).unwrap_or_default();
     let row = active.row.min(total_rows - 1);
@@ -354,51 +410,6 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
                 Ok(first_req)
             } else {
                 Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol }))
-            }
-        }
-        "table.excludeCells" => {
-            use crate::egui_shell::data_grid::shortcuts::{ResolvedGridSelection, resolve_grid_selection};
-            if let Some(selection) = resolve_grid_selection(app, ds) {
-                match selection {
-                    ResolvedGridSelection::Discontiguous(coords) if !coords.is_empty() => {
-                        let next_excl = !ds.cell(CellCoord::from(coords[0])).is_some_and(|c| c.excluded);
-                        let cells: Vec<Value> = coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect();
-                        Ok(json!({ "sheet_id": id.as_str(), "cells": cells, "excluded": next_excl }))
-                    }
-                    ResolvedGridSelection::Ranges(ranges) if !ranges.is_empty() => {
-                        let next_excl = !ds.cell(ranges[0].start).is_some_and(|c| c.excluded);
-                        if let [single] = ranges.as_slice() {
-                            Ok(json!({ "sheet_id": id.as_str(), "excluded": next_excl, "range": single }))
-                        } else {
-                            let mut cells = Vec::new();
-                            for range in &ranges {
-                                let r_end = range.end.row.min(total_rows - 1);
-                                let c_end = range.end.col.min(total_cols - 1);
-                                for r in range.start.row..=r_end {
-                                    for c in range.start.col..=c_end {
-                                        let max_sc = crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).saturating_sub(1);
-                                        let sc_end = range.end.subcol.min(max_sc);
-                                        for sc in range.start.subcol..=sc_end {
-                                            cells.push(json!({ "row": r, "col": c, "subcol": sc }));
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(json!({ "sheet_id": id.as_str(), "cells": cells, "excluded": next_excl }))
-                        }
-                    }
-                    _ => {
-                        let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
-                        Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
-                    }
-                }
-            } else {
-                let probe = bounds.map_or_else(
-                    || CellCoord::new(row, col, subcol),
-                    |(a, _)| CellCoord::new(a.row.min(total_rows - 1), a.col.min(total_cols - 1), a.subcol),
-                );
-                let next_excl = !ds.cell(probe).is_some_and(|c| c.excluded);
-                Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
             }
         }
         _ => Ok(json!({ "sheet_id": id.as_str() })),

@@ -208,6 +208,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::DismissStatusBanner => {
             app.canvas_dialogs.clear_notice();
         }
+        UiIntent::PublishNotice { severity, message } => {
+            app.canvas_dialogs.publish_notice(severity, message, None, None);
+        }
         UiIntent::TriggerEasterEgg(egg) => {
             app.egui_views.active_easter_egg = Some(egg);
             app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Info, String::from(egg.toast_message()), None, None);

@@ -1107,7 +1107,10 @@ pub(super) fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: O
         intents.push_ui(command_id, json!({}));
         return;
     }
-    let is_ui = command_id.starts_with("ui.") || command_id.starts_with("app.") || command_id == "view.zoomActualSize";
+    let is_ui = crate::menus::UI_COMMANDS.iter().any(|spec| spec.id == command_id)
+        || command_id.starts_with("ui.")
+        || command_id.starts_with("app.")
+        || command_id == "view.zoomActualSize";
     match crate::egui_shell::command_palette::resolve_shell_command_route(app, command_id, is_ui) {
         Some(crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params }) => {
             intents.push_ui(command_id, params);
@@ -1118,7 +1121,11 @@ pub(super) fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: O
         Some(crate::egui_shell::command_palette::PaletteCommandRoute::DirectIntent(intent)) => {
             intents.push(intent);
         }
-        None => {}
+        None => {
+            let reason = command_disabled_reason_for_app(app, command_id);
+            let message = if reason.trim().is_empty() { format!("Cannot run `{command_id}` in the current context.") } else { reason.to_owned() };
+            intents.push(UiIntent::PublishNotice { severity: crate::dialogs_canvas::NoticeSeverity::Warning, message });
+        }
     }
 }
 
@@ -1133,5 +1140,40 @@ mod menu_bar_activation_tests {
         assert!(!should_activate_menu_bar_from_keyboard(false, true, false));
         assert!(should_activate_menu_bar_from_keyboard(false, true, true));
         assert!(!should_activate_menu_bar_from_keyboard(false, false, true));
+    }
+
+    #[test]
+    fn menu_dispatch_routes_exclude_cells_and_non_ui_prefix_ui_commands_cb1879_cb1880() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, TableArchetype};
+        use curvebook_engine::Session;
+        use curvebook_tools::GridCellCoord;
+
+        let mut doc = ProjectDocument::default();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).expect("col");
+        doc.add_data_sheet(DataSheet::new("d1", "Data", TableArchetype::Column(col)).expect("ds")).expect("add");
+        doc.select_in_navigator(&SheetId::new("d1")).expect("select");
+        let mut app = crate::UiApp::from_session(Session::from_document(doc));
+        app.grid.set_selected_coords_for_sheet(&SheetId::new("d1"), vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 0, 0)]);
+
+        let mut intents = crate::egui_shell::PendingUiIntents::new();
+        super::push_menu_command_intent(&app, "table.excludeCells", None, &mut intents);
+        assert!(
+            intents.intents().iter().any(|it| matches!(it, crate::egui_shell::UiIntent::EngineCommand { command_id, params } if command_id == "table.excludeCells" && params.get("cells").is_some())),
+            "CB-1879: table.excludeCells from menu/toolbar must emit EngineCommand with selected cells"
+        );
+
+        for cmd in ["edit.copyGraphStyle", "edit.pasteGraphStyle", "help.copy_troubleshooting_info"] {
+            let mut ui_intents = crate::egui_shell::PendingUiIntents::new();
+            super::push_menu_command_intent(&app, cmd, None, &mut ui_intents);
+            assert!(
+                ui_intents.intents().iter().any(|it| matches!(it, crate::egui_shell::UiIntent::UiCommand { command_id, .. } if command_id == cmd)),
+                "CB-1880: window menu must route UI command `{cmd}`"
+            );
+        }
+
+        // Unroutable command surfaces a warning notice instead of silently doing nothing.
+        let mut bad_intents = crate::egui_shell::PendingUiIntents::new();
+        super::push_menu_command_intent(&app, "table.nonexistentCommand", None, &mut bad_intents);
+        assert!(bad_intents.intents().iter().any(|it| matches!(it, crate::egui_shell::UiIntent::PublishNotice { .. })));
     }
 }

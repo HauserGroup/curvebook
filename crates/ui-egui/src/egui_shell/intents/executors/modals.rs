@@ -641,6 +641,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     app.shortcuts = staged;
                 }
                 app.egui_views.app_modals.preferences.initial_snapshot = None;
+                app.egui_views.app_modals.preferences.reset_scale_spinner();
             } else {
                 if let Some(snap) = app.egui_views.app_modals.preferences.initial_snapshot.take() {
                     app.set_theme_mode(snap.theme_mode);
@@ -719,6 +720,29 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         if save_before_transition(app, action, prompt_ctx)? {
                             let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
                             return Ok(UiIntentOutcome::Engine { command_id: String::from("project.new"), outcome });
+                        }
+                    }
+                }
+            } else if prompt_ctx == crate::egui_shell::app_modals::UnsavedChangesPromptContext::InstantiateTemplate {
+                let tpl_params = app.egui_views.app_modals.pending_template_params.take();
+                match action {
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {}
+                    crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
+                        if let Some(params) = tpl_params {
+                            let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
+                            app.egui_views.launcher_open = false;
+                            app.nav.welcome.open = false;
+                            return Ok(UiIntentOutcome::Engine { command_id: String::from("project.instantiateTemplate"), outcome });
+                        }
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
+                        if save_before_transition(app, action, prompt_ctx)?
+                            && let Some(params) = tpl_params
+                        {
+                            let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
+                            app.egui_views.launcher_open = false;
+                            app.nav.welcome.open = false;
+                            return Ok(UiIntentOutcome::Engine { command_id: String::from("project.instantiateTemplate"), outcome });
                         }
                     }
                 }

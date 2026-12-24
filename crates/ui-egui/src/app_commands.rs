@@ -460,10 +460,12 @@ impl UiApp {
             self.reset_ephemeral_project_state();
         }
         if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
+            self.shell.appended_cluster_columns.clear();
             self.arm_reopen_rollup_if_needed();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
             self.sync_external_link_baselines();
         } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
+            self.shell.appended_cluster_columns.clear();
             self.clear_reopen_rollup();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
         } else if matches!(command_id, "project.recalculate" | "table.importCsv" | "table.importXlsx" | "table.pasteLink" | "table.relinkSource") {
