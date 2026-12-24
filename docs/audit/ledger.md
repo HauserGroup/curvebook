@@ -4824,3 +4824,211 @@ No finding recorded.
 #### Coverage: tests of the engine, document, chart and format crates
 
 About 2,560 test functions were scanned for weak patterns, and those with a hit were read in context; whole files were not read. A further note: many rejection tests ask only for some error, but no other wrong-reason case was found. CB-1410 looks fixed: `order_extract.rs` returns early for a frozen result.
+
+#### Section: desktop app, command line and system integration
+
+##### Pass 1: bugs
+
+### CB-1963 — The toolbar Paste button on a results sheet overwrites a data table that is not shown
+
+- **Severity:** `P1`
+- **Location:** `apps/curvebook/src/desktop_host/runtime_clipboard.rs` (`handle_clipboard_paste_with_transpose`); `crates/ui-egui/src/egui_shell/top_chrome/tier2_groups/shared.rs` (`toolbar.paste`)
+- **Evidence:** If the active sheet is not a data table, the paste goes to the first data table in the project. The menu item is disabled there, but the toolbar button only needs any open sheet. Reproduced at the desktop paste handler: with a results sheet active, pasting "999" replaced the first cell (0.5) of the data table and was reported as `clipboard.pasted_table`. CB-1877 is about a different case.
+- **Trigger / Impact:** Raw data are replaced and the analyses recalculate, with nothing on screen to show which table changed. Undo restores them.
+- **Suggested Fix:** Refuse the paste unless a data table is active, and enable the button under the same condition as the menu item.
+
+### CB-1964 — Edits discarded with "Don't Save" come back in the next empty window
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/desktop_host/session.rs` (`close_journal_cleanly`), `recovery.rs` (`claim_isolated_journal_dir`); `crates/engine/src/recovery.rs`
+- **Evidence:** Closing an unsaved window writes a last recovery snapshot, including the edits the user chose to discard. A later empty window with the same number loads it. Reproduced: an unsaved project was closed with the forced close that "Don't Save" uses, and the next empty window held the same table, without a file path and not marked as unsaved. `apps/curvebook/src/tests.rs` expects a normal close to restore the sheet, so part of this may be intended.
+- **Trigger / Impact:** Discarded data return and stay on disk. By reading, a second window can also show the project it held last time, detached from its file.
+- **Suggested Fix:** Delete the snapshot when the user discards, and load one only after an unclean end.
+
+### CB-1965 — Converting a CSV on the command line does not warn about text in numeric columns
+
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/formats.rs` (`load_delimited_with_importer`)
+- **Evidence:** The function always returns an empty list of warnings. Reproduced: `curvebook-cli convert` with `ND` and `N/A` in number columns printed no warning and exited with 0. The MCP tool `open_file` does warn.
+- **Trigger / Impact:** Cells that will be left out of the analyses go unnoticed in a script.
+- **Suggested Fix:** Use the same check in the shared loader.
+
+### CB-1966 — Direct commands with `--out` do not report dropped content
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook-cli/src/cmd_commands.rs` (`persist_session_output`)
+- **Evidence:** The result of the export, with its warnings, is thrown away. Reproduced: `stats.run --out x.pzfx` printed only that it had saved the file, while `convert` of the same project warned that one analysis and one graph were dropped. Related: CB-1473.
+- **Trigger / Impact:** The command says the analysis was saved to a file that cannot hold it.
+- **Suggested Fix:** Return the warnings and print them, also with `--json`.
+
+### CB-1967 — Paste can insert an older CurveBook copy when the system clipboard cannot be read
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/desktop_host/runtime_clipboard.rs` (`read_paste_text_from_os_or_cache`); `apps/curvebook/src/gui_window/intent_dispatch.rs` (`dispatch_host_clipboard_intents`)
+- **Evidence:** On a read error the code uses its own last copy and returns a note, but the window discards the note. By reading. That the Linux tools fail when the clipboard holds no text is an assumption.
+- **Trigger / Impact:** Old cells may be pasted over the target without a message, for example after copying an image elsewhere.
+- **Suggested Fix:** Use the older copy only when there is no system clipboard at all, and show the note.
+
+### CB-1968 — Copied text can lose special characters when the Mac app is started from Finder
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-os/src/os_integration/clipboard/mod.rs`; `crates/platform/src/process.rs`
+- **Evidence:** Text goes through `pbcopy` and `pbpaste` with a reduced environment. `LANG` and `LC_*` are only passed on if they are set, and nothing supplies a default. By reading; the effect was not tested.
+- **Trigger / Impact:** Text such as `µM` or `α` may arrive changed, because apps started from Finder normally have no language setting.
+- **Suggested Fix:** Set a UTF-8 locale for these two calls, and check a build started from Finder.
+
+### CB-1969 — The same file can be open in two windows
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/desktop_host/runtime_events.rs`
+- **Evidence:** Not every way of opening a file checks `find_open_window_for_path`; dropping a file does not. By reading.
+- **Trigger / Impact:** Two windows show different versions of one project. The changed-file question on save prevents a silent overwrite.
+- **Suggested Fix:** Use the same check for every way of opening a file.
+
+### CB-1970 — A completed save is reported as failed if the recovery step fails
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/desktop_host/session.rs`
+- **Evidence:** After the file has been written, an error from `checkpoint_recovery_journal_from_saved_file` is returned as the error of the save (pitfall #26). By reading. Related: CB-1562.
+- **Trigger / Impact:** With a full or read-only recovery folder, the user is told that a good save failed.
+- **Suggested Fix:** Report the save as done and show the recovery problem as a warning.
+
+### CB-1971 — Files opened from the system are lost if a side-panel edit is invalid
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/gui_window.rs` (`drain_os_open_files`)
+- **Evidence:** The queue is emptied first. If the pending edit cannot be applied, the loop stops and the other paths are gone. By reading.
+- **Trigger / Impact:** The files never open, and only the edit error is shown.
+- **Suggested Fix:** Put the remaining paths back in the queue.
+
+### CB-1972 — Starting a second copy without a file stops the first from receiving files
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/main.rs`; `apps/curvebook/src/single_instance.rs`
+- **Evidence:** Handing over to the running copy is only tried when files are given. A second copy then replaces `instance.json` and removes it when it closes. By reading.
+- **Trigger / Impact:** On Windows and Linux, double-clicked projects then open in a new process instead of the running one.
+- **Suggested Fix:** Leave `instance.json` alone while its owner is running.
+
+### CB-1973 — Save As always suggests "untitled.curvebook"
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/desktop_host/runtime.rs` (`execute_native_save_with_adapter`)
+- **Evidence:** The suggested name is fixed. By reading. CB-1875 is the same fault for sheet exports.
+- **Trigger / Impact:** The user must type the name again, or saves under a wrong one.
+- **Suggested Fix:** Suggest the current file name or the project title.
+
+##### Pass 2: hardening
+
+### CB-1974 — `thumbnail` can replace a project with an image
+
+- **Severity:** `P2`
+- **Location:** `apps/curvebook-cli/src/cmd_thumbnail.rs`
+- **Evidence:** The image is written directly, without the check that other exports use to protect project files. Reproduced: `curvebook-cli thumbnail v.curvebook v.curvebook` exited with 0 and left a PNG image in place of the project.
+- **Trigger / Impact:** One slip or wrong script variable destroys the project, and there is no undo.
+- **Suggested Fix:** Write through `write_guarded_bytes` as an export.
+
+### CB-1975 — `convert` ignores options that do not apply
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook-cli/src/cmd_convert.rs`
+- **Evidence:** `--xlsx-*` options are accepted for other inputs, and `--sheet` for outputs that always hold the whole project. By reading.
+- **Trigger / Impact:** A user who names one sheet may share the whole project.
+- **Suggested Fix:** Give the same usage error as for `--transparent-bg`.
+
+##### Pass 3: performance
+
+### CB-1976 — Copy and paste can block the window on macOS and Windows
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-os/src/os_integration/clipboard/mod.rs`
+- **Evidence:** Only Linux uses a worker with a 2 s limit. The other systems wait for an external program on the interface thread. By reading; the delay was not measured.
+- **Trigger / Impact:** The window stops responding while the program runs or hangs.
+- **Suggested Fix:** Use the same worker everywhere.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: desktop app, command line and system integration
+
+Read in full: most of `apps/curvebook-cli`, the desktop host, the window code and the clipboard and printing code. Partly read: `cmd_commands.rs`, `cmd_bench_perf.rs`, `mac_menu.rs`, `gpu_startup.rs`, `live_control/*`, `paths_and_prefs.rs` and `crash_notice.rs`. Five findings were reproduced: the paste and the discarded edits in a test of the desktop host, the other three with the command-line program. The app itself was not run. Checked and in order: the unsaved-changes check on quitting, several windows sharing preferences, local control sign-in, and the graphics fallback at startup.
+
+#### Section: tests of the statistics, fitting and interface crates
+
+##### Pass 1: bugs
+
+### CB-1977 — The colour bar hover test never reaches its checks
+
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/tests/ui_shell_suite/stage_and_split.rs` (`canvas_view_heatmap_colorbar_hover_readout`)
+- **Evidence:** The test looks for one filled shape at least 40 pt high, but the bar is drawn as 48 thin steps. The checks sit inside `if let Some(..)` without an `else`. No other test covers the readout. By reading.
+- **Trigger / Impact:** The readout can break unnoticed although a test carries its name.
+- **Suggested Fix:** Find the bar from all its steps, and fail if it is missing.
+
+### CB-1978 — The test of the bracket button uses an invalid command and hides the error
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/tests/ui_shell_suite/toolbar_icons_and_labels.rs`
+- **Evidence:** `graph.setSpec` is sent with an unknown `patch` field, the result is dropped with `.ok()`, and the checks run only if the button exists. By reading.
+- **Trigger / Impact:** The graph stays an XY graph without the button, so its position and German text are never checked.
+- **Suggested Fix:** Send `kind` directly, pass the error on, and require the button.
+
+### CB-1979 — Five screenshot helpers count as passed tests
+
+- **Severity:** `P3`
+- **Location:** `bilingual_search.rs`, `data_table_integrity.rs`, `dialog_hygiene.rs`, `menu_and_shortcuts.rs` and `in_situ_definitions.rs` in `crates/ui-egui/tests/ui_shell_suite/`
+- **Evidence:** Each returns at once unless its own environment variable is set. By reading.
+- **Trigger / Impact:** They report a pass without doing anything.
+- **Suggested Fix:** Move them to a developer tool, or mark them as manual.
+
+### CB-1980 — Some tests expect behaviour that the ledger records as wrong
+
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/import_state/tests.rs`; `crates/ui-egui/tests/ui_shell_suite/ui_parity_ux.rs`, `welcome_and_nav.rs`; `crates/stats-anova/tests/core_suite/anova_reml_unstructured.rs`; `crates/stats-anova/src/posthoc/tests.rs`
+- **Evidence:** The plate test expects the order of CB-1820. By the review, two drag tests expect the position in CB-1890 and one mixed-model test the fallback in CB-1612; these three were not rechecked. The last test covers rank tests only for Tukey, none and Benjamini–Hochberg, not the methods in CB-1855.
+- **Trigger / Impact:** A correct fix makes tests fail and may look like a regression.
+- **Suggested Fix:** Change these tests together with each fix, and add the missing methods.
+
+##### Pass 2: hardening
+
+### CB-1981 — A third of the confidence limits in the fit tests accept an interval without width
+
+- **Severity:** `P2`
+- **Location:** `crates/fit/tests/oracles/extended_fit_oracles.json`
+- **Evidence:** The tolerance is a share of the limit itself, not of the width of the interval. A script confirmed that it is at least half the width on both sides for 38 of 113 pairs.
+- **Trigger / Impact:** An interval that equals the estimate, or uses a wrong critical value, passes. The standard error is checked separately.
+- **Suggested Fix:** Set the tolerance from the width of the interval.
+
+### CB-1982 — Weak checks in several statistical tests
+
+- **Severity:** `P3`
+- **Location:** `crates/math/tests/math_suite/special_functions_and_distributions.rs` (`anderson_darling_extreme_tail_uses_exact_norm_ln_sf`); `crates/stats/tests/oracles/reference_categorical_survival_glm.json` (`fisher_3x3_mod`); `crates/fit/tests/core_suite/dsl_and_ode.rs`; `crates/stats-regression/tests/core_suite/glm_oracles.rs`
+- **Evidence:** The Anderson–Darling test for CB-708 asks only for more than 38.0; the review calculated 38.238 now and 38.084 with the old fault. Fisher's test accepts 0.0044 ± 0.003. One work-limit test checks its result only if the fit fails. Four weighting schemes are only checked for finite numbers. By reading.
+- **Trigger / Impact:** Old faults can return, and a wrong weight or a biased sampler can pass.
+- **Suggested Fix:** Compare with exact reference values and require the expected outcome.
+
+### CB-1983 — Some interface and command-line checks accept almost any output
+
+- **Severity:** `P3`
+- **Location:** `apps/curvebook-cli/src/cmd_convert_tests.rs`; `apps/curvebook-cli/tests/cli_suite/workflow_guides.rs`; `xtask/tests/xtask_suite/policy_and_security.rs`; `dialog_hygiene.rs`, `menu_and_shortcuts.rs` and `graph_and_app_modals.rs` in `crates/ui-egui/tests/ui_shell_suite/`
+- **Evidence:** The convert test accepts an image that contains "Mean" or the digit 5. By the review, the guides are checked for words and not numbers, and some interface checks are skipped if a control is missing. Only the first was rechecked. Related: CB-1498.
+- **Trigger / Impact:** A missing table, a wrong number in a guide or a lost control does not fail a test.
+- **Suggested Fix:** Check the one expected fact, and fail when the control is missing.
+
+##### Pass 3: performance
+
+### CB-1984 — Several release speed limits are never applied
+
+- **Severity:** `P3`
+- **Location:** `.config/nextest.toml` (`release-perf`); `apps/curvebook/tests/desktop_perf_suite/perf_scenarios.rs`; `crates/stats/tests/stats_perf.rs`; `crates/ui-egui/tests/anova_and_1m_perf.rs`
+- **Evidence:** The limits apply only in release builds, but the release run leaves these suites out, apart from one named test. By reading.
+- **Trigger / Impact:** The desktop and Tukey limits can be exceeded without a failure.
+- **Suggested Fix:** Add the suites to the release run, or remove the limits.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: tests of the statistics, fitting and interface crates
+
+About 4,030 test functions and the reference files were scanned for weak patterns, and those with a hit were read in context; whole files were not read. No unused reference values and no test that is always true by construction were found in these crates. The loose tolerances for small *P* values that this review also found are recorded with the tooling findings.
