@@ -592,7 +592,7 @@ pub struct SimulateDistributionsParams {
     /// Number of rows to simulate per column.
     #[schemars(range(min = 1))]
     pub n_rows: usize,
-    /// 64-bit PRNG seed (generates a fresh unpredictable JS-safe seed when omitted; pass an explicit seed to reproduce a recorded schedule).
+    /// Deterministic 64-bit PRNG seed (default 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
     /// Create MultipleVariables table instead of Column table (default false).
