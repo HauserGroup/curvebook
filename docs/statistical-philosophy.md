@@ -76,7 +76,7 @@ Specific harmful practices CurveBook aims to make harder (`SPA1`–`SPA28`) are 
 **Position.** Graphs show the data, not just a summary. Summaries sit over the points, never in place of them.
 
 - **SP2.1 Every observation is drawn.** Graphs of groups SHOULD draw every observation by default ([`figure-design.md`](figure-design.md) `F4.1`). *Check: review.*
-- **SP2.2 New graphs default to a 95 % CI over the points.** For new graphs, the default summary over points SHOULD be a 95 % CI; at *n* ≤ 3 (a presentation threshold for the default view, not a statistical boundary), points with a mean or median mark and no error bar (Cumming et al., 2007; Weissgerber et al., 2015). This default never overrides an error bar the user chose or alters saved figures; full drawing rules belong in [`figure-design.md`](figure-design.md) `F4.1`. *Check: review (`SPD13`).*
+- **SP2.2 New graphs default to individual points with a mean crossbar and 95 % CI.** For new column, grouped, and nested graphs, the default representation is individual points (deterministic beeswarm) with a mean crossbar and 95 % CI — without summary bars; contingency tables keep count bars and paired column tables keep before–after lines. At *n* ≤ 3 (a presentation threshold for the default view, not a statistical boundary), new group graphs show points with a mean or median crossbar and no error bar (Cumming et al., 2007; Weissgerber et al., 2015). This default never overrides an error bar the user chose or alters saved figures; full drawing rules belong in [`figure-design.md`](figure-design.md) `F4.1`. *Check: review.*
 - **SP2.3 Nested data show the true *n*.** Nested data SHOULD distinguish measurements within an experimental unit from independent experimental units (SuperPlot-style view; Lord et al., 2020; Lazic et al., 2018). *Check: review (`SPD18`).*
 - **SP2.4 Serial measurements show individual trajectories.** For serial measurements on the same subjects, graphs SHOULD show individual trajectories alongside or before group mean curves, because a mean curve can hide differing peak times and curve shapes (Matthews et al., 1990). *Check: review.*
 
@@ -255,7 +255,7 @@ Known gaps between the requirements and current code (not yet exhaustively audit
 **Resolved deviations.**
 - `SPD5` (`SP3.4`): Resolved for newly calculated results. Student's *t* reports variance-test findings and their implications without a `Violated` gate. Reopened results retain their saved checklists.
 - `SPD9` (`SP3.5`): Resolved. Enabling TOST equivalence testing leaves bounds unset (`EquivalenceSpec::unset()`) until the user enters finite `lower < upper`, and `EquivalenceSpec::reason` is reported in both the TOST result tab (`Bounds rationale`) and the generated methods report alongside the bounds and unit.
-- `SPD13` (`SP2.2`): Resolved. New group graphs default to `ErrorBarMetric::ConfidenceInterval95` (95 % CI) over individual points, and omit the default 95 % CI bar at *n* ≤ 3 in the default group-graph view without overriding user-chosen error bars or saved `LegacyV1` figures.
+- `SPD13` (`SP2.2`): Resolved. New Column, Grouped, and Nested graphs default to individual points with a mean crossbar and `ErrorBarMetric::ConfidenceInterval95` (95 % CI), omitting the default 95 % CI bar at *n* ≤ 3 without overriding user-chosen error bars, while contingency tables keep count bars, paired columns keep before–after lines, and saved `LegacyV1` figures render unchanged.
 - `SPD14` (`SP4.2`): Resolved. New unpaired two-group and one-way ANOVA analyses default to `TwoGroupMethod::WelchT` and single-omnibus `OneWayMethod::WelchAnova`, keeping Student's *t*, ordinary ANOVA, and `BrownForsytheAndWelch` available as explicit choices and preserving saved projects on reopen.
 
 ---
@@ -383,4 +383,4 @@ Lookup table grouped by workflow stage (stable `SPA` IDs preserved). Entries des
 
 | ID | Practice | Sources | How CurveBook makes it harder |
 |---|---|---|---|
-| `SPA9` | Summarising small groups as bars of mean ± SEM, hiding the data and exaggerating separation | Cumming et al. (2007); Weissgerber et al. (2015) | Points + 95 % CI by default; points + mean/median mark at *n* ≤ 3 (`SP2.2`, `SPD13`) |
+| `SPA9` | Summarising small groups as bars of mean ± SEM, hiding the data and exaggerating separation | Cumming et al. (2007); Weissgerber et al. (2015) | Individual points + mean crossbar + 95 % CI by default (no bars); points + mean/median crossbar at *n* ≤ 3 (`SP2.2`) |

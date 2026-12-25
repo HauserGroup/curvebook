@@ -3547,6 +3547,7 @@ tooltip.studio.data.volcano	Set significance and fold-change cutoffs, hit-count 
 tooltip.studio.data.volcano_hit_counts	Display counts of up-regulated, down-regulated, and non-significant features on the plot.
 tooltip.studio.data.volcano_label_mode	Choose whether to label top-ranked hits automatically, only pinned points, or no points.
 tooltip.studio.data.volcano_label_rank	Rank top hits by combined score, statistical significance (-log10 p), or fold-change magnitude.
+tooltip.studio.data.why_default	Expand a plain-English explanation for why CurveBook defaults to individual points with 95% CI on group graphs.
 tooltip.studio.heatmap.color_mapping	Choose the perceptually uniform colormap, direction, and numeric range mapped to cell colors.
 tooltip.studio.heatmap.labels_borders	Toggle in-cell numeric annotations, axis label sources, tick rotation, and cell border gaps.
 tooltip.studio.layout.add_graph	Add existing project graphs as live linked panels on this page layout.

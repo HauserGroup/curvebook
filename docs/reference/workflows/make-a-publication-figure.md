@@ -41,8 +41,8 @@ The built-in project pairs two tables in one file:
 
 1. Open the **Endpoint Efficacy at 100 nM** graph (from **Finished Example**, or after running one-way ANOVA on **Endpoint Efficacy Summary**).
 2. Click a thumbnail in the graph-type gallery on the toolbar, or click **More…** (or **Change › Change Graph Type…**).
-3. With six replicates per group, pick a type that shows every point: **Bar with Individual Points**, **Box and Whiskers (Tukey / Min-Max)**, or **Violin Plot**.
-4. Choose **SD** error bars to show data spread, or **95% CI** to show uncertainty in the mean. Click **OK**.
+3. With six replicates per group, keep the default **Scatter Dot Plot + Crossbar** (or switch to **Bar with Individual Points**, **Box and Whiskers (Tukey / Min-Max)**, or **Violin Plot** if your journal prefers another view that shows every point).
+4. Keep **95% CI** error bars to show uncertainty in the mean, or choose **SD** to show data spread. Click **OK**.
 
 **You should see:** the efficacy graph redrawn with all individual points visible.
 

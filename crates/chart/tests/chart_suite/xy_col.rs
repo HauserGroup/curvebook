@@ -1817,6 +1817,16 @@ fn horizontal_population_pyramid_stacked_abs_ticks_and_labels() {
     let ds = DataSheet::new(SheetId::new("pyr-1"), "Age Distribution", TableArchetype::Grouped(g)).expect("ds");
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pyr"), &ds).expect("gs");
     gs.initialized = true;
+    let (left_color, right_color) = (gs.spec.palette.color_at(0).with_alpha(210), gs.spec.palette.color_at(1).with_alpha(210));
+    for (s, fill_color) in gs.spec.series.iter_mut().zip([left_color, right_color]) {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color,
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
     gs.spec.orientation = CartesianOrientation::Horizontal;
     gs.spec.grouped_arrangement = GroupedArrangement::Stacked;
     gs.spec.x_axis.tick_format = TickLabelFormat::AbsoluteDecimal;
@@ -1829,16 +1839,6 @@ fn horizontal_population_pyramid_stacked_abs_ticks_and_labels() {
     assert!(all_points_finite(&scene));
 
     // Filled bar rects should exist on both sides of X = 0.0
-    let left_color = match gs.spec.series[0].gdo {
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(fill_color),
-        _ => None,
-    }
-    .expect("left bar series");
-    let right_color = match gs.spec.series[1].gdo {
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(fill_color),
-        _ => None,
-    }
-    .expect("right bar series");
     let left_bars = scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(f), .. } if f.color == left_color)).count();
     let right_bars = scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(f), .. } if f.color == right_color)).count();
     assert_eq!(left_bars, bands.len() + 1, "18 left bars + 1 legend swatch expected");

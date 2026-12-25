@@ -15,8 +15,8 @@ CurveBook provides nine graph families. On any graph sheet, switch between compa
 | Graph family | Accepted sources | Built-in representations |
 |---|---|---|
 | **XY** | XY, Multiple Variables | Scatter points, connecting lines, splines, spaghetti trajectories, error envelopes, fitted curves, and AUC shading. |
-| **Column** | Column, Nested | Vertical or horizontal bars, replicate dots, summary lines, before–after lines, box plots, and violin plots. |
-| **Grouped** | Grouped, Nested | Interleaved, separated, stacked, or superimposed bars, boxes, violins, and points (including population pyramids). |
+| **Column** | Column, Nested | Scatter dot plots with mean crossbar and 95% CI (default), before–after lines (default for paired columns), vertical or horizontal bars with replicate dots, box plots, violin plots, and raincloud plots. |
+| **Grouped** | Grouped, Nested | Interleaved scatter dot plots with mean crossbar and 95% CI (default), plus interleaved, separated, stacked, or superimposed bars, boxes, violins, and points (including population pyramids). |
 | **Contingency** | Contingency | Grouped count bars, stacked count bars, and 100% stacked bars of normalized fractions. |
 | **Parts of Whole** | Parts of Whole | Pie, donut (with optional center total), and 100% horizontal stacked bar. |
 | **Survival** | Survival table or results | Kaplan–Meier steps or polylines, censor ticks, error bands or SEM, median crosshairs, Number at Risk tables, and Cox survival overlays. |
@@ -28,7 +28,7 @@ Notable representation options across families:
 
 - **XY curves and trajectories:** Connecting lines can run point to point, as a staircase, as a Fritsch–Carlson or Steffen monotonic cubic spline, or as an Akima spline. XY graphs also support before–after connections, longitudinal spaghetti trajectories for individual replicates, and confidence or prediction bands around fitted curves.
 - **Theoretical distribution overlays:** Plot continuous Normal, Student *t*, Fisher *F*, and $\chi^2$ density curves with shaded tails, or discrete Binomial and Poisson PMF spikes, bars, and step-CDF curves.
-- **Column and Grouped options:** Both families support horizontal orientation, back-to-back stacked population pyramids, and two- or three-way designs. Replicate overlays use deterministic beeswarm or aligned dots. Box-and-whisker plots support Tukey 1.5×IQR, min–max, and 10–90, 5–95, 2.5–97.5, and 1–99 percentiles; violin plots can be full or truncated with raw points.
+- **Column and Grouped options:** New Column, Grouped, and Nested graphs default to deterministic beeswarm scatter dot plots with a horizontal mean crossbar and 95% CI error bars (omitting default 95% CI error bars at $n \le 3$ so small groups show individual points and the mean mark without noisy intervals). Contingency tables keep count bars by default, and paired Column tables default to before–after lines. Both families support horizontal orientation, back-to-back stacked population pyramids, and two- or three-way designs. Bar-with-points, box-and-whisker (Tukey 1.5×IQR, min–max, and 10–90, 5–95, 2.5–97.5, and 1–99 percentiles), violin (full or truncated with raw points), and raincloud representations remain available in **Change › Change Graph Type…**.
 - **Survival metrics:** Display percent survival, percent cumulative events, or fraction survival with Greenwood 95% confidence bands or SEM error bars, plus Cox PH baseline and covariate-profile overlays.
 - **Heatmaps and forest plots:** Heatmaps support continuous color ramps, row/column labels at 0°, 45°, or 90°, and parameter correlation matrices with a −1 to 1 colorbar. Forest plots accept regression estimates or pre-summarized study bounds (**Mean / Lower / Upper** or **Mean / -Err / +Err**), with optional pooled diamonds and reference lines.
 - **Statistical diagnostic plots:**

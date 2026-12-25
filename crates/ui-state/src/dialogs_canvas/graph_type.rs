@@ -241,7 +241,7 @@ impl Default for ChangeGraphTypeState {
             column_design_hint: None,
             selected_option_id: String::from("xy.scatter"),
             summary_measure: SummaryMeasure::Mean,
-            error_bar_metric: ErrorBarMetric::Sd,
+            error_bar_metric: ErrorBarMetric::ConfidenceInterval95,
             error_bar_enabled: true,
             survival_metric: SurvivalDisplayMetric::PercentSurvival,
             survival_staircase: true,
@@ -347,7 +347,8 @@ impl ChangeGraphTypeState {
         let Some(ref init_opt) = self.initial_option_id else {
             return false;
         };
-        let init_eb = self.initial_error_bar_enabled.unwrap_or(true).then(|| self.initial_error_bar_metric.unwrap_or(ErrorBarMetric::Sd));
+        let init_eb =
+            self.initial_error_bar_enabled.unwrap_or(true).then(|| self.initial_error_bar_metric.unwrap_or(ErrorBarMetric::ConfidenceInterval95));
         *init_opt == self.selected_option_id
             && self.initial_summary_measure == Some(self.summary_measure)
             && init_eb == self.effective_error_bar_metric()
@@ -393,7 +394,7 @@ impl ChangeGraphTypeState {
             .unwrap_or(SummaryMeasure::Mean);
         let existing_eb = graph.spec.series.iter().find_map(|s| s.y_error_bars.as_ref().map(|eb| eb.metric));
         self.error_bar_enabled = existing_eb.is_some();
-        self.error_bar_metric = existing_eb.unwrap_or(ErrorBarMetric::Sd);
+        self.error_bar_metric = existing_eb.unwrap_or(ErrorBarMetric::ConfidenceInterval95);
         if let Some((metric, staircase, err_disp)) = graph.spec.series.iter().find_map(|s| match s.gdo {
             GraphicalDataObject::KaplanMeierStep { display_metric, staircase, error_display, show_greenwood_ci, .. } => {
                 let effective_err = error_display.or_else(|| show_greenwood_ci.then_some(ErrorBarMetric::ConfidenceInterval95));
@@ -576,9 +577,10 @@ mod tests {
         }
         state.open_for_graph(&fresh, &doc);
         assert_eq!(state.summary_measure, SummaryMeasure::Mean);
-        assert_eq!(state.error_bar_metric, ErrorBarMetric::Sd);
+        assert_eq!(state.error_bar_metric, ErrorBarMetric::ConfidenceInterval95);
         assert!(!state.error_bar_enabled);
         assert_eq!(state.effective_error_bar_metric(), None);
+        assert_eq!(ChangeGraphTypeState::default().error_bar_metric, ErrorBarMetric::ConfidenceInterval95);
     }
 
     #[test]

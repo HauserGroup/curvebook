@@ -285,7 +285,7 @@ pub mod presets {
         grouped_arrangement: None,
         histogram: None,
         gdo: GraphPresetGdo::AlignedDotPlot,
-        error_bars: GraphPresetErrorBars::None,
+        error_bars: GraphPresetErrorBars::Supported,
         supports_summary_measure: true,
         supports_survival_options: false,
     };

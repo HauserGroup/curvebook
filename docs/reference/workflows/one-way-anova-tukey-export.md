@@ -81,7 +81,7 @@ Click **OK**. **You should see:** the results sheet recalculate immediately with
 3. Click **Auto-Add Comparisons**.
 4. Under **Display Mode**, choose **Brackets Only**, **CLD Only**, or **Brackets + CLD**. Under **Labels**, choose **Stars** or **Numeric p/q**.
 
-**You should see:** brackets or compact letters (A, B, …) above the bars. Edit any table value and they update automatically.
+**You should see:** brackets or compact letters (A, B, …) above the group summaries. Edit any table value and they update automatically.
 
 ![Bar-with-points graph of Cytokine Dose Screen with significant Tukey comparison brackets](../../images/workflows/wf-one-way-anova-tukey-figure.png)
 

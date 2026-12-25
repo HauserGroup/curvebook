@@ -681,15 +681,16 @@ pub(super) fn default_gdo_for_archetype(archetype: &TableArchetype, color: Rgba8
         TableArchetype::Column(col) if col.design_hint == ColumnDesignHint::PairedRepeatedMeasures => {
             GraphicalDataObject::BeforeAfterLines { marker: Some(marker), line_color: color, stroke_width_pt: 1.2 }
         }
-        TableArchetype::Column(_) | TableArchetype::Grouped(_) | TableArchetype::Contingency(_) | TableArchetype::Nested(_) => {
-            GraphicalDataObject::BarWithReplicates {
-                summary: SummaryMeasure::Mean,
-                fill_color: color.with_alpha(210),
-                border_color: Rgba8::BLACK,
-                border_width_pt: 1.0,
-                replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
-            }
+        TableArchetype::Column(_) | TableArchetype::Grouped(_) | TableArchetype::Nested(_) => {
+            GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, marker, show_crossbar: true }
         }
+        TableArchetype::Contingency(_) => GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: color.with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        },
         TableArchetype::Survival(_) => GraphicalDataObject::KaplanMeierStep {
             line_color: color,
             stroke_width_pt: 1.5,

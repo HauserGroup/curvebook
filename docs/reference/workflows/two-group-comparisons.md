@@ -67,8 +67,8 @@ Because **Treated** has visibly wider spread than **Control**, Welch's *t*-test 
 
 <!-- Verified GUI path (step 4): human_wf_07_12::wf08_human_paired_t_test_equal_n_and_before_after_graph -->
 
-1. Select the linked graph in the Navigator.
-2. Choose **Bar with Individual Points** from the graph-type gallery so every observation is visible.
+1. Select the linked graph in the Navigator. New column graphs default to **Scatter Dot Plot + Crossbar** with 95% CI error bars so every observation is visible.
+2. If your journal requests bars, choose **Bar with Individual Points** from the graph-type gallery so individual points stay visible alongside the summary.
 3. For matched subject pairs, switch the analysis to **Paired Student t** and the graph type to **Before-After**.
 
 ![Column bar-with-points graph comparing Control and Treated biomarker levels](../../images/workflows/wf-two-group-comparison-figure.png)
@@ -85,5 +85,5 @@ Because **Treated** has visibly wider spread than **Control**, Welch's *t*-test 
 
 ## What you learned & where next {#next}
 
-- You ran Welch's *t*-test with Hedges' *g* effect sizes, tested rank invariance with Mann–Whitney *U*, and plotted individual replicates alongside summary bars.
+- You ran Welch's *t*-test with Hedges' *g* effect sizes, tested rank invariance with Mann–Whitney *U*, and plotted individual replicates alongside group summaries.
 - Next: compare three or more arms in [One-way ANOVA with Tukey](one-way-anova-tukey-export.md), or review test assumptions in [Statistical analyses reference](../analyses.md).
