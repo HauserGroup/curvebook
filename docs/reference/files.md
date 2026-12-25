@@ -151,5 +151,5 @@ If a crash truncates the end of `ops.journal` or a CRC-32 check fails, replay st
 - **Size limits:** Up to 64 MiB per CSV or TSV file and 10,000,000 dense imported cells.
 - **RFC-4180 quotes and BOM:** Strips a leading UTF-8 BOM, honors standard `""` quote escaping, and preserves newlines inside quoted fields.
 - **Delimiter auto-detection:** Inspects the first 10 non-empty lines to choose between tab (`.tsv`), semicolon (`;` with `,` decimals), and comma (`,` with `.` decimals).
-- **Exclusions and missing values:** By default, numbers prefixed with `*` (such as `*4.52`) import as excluded values. Empty cells and `NA`, `NaN`, or `null` import as empty cells.
+- **Exclusions and missing values:** By default, numbers prefixed with `*` (such as `*4.52`) import as excluded values. Empty cells and `NA`, `NaN`, `null`, or a lone `.` import as empty cells.
 - **Default export delimiters:** Result CSV export writes all tabs in tidy format by default (or a single tab if specified). Both table and result CSV exports match the active locale's decimal separator (`,` delimiter with `.` decimals, or `;` delimiter with `,` decimals); saving with `.tsv` selects tab delimiters automatically.

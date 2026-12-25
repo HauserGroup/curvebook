@@ -5,7 +5,7 @@
 
 ## Goal {#goal}
 
-Compare four treatment arms in a cytokine dose screen. By the end you will have an ordinary one-way ANOVA with Tukey comparisons, know how to switch to Dunnett, Welch, or Kruskal–Wallis when needed, and export a graph with significance brackets or Compact Letter Display (CLD) letters.
+Compare four treatment arms in a cytokine dose screen. You will start with CurveBook's default Welch's ANOVA and Games–Howell comparisons, switch to ordinary one-way ANOVA with Tukey HSD (or Dunnett or Kruskal–Wallis), and export a graph with significance brackets or Compact Letter Display (CLD) letters.
 
 **You need:** CurveBook installed and the basics from [Your first curve fit](../desktop-gui.md).
 
@@ -41,24 +41,24 @@ This guide uses the built-in **Cytokine Dose Screen** Column table (cytokine rel
 
 **You should see:** the **Cytokine Dose Screen** table with four filled columns.
 
-### 2. Run the one-way ANOVA {#anova-run}
+### 2. Run the default one-way ANOVA {#anova-run}
 
 <!-- Verified GUI path (step 2): human_wf_07_12::wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets -->
 
 1. Click **Analyze** on the toolbar (`Cmd/Ctrl+Shift+A`).
 2. Type `anova` in the search box, choose **One-Way ANOVA and Nonparametric Alternatives**, and click **OK**.
 
-**You should see:** a results sheet with ordinary one-way ANOVA (*F* = 599.94, *P* < 0.0001, *R*² = 0.989). No post-hoc test is applied yet.
+**You should see:** Welch's ANOVA (*W* = 581.18, *df* = 3 and 11.02, *P* < 0.0001) and a **Multiple comparisons (Games-Howell)** tab covering all six pairs (Vehicle vs. Low *P* = 0.0011; all other pairs *P* < 0.0001).
 
-### 3. Add Tukey comparisons {#anova-tukey}
+### 3. Switch to ordinary ANOVA with Tukey comparisons {#anova-tukey}
 
 <!-- Verified GUI path (step 3): human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba -->
 
 1. With the results sheet open, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`).
-2. On the **Multiple Comparisons** tab, choose **Tukey HSD**.
-3. Click **OK**.
+2. On **Experimental Design**, click **Ordinary** (for equal variances). CurveBook switches **Multiple Comparisons** to **Tukey HSD** automatically.
+3. Click **OK**. (Enable **Effect sizes** on **Options** as well if you want *R*², η², and ω².)
 
-**You should see:** a multiple-comparisons table with the mean difference, 95% confidence interval, and adjusted *P* value for every pair of arms.
+**You should see:** ordinary one-way ANOVA (*F* = 599.94, *P* < 0.0001; *R*² = 0.989 with effect sizes) and a **Multiple comparisons** tab with mean differences, 95% confidence intervals, and Tukey-adjusted *P* values for every pair (all six pairs *P* < 0.0001).
 
 ### 4. Check assumptions and switch tests if needed {#anova-switch}
 
@@ -66,9 +66,9 @@ This guide uses the built-in **Cytokine Dose Screen** Column table (cytokine rel
 
 Read the assumption banner at the top of the results sheet. It checks normality and equal variances but never switches tests for you. Open **Analyze › Change Analysis Parameters…** and choose the option that fits your data:
 
-- **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett**.
-- **Group variances look unequal:** on **Experimental Design**, click **Welch**.
-- **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)**, then choose **Dunn** on **Multiple Comparisons**.
+- **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett** (under **Ordinary**) or **Holm–Bonferroni** with a control group (under **Welch**).
+- **Avoid assuming equal group variances:** on **Experimental Design**, click **Welch** (the default, paired with **Games–Howell**).
+- **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)** to run Kruskal–Wallis (paired with **Dunn** automatically).
 
 Click **OK**. **You should see:** the results sheet recalculate immediately with the chosen method.
 

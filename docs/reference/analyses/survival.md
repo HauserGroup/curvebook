@@ -24,7 +24,7 @@ Use this analysis to estimate time-to-event survival curves or model hazard rate
   - **Model Comparison:** $\chi^2$, df, and *P* values for the log-rank, Gehan–Breslow–Wilcoxon, and Tarone trend tests.
   - **Parameters and CIs:** Log-rank (O/E), Mantel–Haenszel, and Peto one-step hazard ratios with confidence intervals.
   - **Multiple Comparisons** ($\ge 3$ cohorts): Pairwise survival comparisons with the selected multiplicity adjustment (see [Statistical analyses reference](../analyses.md)).
-  - **Restricted Mean Survival Time (RMST)** (optional): Horizon $\tau$ (defaults to the smallest cohort's largest follow-up time), per-group RMST with Greenwood-type SE and Wald CI, and pairwise RMST differences and log-scale delta-method RMST ratios with CIs and *P* values.
+  - **Restricted Mean Survival Time (RMST)** (optional): Horizon $\tau$ has no default for new analyses and must be entered by the user ($\tau > 0$); reports per-group RMST with Greenwood-type SE and Wald CI, plus pairwise RMST differences and log-scale delta-method RMST ratios with CIs and *P* values.
 - **Cox PH outputs:**
   - **Parameters and CIs:** $\hat{\beta}_j$, SE, Wald $z$ and *P*, hazard ratio $\exp(\hat{\beta}_j)$ with delta-method SE and Wald or profile-likelihood CI, and omnibus likelihood-ratio $\chi^2$.
   - **Covariance Matrix:** Parameter covariance and correlation matrices.
@@ -50,7 +50,7 @@ See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-surviv
 <summary>Automation (CLI & JSON options)</summary>
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `kaplan_meier` (preferred), `survival`, `log_rank`, `cox_ph`, or `cox`.
-- **Kaplan–Meier options:** `log_rank_mantel_cox`, `gehan_breslow_wilcoxon`, `trend_test`, `asymmetrical_greenwood_ci`, `event_code`, `censored_code`, `treat_other_as`, `ratio_median_ci` (default `false`), `compute_rmst` (default `false`), `rmst_horizon`, `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, `selected_pairs`, and Multiple Variables indices `mv_time_column`, `mv_status_column`, `mv_group_column`.
+- **Kaplan–Meier options:** `log_rank_mantel_cox`, `gehan_breslow_wilcoxon`, `trend_test`, `asymmetrical_greenwood_ci`, `event_code`, `censored_code`, `treat_other_as`, `ratio_median_ci` (default `false`), `compute_rmst` (default `false`), `rmst_horizon` (required finite $\tau > 0$ when `compute_rmst` is `true`; no default for new analyses), `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, `selected_pairs`, and Multiple Variables indices `mv_time_column`, `mv_status_column`, `mv_group_column`.
 - **Cox PH options:** `time_column`, `status_column`, `predictor_columns`, `reference_levels`, `formula`, `tie_method` (`efron`, `breslow`, `exact`), `ci_method` (Wald or profile-likelihood), `nested_comparison`, `covariate_profiles`, `emit_cox_snell_residuals`, `event_code`, `censored_code`, and `treat_other_as`.
 - **Full wire schema:** See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-survival) and [Control protocol & batch runs](../automation/control-and-batch.md).
 

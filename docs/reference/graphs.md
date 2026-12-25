@@ -44,10 +44,10 @@ Notable representation options across families:
 
 - **Series styling:** From **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), control each dataset's visibility, label, RGBA color and opacity, secondary Y-axis assignment, marker shape (circle, square, triangle, diamond, cross), fill (solid, open, translucent), size, line dash style, and summary measure (mean, median, geometric mean). You can apply changes to one dataset or all datasets at once.
 - **Positioning and overlays:** Show individual replicate trajectories, nudge series horizontally in data units (included in automatic axis bounds) or in points, and adjust bar width and border thickness. Raw data points and fitted curves have independent visibility toggles so a fit to a filtered subset can be drawn without duplicate markers.
-- **Error bars:** Six error-bar metrics are available, each with configurable direction (both, upper only, lower only), end caps, and stroke patterns:
+- **Error bars:** New graphs default to a two-sided **95% CI** error bar. In the default group-graph view (bar with replicates or dot plot), the default 95% CI bar is omitted automatically when $n \le 3$ so small groups show individual points and a center mark without an error bar (explicitly chosen error bars and legacy saved figures are preserved). Six error-bar metrics are available, each with configurable direction (both, upper only, lower only), end caps, and stroke patterns:
+  - **95% CI (default):** Two-sided 95% Student-*t* confidence interval around the mean.
   - **SD:** $\pm 1\text{ SD}$ ($n - 1$ denominator).
   - **SEM:** $\pm 1\text{ SEM} = \text{SD}/\sqrt{n}$.
-  - **95% CI:** Two-sided 95% Student-*t* confidence interval around the mean.
   - **IQR:** Asymmetric $[Q_1, Q_3]$ quartiles.
   - **Range:** Full minimum-to-maximum interval.
   - **Explicit subcolumns:** Pre-summarized bounds read from **Mean / SD**, **Mean / SEM**, **Mean / SD / N**, **Mean / SEM / N**, **Mean / %CV / N**, **Mean / -Err / +Err**, **Mean / Lower / Upper**, or **Median / Q1 / Q3**.
@@ -82,7 +82,7 @@ Any axis can be split into 1 to 3 contiguous range segments, each with its own `
 
 - **Frame presets:** Choose Open L (default left and bottom spines), offset Tufte spines trimmed to the data range (default 6 pt offset), a plain four-sided box, dual-Y with a right axis, or axes crossing at `(0, 0)`.
 - **Thresholds and custom ticks:** Add dashed or shaded threshold bands, custom labeled tick marks, and vertical reference gridlines (such as null-effect lines on forest plots).
-- **Canvas background:** Set the canvas fill to a solid color or transparent in the Graph Inspector **Canvas** tab. A transparent fill lets you place axis-free overlays and insets cleanly in multi-panel layouts.
+- **Canvas size and background:** New standalone graphs default to **252 × 180 pt** (3.5 × 2.5 in; 88.9 × 63.5 mm). Set canvas dimensions and a solid or transparent background fill in the Graph Inspector **Canvas** tab. A transparent fill lets you place axis-free overlays and insets cleanly in multi-panel layouts.
 
 ---
 

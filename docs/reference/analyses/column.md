@@ -14,7 +14,7 @@ Use this analysis to compare two independent groups, two matched sets of observa
 
 Available test families include:
 
-- **Parametric tests:** Unpaired Student's *t* (pooled variance), Welch's unequal-variance *t*, paired *t*, and one-sample *t*.
+- **Parametric tests:** Welch's unequal-variance *t* (default for new unpaired comparisons), unpaired Student's *t* (pooled variance), paired *t*, and one-sample *t*.
 - **Lognormal and ratio tests:** Lognormal unpaired *t*, lognormal Welch *t*, ratio paired *t*, and one-sample ratio *t*, which back-transform results automatically to geometric mean ratios $\exp(\Delta \bar{y}_{\ln})$ with confidence intervals.
 - **Nonparametric tests:** Mann–Whitney *U*, Brunner–Munzel (asymptotic Student-*t* or Neubert & Brunner 2007 studentized permutation test), Wilcoxon matched-pairs signed-rank, paired sign test, two-sample Kolmogorov–Smirnov, and one-sample Wilcoxon signed-rank.
 
@@ -51,7 +51,7 @@ See [Analysis Registry: `two-group-comparison`](../registry/tables.html#analysis
 <details>
 <summary>Automation (CLI & JSON options)</summary>
 
-- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `unpaired_t` (preferred), `t_test`, `unpaired_t_test`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_unpaired_t`, `lognormal_welch_t`, `mann_whitney`, `brunner_munzel`, `wilcoxon`, `wilcoxon_matched_pairs`, `kolmogorov_smirnov`, `ks`, `ks_two_sample`, `paired_sign_test`, `sign_test`, `one_sample_t`, or `one_sample_wilcoxon`.
+- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `t_test` or `welch_t` (Welch's *t*, default), `unpaired_t` / `unpaired_t_test` / `student_t` (pooled Student's *t*), `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_unpaired_t`, `lognormal_welch_t`, `yuen_t`, `paired_yuen_t`, `shift_function`, `mann_whitney`, `brunner_munzel`, `wilcoxon`, `wilcoxon_matched_pairs`, `kolmogorov_smirnov`, `ks`, `ks_two_sample`, `paired_sign_test`, `sign_test`, `one_sample_t`, or `one_sample_wilcoxon`.
 - **Key options:** `two_tailed` (default `true`), `alternative` (`two_sided`, `greater`, `less`, Brunner–Munzel), `permutation_p`, `permutation_count` (`100..=100_000`, default `10_000`), `permutation_seed`, `compute_effect_sizes` (default `true`), `mv_group_column`, `mv_response_column`, `hypothetical`, `equivalence` (`{ "lower", "upper", "unit": "raw" | "standardized" }`), `bootstrap_ci`, and `bayes_factor` (`true` or `{ "prior_scale_r": 0.7071 }`).
 - **Full wire schema:** See [Analysis Registry: `two-group-comparison`](../registry/tables.html#analysis-kind-two-group-comparison) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
@@ -67,8 +67,8 @@ Use this analysis to compare $k \ge 2$ groups, either across independent columns
 
 Available models include:
 
-- **Independent groups:** Ordinary one-way ANOVA, Brown–Forsythe and Welch ANOVA (unequal variances), lognormal ordinary or Welch/Brown–Forsythe ANOVA, and Kruskal–Wallis rank-sum test.
-- **Repeated measures (matched rows):** Repeated-measures ANOVA (with optional Geisser–Greenhouse correction), REML mixed-effects models (automatic when cells are missing, with Kenward–Roger or Satterthwaite df and compound-symmetry, unstructured, or AR(1) residual covariance), lognormal repeated-measures ANOVA, and Friedman's rank test.
+- **Independent groups:** Welch's one-way ANOVA (default omnibus test for new independent-group analyses, paired with **Games–Howell** all-pairs follow-ups by default), ordinary equal-variance one-way ANOVA (defaulting to **Tukey–Kramer** follow-ups), combined Brown–Forsythe and Welch ANOVA, lognormal Welch or ordinary ANOVA, trimmed-means ANOVA (defaulting to **Holm–Bonferroni** follow-ups), and Kruskal–Wallis rank-sum test (defaulting to **Dunn** follow-ups).
+- **Repeated measures (matched rows):** Repeated-measures ANOVA with **Greenhouse–Geisser** sphericity correction enabled by default (`geisser_greenhouse: true`) and **Tukey–Kramer** all-pairs follow-ups, REML mixed-effects models (automatic when cells are missing, with Kenward–Roger or Satterthwaite df and compound-symmetry, unstructured, or AR(1) residual covariance), lognormal repeated-measures ANOVA, and Friedman's rank test (defaulting to **Dunn** follow-ups).
 
 Post-hoc multiplicity methods are listed in [Statistical analyses reference](../analyses.md).
 
@@ -96,8 +96,8 @@ See [Analysis Registry: `one-way-anova`](../registry/tables.html#analysis-kind-o
 <details>
 <summary>Automation (CLI & JSON options)</summary>
 
-- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `one_way_anova` (preferred), `anova`, `welch_anova`, `brown_forsythe`, `rm_one_way_anova`, `repeated_measures_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, or `friedman`.
-- **Key options:** `geisser_greenhouse`, `mixed_effects_reml` (default `false`), `df_method` (`kenward_roger`, `satterthwaite`), `residual_covariance` (`compound_symmetry`, `unstructured`, `ar1`), `compute_effect_sizes`, `multiplicity` (see [Statistical analyses reference](../analyses.md)), `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, and `selected_pairs`.
+- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `one_way_anova` or `anova` (default: Welch's ANOVA with Games–Howell), `welch_anova`, `ordinary_one_way_anova` / `ordinary_anova` (equal-variance ANOVA with Tukey–Kramer), `brown_forsythe`, `rm_one_way_anova` / `repeated_measures_anova` (`geisser_greenhouse` defaults to `true`), `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `trimmed_means_anova`, `kruskal_wallis`, or `friedman`.
+- **Key options:** `geisser_greenhouse` (default `true` for one-way repeated measures), `mixed_effects_reml` (default `false`), `df_method` (`kenward_roger`, `satterthwaite`), `residual_covariance` (`compound_symmetry`, `unstructured`, `ar1`), `compute_effect_sizes`, `multiplicity` (defaults per omnibus method; see [Statistical analyses reference](../analyses.md#multiple-comparisons)), `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, and `selected_pairs`.
 - **Full wire schema:** See [Analysis Registry: `one-way-anova`](../registry/tables.html#analysis-kind-one-way-anova) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>
