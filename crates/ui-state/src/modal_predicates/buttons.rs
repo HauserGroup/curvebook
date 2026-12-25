@@ -201,7 +201,9 @@ fn evaluate_power_button<P>(dialogs: &CanvasDialogState<P>, button: &str) -> Con
             }
         }
         "create" | "ok" => {
-            if pw.stage != PowerWizardStage::Results {
+            if let Some(prompt) = pw.awaiting_effect_prompt() {
+                ControlEnablement::disabled(prompt)
+            } else if pw.stage != PowerWizardStage::Results {
                 ControlEnablement::disabled("Complete stages 1-3 and advance to Stage 4 Results before creating output sheets.")
             } else if let Some(ref err) = pw.validation_error {
                 ControlEnablement::disabled(err.clone())
@@ -707,6 +709,15 @@ pub(super) fn evaluate_analyze_widget(
 }
 
 pub(super) fn evaluate_power_wizard_widget(pw: &crate::power_wizard::PowerWizardState, widget_id: &str) -> ControlEnablement {
+    if widget_id == "power.compute_defaults" {
+        if let Some(prompt) = pw.awaiting_effect_prompt() {
+            return ControlEnablement::disabled(prompt);
+        }
+        if let Some(ref err) = pw.validation_error {
+            return ControlEnablement::disabled(err.clone());
+        }
+        return ControlEnablement::enabled();
+    }
     let norm = normalize_key(widget_id);
     if (norm.contains("onetailed") || norm.contains("onesided")) && !pw.family.supports_one_sided() {
         return ControlEnablement::disabled(format!("{} supports two-tailed significance testing only.", pw.family.label()));

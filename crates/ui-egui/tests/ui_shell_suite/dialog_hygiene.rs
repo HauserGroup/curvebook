@@ -1090,11 +1090,11 @@ fn issue_647_cohens_f2_stepper_never_goes_negative() -> TestRes {
         for _ in 0..6 {
             driver.click_widget_id("power.pilot.std.dec")?;
             let val = driver.state().app.canvas_dialogs.power_wizard.standardized_effect;
-            assert!(val > 0.0, "locale={locale}: Cohen's f² must stay positive after decrement, got {val}");
+            assert!(val.is_some_and(|v| v > 0.0), "locale={locale}: Cohen's f² must stay positive after decrement, got {val:?}");
         }
         driver.click_widget_id("power.pilot.std.inc")?;
         let val = driver.state().app.canvas_dialogs.power_wizard.standardized_effect;
-        assert!(val > 0.0, "locale={locale}: Cohen's f² must stay positive after increment, got {val}");
+        assert!(val.is_some_and(|v| v > 0.0), "locale={locale}: Cohen's f² must stay positive after increment, got {val:?}");
 
         let summary = widget_label(&driver, "power.effect.derived_summary")?;
         assert!(summary.contains(expected_sep), "locale={locale}: expected decimal `{expected_sep}` in `{summary}`");
@@ -1112,7 +1112,7 @@ fn issue_647_cohens_f2_stepper_never_goes_negative() -> TestRes {
         driver.run_settled();
         driver.click_widget_id("power.pilot.std.dec")?;
         assert!(
-            driver.state().app.canvas_dialogs.power_wizard.standardized_effect < 0.0,
+            driver.state().app.canvas_dialogs.power_wizard.standardized_effect.is_some_and(|v| v < 0.0),
             "locale={locale}: one-sided Less Cohen's d must stay negative"
         );
     }

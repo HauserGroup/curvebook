@@ -6,13 +6,13 @@ use egui::Ui;
 
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
-use crate::power_wizard::PowerWizardState;
+use crate::power_wizard::{PowerWizardStage, PowerWizardState};
 
 use super::super::form_ctx::{FormCtx, StepperRowSpec};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::retrodesign::render_sidebar_retrodesign_readout;
-use super::{PowerStudioEguiState, edit_power_state};
+use super::{PowerStudioEguiState, edit_power_state, render_calm_next_step_card};
 
 pub(super) fn localized_planned_power_label(locale: &str, res: &PowerAnalysisResult) -> String {
     if let Some(n2) = res.n_group2
@@ -130,9 +130,22 @@ pub(super) fn render_live_sidebar(
             });
         }
         render_sidebar_retrodesign_readout(&mut form, res, preset);
-        form.ui.add_space(6.0);
-        let planning_note = tr(locale, "pw.note.planning_only");
-        let note_resp = form.ui.add(egui::Label::new(egui::RichText::new(planning_note).small().color(tokens.text_muted)).wrap());
-        form.record_visible(&note_resp, crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.planning_note", "label", planning_note));
+    } else if let Some(prompt) = pw.awaiting_effect_prompt() {
+        let hint = match pw.stage {
+            PowerWizardStage::ExperimentDesign => Some("Click Next to enter an expected effect size in Step 2."),
+            PowerWizardStage::EffectSize => Some("Enter a standardized effect, pilot data, or a Cohen benchmark on the left."),
+            _ => Some("Return to Step 2 (Effect Size) to supply an expected effect size."),
+        };
+        render_calm_next_step_card(&mut form, "power.sidebar.empty_prompt", prompt, hint);
+    } else if let Some(err) = pw.validation_error.as_deref() {
+        let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(tokens.error)).wrap());
+        form.record_if_visible(
+            &err_resp,
+            crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.validation_error", "alert", err).value(Some(serde_json::json!(err))),
+        );
     }
+    form.ui.add_space(6.0);
+    let planning_note = tr(locale, "pw.note.planning_only");
+    let note_resp = form.ui.add(egui::Label::new(egui::RichText::new(planning_note).small().color(tokens.text_muted)).wrap());
+    form.record_visible(&note_resp, crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.planning_note", "label", planning_note));
 }

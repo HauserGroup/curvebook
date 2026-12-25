@@ -867,11 +867,13 @@ impl WorkflowRun {
         self.document().result_sheets.last().map(|r| r.id.clone()).ok_or_else(|| String::from("missing Power ResultSheet"))
     }
 
-    /// Open Power & Sample Size Studio, click `config_clicks` (or `power.compute_defaults` if empty), and create its `ResultSheet`.
+    /// Open Power & Sample Size Studio, click `config_clicks` (or enter a medium benchmark and jump to Results if empty), and create its `ResultSheet`.
     pub fn open_power_wizard_create(&mut self, config_clicks: &[&str]) -> Result<SheetId, String> {
         self.open_power_wizard()?;
         if config_clicks.is_empty() {
-            self.click("power.compute_defaults")?;
+            self.power_wizard_next()?;
+            self.click("power.pilot.preset.medium")?;
+            self.power_wizard_stage(4)?;
         } else {
             for wid in config_clicks {
                 self.click(wid)?;

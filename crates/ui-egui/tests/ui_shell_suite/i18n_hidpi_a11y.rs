@@ -2006,6 +2006,8 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
     app.grid.import.open = false;
 
     app.canvas_dialogs.open_power_wizard();
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
+    let _ = app.canvas_dialogs.power_wizard.recalculate();
     app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
     verify_modal_tab_sweep(&app, metrics, &["power.stage.1", "power.stage.2", "power.stage.3", "power.stage.4"], "power_wizard")?;
     app.canvas_dialogs.close_dialog();
@@ -2115,6 +2117,8 @@ fn r10_13_b2_visual_screenshot_baselines_5_sheets_and_modal_tabs() -> TestRes {
     app.grid.import.open = false;
 
     app.canvas_dialogs.open_power_wizard();
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
+    let _ = app.canvas_dialogs.power_wizard.recalculate();
     app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
     verify_distinct_tab_baselines(&app, metrics, target, &["power.stage.1", "power.stage.3"], false)?;
     eprintln!("[R10.13 egui] Verified deterministic PNG chunks/CRC/distinctness across 5 sheets x 2 themes + all representative modal tabs.");

@@ -460,6 +460,7 @@ fn power_studio_exposes_accesskit_grids_and_target_power_disable() {
 
     // Power Studio: Target Power disabled when solving for Power, and SensitivityMatrix emits Grid/Row/Cell.
     app.canvas_dialogs.power_wizard = crate::power_wizard::PowerWizardState::default();
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
     app.canvas_dialogs.power_wizard.solve_target = PowerSolveTarget::Power;
     app.canvas_dialogs.power_wizard.stage = crate::power_wizard::PowerWizardStage::SignificanceAndSolve;
     let _ = app.canvas_dialogs.power_wizard.recalculate();

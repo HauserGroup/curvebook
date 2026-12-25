@@ -221,22 +221,67 @@ pub(super) fn ensure_text_field_buffer(app: &mut UiApp, wid: &str, initial: &str
 }
 
 fn sync_power_pilot_text_field(app: &mut UiApp, fid: &str, text: &str) {
-    let Some(val) = parse_localized_number_input(text.trim(), &app.locale_preset).filter(|v| v.is_finite()) else {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        let pw = &mut app.canvas_dialogs.power_wizard;
+        match fid {
+            "power.pilot.mean1.input" => pw.pilot_mean1 = None,
+            "power.pilot.mean2.input" => pw.pilot_mean2 = None,
+            "power.pilot.mean_diff.input" => pw.mean_diff = None,
+            "power.pilot.sd.input" => pw.sd = None,
+            "power.pilot.paired_sd.input" => pw.paired_sd_diff = None,
+            "power.pilot.corr.input" => pw.within_pair_correlation = None,
+            "power.pilot.p1.input" => pw.p1 = None,
+            "power.pilot.p2.input" => pw.p2 = None,
+            "power.pilot.hr.input" => {
+                pw.survival_hazard_ratio = None;
+                pw.sync_survival_proportions();
+            }
+            "power.pilot.evprob.input" => {
+                pw.survival_event_prob = None;
+                pw.survival_event_prob_set = false;
+                pw.survival_event_prob_group2 = None;
+            }
+            "power.pilot.r2.input" => pw.r_squared = None,
+            "power.pilot.beta1.input" => pw.beta1 = None,
+            "power.pilot.sigma_x.input" => pw.sigma_x = None,
+            "power.pilot.sigma_eps.input" => pw.sigma_eps = None,
+            "power.pilot.std.input" => pw.standardized_effect = None,
+            _ => {}
+        }
+        let _ = pw.recalculate();
+        return;
+    }
+    let Some(val) = parse_localized_number_input(trimmed, &app.locale_preset).filter(|v| v.is_finite()) else {
         return;
     };
+    let pw = &mut app.canvas_dialogs.power_wizard;
     match fid {
-        "power.pilot.mean1.input" => app.canvas_dialogs.power_wizard.pilot_mean1 = val,
-        "power.pilot.mean2.input" => app.canvas_dialogs.power_wizard.pilot_mean2 = val,
-        "power.pilot.sd.input" if val > 0.0 => app.canvas_dialogs.power_wizard.sd = val,
-        "power.pilot.corr.input" => app.canvas_dialogs.power_wizard.within_pair_correlation = val.clamp_or_lo(-0.99, 0.99),
-        "power.pilot.p1.input" => app.canvas_dialogs.power_wizard.p1 = val.clamp_or_lo(0.01, 0.99),
-        "power.pilot.p2.input" => app.canvas_dialogs.power_wizard.p2 = val.clamp_or_lo(0.01, 0.99),
-        "power.pilot.hr.input" => app.canvas_dialogs.power_wizard.survival_hazard_ratio = val.max(0.05),
-        "power.pilot.evprob.input" => app.canvas_dialogs.power_wizard.survival_event_prob = val.clamp_or_lo(0.01, 0.99),
-        "power.pilot.r2.input" => app.canvas_dialogs.power_wizard.r_squared = val.clamp_or_lo(0.001, 0.999),
-        "power.pilot.std.input" => app.canvas_dialogs.power_wizard.standardized_effect = val,
+        "power.pilot.mean1.input" => pw.pilot_mean1 = Some(val),
+        "power.pilot.mean2.input" => pw.pilot_mean2 = Some(val),
+        "power.pilot.mean_diff.input" => pw.mean_diff = Some(val),
+        "power.pilot.sd.input" if val > 0.0 => pw.sd = Some(val),
+        "power.pilot.paired_sd.input" if val > 0.0 => pw.paired_sd_diff = Some(val),
+        "power.pilot.corr.input" => pw.within_pair_correlation = Some(val.clamp_or_lo(-0.99, 0.99)),
+        "power.pilot.p1.input" => pw.p1 = Some(val.clamp_or_lo(0.01, 0.99)),
+        "power.pilot.p2.input" => pw.p2 = Some(val.clamp_or_lo(0.01, 0.99)),
+        "power.pilot.hr.input" => {
+            pw.survival_hazard_ratio = Some(val.max(0.05));
+            pw.sync_survival_proportions();
+        }
+        "power.pilot.evprob.input" => {
+            pw.survival_event_prob = Some(val.clamp_or_lo(0.01, 0.99));
+            pw.survival_event_prob_set = true;
+            pw.sync_survival_proportions();
+        }
+        "power.pilot.r2.input" => pw.r_squared = Some(val.clamp_or_lo(0.001, 0.999)),
+        "power.pilot.beta1.input" => pw.beta1 = Some(val),
+        "power.pilot.sigma_x.input" if val > 0.0 => pw.sigma_x = Some(val),
+        "power.pilot.sigma_eps.input" if val > 0.0 => pw.sigma_eps = Some(val),
+        "power.pilot.std.input" => pw.standardized_effect = Some(val),
         _ => {}
     }
+    let _ = pw.recalculate();
 }
 
 fn parse_usize_list_text(raw: &str) -> Option<Vec<usize>> {
@@ -508,11 +553,20 @@ pub fn sync_edit_params_text_buffers(app: &mut UiApp) {
 fn sync_power_or_format_points_text_field(app: &mut UiApp, fid: &str, text: &str) -> bool {
     match fid {
         "power.standardized_effect" | "power.within_pair_correlation" | "power.alpha" | "power.target_power" => {
-            if let Some(val) = parse_localized_number_input(text.trim(), &app.locale_preset).filter(|v| v.is_finite()) {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
                 let pw = &mut app.canvas_dialogs.power_wizard;
                 match fid {
-                    "power.standardized_effect" => pw.standardized_effect = val,
-                    "power.within_pair_correlation" => pw.within_pair_correlation = val,
+                    "power.standardized_effect" => pw.standardized_effect = None,
+                    "power.within_pair_correlation" => pw.within_pair_correlation = None,
+                    _ => {}
+                }
+                let _ = pw.recalculate();
+            } else if let Some(val) = parse_localized_number_input(trimmed, &app.locale_preset).filter(|v| v.is_finite()) {
+                let pw = &mut app.canvas_dialogs.power_wizard;
+                match fid {
+                    "power.standardized_effect" => pw.standardized_effect = Some(val),
+                    "power.within_pair_correlation" => pw.within_pair_correlation = Some(val),
                     "power.alpha" => pw.alpha = val,
                     "power.target_power" => pw.target_power = val,
                     _ => {}

@@ -259,15 +259,21 @@ fn wf_human_two_group_paired_yuen_and_one_way_trimmed_anova() -> TestRes {
 fn wf_human_power_studio_retrodesign_and_companion_graph() -> TestRes {
     let mut run = WorkflowRun::start("WF-POWER-RETRODESIGN");
 
-    // Stage 1 & 3 (Create + Configure via Power & Sample Size Studio):
+    // Stage 1 & 2 (Create + Configure via Power & Sample Size Studio):
     run.open_power_wizard()?;
     ensure(matches!(run.active_dialog(), ActiveDialog::PowerAndSampleSize), "expected PowerAndSampleSize dialog")?;
     run.click("power.family.two_sample_t")?;
-    run.click("power.compute_defaults")?;
+    run.power_wizard_next()?;
+    run.replace_textbox("power.pilot.std.input", "0.80")?;
+    run.power_wizard_stage(4)?;
 
     // Open Stage 4 Design Analysis (Retrodesign) tab and configure assumed true effect + source.
     run.click("power.tab.retrodesign")?;
     run.click("power.retrodesign.enable")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("power.retrodesign.empty_prompt").is_some(),
+        "enabling retrodesign without an assumed true effect must show calm guidance prompt",
+    )?;
     run.replace_textbox("power.retrodesign.assumed_effect", "0.25")?;
     run.replace_textbox("power.retrodesign.source", "Published meta-analysis")?;
 
@@ -293,8 +299,13 @@ fn wf_human_power_studio_retrodesign_and_companion_graph() -> TestRes {
     run.click("power.retrodesign.xaxis.power")?;
     maybe_capture_shot(&mut run, "power_studio_retrodesign_light")?;
 
-    let eff_val =
-        run.app().canvas_dialogs.power_wizard.derived_standardized_effect().unwrap_or(run.app().canvas_dialogs.power_wizard.standardized_effect);
+    let eff_val = run
+        .app()
+        .canvas_dialogs
+        .power_wizard
+        .derived_standardized_effect()
+        .or(run.app().canvas_dialogs.power_wizard.standardized_effect)
+        .ok_or("missing standardized effect")?;
     let alpha_val = run.app().canvas_dialogs.power_wizard.alpha;
     let target_power_val = run.app().canvas_dialogs.power_wizard.target_power;
     let rs_id = run.power_wizard_create()?;

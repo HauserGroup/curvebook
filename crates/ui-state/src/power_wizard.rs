@@ -7,9 +7,6 @@
 use std::sync::Arc;
 
 use curvebook_doc::SheetId;
-#[cfg(any(test, feature = "test-support"))]
-use curvebook_engine::Session;
-use curvebook_engine::{EngineError, ErrorCode};
 use curvebook_math::SafeClamp;
 #[cfg(any(test, feature = "test-support"))]
 use curvebook_stats::power::paired_sd_from_correlation;
@@ -19,7 +16,9 @@ use curvebook_stats::power::{
     solve_power,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+
+#[path = "power_wizard_create.rs"]
+mod create;
 
 /// Wizard step across the 4-stage Power & Sample Size flow (`docs/gui-workflows.md` §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -144,6 +143,12 @@ impl PartialEq for CachedPowerRequest {
     }
 }
 
+/// Calm guidance shown when the user has not yet entered an expected effect size (`SP11.1`).
+pub const POWER_ENTER_EFFECT_PROMPT: &str = "Enter an expected effect size to calculate sample size / power.";
+
+/// Calm guidance shown when solving for Two-Proportions MDE without a baseline proportion `p1`.
+pub const POWER_ENTER_BASELINE_PROP_PROMPT: &str = "Enter a baseline proportion (p₁) to calculate the minimum detectable effect.";
+
 /// Full interactive state for the standalone 4-stage Power & Sample Size Wizard.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PowerWizardState {
@@ -152,21 +157,33 @@ pub struct PowerWizardState {
     pub solve_target: PowerSolveTarget,
     pub effect_mode: PowerEffectInputMode,
 
-    // Standardized & raw effect parameters (Stage 2)
-    pub standardized_effect: f64,
-    pub mean_diff: f64,
-    pub sd: f64,
+    // Standardized & raw effect parameters (Stage 2) — blank by default (`SP11.1`)
+    #[serde(default)]
+    pub standardized_effect: Option<f64>,
+    #[serde(default)]
+    pub mean_diff: Option<f64>,
+    #[serde(default)]
+    pub sd: Option<f64>,
     pub sd_group2: Option<f64>,
-    pub within_pair_correlation: f64,
-    pub paired_sd_diff: f64,
-    pub group_means: Vec<f64>,
+    #[serde(default)]
+    pub within_pair_correlation: Option<f64>,
+    #[serde(default)]
+    pub paired_sd_diff: Option<f64>,
+    #[serde(default)]
+    pub group_means: Vec<Option<f64>>,
     pub anova_groups: usize,
-    pub p1: f64,
-    pub p2: f64,
-    pub r_squared: f64,
-    pub beta1: f64,
-    pub sigma_x: f64,
-    pub sigma_eps: f64,
+    #[serde(default)]
+    pub p1: Option<f64>,
+    #[serde(default)]
+    pub p2: Option<f64>,
+    #[serde(default)]
+    pub r_squared: Option<f64>,
+    #[serde(default)]
+    pub beta1: Option<f64>,
+    #[serde(default)]
+    pub sigma_x: Option<f64>,
+    #[serde(default)]
+    pub sigma_eps: Option<f64>,
 
     // Design & Significance parameters (Stage 1 / 2 / 3 & Stage 4 sidebar)
     pub two_tailed: bool,
@@ -192,19 +209,19 @@ pub struct PowerWizardState {
     pub hover_fraction_x: Option<f64>,
     pub created_sheets: Option<PowerWizardCreatedSheets>,
 
-    // Pilot / survival-log-rank input drafts
-    #[serde(default = "default_pilot_mean1")]
-    pub pilot_mean1: f64,
-    #[serde(default = "default_pilot_mean2")]
-    pub pilot_mean2: f64,
+    // Pilot / survival-log-rank input drafts — blank by default (`SP11.1`)
+    #[serde(default)]
+    pub pilot_mean1: Option<f64>,
+    #[serde(default)]
+    pub pilot_mean2: Option<f64>,
     #[serde(default)]
     pub survival_log_rank: bool,
-    #[serde(default = "default_survival_hr")]
-    pub survival_hazard_ratio: f64,
-    #[serde(default = "default_survival_event_prob")]
-    pub survival_event_prob: f64,
+    #[serde(default)]
+    pub survival_hazard_ratio: Option<f64>,
+    #[serde(default)]
+    pub survival_event_prob: Option<f64>,
     /// Whether `survival_event_prob` is explicitly supplied (`false` => events-only log-rank solve, `CB-1901`).
-    #[serde(default = "default_survival_event_prob_set")]
+    #[serde(default)]
     pub survival_event_prob_set: bool,
     #[serde(default)]
     pub survival_event_prob_group2: Option<f64>,
@@ -229,47 +246,27 @@ pub struct PowerWizardState {
     pub assumed_effect_source: Option<String>,
 }
 
-const fn default_pilot_mean1() -> f64 {
-    10.0
-}
-
-const fn default_pilot_mean2() -> f64 {
-    10.8
-}
-
-const fn default_survival_hr() -> f64 {
-    0.65
-}
-
-const fn default_survival_event_prob() -> f64 {
-    0.60
-}
-
-const fn default_survival_event_prob_set() -> bool {
-    true
-}
-
 impl Default for PowerWizardState {
     fn default() -> Self {
-        let mut state = Self {
+        Self {
             stage: PowerWizardStage::ExperimentDesign,
             family: PowerTestFamily::TwoSampleUnpairedT,
             solve_target: PowerSolveTarget::SampleSize,
             effect_mode: PowerEffectInputMode::Standardized,
-            standardized_effect: 0.80,
-            mean_diff: 0.80,
-            sd: 1.0,
+            standardized_effect: None,
+            mean_diff: None,
+            sd: None,
             sd_group2: None,
-            within_pair_correlation: 0.50,
-            paired_sd_diff: 1.0,
-            group_means: vec![0.0, 0.4, 0.8],
+            within_pair_correlation: None,
+            paired_sd_diff: None,
+            group_means: vec![None; 3],
             anova_groups: 3,
-            p1: 0.50,
-            p2: 0.70,
-            r_squared: 0.13,
-            beta1: 0.50,
-            sigma_x: 1.0,
-            sigma_eps: 1.25,
+            p1: None,
+            p2: None,
+            r_squared: None,
+            beta1: None,
+            sigma_x: None,
+            sigma_eps: None,
             two_tailed: true,
             one_sided_greater: true,
             alpha: 0.05,
@@ -288,24 +285,22 @@ impl Default for PowerWizardState {
             hover_power: None,
             hover_fraction_x: None,
             created_sheets: None,
-            pilot_mean1: default_pilot_mean1(),
-            pilot_mean2: default_pilot_mean2(),
+            pilot_mean1: None,
+            pilot_mean2: None,
             survival_log_rank: false,
-            survival_hazard_ratio: default_survival_hr(),
-            survival_event_prob: default_survival_event_prob(),
-            survival_event_prob_set: true,
+            survival_hazard_ratio: None,
+            survival_event_prob: None,
+            survival_event_prob_set: false,
             survival_event_prob_group2: None,
             inverted_hazard_ratio: None,
             survival_method: SurvivalPowerMethod::Schoenfeld,
             target_events: None,
             retrodesign_enabled: false,
             retrodesign_range_mode: false,
-            assumed_true_effect: Some(0.30),
-            assumed_true_effect_range: Some([0.20, 0.50]),
+            assumed_true_effect: None,
+            assumed_true_effect_range: None,
             assumed_effect_source: None,
-        };
-        let _ = state.recalculate();
-        state
+        }
     }
 }
 
@@ -316,24 +311,81 @@ impl PowerWizardState {
         !matches!(family, PowerTestFamily::Correlation | PowerTestFamily::ChiSquare)
     }
 
+    /// Returns the calm next-step guidance prompt when the user has not yet entered a required
+    /// expected effect size (or baseline proportion), or `None` once ready to calculate (`SP11.1`).
+    #[must_use]
+    pub fn awaiting_effect_prompt(&self) -> Option<&'static str> {
+        if self.solve_target == PowerSolveTarget::DetectableEffect {
+            if self.family == PowerTestFamily::TwoProportions && self.two_proportions_mode != TwoProportionsMethod::CohensH && self.p1.is_none() {
+                return Some(POWER_ENTER_BASELINE_PROP_PROMPT);
+            }
+            return None;
+        }
+        matches!(self.build_effect_spec(), PowerEffectSpec::Unspecified).then_some(POWER_ENTER_EFFECT_PROMPT)
+    }
+
+    /// Whether the wizard is awaiting a user-supplied effect size (calm empty state, not an error).
+    #[must_use]
+    pub fn is_awaiting_effect_size(&self) -> bool {
+        self.awaiting_effect_prompt().is_some()
+    }
+
+    /// Clear all effect-size and domain-assumption inputs back to blank (`PowerEffectSpec::Unspecified`).
+    pub fn clear_effect_inputs(&mut self) {
+        self.standardized_effect = None;
+        self.mean_diff = None;
+        self.sd = None;
+        self.sd_group2 = None;
+        self.within_pair_correlation = None;
+        self.paired_sd_diff = None;
+        self.group_means = vec![None; self.anova_groups.clamp_or_lo(2, 24)];
+        self.p1 = None;
+        self.p2 = None;
+        self.r_squared = None;
+        self.beta1 = None;
+        self.sigma_x = None;
+        self.sigma_eps = None;
+        self.pilot_mean1 = None;
+        self.pilot_mean2 = None;
+        self.survival_hazard_ratio = None;
+        self.survival_event_prob = None;
+        self.survival_event_prob_set = false;
+        self.survival_event_prob_group2 = None;
+        self.inverted_hazard_ratio = None;
+        self.result = None;
+        self.validation_error = None;
+        self.last_solved_request = CachedPowerRequest::default();
+        self.clear_hover();
+    }
+
     /// Synchronize survival log-rank proportions (`p1`, `p2`, and Cohen's `h`) from hazard ratio and event probability.
     pub fn sync_survival_proportions(&mut self) {
-        let p1 = self.survival_event_prob.clamp_or_lo(0.05, 0.95);
-        let s1 = (1.0 - p1).clamp_or_lo(0.01, 0.99);
-        let s2 = s1.powf(self.survival_hazard_ratio.clamp_or_lo(0.10, 5.0)).clamp_or_lo(0.01, 0.99);
-        let p2 = (1.0 - s2).clamp_or_lo(0.01, 0.99);
-        self.p1 = p1;
-        self.p2 = p2;
+        let Some(hr_raw) = self.survival_hazard_ratio.filter(|v| v.is_finite() && *v > 0.0) else {
+            self.survival_event_prob_group2 = None;
+            return;
+        };
+        let hr = hr_raw.clamp_or_lo(0.10, 5.0);
         if self.family == PowerTestFamily::LogRankSurvival {
             self.effect_mode = PowerEffectInputMode::HazardRatio;
-            self.survival_event_prob = p1;
-            self.survival_event_prob_set = true;
+            self.standardized_effect = Some(hr);
+        }
+        let Some(ep_raw) = self.survival_event_prob.filter(|v| v.is_finite() && self.survival_event_prob_set) else {
+            self.survival_event_prob_group2 = None;
+            return;
+        };
+        let p1 = ep_raw.clamp_or_lo(0.05, 0.95);
+        let s1 = (1.0 - p1).clamp_or_lo(0.01, 0.99);
+        let s2 = s1.powf(hr).clamp_or_lo(0.01, 0.99);
+        let p2 = (1.0 - s2).clamp_or_lo(0.01, 0.99);
+        self.p1 = Some(p1);
+        self.p2 = Some(p2);
+        if self.family == PowerTestFamily::LogRankSurvival {
+            self.survival_event_prob = Some(p1);
             self.survival_event_prob_group2 = Some(p2);
-            self.standardized_effect = self.survival_hazard_ratio.clamp_or_lo(0.10, 5.0);
         } else {
             self.effect_mode = PowerEffectInputMode::Proportions;
             if let Ok(h) = curvebook_stats::power::cohens_h(p1, p2) {
-                self.standardized_effect = h.abs().max(0.05);
+                self.standardized_effect = Some(h.abs().max(0.05));
             }
         }
     }
@@ -349,8 +401,11 @@ impl PowerWizardState {
             return;
         }
         let want_negative = !self.one_sided_greater;
-        let align_sign = |v: &mut f64| {
-            if v.is_finite() && *v != 0.0 {
+        let align_sign = |opt: &mut Option<f64>| {
+            if let Some(v) = opt
+                && v.is_finite()
+                && *v != 0.0
+            {
                 *v = if want_negative { -v.abs() } else { v.abs() };
             }
         };
@@ -358,7 +413,9 @@ impl PowerWizardState {
             PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => {
                 align_sign(&mut self.standardized_effect);
                 align_sign(&mut self.mean_diff);
-                if (want_negative && self.pilot_mean2 > self.pilot_mean1) || (!want_negative && self.pilot_mean2 < self.pilot_mean1) {
+                if let (Some(m1), Some(m2)) = (self.pilot_mean1, self.pilot_mean2)
+                    && ((want_negative && m2 > m1) || (!want_negative && m2 < m1))
+                {
                     std::mem::swap(&mut self.pilot_mean1, &mut self.pilot_mean2);
                 }
             }
@@ -370,17 +427,20 @@ impl PowerWizardState {
             }
             PowerTestFamily::TwoProportions => {
                 align_sign(&mut self.standardized_effect);
-                if (want_negative && self.p1 > self.p2) || (!want_negative && self.p1 < self.p2) {
+                if let (Some(p1), Some(p2)) = (self.p1, self.p2)
+                    && ((want_negative && p1 > p2) || (!want_negative && p1 < p2))
+                {
                     std::mem::swap(&mut self.p1, &mut self.p2);
                 }
             }
             PowerTestFamily::LogRankSurvival => {
-                let hr = self.survival_hazard_ratio;
-                let wrong_direction = (want_negative && hr > 1.0) || (!want_negative && hr < 1.0);
-                if hr.is_finite() && hr > 0.0 && wrong_direction && !self.undo_hazard_ratio_inversion() {
-                    let inverted = (1.0 / hr).clamp_or_lo(0.10, 5.0);
-                    self.set_hazard_ratio_and_event_probs(inverted);
-                    self.inverted_hazard_ratio = Some((hr, inverted));
+                if let Some(hr) = self.survival_hazard_ratio {
+                    let wrong_direction = (want_negative && hr > 1.0) || (!want_negative && hr < 1.0);
+                    if hr.is_finite() && hr > 0.0 && wrong_direction && !self.undo_hazard_ratio_inversion() {
+                        let inverted = (1.0 / hr).clamp_or_lo(0.10, 5.0);
+                        self.set_hazard_ratio_and_event_probs(inverted);
+                        self.inverted_hazard_ratio = Some((hr, inverted));
+                    }
                 }
             }
             PowerTestFamily::OneWayAnova | PowerTestFamily::ChiSquare => {}
@@ -389,7 +449,7 @@ impl PowerWizardState {
 
     /// Set the hazard ratio and recompute the group-2 event probability that depends on it.
     fn set_hazard_ratio_and_event_probs(&mut self, hazard_ratio: f64) {
-        self.survival_hazard_ratio = hazard_ratio;
+        self.survival_hazard_ratio = Some(hazard_ratio);
         if self.survival_event_prob_set {
             self.sync_survival_proportions();
         }
@@ -398,7 +458,7 @@ impl PowerWizardState {
     /// Restore the hazard ratio that a tail switch inverted, unless it was edited since.
     fn undo_hazard_ratio_inversion(&mut self) -> bool {
         match self.inverted_hazard_ratio.take() {
-            Some((original, inverted)) if inverted.to_bits() == self.survival_hazard_ratio.to_bits() => {
+            Some((original, inverted)) if self.survival_hazard_ratio.is_some_and(|hr| inverted.to_bits() == hr.to_bits()) => {
                 self.set_hazard_ratio_and_event_probs(original);
                 true
             }
@@ -406,7 +466,8 @@ impl PowerWizardState {
         }
     }
 
-    /// Set the active test family and normalize incompatible tail / effect input defaults.
+    /// Set the active test family, normalize incompatible tail/input modes, and clear the effect
+    /// size whenever switching across different effect-measure groups (`SP11.1`).
     pub fn set_family(&mut self, family: PowerTestFamily) {
         let prev_family = self.family;
         self.family = family;
@@ -452,11 +513,17 @@ impl PowerWizardState {
                 }
             }
         };
-        self.default_effect_for_family(prev_family, family);
+        if Self::effect_metric_group(prev_family) != Self::effect_metric_group(family) {
+            self.clear_effect_inputs();
+        } else {
+            self.align_effect_direction_for_tail();
+        }
         let _ = self.recalculate();
     }
 
-    fn effect_metric_group(family: PowerTestFamily) -> u8 {
+    /// Grouping key for compatible effect-size scales; switching across groups clears effect inputs.
+    #[must_use]
+    pub const fn effect_metric_group(family: PowerTestFamily) -> u8 {
         match family {
             PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => 0,
             PowerTestFamily::OneWayAnova => 1,
@@ -466,30 +533,6 @@ impl PowerWizardState {
             PowerTestFamily::SimpleLinearRegression => 5,
             PowerTestFamily::LogRankSurvival => 6,
         }
-    }
-
-    fn canonical_default_effect(family: PowerTestFamily) -> f64 {
-        match family {
-            PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT => 0.80,
-            PowerTestFamily::OneWayAnova => 0.40,
-            PowerTestFamily::TwoProportions => 0.4115,
-            PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => 0.30,
-            PowerTestFamily::SimpleLinearRegression => 0.15,
-            PowerTestFamily::LogRankSurvival => 0.50,
-        }
-    }
-
-    fn default_effect_for_family(&mut self, prev_family: PowerTestFamily, family: PowerTestFamily) {
-        if Self::effect_metric_group(prev_family) != Self::effect_metric_group(family)
-            || self.standardized_effect == 0.0
-            || !self.standardized_effect.is_finite()
-        {
-            self.standardized_effect = Self::canonical_default_effect(family);
-        }
-        if family == PowerTestFamily::Correlation && self.standardized_effect.abs() >= 1.0 {
-            self.standardized_effect = 0.30;
-        }
-        self.align_effect_direction_for_tail();
     }
 
     /// Effective tail mode derived from `family`, `two_tailed`, and `one_sided_greater`.
@@ -508,47 +551,56 @@ impl PowerWizardState {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn computed_paired_sigma_d(&self) -> Option<f64> {
-        paired_sd_from_correlation(self.sd, self.within_pair_correlation).ok()
+        paired_sd_from_correlation(self.sd?, self.within_pair_correlation?).ok()
     }
 
     /// Live standardized effect size implied by the current Stage 2 parameterization.
     #[must_use]
     pub fn derived_standardized_effect(&self) -> Option<f64> {
         match (self.family, self.effect_mode) {
-            (_, PowerEffectInputMode::Standardized) => self.standardized_effect.is_finite().then_some(self.standardized_effect),
+            (_, PowerEffectInputMode::Standardized) => self.standardized_effect.filter(|v| v.is_finite()),
             (PowerTestFamily::TwoSamplePairedT, PowerEffectInputMode::MeansAndSd) => {
-                cohens_dz_from_correlation(self.mean_diff, self.sd, self.within_pair_correlation).ok()
+                cohens_dz_from_correlation(self.mean_diff?, self.sd?, self.within_pair_correlation?).ok()
             }
             (PowerTestFamily::TwoSamplePairedT, PowerEffectInputMode::PairedDiffDirect) => {
-                (self.paired_sd_diff.is_finite() && self.paired_sd_diff > 0.0 && self.mean_diff.is_finite())
-                    .then_some(self.mean_diff / self.paired_sd_diff)
+                let md = self.mean_diff?;
+                let sdd = self.paired_sd_diff?;
+                (sdd.is_finite() && sdd > 0.0 && md.is_finite()).then_some(md / sdd)
             }
-            (PowerTestFamily::OneWayAnova, PowerEffectInputMode::MeansAndSd) => cohens_f_from_means(&self.group_means, self.sd).ok(),
+            (PowerTestFamily::OneWayAnova, PowerEffectInputMode::MeansAndSd) => {
+                let sd = self.sd?;
+                let means: Option<Vec<f64>> = self.group_means.iter().copied().collect();
+                let means = means?;
+                cohens_f_from_means(&means, sd).ok()
+            }
             (PowerTestFamily::TwoSampleUnpairedT, PowerEffectInputMode::MeansAndSd) => {
+                let md = self.mean_diff?;
+                let sd = self.sd?;
                 if let Some(sd2) = self.sd_group2 {
                     let k = self.allocation_ratio;
-                    if self.mean_diff.is_finite() && self.sd.is_finite() && self.sd > 0.0 && sd2.is_finite() && sd2 > 0.0 && k.is_finite() && k > 0.0
-                    {
-                        let eff_sd = ((k * self.sd * self.sd + sd2 * sd2) / (k + 1.0)).sqrt();
-                        let d = self.mean_diff / eff_sd;
+                    if md.is_finite() && sd.is_finite() && sd > 0.0 && sd2.is_finite() && sd2 > 0.0 && k.is_finite() && k > 0.0 {
+                        let eff_sd = ((k * sd * sd + sd2 * sd2) / (k + 1.0)).sqrt();
+                        let d = md / eff_sd;
                         d.is_finite().then_some(d)
                     } else {
                         None
                     }
                 } else {
-                    cohens_d_from_means(self.mean_diff, 0.0, self.sd).ok()
+                    cohens_d_from_means(md, 0.0, sd).ok()
                 }
             }
-            (_, PowerEffectInputMode::MeansAndSd) => cohens_d_from_means(self.mean_diff, 0.0, self.sd).ok(),
-            (PowerTestFamily::TwoProportions, PowerEffectInputMode::Proportions) => curvebook_stats::power::cohens_h(self.p1, self.p2).ok(),
+            (_, PowerEffectInputMode::MeansAndSd) => cohens_d_from_means(self.mean_diff?, 0.0, self.sd?).ok(),
+            (PowerTestFamily::TwoProportions, PowerEffectInputMode::Proportions) => curvebook_stats::power::cohens_h(self.p1?, self.p2?).ok(),
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionRSquared) => {
-                (self.r_squared.is_finite() && self.r_squared >= 0.0 && self.r_squared < 1.0)
-                    .then(|| self.r_squared / (1.0 - self.r_squared))
-                    .filter(|v| v.is_finite())
+                let r2 = self.r_squared?;
+                (r2.is_finite() && (0.0..1.0).contains(&r2)).then(|| r2 / (1.0 - r2)).filter(|v| v.is_finite())
             }
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionSlope) => {
-                if self.beta1.is_finite() && self.sigma_x.is_finite() && self.sigma_eps.is_finite() && self.sigma_x > 0.0 && self.sigma_eps > 0.0 {
-                    let ratio = (self.beta1 * self.sigma_x) / self.sigma_eps;
+                let beta1 = self.beta1?;
+                let sigma_x = self.sigma_x?;
+                let sigma_eps = self.sigma_eps?;
+                if beta1.is_finite() && sigma_x.is_finite() && sigma_eps.is_finite() && sigma_x > 0.0 && sigma_eps > 0.0 {
+                    let ratio = (beta1 * sigma_x) / sigma_eps;
                     let f2 = ratio * ratio;
                     f2.is_finite().then_some(f2)
                 } else {
@@ -556,9 +608,9 @@ impl PowerWizardState {
                 }
             }
             (PowerTestFamily::LogRankSurvival, PowerEffectInputMode::HazardRatio) => {
-                (self.survival_hazard_ratio.is_finite() && self.survival_hazard_ratio > 0.0).then_some(self.survival_hazard_ratio)
+                self.survival_hazard_ratio.filter(|hr| hr.is_finite() && *hr > 0.0)
             }
-            _ => self.standardized_effect.is_finite().then_some(self.standardized_effect),
+            _ => self.standardized_effect.filter(|v| v.is_finite()),
         }
     }
 
@@ -580,7 +632,10 @@ impl PowerWizardState {
             req = req.with_target_events(events);
         }
         if self.family == PowerTestFamily::LogRankSurvival {
-            req = req.with_survival_event_probs(self.survival_event_prob_set.then_some(self.survival_event_prob), self.survival_event_prob_group2);
+            req = req.with_survival_event_probs(
+                self.survival_event_prob_set.then_some(self.survival_event_prob).flatten(),
+                self.survival_event_prob_group2,
+            );
         }
 
         if self.solve_target != PowerSolveTarget::Power {
@@ -645,6 +700,7 @@ impl PowerWizardState {
 
     /// Populate wizard fields from an existing L1 [`curvebook_doc::PowerAnalysisSpec`] (`Cmd+T` re-entry).
     pub fn sync_from_doc_spec(&mut self, spec: &curvebook_doc::PowerAnalysisSpec) {
+        self.clear_effect_inputs();
         self.stage = PowerWizardStage::ExperimentDesign;
         self.family = spec.family;
         self.solve_target = spec.solve_target;
@@ -677,12 +733,11 @@ impl PowerWizardState {
         self.target_events = spec.target_events;
         self.survival_event_prob_set =
             spec.event_prob_group1.is_some() || matches!(spec.effect, PowerEffectSpec::HazardRatio { event_prob_group1: Some(_), .. });
-        if let Some(p1) = spec.event_prob_group1 {
-            self.survival_event_prob = p1;
-        }
+        self.survival_event_prob = spec.event_prob_group1;
         self.survival_event_prob_group2 = spec.event_prob_group2;
         if let Some(k) = spec.num_groups {
             self.anova_groups = k.max(2);
+            self.group_means = vec![None; self.anova_groups];
         }
         if self.family == PowerTestFamily::LogRankSurvival {
             self.effect_mode = PowerEffectInputMode::HazardRatio;
@@ -691,54 +746,52 @@ impl PowerWizardState {
             PowerEffectSpec::Unspecified => {}
             PowerEffectSpec::Standardized(d) => {
                 self.effect_mode = PowerEffectInputMode::Standardized;
-                self.standardized_effect = *d;
+                self.standardized_effect = Some(*d);
             }
             PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2, within_pair_correlation } => {
                 self.effect_mode = PowerEffectInputMode::MeansAndSd;
-                self.mean_diff = *mean_diff;
-                self.sd = *sd;
+                self.mean_diff = Some(*mean_diff);
+                self.sd = Some(*sd);
                 self.sd_group2 = *sd_group2;
-                if let Some(rho) = within_pair_correlation {
-                    self.within_pair_correlation = *rho;
-                }
+                self.within_pair_correlation = *within_pair_correlation;
             }
             PowerEffectSpec::PairedDiff { mean_diff, sd_diff } => {
                 self.effect_mode = PowerEffectInputMode::PairedDiffDirect;
-                self.mean_diff = *mean_diff;
-                self.paired_sd_diff = *sd_diff;
+                self.mean_diff = Some(*mean_diff);
+                self.paired_sd_diff = Some(*sd_diff);
             }
             PowerEffectSpec::GroupMeansAndSd { means, within_sd } => {
                 self.effect_mode = PowerEffectInputMode::MeansAndSd;
                 if !means.is_empty() {
-                    self.group_means = means.clone();
+                    self.group_means = means.iter().copied().map(Some).collect();
                     self.anova_groups = spec.num_groups.unwrap_or(means.len()).max(2);
                 }
-                self.sd = *within_sd;
+                self.sd = Some(*within_sd);
             }
             PowerEffectSpec::TwoProportions { p1, p2 } => {
                 self.effect_mode = PowerEffectInputMode::Proportions;
-                self.p1 = *p1;
-                self.p2 = *p2;
+                self.p1 = Some(*p1);
+                self.p2 = Some(*p2);
             }
             PowerEffectSpec::BaselineProportion { p1 } => {
                 self.effect_mode = PowerEffectInputMode::Proportions;
-                self.p1 = *p1;
+                self.p1 = Some(*p1);
             }
             PowerEffectSpec::RSquared(r2) => {
                 self.effect_mode = PowerEffectInputMode::RegressionRSquared;
-                self.r_squared = *r2;
+                self.r_squared = Some(*r2);
             }
             PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps } => {
                 self.effect_mode = PowerEffectInputMode::RegressionSlope;
-                self.beta1 = *beta1;
-                self.sigma_x = *sigma_x;
-                self.sigma_eps = *sigma_eps;
+                self.beta1 = Some(*beta1);
+                self.sigma_x = Some(*sigma_x);
+                self.sigma_eps = Some(*sigma_eps);
             }
             PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2 } => {
                 self.effect_mode = PowerEffectInputMode::HazardRatio;
-                self.survival_hazard_ratio = *hazard_ratio;
+                self.survival_hazard_ratio = Some(*hazard_ratio);
                 if let Some(p1) = event_prob_group1 {
-                    self.survival_event_prob = *p1;
+                    self.survival_event_prob = Some(*p1);
                     self.survival_event_prob_set = true;
                 }
                 if let Some(p2) = event_prob_group2 {
@@ -748,8 +801,8 @@ impl PowerWizardState {
         }
         self.retrodesign_enabled = spec.assumed_true_effect.is_some() || spec.assumed_true_effect_range.is_some();
         self.retrodesign_range_mode = spec.assumed_true_effect.is_none() && spec.assumed_true_effect_range.is_some();
-        self.assumed_true_effect = spec.assumed_true_effect.or(Some(0.30));
-        self.assumed_true_effect_range = spec.assumed_true_effect_range.or(Some([0.20, 0.50]));
+        self.assumed_true_effect = spec.assumed_true_effect;
+        self.assumed_true_effect_range = spec.assumed_true_effect_range;
         self.assumed_effect_source.clone_from(&spec.assumed_effect_source);
         self.created_sheets = None;
         self.clear_hover();
@@ -760,47 +813,75 @@ impl PowerWizardState {
         if self.solve_target == PowerSolveTarget::DetectableEffect {
             return match self.family {
                 PowerTestFamily::TwoProportions if self.effect_mode == PowerEffectInputMode::Proportions => {
-                    PowerEffectSpec::BaselineProportion { p1: self.p1 }
+                    self.p1.map_or(PowerEffectSpec::Unspecified, |p1| PowerEffectSpec::BaselineProportion { p1 })
                 }
                 _ => PowerEffectSpec::Unspecified,
             };
         }
 
         match (self.family, self.effect_mode) {
-            (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, _) => PowerEffectSpec::Standardized(self.standardized_effect),
-            (_, PowerEffectInputMode::Standardized) => PowerEffectSpec::Standardized(self.standardized_effect),
-            (PowerTestFamily::TwoSamplePairedT, PowerEffectInputMode::MeansAndSd) => PowerEffectSpec::MeanDiffAndSd {
-                mean_diff: self.mean_diff,
-                sd: self.sd,
-                sd_group2: self.sd_group2,
-                within_pair_correlation: Some(self.within_pair_correlation),
-            },
-            (PowerTestFamily::TwoSamplePairedT, PowerEffectInputMode::PairedDiffDirect) => {
-                PowerEffectSpec::PairedDiff { mean_diff: self.mean_diff, sd_diff: self.paired_sd_diff }
+            (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, _) | (_, PowerEffectInputMode::Standardized) => {
+                self.standardized_effect.map_or(PowerEffectSpec::Unspecified, PowerEffectSpec::Standardized)
             }
+            (PowerTestFamily::TwoSamplePairedT, PowerEffectInputMode::MeansAndSd) => match (self.mean_diff, self.sd, self.within_pair_correlation) {
+                (Some(mean_diff), Some(sd), Some(r)) => {
+                    PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2: self.sd_group2, within_pair_correlation: Some(r) }
+                }
+                _ => PowerEffectSpec::Unspecified,
+            },
+            (PowerTestFamily::TwoSamplePairedT, PowerEffectInputMode::PairedDiffDirect) => match (self.mean_diff, self.paired_sd_diff) {
+                (Some(mean_diff), Some(sd_diff)) => PowerEffectSpec::PairedDiff { mean_diff, sd_diff },
+                _ => PowerEffectSpec::Unspecified,
+            },
             (PowerTestFamily::OneWayAnova, PowerEffectInputMode::MeansAndSd) => {
-                PowerEffectSpec::GroupMeansAndSd { means: self.group_means.clone(), within_sd: self.sd }
+                let Some(within_sd) = self.sd else {
+                    return PowerEffectSpec::Unspecified;
+                };
+                let means: Option<Vec<f64>> = self.group_means.iter().copied().collect();
+                match means {
+                    Some(means) if means.len() >= 2 => PowerEffectSpec::GroupMeansAndSd { means, within_sd },
+                    _ => PowerEffectSpec::Unspecified,
+                }
             }
-            (_, PowerEffectInputMode::MeansAndSd) => {
-                PowerEffectSpec::MeanDiffAndSd { mean_diff: self.mean_diff, sd: self.sd, sd_group2: self.sd_group2, within_pair_correlation: None }
-            }
-            (PowerTestFamily::TwoProportions, PowerEffectInputMode::Proportions) => PowerEffectSpec::TwoProportions { p1: self.p1, p2: self.p2 },
-            (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionRSquared) => PowerEffectSpec::RSquared(self.r_squared),
-            (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionSlope) => {
-                PowerEffectSpec::RegressionSlope { beta1: self.beta1, sigma_x: self.sigma_x, sigma_eps: self.sigma_eps }
-            }
-            (PowerTestFamily::LogRankSurvival, PowerEffectInputMode::HazardRatio) => PowerEffectSpec::HazardRatio {
-                hazard_ratio: self.survival_hazard_ratio,
-                event_prob_group1: self.survival_event_prob_set.then_some(self.survival_event_prob),
-                event_prob_group2: self.survival_event_prob_group2,
+            (_, PowerEffectInputMode::MeansAndSd) => match (self.mean_diff, self.sd) {
+                (Some(mean_diff), Some(sd)) => {
+                    PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2: self.sd_group2, within_pair_correlation: None }
+                }
+                _ => PowerEffectSpec::Unspecified,
             },
-            _ => PowerEffectSpec::Standardized(self.standardized_effect),
+            (PowerTestFamily::TwoProportions, PowerEffectInputMode::Proportions) => match (self.p1, self.p2) {
+                (Some(p1), Some(p2)) => PowerEffectSpec::TwoProportions { p1, p2 },
+                _ => PowerEffectSpec::Unspecified,
+            },
+            (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionRSquared) => {
+                self.r_squared.map_or(PowerEffectSpec::Unspecified, PowerEffectSpec::RSquared)
+            }
+            (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionSlope) => match (self.beta1, self.sigma_x, self.sigma_eps) {
+                (Some(beta1), Some(sigma_x), Some(sigma_eps)) => PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps },
+                _ => PowerEffectSpec::Unspecified,
+            },
+            (PowerTestFamily::LogRankSurvival, PowerEffectInputMode::HazardRatio) => match self.survival_hazard_ratio {
+                Some(hazard_ratio) => PowerEffectSpec::HazardRatio {
+                    hazard_ratio,
+                    event_prob_group1: self.survival_event_prob_set.then_some(self.survival_event_prob).flatten(),
+                    event_prob_group2: self.survival_event_prob_group2,
+                },
+                None => PowerEffectSpec::Unspecified,
+            },
+            _ => self.standardized_effect.map_or(PowerEffectSpec::Unspecified, PowerEffectSpec::Standardized),
         }
     }
 
     /// Recompute the power/sample-size/MDE result only when inputs differ from the last solved request.
     pub fn recalculate_if_needed(&mut self) -> Result<&PowerAnalysisResult, String> {
         let req = self.to_request();
+        if let Some(prompt) = self.awaiting_effect_prompt() {
+            self.last_solved_request.0 = Some(req);
+            self.validation_error = None;
+            self.result = None;
+            self.clear_hover();
+            return Err(String::from(prompt));
+        }
         let needs_recalc = self.last_solved_request.0.as_ref() != Some(&req) || (self.result.is_none() && self.validation_error.is_none());
         if needs_recalc {
             return self.recalculate_with_request(req);
@@ -818,6 +899,13 @@ impl PowerWizardState {
     }
 
     fn recalculate_with_request(&mut self, req: PowerAnalysisRequest) -> Result<&PowerAnalysisResult, String> {
+        if let Some(prompt) = self.awaiting_effect_prompt() {
+            self.last_solved_request.0 = Some(req);
+            self.validation_error = None;
+            self.result = None;
+            self.clear_hover();
+            return Err(String::from(prompt));
+        }
         let solved = solve_power(&req);
         self.last_solved_request.0 = Some(req);
         match solved {
@@ -847,6 +935,10 @@ impl PowerWizardState {
 
     /// Validate whether the wizard can advance from `self.stage` toward `Results`.
     pub fn can_advance(&self) -> Result<(), String> {
+        self.can_advance_from(self.stage)
+    }
+
+    fn can_advance_from(&self, stage: PowerWizardStage) -> Result<(), String> {
         if !self.alpha.is_finite() || !(0.0..1.0).contains(&self.alpha) || self.alpha <= 0.0 {
             return Err(String::from("Significance alpha must lie in (0, 1)."));
         }
@@ -855,16 +947,38 @@ impl PowerWizardState {
         {
             return Err(String::from("Target power (1 - beta) must exceed alpha and be strictly less than 1.0."));
         }
-        if self.stage == PowerWizardStage::EffectSize
-            && self.solve_target != PowerSolveTarget::DetectableEffect
-            && self.derived_standardized_effect().is_none_or(|v| !v.is_finite() || v == 0.0)
-        {
-            return Err(String::from("Enter a non-zero finite effect size or raw group parameters."));
+        if stage == PowerWizardStage::EffectSize {
+            if let Some(prompt) = self.awaiting_effect_prompt() {
+                return Err(String::from(prompt));
+            }
+            if self.solve_target != PowerSolveTarget::DetectableEffect
+                && self.derived_standardized_effect().is_none_or(|v| !v.is_finite() || v == 0.0)
+            {
+                return Err(String::from("Enter a non-zero finite effect size or raw group parameters."));
+            }
         }
-        if matches!(self.stage, PowerWizardStage::SignificanceAndSolve | PowerWizardStage::Results)
-            && let Some(ref err) = self.validation_error
-        {
-            return Err(err.clone());
+        if matches!(stage, PowerWizardStage::SignificanceAndSolve | PowerWizardStage::Results) {
+            if let Some(prompt) = self.awaiting_effect_prompt() {
+                return Err(String::from(prompt));
+            }
+            if let Some(ref err) = self.validation_error {
+                return Err(err.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate whether the wizard can step directly from `self.stage` to `target`.
+    pub fn can_step_to(&self, target: PowerWizardStage) -> Result<(), String> {
+        if target.index() <= self.stage.index() {
+            return Ok(());
+        }
+        let mut idx = self.stage.index();
+        while idx < target.index() {
+            if let Some(stage) = PowerWizardStage::from_index(idx) {
+                self.can_advance_from(stage)?;
+            }
+            idx += 1;
         }
         Ok(())
     }
@@ -931,191 +1045,6 @@ impl PowerWizardState {
         self.hover_power = Some(power);
         Some((clamped_n, power))
     }
-
-    /// Execute Stage 4 `Create` through `Session::execute_as_ui` (`Caller::Ui`), creating both
-    /// Build the Power Curve DataSheet, ResultSheet, InfoSheet, and GraphSheet using a caller-provided
-    /// command executor so batched UI transactions can record each engine step.
-    pub fn execute_create_with(
-        &mut self,
-        exec: &mut dyn FnMut(&str, Value) -> Result<curvebook_engine::CommandOutcome, EngineError>,
-    ) -> Result<PowerWizardCreatedSheets, EngineError> {
-        self.recalculate().map_err(|msg| EngineError::with_code(ErrorCode::BadInput, msg))?;
-        let res = self.result.clone().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "power calculation produced no result"))?;
-
-        let mut undoable_steps = 0_usize;
-        let run_result = self.execute_create_steps(&res, &mut |cmd_id, params| {
-            let outcome = exec(cmd_id, params)?;
-            if outcome.mutated {
-                undoable_steps = undoable_steps.saturating_add(1);
-            }
-            Ok(outcome)
-        });
-        match run_result {
-            Ok(created) => {
-                self.created_sheets = Some(created.clone());
-                Ok(created)
-            }
-            Err(err) => {
-                for _ in 0..undoable_steps {
-                    let _ = exec("edit.undo", json!({}));
-                }
-                self.created_sheets = None;
-                Err(err)
-            }
-        }
-    }
-
-    fn execute_create_steps(
-        &self,
-        res: &PowerAnalysisResult,
-        exec: &mut dyn FnMut(&str, Value) -> Result<curvebook_engine::CommandOutcome, EngineError>,
-    ) -> Result<PowerWizardCreatedSheets, EngineError> {
-        let curve_rows = build_power_curve_table_rows(res);
-        let create_data_outcome = exec(
-            "sheet.createData",
-            json!({
-                "title": format!("{} — Power Curve Data", res.family.label()),
-                "kind": "xy",
-                "x_title": "Sample Size (N)",
-                "cols": 2,
-                "rows": curve_rows.len().max(2),
-                "auto_info": true,
-                "auto_graph": true,
-            }),
-        )?;
-
-        let data_id_str = extract_str_field(&create_data_outcome.payload, "sheet_id", "data sheet")?;
-        let info_id_str = create_data_outcome.payload.get("info_sheet_id").and_then(Value::as_str).map(ToOwned::to_owned);
-        let graph_id_str = create_data_outcome.payload.get("graph_sheet_id").and_then(Value::as_str).map(ToOwned::to_owned);
-
-        let x_values: Vec<f64> = res.power_curve.iter().map(|pt| pt.n).collect();
-        let y_rows: Vec<Vec<f64>> = res.power_curve.iter().map(|pt| vec![pt.power, pt.total_n]).collect();
-
-        exec(
-            "table.setTitles",
-            json!({
-                "sheet_id": &data_id_str,
-                "x_title": "Sample Size (N)",
-                "titles": ["Statistical Power (1 - beta)", "Total N"],
-            }),
-        )?;
-        exec("table.setXCells", json!({ "sheet_id": &data_id_str, "values": x_values }))?;
-        exec("table.setCells", json!({ "sheet_id": &data_id_str, "rows": y_rows }))?;
-
-        if let Some(ref info_id) = info_id_str {
-            populate_power_info_sheet(exec, info_id, res)?;
-        }
-        if let Some(ref graph_id) = graph_id_str {
-            configure_power_graph_sheet(exec, graph_id, res)?;
-        }
-
-        let info_sid =
-            info_id_str.as_deref().map(SheetId::try_new).transpose().map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
-        let power_doc_spec = self.to_doc_spec(info_sid.clone());
-        let res_outcome = exec(
-            "analysis.run",
-            json!({
-                "source_sheet_id": &data_id_str,
-                "title": format!("Power & Sample Size — {}", res.family.label()),
-                "kind": {
-                    "PowerAnalysis": power_doc_spec
-                }
-            }),
-        )?;
-        let result_id_str = extract_str_field(&res_outcome.payload, "sheet_id", "result sheet")?;
-        let _ = exec("sheet.select", json!({ "sheet_id": &result_id_str }));
-
-        Ok(PowerWizardCreatedSheets {
-            data_sheet_id: SheetId::try_new(&data_id_str).map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?,
-            info_sheet_id: info_sid,
-            graph_sheet_id: graph_id_str
-                .map(|s| SheetId::try_new(&s))
-                .transpose()
-                .map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?,
-            result_sheet_id: SheetId::try_new(&result_id_str).map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?,
-        })
-    }
-
-    /// Build the Power Curve DataSheet, ResultSheet, InfoSheet, and GraphSheet into `session`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn execute_create(&mut self, session: &mut Session) -> Result<PowerWizardCreatedSheets, EngineError> {
-        let res = session.execute_atomic_group(|s| self.execute_create_with(&mut |command_id, params| s.execute_as_ui(command_id, params)));
-        if res.is_err() {
-            self.created_sheets = None;
-        }
-        res
-    }
-}
-
-fn populate_power_info_sheet(
-    exec: &mut dyn FnMut(&str, Value) -> Result<curvebook_engine::CommandOutcome, EngineError>,
-    info_id: &str,
-    res: &PowerAnalysisResult,
-) -> Result<(), EngineError> {
-    let power_label = res.planned_power_label();
-    let entries = [
-        ("Test Family", json!(res.family.label()), "text"),
-        ("Solve Target", json!(solve_target_label(res.solve_target)), "text"),
-        ("Alpha", json!(res.alpha), "number"),
-        ("Effect Size", json!(res.effect_size), "number"),
-        ("N per group", json!(res.n_per_group as f64), "number"),
-        ("Total N", json!(res.total_n as f64), "number"),
-        (power_label.as_str(), json!(res.achieved_power), "number"),
-        ("Critical Value", json!(res.critical_value), "number"),
-    ];
-    for (name, value, kind) in entries {
-        exec("info.setConstant", json!({ "sheet_id": info_id, "name": name, "value": value, "kind": kind }))?;
-    }
-    if let Some(n2) = res.n_group2 {
-        exec("info.setConstant", json!({ "sheet_id": info_id, "name": "N group 2", "value": n2 as f64, "kind": "number" }))?;
-    }
-    let sensitivity_summary: Vec<String> = res
-        .sensitivity_table
-        .iter()
-        .map(|cell| format!("alpha={:.3}, power={:.2} -> n={}, N={}", cell.alpha, cell.target_power, cell.sample_size, cell.total_n))
-        .collect();
-    let note = format!("{}\n\nSensitivity Table:\n{}", res.notes.join("\n"), sensitivity_summary.join("\n"));
-    exec("info.setNote", json!({ "sheet_id": info_id, "text": note }))?;
-    Ok(())
-}
-
-fn configure_power_graph_sheet(
-    exec: &mut dyn FnMut(&str, Value) -> Result<curvebook_engine::CommandOutcome, EngineError>,
-    graph_id: &str,
-    res: &PowerAnalysisResult,
-) -> Result<(), EngineError> {
-    exec("graph.setKind", json!({ "sheet_id": graph_id, "kind": "xy", "reset_series_style": false, "option_id": "xy_points_connecting" }))?;
-    exec(
-        "graph.setSpec",
-        json!({
-            "sheet_id": graph_id,
-            "title": format!("Power Curve — {}", res.family.label()),
-            "initialized": true
-        }),
-    )?;
-    exec(
-        "graph.setAxes",
-        json!({
-            "sheet_id": graph_id,
-            "x_axis": { "title": "Sample Size (N)" },
-            "y_axis": { "title": "Statistical Power (1 - beta)", "min": 0.0, "max": 1.0 }
-        }),
-    )?;
-    if let Some(tp) = res.target_power {
-        exec(
-            "graph.setAdditionalTicks",
-            json!({
-                "sheet_id": graph_id,
-                "axis": "y",
-                "ticks": [{ "value": tp, "label": format!("Target {:.0}%", tp * 100.0), "draw_gridline": true }]
-            }),
-        )?;
-    }
-    Ok(())
-}
-
-fn build_power_curve_table_rows(res: &PowerAnalysisResult) -> Vec<[f64; 2]> {
-    res.power_curve.iter().map(|pt| [pt.power, pt.total_n]).collect()
 }
 
 fn interpolate_curve_power(curve: &[PowerCurvePoint], target_n: f64) -> Option<f64> {
@@ -1137,21 +1066,6 @@ fn interpolate_curve_power(curve: &[PowerCurvePoint], target_n: f64) -> Option<f
         }
     }
     curve.last().map(|p| p.power)
-}
-
-fn extract_str_field(val: &Value, field: &str, label: &str) -> Result<String, EngineError> {
-    val.get(field)
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("missing `{field}` in {label} response")))
-}
-
-const fn solve_target_label(target: PowerSolveTarget) -> &'static str {
-    match target {
-        PowerSolveTarget::SampleSize => "Sample Size",
-        PowerSolveTarget::Power => "Power",
-        PowerSolveTarget::DetectableEffect => "Detectable Effect",
-    }
 }
 
 #[cfg(test)]
