@@ -49,18 +49,18 @@ Synthetic biomarker measurements (ng/mL, *n* = 8 per cohort; notice the wider sp
 
 Because **Treated** has visibly wider spread than **Control**, Welch's *t*-test avoids assuming equal population variances.
 
-1. Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Unpaired / Paired t-Test**, and click **OK**.
-2. Choose **Unpaired**, keep **Assume Gaussian distribution**, and tick **Do not assume equal SDs (Welch's t-test)**.
-3. Tick **Compute effect sizes** and click **OK**.
+1. Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Two-Group and One-Sample Tests**, and click **OK**.
+2. CurveBook runs **Welch's t** with **Effect sizes (Cohen's d)** enabled by default.
+3. *(Optional)* Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`) to confirm **Welch's t** and **Effect sizes (Cohen's d)** are selected, or switch to **Unpaired Student t (equal variances)**.
 
-**You should see:** Welch *t* ≈ −6.90, two-tailed *P* ≈ 0.0001, Cohen's *d* ≈ −3.45, and Hedges' *g* ≈ −3.26.
+**You should see:** Welch *t* = −6.90, two-tailed *P* < 0.0001, mean difference −7.15 ng/mL, Cohen's *d* = −3.45, and Hedges' *g* = −3.26.
 
 ### 3. Check outlier sensitivity with Mann–Whitney U {#tg-outlier}
 
 <!-- Verified GUI path (step 3): human_wf_07_12::wf09_human_mann_whitney_and_wilcoxon_rank_invariance -->
 
 1. Return to **Biomarker Two-Group Assay** and change the largest **Treated** value (24.5) to `60.0`. Notice the Welch *t*-test *P* value shifts immediately.
-2. Open the results sheet, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`), switch to **Nonparametric (Mann–Whitney U)**, and click **OK**.
+2. Open the results sheet, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`), switch to **Mann–Whitney U**, and click **OK**.
 3. Change `60.0` to `90.0` and notice the Mann–Whitney *P* value stays unchanged because rank tests depend only on ordering. Press `Cmd/Ctrl+Z` to restore `24.5`.
 
 ### 4. Inspect the column comparison graph {#tg-graph}
@@ -69,7 +69,7 @@ Because **Treated** has visibly wider spread than **Control**, Welch's *t*-test 
 
 1. Select the linked graph in the Navigator.
 2. Choose **Bar with Individual Points** from the graph-type gallery so every observation is visible.
-3. For matched subject pairs, switch the analysis to **Paired t-test** and the graph type to **Before-After**.
+3. For matched subject pairs, switch the analysis to **Paired Student t** and the graph type to **Before-After**.
 
 ![Column bar-with-points graph comparing Control and Treated biomarker levels](../../images/workflows/wf-two-group-comparison-figure.png)
 

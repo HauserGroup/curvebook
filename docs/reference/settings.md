@@ -10,18 +10,25 @@ CurveBook stores interface preferences and custom keyboard bindings locally in p
 
 The desktop app saves its settings in `preferences.json` (schema version 1, maximum size 4 MiB):
 
-| Key | JSON type | Allowed values |
+| Key | JSON type | Allowed values & defaults |
 |---|---|---|
 | `version` | integer (`0` or `1`) | Schema version. Current releases write `1`. |
-| `locale` | string \| `null` | BCP-47 UI locale code (e.g., `"en"`, `"de"`, `"pt-BR"`, `"ja"`). |
-| `theme` | string \| `null` | Desktop theme: `"light"`, `"dark"`, or `"high-contrast"`. |
-| `shortcuts` | object \| `null` | Map from command ID to key combination (e.g., `{"ui.gallery.toggle": "Ctrl+Alt+G"}`). |
+| `locale` | string \| `null` | BCP-47 UI locale code (e.g., `"en"`, `"de"`, `"pt-BR"`, `"ja"`). Default: `"en"`. |
+| `theme` | string \| `null` | Desktop theme: `"light"` (default), `"dark"`, or `"high-contrast"`. |
+| `shortcuts` | object \| `null` | Map from command ID to key combination (e.g., `{"ui.gallery.toggle": "Ctrl+Alt+G"}`). Empty by default. |
 | `workspace_layout` | object \| `null` | Optional pane visibility (`navigator_open`, `family_open`, `inspector_open`), collapsed rail state, and dock widths in logical points; omitted when at defaults. |
+| `ui_scale` | number \| `null` | Interface zoom scale factor in `0.75`–`3.0`. Default: `1.0` (omitted when at default). |
+| `compact_toolbar` | boolean \| `null` | Use compact toolbar height. Default: `false` (omitted when `false`). |
+| `alt_selects_menu_bar` | boolean \| `null` | Allow a lone `Alt` press to focus the in-window menu bar. Default: `false` (omitted when `false`). |
+| `display_ppi_override` | number \| `null` | Optional manual display calibration override in PPI (`48`–`600`). Unset by default. |
+| `recent_items` | object \| `null` | Recently opened or saved paths (`files`, up to 10; `folders`, up to 6) shown in **Open a File**. Empty and omitted by default. |
+| `descriptive_stats_default` | object \| `null` | Optional saved defaults for the **Descriptive Statistics** dialog. Unset by default. |
+| `export_figure_default` | object \| `null` | Optional saved defaults for the **Export Figure** dialog. Unset by default. |
 
 How CurveBook handles the preference file:
 
-- If `locale` is missing or `null`, CurveBook uses `"en"`.
-- Entries in `shortcuts` merge on top of CurveBook's built-in defaults. If `preferences.json` does not exist or has no `shortcuts` entries, CurveBook loads overrides from `shortcuts.json` if present and persists them into `preferences.json` on the next preferences save.
+- If `locale` is missing or `null`, CurveBook uses `"en"`. If `theme` is missing or `null`, CurveBook uses `"light"`.
+- Entries in `shortcuts` merge on top of CurveBook's built-in defaults. If `preferences.json` does not exist or has no `shortcuts` entries (and no `shortcuts_reset` flag), CurveBook loads overrides from `shortcuts.json` if present and persists them into `preferences.json` on the next preferences save.
 - CurveBook refuses to overwrite a file with `version > 1`. Unknown extension keys are preserved on load and upgrade.
 - If `preferences.json` or `shortcuts.json` is corrupt, CurveBook prints a warning to `stderr` and starts with built-in defaults.
 
@@ -45,7 +52,7 @@ Optional desktop launch flags (see `curvebook --help`) include `--portable-dir <
 
 | Item | What it stores | When to copy it |
 |---|---|---|
-| `preferences.json` | Locale, theme, workspace layout, and custom shortcuts. | Syncing your personal desktop setup to a new machine. |
+| `preferences.json` | Locale, theme, UI scale, toolbar and display options, workspace layout, recent items, saved dialog defaults, and custom shortcuts. | Syncing your personal desktop setup to a new machine. |
 | `shortcuts.json` | Optional standalone keyboard shortcut overrides map. | Copying key bindings without changing theme or locale (loaded when `preferences.json` is absent or has no `shortcuts`, then saved into `preferences.json`). |
 | `--portable-dir` | Full `curvebook-data/` folder (preferences, shortcuts, recovery). | Running a self-contained setup from a USB drive or lab share. |
 | `.cbtemplate` | Table structures, formulas, analysis pipelines, and graph styles. | Reusing scientific workflows across projects or sharing with teammates. |

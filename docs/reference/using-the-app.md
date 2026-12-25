@@ -21,10 +21,10 @@ CurveBook opens each project in one window with collapsible panes whose visibili
 | **Main viewport** | Always visible | Center of window (`F6` to focus) | Active data table, results tabs, graph canvas, layout canvas, or **Sheet Gallery**. |
 | **Formula Bar** | Shown on Multiple Variables tables | Click a variable header or choose **Insert › Calculated Variable** | Inline editor for live `=` Calculated Variables formulas. |
 | **Right Format Inspector** | Open on demand | **View › Inspector** (`Cmd/Ctrl+Shift+I`) or **Format** | Live formatting for graphs, results, and **Page Layout Composer**. |
-| **Family Strip** | Collapsed by default | **Family › Show Family Pane** (`Cmd/Ctrl+Shift+L`) | Upstream and downstream sheets linked to the active sheet. |
+| **Family Strip** | Open below Navigator (when window height ≥ 420 pt) | **Family › Show Family Pane** (`Cmd/Ctrl+Shift+L`) | Upstream and downstream sheets linked to the active sheet. |
 | **Status & Quick Statistics bar** | Always visible | Bottom edge of window | Live summary statistics for selected numeric cells and **Import Warnings** link. |
 
-To return pane visibility and widths to their defaults (Navigator open, Family collapsed), choose **Window › Reset Workspace**, or pick a layout from **Window › Workspace Presets**.
+To return pane visibility and widths to their defaults (Navigator open, Family open, Inspector collapsed to rail), choose **Window › Reset Workspace**, or pick a layout from **Window › Workspace Presets**.
 
 ### Selection quick statistics {#quick-statistics}
 
