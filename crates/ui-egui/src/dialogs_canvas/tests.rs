@@ -914,18 +914,12 @@ mod aud09_remediation_tests {
         }
         assert_eq!(ADVERTISED_ANALYZE_SEARCH_EXAMPLES.len(), 4);
 
-        // Method names (Kaplan-Meier, Aalen-Johansen, Gray) and discoverability keywords stay searchable.
-        for &(tk, kw, expected_id) in &[
-            (TableKind::Survival, "Kaplan–Meier", "stats.survival_km"),
-            (TableKind::Survival, "Aalen–Johansen", "stats.competing_risks"),
-            (TableKind::Survival, "Gray", "stats.competing_risks"),
-            (TableKind::Xy, "interpolate", "fit.nonlinear"),
-            (TableKind::Xy, "standard curve", "fit.nonlinear"),
-            (TableKind::Column, "one-sample wilcoxon", "stats.two_group"),
-            (TableKind::Xy, "xy correlation", "stats.corr_matrix"),
-        ] {
-            let az = AnalyzeDialogState { source_table_kind: Some(tk), search_query: kw.to_owned(), ..Default::default() };
-            assert!(az.ordered_matching_entries().iter().any(|i| i.id == expected_id), "expected `{expected_id}` for `{kw}` on {tk:?}");
+        // Method names Kaplan-Meier, Aalen-Johansen, Gray stay searchable on Survival.
+        for &(kw, expected_id) in
+            &[("Kaplan–Meier", "stats.survival_km"), ("Aalen–Johansen", "stats.competing_risks"), ("Gray", "stats.competing_risks")]
+        {
+            let az = AnalyzeDialogState { source_table_kind: Some(TableKind::Survival), search_query: kw.to_owned(), ..Default::default() };
+            assert!(az.ordered_matching_entries().iter().any(|i| i.id == expected_id), "expected `{expected_id}` for `{kw}`");
         }
 
         // 2. Explicit raw vs log-transformed dose-response scale selection.

@@ -478,3 +478,20 @@ fn query_unified_discovers_nonlinear_interpolation_and_one_sample_aliases() {
         }
     }
 }
+
+#[test]
+fn analyze_dialog_discoverability_keywords_stay_searchable() {
+    use curvebook_doc::TableKind;
+
+    use crate::dialogs_canvas::AnalyzeDialogState;
+
+    for &(tk, kw, expected_id) in &[
+        (TableKind::Xy, "interpolate", "fit.nonlinear"),
+        (TableKind::Xy, "standard curve", "fit.nonlinear"),
+        (TableKind::Column, "one-sample wilcoxon", "stats.two_group"),
+        (TableKind::Xy, "xy correlation", "stats.corr_matrix"),
+    ] {
+        let az = AnalyzeDialogState { source_table_kind: Some(tk), search_query: kw.to_owned(), ..Default::default() };
+        assert!(az.ordered_matching_entries().iter().any(|i| i.id == expected_id), "expected `{expected_id}` for `{kw}` on {tk:?}");
+    }
+}
