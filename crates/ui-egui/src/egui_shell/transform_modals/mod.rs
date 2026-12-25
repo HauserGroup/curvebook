@@ -37,7 +37,7 @@ use helpers::TransformModalCtx;
 use mv_filter::render_mv_filter_transform_body;
 use normalize::render_normalize_body;
 use prune_rows::render_prune_rows_body;
-use random_sample::{render_random_sample_body, validate_and_build_random_sample_spec};
+use random_sample::{existing_saved_random_sample_seed, render_random_sample_body, validate_and_build_random_sample_spec};
 use remove_baseline::render_remove_baseline_body;
 use simulate::{push_simulate_draft, render_simulate_body, validate_and_build_simulate_spec};
 use transform_values::{apply_math_patch, build_linear_scale_for_k, parse_math_slug, render_inline_hook_picker, render_transform_values_body};
@@ -290,6 +290,9 @@ fn sync_standalone_transform_state(kind: TransformModalKind, state: &mut Transfo
     }
     state.synced_standalone_key = Some(key);
     reset_transform_draft_fields(state);
+    if kind == TransformModalKind::RandomSample {
+        state.random_sample.seed_draft = curvebook_platform::random_js_safe_seed().unwrap_or(1).to_string();
+    }
 }
 
 fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) {
@@ -442,7 +445,7 @@ fn transform_method_reference_summary(kind: TransformModalKind) -> &'static str 
             "Generates reproducible synthetic XY curves from built-in parametric models or custom expressions using a seeded PRNG with optional Gaussian, relative %CV, or Poisson noise."
         }
         TransformModalKind::RandomSample => {
-            "Draws a deterministic without-replacement random or stratified row sample governed by an explicit RNG seed."
+            "Draws a without-replacement random or stratified row sample using an unpredictable seed by default, reproducible from the recorded RNG seed."
         }
     }
 }
@@ -534,7 +537,7 @@ fn commit_edit_transform_draft_if_needed(
                 false
             }
         },
-        TransformModalKind::RandomSample => match validate_and_build_random_sample_spec(ds, state) {
+        TransformModalKind::RandomSample => match validate_and_build_random_sample_spec(ds, state, existing_saved_random_sample_seed(app)) {
             Ok(tr_spec) => {
                 if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
                     spec.kind = AnalysisKind::Transform(tr_spec);
@@ -707,7 +710,7 @@ fn build_standalone_transform_params(
             }))
         }
         TransformModalKind::RandomSample => {
-            let tr_spec = validate_and_build_random_sample_spec(Some(ds), state)?;
+            let tr_spec = validate_and_build_random_sample_spec(Some(ds), state, None)?;
             let kind_val =
                 serde_json::to_value(AnalysisKind::Transform(tr_spec)).map_err(|err| format!("Failed to encode random sample spec: {err}"))?;
             Ok(json!({

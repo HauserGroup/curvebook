@@ -166,7 +166,9 @@ impl AnalyzeDialogState {
                 *target_archetype = self.transform_target_archetype;
             }
             AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed, sample_size, stratify_column, proportional_allocation }) => {
-                *seed = self.sample_seed;
+                if let Some(explicit_seed) = self.sample_seed {
+                    *seed = explicit_seed;
+                }
                 *sample_size = self.sample_size.max(1);
                 *stratify_column = self.sample_stratify_column;
                 *proportional_allocation = self.sample_proportional;

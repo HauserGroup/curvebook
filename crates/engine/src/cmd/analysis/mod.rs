@@ -1115,6 +1115,9 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
             AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
                 obj.insert(String::from("multiplicity"), json!(multiplicity));
             }
+            AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::RandomSample { seed, .. }) => {
+                obj.insert(String::from("seed"), json!(seed));
+            }
             _ => {}
         }
     }

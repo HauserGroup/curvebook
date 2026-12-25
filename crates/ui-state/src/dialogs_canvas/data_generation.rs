@@ -55,9 +55,24 @@ impl Default for RandomizeGroupsDialogState {
 }
 
 impl RandomizeGroupsDialogState {
+    /// Maximum JS-safe seed value (`2^53 - 1`, matching `Number.MAX_SAFE_INTEGER`).
+    pub const MAX_SEED: u64 = curvebook_platform::MAX_JS_SAFE_SEED;
+
+    /// Return `true` when `seed` lies in the JS-safe non-zero range `1..=2^53-1`.
+    #[must_use]
+    pub const fn is_valid_seed(seed: u64) -> bool {
+        seed >= 1 && seed <= Self::MAX_SEED
+    }
+
     /// Synchronize default InfoSheet destination from `doc` when opening the dialog.
     pub fn open_for_document(&mut self, doc: &ProjectDocument) {
         self.target_info_sheet_id = doc.info_sheets.first().map(|s| s.id.clone());
+    }
+
+    /// Synchronize default InfoSheet destination from `doc` and assign a freshly drawn seed.
+    pub fn open_for_document_with_seed(&mut self, doc: &ProjectDocument, seed: u64) {
+        self.open_for_document(doc);
+        self.seed = seed;
     }
 
     /// Maximum single group allocation ratio accepted in `set_groups_from_str` (`T2C-1`).
@@ -99,7 +114,7 @@ impl RandomizeGroupsDialogState {
     /// Emit `table.randomizeGroups` engine command intent.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
-        if self.groups.is_empty() || (self.subject_ids.is_empty() && self.subject_count == 0) {
+        if self.groups.is_empty() || (self.subject_ids.is_empty() && self.subject_count == 0) || !Self::is_valid_seed(self.seed) {
             return None;
         }
         let groups_json: Vec<Value> = self.groups.iter().map(|(label, weight)| json!({ "label": label, "weight": weight })).collect();
@@ -175,11 +190,20 @@ impl RandomSampleRowsDialogState {
         true
     }
 
+    /// Load source sheet columns and InfoSheet defaults for `source_sheet_id`, assigning a freshly drawn seed.
+    pub fn open_for_sheet_with_seed(&mut self, doc: &ProjectDocument, source_sheet_id: &SheetId, seed: u64) -> bool {
+        if !self.open_for_sheet(doc, source_sheet_id) {
+            return false;
+        }
+        self.seed = seed;
+        true
+    }
+
     /// Emit `table.randomSampleRows` engine command intent.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
         let src = self.source_sheet_id.as_ref()?;
-        if self.sample_size == 0 {
+        if self.sample_size == 0 || !RandomizeGroupsDialogState::is_valid_seed(self.seed) {
             return None;
         }
         let mut payload = serde_json::Map::new();

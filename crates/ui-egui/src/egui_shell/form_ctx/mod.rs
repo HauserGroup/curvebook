@@ -238,6 +238,20 @@ pub(in crate::egui_shell) struct U32InputSpec<'a> {
     pub invalid_message: &'a str,
 }
 
+/// Parameter bundle for [`FormCtx::u64_input`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct U64InputSpec<'a> {
+    pub widget_id: &'a str,
+    pub error_key: &'a str,
+    pub draft_id: Id,
+    pub label: &'a str,
+    pub width_pt: f32,
+    pub current_value: u64,
+    pub min: u64,
+    pub max: u64,
+    pub invalid_message: &'a str,
+}
+
 impl<'a> FormCtx<'a> {
     /// Construct a [`FormCtx`] with an explicit [`ZLayer`].
     #[must_use]
@@ -909,6 +923,27 @@ impl<'a> FormCtx<'a> {
     /// `numeric_field_errors` management, and `FrameInspectMeta` recording.
     pub fn u32_input(&mut self, spec: U32InputSpec<'_>, numeric_field_errors: &mut BTreeMap<String, String>) -> Option<u32> {
         let U32InputSpec { widget_id, error_key, draft_id, label, width_pt, current_value, min, max, invalid_message } = spec;
+        let accepted = self.u64_input(
+            U64InputSpec {
+                widget_id,
+                error_key,
+                draft_id,
+                label,
+                width_pt,
+                current_value: u64::from(current_value),
+                min: u64::from(min),
+                max: u64::from(max),
+                invalid_message,
+            },
+            numeric_field_errors,
+        );
+        accepted.and_then(|v| u32::try_from(v).ok())
+    }
+
+    /// Render a labeled `u64` integer text input bounded to `min..=max` with temp-draft persistence,
+    /// AccessKit labeling, `numeric_field_errors` management, and `FrameInspectMeta` recording.
+    pub fn u64_input(&mut self, spec: U64InputSpec<'_>, numeric_field_errors: &mut BTreeMap<String, String>) -> Option<u64> {
+        let U64InputSpec { widget_id, error_key, draft_id, label, width_pt, current_value, min, max, invalid_message } = spec;
         crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| format!("{current_value}"));
         let min_h = self.tokens.metrics.min_hit_target_pt;
@@ -921,7 +956,7 @@ impl<'a> FormCtx<'a> {
         let mut accepted = None;
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
-            if let Ok(parsed) = draft.trim().parse::<u32>()
+            if let Ok(parsed) = draft.trim().parse::<u64>()
                 && (min..=max).contains(&parsed)
             {
                 numeric_field_errors.remove(error_key);

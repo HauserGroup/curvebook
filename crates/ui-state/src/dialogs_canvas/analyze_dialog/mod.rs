@@ -257,8 +257,8 @@ pub struct AnalyzeDialogState {
     pub mv_y_column: Option<usize>,
     #[serde(default)]
     pub mv_group_columns: Vec<usize>,
-    #[serde(default = "default_sample_seed")]
-    pub sample_seed: u64,
+    #[serde(default)]
+    pub sample_seed: Option<u64>,
     #[serde(default = "default_sample_size")]
     pub sample_size: usize,
     #[serde(default)]
@@ -348,10 +348,6 @@ const fn default_imputation_m() -> usize {
     5
 }
 
-const fn default_sample_seed() -> u64 {
-    1
-}
-
 const fn default_sample_size() -> usize {
     10
 }
@@ -419,7 +415,7 @@ impl Default for AnalyzeDialogState {
             mv_x_columns: Vec::new(),
             mv_y_column: None,
             mv_group_columns: Vec::new(),
-            sample_seed: default_sample_seed(),
+            sample_seed: None,
             sample_size: default_sample_size(),
             sample_stratify_column: None,
             sample_proportional: true,

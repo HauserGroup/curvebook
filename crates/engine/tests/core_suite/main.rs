@@ -32,6 +32,7 @@ mod parity_wave3_workflows;
 mod path_policy_regression;
 mod project_merge_and_origins;
 mod pzfx_and_archive_export;
+mod randomization_seeds;
 mod recovery_wal_regression;
 mod registry_and_errors;
 mod sci_qol_workflows;

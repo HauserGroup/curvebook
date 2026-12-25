@@ -169,7 +169,7 @@ fn build_recorded_engine_step(command_id: String, params: Value, outcome: &curve
         let written_path = outcome.payload.get("path").and_then(Value::as_str);
         project_save_recorded_params(params, written_path)
     } else {
-        params
+        curvebook_engine::Session::materialize_journal_params(&command_id, &params, outcome)
     };
     ControlRecordedStep { command_id, params: recorded_params, mutated: outcome.mutated }
 }
