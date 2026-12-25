@@ -643,6 +643,9 @@ fn format_math_preset(preset: MathTransformPreset, axis_symbol: &str) -> String 
         MathTransformPreset::LinearScale { slope, intercept } => {
             format!("{} * {axis_symbol} + {}", format_exact_float(slope), format_exact_float(intercept))
         }
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } => {
+            format!("log10({axis_symbol} * {})", format_exact_float(molar_unit_factor))
+        }
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
             format!("-log10({axis_symbol} * {})", format_exact_float(molar_unit_factor))
         }

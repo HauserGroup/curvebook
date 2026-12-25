@@ -199,7 +199,7 @@ fn math_preset_first_non_finite_float(preset: &MathTransformPreset, prefix: &str
         MathTransformPreset::LinearScale { slope, intercept } => {
             non_finite(*slope, || format!("{prefix}.slope")).or_else(|| non_finite(*intercept, || format!("{prefix}.intercept")))
         }
-        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } | MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
             non_finite(*molar_unit_factor, || format!("{prefix}.molar_unit_factor"))
         }
         MathTransformPreset::Ln
@@ -384,6 +384,11 @@ mod tests {
             )
             .as_deref(),
             Some("analysis.y_transform.intercept")
+        );
+        assert_eq!(
+            math_preset_first_non_finite_float(&MathTransformPreset::ConcentrationToLogM { molar_unit_factor: f64::NAN }, "analysis.x_transform")
+                .as_deref(),
+            Some("analysis.x_transform.molar_unit_factor")
         );
         assert_eq!(
             math_preset_first_non_finite_float(

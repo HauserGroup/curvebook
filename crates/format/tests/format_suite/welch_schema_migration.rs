@@ -12,7 +12,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn schema_v12_to_v13_preserves_saved_student_ordinary_and_bf_welch_methods() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
 
     let mut doc = ProjectDocument::default();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;

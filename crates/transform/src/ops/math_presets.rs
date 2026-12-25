@@ -20,7 +20,7 @@ pub(super) fn validate_preset(preset: MathTransformPreset) -> Result<(), Transfo
             check_finite(slope, "LinearScale slope")?;
             check_finite(intercept, "LinearScale intercept")?;
         }
-        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } | MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
             check_finite(molar_unit_factor, "molar_unit_factor")?;
             if molar_unit_factor <= 0.0 {
                 return Err(TransformError::InvalidSpec { message: format!("molar_unit_factor must be > 0, got {molar_unit_factor}") });
@@ -51,6 +51,9 @@ pub(super) fn eval_preset(preset: MathTransformPreset, v: f64) -> Option<f64> {
         }
         MathTransformPreset::ArcsinSqrt => (0.0..=1.0).contains(&v).then(|| v.sqrt().asin()),
         MathTransformPreset::LinearScale { slope, intercept } => Some(slope * v + intercept),
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } => {
+            (v > 0.0 && molar_unit_factor > 0.0).then(|| v.log10() + molar_unit_factor.log10())
+        }
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
             (v > 0.0 && molar_unit_factor > 0.0).then(|| -(v.log10() + molar_unit_factor.log10()))
         }
@@ -79,6 +82,9 @@ pub(super) fn eval_preset_derivative(preset: MathTransformPreset, v: f64) -> Opt
         }
         MathTransformPreset::ArcsinSqrt => (v > 0.0 && v < 1.0).then(|| 0.5 / (v * (1.0 - v)).sqrt()),
         MathTransformPreset::LinearScale { slope, .. } => Some(slope),
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } => {
+            (v > 0.0 && molar_unit_factor > 0.0).then(|| 1.0 / (v * std::f64::consts::LN_10))
+        }
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
             (v > 0.0 && molar_unit_factor > 0.0).then(|| -1.0 / (v * std::f64::consts::LN_10))
         }
@@ -133,6 +139,7 @@ pub(super) fn eval_preset_interval(preset: MathTransformPreset, a: f64, b: f64) 
         MathTransformPreset::Ln
         | MathTransformPreset::Log10
         | MathTransformPreset::Log2
+        | MathTransformPreset::ConcentrationToLogM { .. }
         | MathTransformPreset::ConcentrationToNegativeLogM { .. } => {
             if a <= 0.0 {
                 IntervalImage::Discontinuous

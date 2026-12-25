@@ -74,13 +74,29 @@ pub enum GroupedSubcolRoleMode {
     Subject,
 }
 
+/// Selected baseline source mode in the `Remove Baseline` modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BaselineSourceMode {
+    #[default]
+    ColumnsRowWise,
+    ColumnsMean,
+    RowRangeMean,
+    Constant,
+    FirstAndLastLinear,
+    OlsLinearWithX,
+    PairedEveryOtherColumn,
+}
+
 /// Transient UI state for `TransformValues` (X/Y presets, constant-K, pharmacology, hook picker).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransformValuesDraft {
     pub constant_k_draft: String,
     pub selected_k_op: Option<ConstantKOp>,
     pub standalone_x_preset: Option<String>,
     pub standalone_y_preset: Option<String>,
+    pub conc_unit_factor: f64,
+    pub zero_x_substitute_draft: String,
+    pub interchange_xy: bool,
     pub standalone_error_propagation: ErrorPropagationMode,
     pub pharmacology_mode: bool,
     pub pharmacology_seeded_x: bool,
@@ -88,16 +104,52 @@ pub struct TransformValuesDraft {
     pub hook_picker_open: bool,
 }
 
+impl Default for TransformValuesDraft {
+    fn default() -> Self {
+        Self {
+            constant_k_draft: String::new(),
+            selected_k_op: None,
+            standalone_x_preset: None,
+            standalone_y_preset: None,
+            conc_unit_factor: 1e-6,
+            zero_x_substitute_draft: String::new(),
+            interchange_xy: false,
+            standalone_error_propagation: ErrorPropagationMode::default(),
+            pharmacology_mode: false,
+            pharmacology_seeded_x: false,
+            standalone_pharmacology_preset: None,
+            hook_picker_open: false,
+        }
+    }
+}
+
 /// Transient UI state for `RemoveBaseline`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveBaselineDraft {
+    pub source_mode: BaselineSourceMode,
     pub cols: Vec<usize>,
+    pub constant_draft: String,
+    pub start_row_draft: String,
+    pub end_row_draft: String,
+    pub first_k_draft: String,
+    pub last_k_draft: String,
     pub op: curvebook_doc::BaselineOperation,
+    pub retain_unselected_columns: bool,
 }
 
 impl Default for RemoveBaselineDraft {
     fn default() -> Self {
-        Self { cols: Vec::new(), op: curvebook_doc::BaselineOperation::Difference }
+        Self {
+            source_mode: BaselineSourceMode::ColumnsRowWise,
+            cols: vec![0],
+            constant_draft: String::from("0"),
+            start_row_draft: String::from("1"),
+            end_row_draft: String::from("1"),
+            first_k_draft: String::from("1"),
+            last_k_draft: String::from("1"),
+            op: curvebook_doc::BaselineOperation::Difference,
+            retain_unselected_columns: false,
+        }
     }
 }
 
@@ -106,13 +158,26 @@ impl Default for RemoveBaselineDraft {
 pub struct NormalizeDraft {
     pub zero_idx: Option<usize>,
     pub hundred_idx: Option<usize>,
+    pub zero_custom_draft: String,
+    pub hundred_custom_draft: String,
+    pub zero_control_col: usize,
+    pub hundred_control_col: usize,
     pub percent: bool,
     pub per_dataset: bool,
 }
 
 impl Default for NormalizeDraft {
     fn default() -> Self {
-        Self { zero_idx: Some(0), hundred_idx: Some(0), percent: true, per_dataset: true }
+        Self {
+            zero_idx: Some(0),
+            hundred_idx: Some(0),
+            zero_custom_draft: String::from("0"),
+            hundred_custom_draft: String::from("100"),
+            zero_control_col: 0,
+            hundred_control_col: 0,
+            percent: true,
+            per_dataset: true,
+        }
     }
 }
 

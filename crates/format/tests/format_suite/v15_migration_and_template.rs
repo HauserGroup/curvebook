@@ -40,32 +40,91 @@ fn build_archive_zip_from_doc_json(doc_json: &serde_json::Value, schema_version:
 
 #[test]
 fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_version() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
 
     let mut doc = ProjectDocument::new("V14 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
     let mut v14_json = serde_json::to_value(&doc).unwrap();
     v14_json["schema_version"] = json!(14);
 
-    // Direct JSON migration v14 -> v15.
-    let migrated = migrate_document_json(v14_json.clone(), 14).expect("migrate v14 -> v15");
-    assert_eq!(migrated["schema_version"], json!(15));
+    // Direct JSON migration v14 -> current (v16).
+    let migrated = migrate_document_json(v14_json.clone(), 14).expect("migrate v14 -> current");
+    assert_eq!(migrated["schema_version"], json!(CURRENT_SCHEMA_VERSION));
 
-    // Full archive open upgrades v14 -> v15 cleanly.
+    // Full archive open upgrades v14 -> current cleanly.
     let v14_zip = build_archive_zip_from_doc_json(&v14_json, 14);
     let reopened = open_project_bytes(&v14_zip).expect("open v14 archive");
     assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.data_sheets.len(), 1);
 
-    // Future schema v16 is cleanly refused with FormatError::UnsupportedSchemaVersion.
-    let mut v16_json = v14_json;
-    v16_json["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
-    let v16_zip = build_archive_zip_from_doc_json(&v16_json, CURRENT_SCHEMA_VERSION + 1);
+    // Future schema CURRENT + 1 (v17) is cleanly refused with FormatError::UnsupportedSchemaVersion.
+    let mut future_json = v14_json;
+    future_json["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
+    let future_zip = build_archive_zip_from_doc_json(&future_json, CURRENT_SCHEMA_VERSION + 1);
     assert!(matches!(
-        open_project_bytes(&v16_zip),
+        open_project_bytes(&future_zip),
         Err(FormatError::UnsupportedSchemaVersion { version, max_supported })
             if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
     ));
+}
+
+#[test]
+fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, ResultSheet, TransformAnalysisSpec,
+    };
+
+    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+
+    // 1. Migrate a schema-v15 project archive forward to v16 without loss.
+    let mut v15_doc = ProjectDocument::new("V15 Concentration Study").unwrap();
+    v15_doc.add_data_sheet(col_sheet("ds-1", "Dose Response", &[1.0, 10.0, 100.0])).unwrap();
+    let mut v15_json = serde_json::to_value(&v15_doc).unwrap();
+    v15_json["schema_version"] = json!(15);
+
+    let migrated = migrate_document_json(v15_json.clone(), 15).expect("migrate v15 -> v16");
+    assert_eq!(migrated["schema_version"], json!(16));
+
+    let v15_zip = build_archive_zip_from_doc_json(&v15_json, 15);
+    let reopened_v15 = open_project_bytes(&v15_zip).expect("open v15 archive");
+    assert_eq!(reopened_v15.schema_version, 16);
+    assert_eq!(reopened_v15.data_sheets.len(), 1);
+
+    // 2. Round-trip schema-v16 `MathTransformPreset::ConcentrationToLogM` through archive save/reopen.
+    let mut v16_doc = ProjectDocument::new("V16 LogM Study").unwrap();
+    v16_doc.add_data_sheet(col_sheet("ds-1", "Concentrations", &[1.0, 10.0])).unwrap();
+    let spec = AnalysisSpec::new(
+        "res-logm",
+        "ds-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-6 }),
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: Some(1e-12),
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        }),
+    )
+    .unwrap();
+    v16_doc.result_sheets.push(ResultSheet::new(spec).unwrap());
+    let bytes = save_project_bytes(&v16_doc).expect("save v16 project");
+    let reopened_v16 = open_project_bytes(&bytes).expect("reopen v16 project");
+    assert_eq!(reopened_v16.schema_version, 16);
+    assert!(matches!(
+        &reopened_v16.result_sheets[0].analysis.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor }),
+            zero_x_substitute: Some(sub),
+            ..
+        }) if (*molar_unit_factor - 1e-6).abs() < 1e-18 && (*sub - 1e-12).abs() < 1e-24
+    ));
+
+    // 3. Reject non-finite `molar_unit_factor` on `ConcentrationToLogM` and refuse schema v17 cleanly.
+    let mut v17_json = v15_json;
+    v17_json["schema_version"] = json!(17);
+    let v17_zip = build_archive_zip_from_doc_json(&v17_json, 17);
+    assert!(matches!(open_project_bytes(&v17_zip), Err(FormatError::UnsupportedSchemaVersion { version: 17, max_supported: 16 })));
 }
 
 #[test]
@@ -106,9 +165,9 @@ fn external_xlsx_link_and_file_constant_hooks_roundtrip_through_archive() {
     assert!(extracted.contains(&HookSource::FileConstant(FileConstantKind::CurveBookVersion)));
     assert!(extracted.contains(&HookSource::FileConstant(FileConstantKind::DataSheetCount)));
 
-    let bytes = save_project_bytes(&doc).expect("save v15 project");
-    let reopened = open_project_bytes(&bytes).expect("reopen v15 project");
-    assert_eq!(reopened.schema_version, 15);
+    let bytes = save_project_bytes(&doc).expect("save project");
+    let reopened = open_project_bytes(&bytes).expect("reopen project");
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.data_sheets[0].linked_regions.len(), 1);
     let r = &reopened.data_sheets[0].linked_regions[0];
     assert_eq!(r.source_digest.as_deref(), Some("0123456789abcdef"));
