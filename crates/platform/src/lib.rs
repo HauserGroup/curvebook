@@ -17,6 +17,7 @@ pub mod fs;
 pub mod path_guard;
 pub mod private_fs;
 pub mod process;
+pub mod random;
 pub mod sha256;
 pub mod sync;
 
@@ -50,6 +51,7 @@ pub use private_fs::{
 };
 pub use process::{DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_WALL_TIMEOUT, ProcessCommand, ProcessOutput};
 pub use process::{local_host_fingerprint, reveal_in_file_manager};
+pub use random::{MAX_JS_SAFE_SEED, random_js_safe_seed};
 pub use sha256::{Sha256, sha256_bytes, sha256_hex};
 
 /// Kind of timeout deadline exceeded while executing a child process.

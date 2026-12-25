@@ -335,7 +335,7 @@ pub struct RandomizeGroupsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "block_sizes_schema")]
     pub block_sizes: Option<Vec<usize>>,
-    /// Deterministic 64-bit PRNG seed (default 1).
+    /// 64-bit PRNG seed (generates a fresh unpredictable JS-safe seed when omitted; pass an explicit seed to reproduce a recorded schedule).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
     /// Optional destination DataSheet ID.
@@ -349,6 +349,14 @@ pub struct RandomizeGroupsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub info_sheet_id: Option<String>,
+}
+
+fn resolve_unpredictable_seed(explicit: Option<u64>, context: &str) -> Result<u64, EngineError> {
+    match explicit {
+        Some(seed) => Ok(seed),
+        None => curvebook_platform::random_js_safe_seed()
+            .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to generate {context} seed: {err}"))),
+    }
 }
 
 pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams) -> Result<CommandOutcome, EngineError> {
@@ -386,7 +394,7 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
     let doc = &mut session.doc;
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
     let title = p.title.unwrap_or_else(|| String::from("Randomization Schedule"));
-    let seed = p.seed.unwrap_or(1);
+    let seed = resolve_unpredictable_seed(p.seed, "randomization")?;
 
     let config = match (p.subject_ids, p.subject_count) {
         (Some(ids), count_opt) => {
@@ -449,7 +457,7 @@ pub struct RandomSampleRowsParams {
     /// Number of rows to draw without replacement.
     #[schemars(range(min = 1))]
     pub sample_size: usize,
-    /// Deterministic 64-bit PRNG seed (default 42).
+    /// 64-bit PRNG seed (generates a fresh unpredictable JS-safe seed when omitted; pass an explicit seed to reproduce a recorded sample).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
     /// Optional zero-based stratification column index.
@@ -473,7 +481,7 @@ pub struct RandomSampleRowsParams {
 
 pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsParams) -> Result<CommandOutcome, EngineError> {
     let src_id = parse_sheet_id(&p.source_sheet_id)?;
-    let seed = p.seed.unwrap_or(42);
+    let seed = resolve_unpredictable_seed(p.seed, "random sample")?;
     let proportional = p.proportional_allocation.unwrap_or(true);
 
     let session = &mut *ctx.session;

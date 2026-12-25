@@ -67,14 +67,22 @@ pub fn evaluate_dialog_button<P>(dialogs: &CanvasDialogState<P>, doc: &ProjectDo
             }
         }
         ActiveDialog::RandomizeGroups => {
-            if matches!(norm.as_str(), "ok" | "apply") && dialogs.randomize_groups.commit_intent().is_none() {
+            if matches!(norm.as_str(), "ok" | "apply")
+                && !crate::dialogs_canvas::RandomizeGroupsDialogState::is_valid_seed(dialogs.randomize_groups.seed)
+            {
+                ControlEnablement::disabled("Seed must be a whole number from 1 to 9007199254740991.")
+            } else if matches!(norm.as_str(), "ok" | "apply") && dialogs.randomize_groups.commit_intent().is_none() {
                 ControlEnablement::disabled("Specify at least one group arm and subject count >= 1.")
             } else {
                 ControlEnablement::enabled()
             }
         }
         ActiveDialog::RandomSampleRows { .. } => {
-            if matches!(norm.as_str(), "ok" | "apply") && dialogs.random_sample_rows.commit_intent().is_none() {
+            if matches!(norm.as_str(), "ok" | "apply")
+                && !crate::dialogs_canvas::RandomizeGroupsDialogState::is_valid_seed(dialogs.random_sample_rows.seed)
+            {
+                ControlEnablement::disabled("Seed must be a whole number from 1 to 9007199254740991.")
+            } else if matches!(norm.as_str(), "ok" | "apply") && dialogs.random_sample_rows.commit_intent().is_none() {
                 ControlEnablement::disabled("Select a valid source table and positive sample size.")
             } else {
                 ControlEnablement::enabled()

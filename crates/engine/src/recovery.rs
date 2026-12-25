@@ -175,6 +175,25 @@ impl Session {
             .is_some_and(|spec| spec.effects.intersects(cmd::Effects::REQUIRES_WAL_CHECKPOINT.with(cmd::Effects::READS_FILESYSTEM)))
     }
 
+    /// Materialize any generated non-deterministic inputs (such as fresh randomization or random
+    /// row-sampling seeds) from `outcome.payload` into `params` before recording to `ops.journal`
+    /// so crash-recovery WAL replay reproduces the exact same document state.
+    #[must_use]
+    pub fn materialize_journal_params(command_id: &str, params: &serde_json::Value, outcome: &CommandOutcome) -> serde_json::Value {
+        let needs_seed = has_unresolved_random_seed(command_id, params);
+        if !needs_seed {
+            return params.clone();
+        }
+        let Some(seed) = outcome.payload.get("seed").and_then(Value::as_u64) else {
+            return params.clone();
+        };
+        let mut materialized = params.clone();
+        if let Some(obj) = materialized.as_object_mut() {
+            obj.insert(String::from("seed"), json!(seed));
+        }
+        materialized
+    }
+
     /// Record an already-executed command's effect to `journal` cleanly when `mutated` is true:
     /// checkpoints a full snapshot for undo/redo or external-file-reading commands, or appends a
     /// checksummed WAL record for deterministic mutations.
@@ -205,6 +224,8 @@ impl Session {
             self.wal_redo_depth.load() > 0
         } else if command_id == "table.excludeCellsWithReason" {
             params.get("timestamp_utc").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        } else if has_unresolved_random_seed(command_id, params) {
+            false
         } else {
             !Self::command_requires_wal_checkpoint(command_id)
         };
@@ -363,7 +384,8 @@ impl Session {
         let mut journal_params = params.clone();
         let _ = normalize_command_params_in_place(command_id, &mut journal_params);
         self.execute_with_caller_and_hook(command_id, params, caller, cancelled, |session, outcome| {
-            session.record_outcome_to_journal(journal, command_id, &journal_params, outcome.mutated)
+            let effective_params = Self::materialize_journal_params(command_id, &journal_params, outcome);
+            session.record_outcome_to_journal(journal, command_id, &effective_params, outcome.mutated)
         })
     }
 
@@ -391,7 +413,8 @@ impl Session {
         let command_id = command.command_id();
         let journal_params = command.to_wire_json()?;
         self.execute_typed_with_caller_and_hook(command, caller, cancelled, |session, outcome| {
-            session.record_outcome_to_journal(journal, command_id, &journal_params, outcome.mutated)
+            let effective_params = Self::materialize_journal_params(command_id, &journal_params, outcome);
+            session.record_outcome_to_journal(journal, command_id, &effective_params, outcome.mutated)
         })
     }
 
@@ -463,6 +486,32 @@ impl Session {
         self.wal_redo_depth.store(0);
         self.dirty = false;
         Ok(backend)
+    }
+}
+
+fn is_random_sample_shorthand(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "random_sample" | "sample" | "transform.random_sample")
+}
+
+fn has_non_null_seed(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.get("seed").is_some_and(|v| !v.is_null())
+}
+
+fn has_unresolved_random_seed(command_id: &str, params: &Value) -> bool {
+    let Some(obj) = params.as_object() else {
+        return false;
+    };
+    match command_id {
+        "table.randomizeGroups" | "table.randomSampleRows" => !has_non_null_seed(obj),
+        "transform.run" | "analysis.run" | "analysis.add" | "analysis.updateParams" => {
+            let is_shorthand = obj.get("kind").and_then(Value::as_str).is_some_and(is_random_sample_shorthand);
+            if !is_shorthand {
+                return false;
+            }
+            let nested_has_seed = obj.get("params").and_then(Value::as_object).is_some_and(has_non_null_seed);
+            !has_non_null_seed(obj) && !nested_has_seed
+        }
+        _ => false,
     }
 }
 

@@ -162,6 +162,15 @@ fn commit_import_project_mode_action(app: &mut UiApp, merge: bool) -> Result<Val
     Ok(json!({ "action": "ok", "command_id": exec_cmd, "merge": merge, "closed": true, "mutated": out.mutated, "payload": out.payload }))
 }
 
+fn commit_seeded_r9_dialog(app: &mut UiApp, err_key: &str, intent: Option<curvebook_tools::ToolCommandIntent>) -> Result<Value, EngineError> {
+    if let Some(err) = app.egui_views.stats_modals.numeric_field_errors.get(err_key).cloned() {
+        return Err(disabled_err(&err));
+    }
+    let res = commit_single_intent(app, intent, true)?;
+    app.egui_views.stats_modals.numeric_field_errors.remove(err_key);
+    Ok(res)
+}
+
 fn button_not_found(action: &str) -> EngineError {
     EngineError::with_code(ErrorCode::NotFound, format!("dialog button `{action}` not found on active modal"))
 }
@@ -310,8 +319,12 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     commit_single_intent(app, Some(intent), true)
                 }
                 ActiveDialog::Print { .. } => super::app_modals::commit_print_dialog_ok_action(app, act),
-                ActiveDialog::RandomizeGroups => commit_single_intent(app, app.canvas_dialogs.randomize_groups.commit_intent(), true),
-                ActiveDialog::RandomSampleRows { .. } => commit_single_intent(app, app.canvas_dialogs.random_sample_rows.commit_intent(), true),
+                ActiveDialog::RandomizeGroups => {
+                    commit_seeded_r9_dialog(app, "rand_groups.seed", app.canvas_dialogs.randomize_groups.commit_intent())
+                }
+                ActiveDialog::RandomSampleRows { .. } => {
+                    commit_seeded_r9_dialog(app, "rand_sample.seed", app.canvas_dialogs.random_sample_rows.commit_intent())
+                }
                 ActiveDialog::SimulateDistributions => commit_single_intent(app, app.canvas_dialogs.simulate_distributions.commit_intent(), true),
                 ActiveDialog::InsertModelEquation { .. } => {
                     let intent = app.canvas_dialogs.insert_model_equation.commit_intent(Some(app.session.document()));
@@ -468,6 +481,11 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
         && let Some(suggested) = resolve_ext01_equation(app.session.document(), &app.canvas_dialogs.analyze, &src_id, &nl.mv_x_columns)
     {
         nl.equation_id = suggested;
+    }
+    if let AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = kind
+        && app.canvas_dialogs.analyze.sample_seed.is_none()
+    {
+        *seed = curvebook_platform::random_js_safe_seed().unwrap_or(1);
     }
     let seed_id = SheetId::try_new("pending-analysis").map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
     let mut spec = AnalysisSpec::new(seed_id, src_id, kind).map_err(|e| bad_input(e.to_string()))?;
@@ -708,6 +726,12 @@ fn execute_analyze_intent_atomically(
             }
         }
         apply_ext01_default_nonlinear_equation(app.document(), &app.canvas_dialogs.analyze, &mut intent);
+        if intent.command_id != "analysis.updateParams"
+            && app.canvas_dialogs.analyze.sample_seed.is_none()
+            && let Some(seed_slot) = intent.params.pointer_mut("/kind/Transform/RandomSample/seed")
+        {
+            *seed_slot = json!(curvebook_platform::random_js_safe_seed().unwrap_or(1));
+        }
         let is_create_cmd = matches!(intent.command_id.as_str(), "analysis.run" | "fit.run" | "analysis.add");
         if matches!(intent.command_id.as_str(), "analysis.run" | "analysis.updateParams" | "fit.run" | "stats.run" | "transform.run" | "analysis.add")
         {

@@ -50,6 +50,7 @@ mod navigator_hierarchy;
 mod popup_matrix;
 mod prelude;
 mod pseudo_locale_audit;
+mod randomization_seeds;
 mod rm_sphericity_and_reduction_ui;
 mod rv_ledger_third_pass_ui;
 mod sheet_delete_confirm;

@@ -395,7 +395,8 @@ impl UiApp {
             .with_remediation("Re-run the operation against the updated document if needed."));
         }
         let mutated = outcome.mutated;
-        self.session.commit_worker_session_with_journal(updated_session, journal, command_id, params, mutated)?;
+        let materialized_params = curvebook_engine::Session::materialize_journal_params(command_id, params, &outcome);
+        self.session.commit_worker_session_with_journal(updated_session, journal, command_id, &materialized_params, mutated)?;
         if mutated {
             *self.shell.mutation_seq = self.shell.mutation_seq.saturating_add(1);
         }

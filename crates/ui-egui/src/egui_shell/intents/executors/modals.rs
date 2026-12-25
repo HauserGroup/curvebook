@@ -395,10 +395,12 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::OpenTransformModal { sheet_id, kind } => {
             app.egui_views.transform_modals.open_kind = Some(kind);
             app.egui_views.transform_modals.target_sheet_id = Some(sheet_id);
+            app.egui_views.transform_modals.synced_standalone_key = None;
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CloseTransformModal => {
             app.egui_views.transform_modals.open_kind = None;
+            app.egui_views.transform_modals.synced_standalone_key = None;
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::GridCopySelection => clipboard::execute_grid_clipboard_copy(app, false),

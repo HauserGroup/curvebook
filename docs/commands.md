@@ -461,16 +461,16 @@ Registered commands: 142
 
 - **Effects:** `MUTATES_DOCUMENT`
 - **Menu:** `Change/Random Sample Rows`
-- **Summary:** Draw a reproducible Fisher-Yates random sample of rows (optional stratification) into a new data sheet.
-- **Beginner note:** Creates a new table containing a seeded simple or stratified random subset of rows from a source sheet.
+- **Summary:** Draw a Fisher-Yates random sample of rows (unpredictable by default, reproducible from the recorded seed, with optional stratification) into a new data sheet.
+- **Beginner note:** Creates a new table containing a simple or stratified random subset of rows from a source sheet, drawing a fresh unpredictable seed by default and recording it for reproducibility.
 - **Parameters:** `info_sheet_id` (string|null), `proportional_allocation` (boolean|null), `sample_size*` (integer), `seed` (integer|null), `sheet_id` (string|null), `source_sheet_id*` (string), `stratify_column` (integer|null), `title` (string|null)
 
 ### `table.randomizeGroups` — Randomize Subjects to Groups
 
 - **Effects:** `MUTATES_DOCUMENT`
 - **Menu:** `Change/Randomize Groups`
-- **Summary:** Deterministically allocate subjects across treatment groups (complete-balanced or permuted-block) and upsert ARRIVE constants on an InfoSheet.
-- **Beginner note:** Randomizes subjects into balanced or blocked treatment arms and stores reproducibility metadata on an Info sheet.
+- **Summary:** Allocate subjects unpredictably by default, reproducibly from the recorded seed, across treatment groups (complete-balanced or permuted-block) and upsert ARRIVE constants on an InfoSheet.
+- **Beginner note:** Randomizes subjects into balanced or blocked treatment arms with a fresh unpredictable seed by default and records reproducibility metadata on an Info sheet.
 - **Parameters:** `block_sizes` (any), `groups*` (array), `info_sheet_id` (string|null), `scheme` (any), `seed` (integer|null), `sheet_id` (string|null), `subject_count` (integer|null), `subject_ids` (any), `title` (string|null)
 
 ### `table.recodeLevels` — Recode Categorical Levels

@@ -789,6 +789,12 @@ impl<P> CanvasDialogState<P> {
         self.active_dialog = ActiveDialog::RandomizeGroups;
     }
 
+    /// Open `Randomize Subjects to Groups...` dialog with a freshly drawn seed from the UI shell.
+    pub fn open_randomize_groups_with_seed(&mut self, doc: &ProjectDocument, seed: u64) {
+        self.randomize_groups.open_for_document_with_seed(doc, seed);
+        self.active_dialog = ActiveDialog::RandomizeGroups;
+    }
+
     /// Open `Random Sample Rows...` dialog (`R9.14`, `table.randomSampleRows`).
     pub fn open_random_sample_rows(&mut self, doc: &ProjectDocument, source_sheet_id: Option<&SheetId>) -> bool {
         let target_id = source_sheet_id.cloned().or_else(|| doc.data_sheets.first().map(|d| d.id.clone()));
@@ -796,6 +802,19 @@ impl<P> CanvasDialogState<P> {
             return false;
         };
         if !self.random_sample_rows.open_for_sheet(doc, &id) {
+            return false;
+        }
+        self.active_dialog = ActiveDialog::RandomSampleRows { source_sheet_id: Some(id) };
+        true
+    }
+
+    /// Open `Random Sample Rows...` dialog with a freshly drawn seed from the UI shell.
+    pub fn open_random_sample_rows_with_seed(&mut self, doc: &ProjectDocument, source_sheet_id: Option<&SheetId>, seed: u64) -> bool {
+        let target_id = source_sheet_id.cloned().or_else(|| doc.data_sheets.first().map(|d| d.id.clone()));
+        let Some(id) = target_id else {
+            return false;
+        };
+        if !self.random_sample_rows.open_for_sheet_with_seed(doc, &id, seed) {
             return false;
         }
         self.active_dialog = ActiveDialog::RandomSampleRows { source_sheet_id: Some(id) };

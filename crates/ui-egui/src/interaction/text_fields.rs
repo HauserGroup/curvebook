@@ -111,6 +111,8 @@ const TEXT_WIDGET_FIELDS: &[TextWidgetFieldSpec] = &[
     TextWidgetFieldSpec::modal_multiline("page_layout.callout_input"),
     TextWidgetFieldSpec::modal("rand_groups.arms_input"),
     TextWidgetFieldSpec::modal("rand_groups.title_input"),
+    TextWidgetFieldSpec::modal("rand_groups.seed"),
+    TextWidgetFieldSpec::modal("rand_sample.seed"),
     TextWidgetFieldSpec::modal_multiline("fit.eq.custom_dsl"),
     TextWidgetFieldSpec::modal_multiline("fit.dsl.input"),
     TextWidgetFieldSpec::modal("fit.eq.search"),

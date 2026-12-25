@@ -291,9 +291,10 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             baseline_kind.clone_from(fbk);
         }
         (
-            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column, .. }),
-            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column: fs, .. }),
+            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed, stratify_column, .. }),
+            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed: fresh_seed, stratify_column: fs, .. }),
         ) => {
+            *seed = *fresh_seed;
             *stratify_column = *fs;
         }
         (

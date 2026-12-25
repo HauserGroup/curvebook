@@ -1064,4 +1064,154 @@ mod checkpoint_caps_and_undo_budget {
         ok_cmd(&mut live, "edit.undo", json!({}));
         assert_eq!(live.file_path(), Some(saved_path.as_path()));
     }
+
+    #[test]
+    fn randomization_and_sample_wal_crash_recovery_and_redo_are_deterministic() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_engine::services::BatchCommandStep;
+        use curvebook_format::MemoryJournalBackend;
+        use std::sync::atomic::AtomicBool;
+
+        // 1. table.randomizeGroups (no seed) + undo/redo + WAL crash recovery must replay the exact schedule.
+        let (mut live, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "rand-wal-1", 5_000, 1_000)?;
+        live.execute_and_record(
+            &mut journal,
+            "sheet.createData",
+            json!({ "sheet_id": "src", "title": "Source", "kind": "multiple_variables", "rows": 20, "cols": 2 }),
+        )?;
+        for r in 0..20 {
+            live.execute_and_record(&mut journal, "table.setCell", json!({ "sheet_id": "src", "row": r, "col": 0, "value": (r + 1) as f64 }))?;
+            live.execute_and_record(
+                &mut journal,
+                "table.setCell",
+                json!({ "sheet_id": "src", "row": r, "col": 1, "value": if r % 2 == 0 { "Ctrl" } else { "Tx" } }),
+            )?;
+        }
+
+        let rand_out = live.execute_and_record(
+            &mut journal,
+            "table.randomizeGroups",
+            json!({ "sheet_id": "rand-1", "groups": ["Vehicle", "Low", "High"], "subject_count": 18, "scheme": "permuted_block", "block_sizes": [6] }),
+        )?;
+        let rand_seed = rand_out.payload["seed"].as_u64().ok_or("missing randomizeGroups seed")?;
+        let expected_rand = live.document().data_sheet(&SheetId::new("rand-1")).ok_or("missing rand-1")?.archetype.clone();
+
+        // Undo then redo reproduces the exact same randomization schedule.
+        live.execute_and_record(&mut journal, "edit.undo", json!({}))?;
+        assert!(live.document().data_sheet(&SheetId::new("rand-1")).is_none());
+        live.execute_and_record(&mut journal, "edit.redo", json!({}))?;
+        assert_eq!(live.document().data_sheet(&SheetId::new("rand-1")).ok_or("missing rand-1 after redo")?.archetype, expected_rand);
+
+        // 2. table.randomSampleRows (no seed) + undo/redo.
+        let sample_out = live.execute_and_record(
+            &mut journal,
+            "table.randomSampleRows",
+            json!({ "sheet_id": "samp-1", "source_sheet_id": "src", "sample_size": 8, "stratify_column": 1 }),
+        )?;
+        let sample_seed = sample_out.payload["seed"].as_u64().ok_or("missing randomSampleRows seed")?;
+        let expected_sample = live.document().data_sheet(&SheetId::new("samp-1")).ok_or("missing samp-1")?.archetype.clone();
+        live.execute_and_record(&mut journal, "edit.undo", json!({}))?;
+        live.execute_and_record(&mut journal, "edit.redo", json!({}))?;
+        assert_eq!(live.document().data_sheet(&SheetId::new("samp-1")).ok_or("missing samp-1 after redo")?.archetype, expected_sample);
+
+        // 3. transform.run random_sample (no seed) + undo/redo.
+        let tr_out = live.execute_and_record(
+            &mut journal,
+            "transform.run",
+            json!({ "sheet_id": "res-samp-1", "source_sheet_id": "src", "kind": "random_sample", "sample_size": 7 }),
+        )?;
+        let tr_seed = tr_out.payload["seed"].as_u64().ok_or("missing transform.run random_sample seed")?;
+        let expected_tr = live
+            .document()
+            .result_sheet(&SheetId::new("res-samp-1"))
+            .and_then(|rs| rs.analyzable_data.as_ref())
+            .ok_or("missing res-samp-1 analyzable data")?
+            .archetype
+            .clone();
+        live.execute_and_record(&mut journal, "edit.undo", json!({}))?;
+        live.execute_and_record(&mut journal, "edit.redo", json!({}))?;
+        assert_eq!(
+            live.document()
+                .result_sheet(&SheetId::new("res-samp-1"))
+                .and_then(|rs| rs.analyzable_data.as_ref())
+                .ok_or("missing after redo")?
+                .archetype,
+            expected_tr
+        );
+
+        // 4. Crash & WAL recovery must replay the exact schedules/samples from materialized seeds.
+        let crashed = journal.abandon();
+        let (recovered, _, report) = Session::open_with_recovery(crashed, "rand-wal-rec", 5_000, 8_000)?;
+        assert!(
+            report.recovered_commands.iter().any(|c| c["command_id"] == "table.randomizeGroups" && c["params"]["seed"] == json!(rand_seed)),
+            "WAL must materialize seed for table.randomizeGroups"
+        );
+        assert!(
+            report.recovered_commands.iter().any(|c| c["command_id"] == "table.randomSampleRows" && c["params"]["seed"] == json!(sample_seed)),
+            "WAL must materialize seed for table.randomSampleRows"
+        );
+        assert!(
+            report.recovered_commands.iter().any(|c| c["command_id"] == "transform.run" && c["params"]["seed"] == json!(tr_seed)),
+            "WAL must materialize seed for transform.run random_sample"
+        );
+        assert_eq!(recovered.document().data_sheet(&SheetId::new("rand-1")).ok_or("recovered rand-1")?.archetype, expected_rand);
+        assert_eq!(recovered.document().data_sheet(&SheetId::new("samp-1")).ok_or("recovered samp-1")?.archetype, expected_sample);
+        assert_eq!(
+            recovered
+                .document()
+                .result_sheet(&SheetId::new("res-samp-1"))
+                .and_then(|rs| rs.analyzable_data.as_ref())
+                .ok_or("recovered tr")?
+                .archetype,
+            expected_tr
+        );
+
+        // 5. execute_typed_and_record with seed: None also materializes seeds for crash recovery.
+        let (mut typed_live, mut typed_journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "rand-typed-1", 5_000, 1_000)?;
+        let typed_out = typed_live.execute_typed_and_record(
+            &mut typed_journal,
+            curvebook_engine::EngineCommand::TableRandomizeGroups(curvebook_engine::cmd::table::RandomizeGroupsParams {
+                groups: vec![
+                    curvebook_engine::cmd::table::GroupSpecInput::Name(String::from("Ctrl")),
+                    curvebook_engine::cmd::table::GroupSpecInput::Name(String::from("Drug")),
+                ],
+                subject_ids: None,
+                subject_count: Some(12),
+                scheme: Some(String::from("complete_balanced")),
+                block_sizes: None,
+                seed: None,
+                sheet_id: Some(String::from("typed-rand")),
+                title: None,
+                info_sheet_id: None,
+            }),
+        )?;
+        let typed_seed = typed_out.payload["seed"].as_u64().ok_or("missing typed randomizeGroups seed")?;
+        let expected_typed = typed_live.document().data_sheet(&SheetId::new("typed-rand")).ok_or("typed-rand")?.archetype.clone();
+        let (typed_rec, _, typed_report) = Session::open_with_recovery(typed_journal.abandon(), "rand-typed-rec", 5_000, 8_000)?;
+        assert!(
+            typed_report.recovered_commands.iter().any(|c| c["command_id"] == "table.randomizeGroups" && c["params"]["seed"] == json!(typed_seed)),
+            "typed WAL must materialize seed"
+        );
+        assert_eq!(typed_rec.document().data_sheet(&SheetId::new("typed-rand")).ok_or("recovered typed-rand")?.archetype, expected_typed);
+
+        // 6. Atomic batch with unseeded randomizeGroups + undo/redo reproduces identical schedule.
+        let mut batch_sess = Session::new();
+        let cancel = AtomicBool::new(false);
+        let outcomes = batch_sess
+            .execute_batch_atomic(
+                &[BatchCommandStep::new(
+                    "table.randomizeGroups",
+                    json!({ "sheet_id": "batch-rand", "groups": ["A", "B", "C"], "subject_count": 15 }),
+                )],
+                Caller::Ui,
+                &cancel,
+            )
+            .map_err(|e| e.error.to_string())?;
+        assert!(outcomes[0].payload["seed"].as_u64().is_some_and(|s| s >= 1));
+        let expected_batch = batch_sess.document().data_sheet(&SheetId::new("batch-rand")).ok_or("batch-rand")?.archetype.clone();
+        ok_cmd(&mut batch_sess, "edit.undo", json!({}));
+        ok_cmd(&mut batch_sess, "edit.redo", json!({}));
+        assert_eq!(batch_sess.document().data_sheet(&SheetId::new("batch-rand")).ok_or("batch-rand after redo")?.archetype, expected_batch);
+
+        Ok(())
+    }
 }

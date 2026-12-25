@@ -3221,7 +3221,7 @@ fn r2_s10_02_19_exhaustive_modal_contract_and_fail_closed() -> TestRes {
             a.canvas_dialogs.open_exclude_with_reason(i.ds.clone(), vec![GridCellCoord::new(0, 0, 0)]);
             Ok(())
         }),
-        ("randomize_groups", "randomize_groups", Some("rand_groups.seed.val"), |a, i| {
+        ("randomize_groups", "randomize_groups", Some("rand_groups.seed"), |a, i| {
             a.canvas_dialogs.open_randomize_groups(i.doc);
             Ok(())
         }),

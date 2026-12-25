@@ -680,6 +680,12 @@ pub(super) fn resolve_kind_shorthand(
         {
             *y_transform = None;
         }
+        if let AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = kind
+            && params.get("seed").is_none_or(Value::is_null)
+        {
+            *seed = curvebook_platform::random_js_safe_seed()
+                .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to generate random sample seed: {err}")))?;
+        }
         return Ok(kind);
     }
     if let Some(kind) = compare_groups::resolve_two_group_or_anova_shorthand(name, params)? {

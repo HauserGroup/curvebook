@@ -8,6 +8,19 @@ use super::super::form_ctx::{FormCtx, RadioItem};
 use super::helpers::{TitleAtExt, TransformModalCtx, modal_checkbox, modal_text_field};
 use super::state::TransformModalsEguiState;
 
+pub(super) fn existing_saved_random_sample_seed(app: &crate::UiApp) -> Option<u64> {
+    let crate::dialogs_canvas::ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
+        return None;
+    };
+    if app.canvas_dialogs.edit_params.pending_create {
+        return None;
+    }
+    match app.document().result_sheet(result_sheet_id).map(|rs| &rs.analysis.kind) {
+        Some(AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed, .. })) => Some(*seed),
+        _ => None,
+    }
+}
+
 pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let ds = cx.ds;
@@ -16,7 +29,7 @@ pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut Transfo
     let state = &mut *cx.state;
     let mut changed = false;
 
-    form.section_title("Deterministic Random / Stratified Row Sampling");
+    form.section_title("Random / Stratified Row Sampling");
     form.ui.add_space(tokens.metrics.space_xs);
     form.horizontal_wrapped(|row| {
         row.ui.label("Sample size (rows):");
@@ -30,8 +43,7 @@ pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut Transfo
         )
         .changed();
         row.ui.label("RNG seed:");
-        changed |=
-            modal_text_field(row, "edit.transform.random_sample.seed", "RNG Seed", &mut state.random_sample.seed_draft, Some("42"), 80.0).changed();
+        changed |= modal_text_field(row, "edit.transform.random_sample.seed", "RNG Seed", &mut state.random_sample.seed_draft, None, 168.0).changed();
     });
 
     form.ui.add_space(tokens.metrics.space_md);
@@ -62,7 +74,8 @@ pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut Transfo
     )
     .changed();
 
-    match validate_and_build_random_sample_spec(ds, state) {
+    let saved_seed = if from_edit { existing_saved_random_sample_seed(app) } else { None };
+    match validate_and_build_random_sample_spec(ds, state, saved_seed) {
         Ok(tr_spec) => {
             state.validation_error = None;
             if from_edit
@@ -82,6 +95,7 @@ pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut Transfo
 pub(super) fn validate_and_build_random_sample_spec(
     ds: Option<&DataSheet>,
     state: &TransformModalsEguiState,
+    existing_saved_seed: Option<u64>,
 ) -> Result<TransformAnalysisSpec, String> {
     let sample_size = state
         .random_sample
@@ -91,7 +105,14 @@ pub(super) fn validate_and_build_random_sample_spec(
         .ok()
         .filter(|&n| n >= 1)
         .ok_or_else(|| String::from("Sample size must be an integer >= 1."))?;
-    let seed = state.random_sample.seed_draft.trim().parse::<u64>().map_err(|_| String::from("RNG seed must be a non-negative integer."))?;
+    let seed = state
+        .random_sample
+        .seed_draft
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&s| (1..=curvebook_platform::MAX_JS_SAFE_SEED).contains(&s) || existing_saved_seed == Some(s))
+        .ok_or_else(|| format!("RNG seed must be a whole number from 1 to {}.", curvebook_platform::MAX_JS_SAFE_SEED))?;
     if let (Some(col), Some(sheet)) = (state.random_sample.stratify_col, ds)
         && col >= sheet.archetype.column_count()
     {
