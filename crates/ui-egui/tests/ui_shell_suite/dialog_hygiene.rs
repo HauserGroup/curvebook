@@ -948,3 +948,21 @@ fn a_level_rename_typed_before_visiting_another_variable_is_shown_and_can_be_typ
     assert_eq!(first_variable_levels(&driver), ["M", "F"]);
     Ok(())
 }
+
+#[test]
+fn excluding_an_x_cell_with_a_reason_explains_itself_before_a_reason_is_typed() -> TestRes {
+    let mut driver = ShellFixture::all_eight_archetypes().into_driver(1440.0, 900.0);
+    crate::common::select_sheet_and_settle(&mut driver, "ds-xy")?;
+    let before = data_sheet(&driver.state().app, "ds-xy")?.clone();
+    let app = &mut driver.state_mut().app;
+    app.grid.select_x_cell_for_sheet(&SheetId::from("ds-xy"), 0, 0);
+    let reply = curvebook_ui_egui::handle_control_line(
+        app,
+        &json!({ "id": "x", "method": "ui.grid.excludeWithReason", "params": { "sheet_id": "ds-xy", "reason_tag": "Outlier", "commit": true } })
+            .to_string(),
+    );
+    assert!(reply.contains("\"ok\":false") && reply.contains("a reason cannot be saved for an X value"), "{reply}");
+    assert!(!matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExcludeWithReason { .. }), "no dialog may ask for a reason that is then lost");
+    assert_eq!(data_sheet(app, "ds-xy")?, &before);
+    Ok(())
+}
