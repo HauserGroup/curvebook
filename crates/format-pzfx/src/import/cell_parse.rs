@@ -75,6 +75,7 @@ fn strip_asterisk_for_ev(trimmed: &str, ev_role: EvFormatRole, attr_excluded: bo
     (trimmed, false)
 }
 
+/// Decimal-separator evidence of one table, collected once and reused while its columns are parsed.
 #[derive(Debug, Clone, Default)]
 pub(super) struct TableDecimalEvidence {
     pub(super) table_ev: DecimalEvidence,
@@ -84,7 +85,9 @@ pub(super) struct TableDecimalEvidence {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct DocDecimalContext {
+pub(super) struct DocImportContext {
+    /// See [`crate::export::is_legacy_curvebook_created_label`].
+    pub(super) legacy_curvebook_layout: bool,
     pub(super) root_decimal_comma: Option<bool>,
     pub(super) doc_evidence: DecimalEvidence,
     pub(super) table_evidences: Vec<TableDecimalEvidence>,
@@ -94,6 +97,8 @@ pub(super) struct DocDecimalContext {
 pub(super) struct DecimalEvidence {
     dot: usize,
     comma: usize,
+    /// Dots seen only in series attributes, which need not follow the separator of the cells.
+    attr_dot: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,10 +125,16 @@ impl DecimalEvidence {
     fn merge(&mut self, other: Self) {
         self.dot = self.dot.saturating_add(other.dot);
         self.comma = self.comma.saturating_add(other.comma);
+        self.attr_dot = self.attr_dot.saturating_add(other.attr_dot);
+    }
+
+    /// Read a lone `ddd,ddd` as thousands, flagged as a guess when only series attributes suggest it.
+    const fn thousands(self) -> AmbiguousCommaResolution {
+        AmbiguousCommaResolution::Thousands { warned_zero_context: self.dot == 0 }
     }
 
     const fn bias(self) -> EvidenceBias {
-        match (self.dot > 0, self.comma > 0) {
+        match (self.dot > 0 || self.attr_dot > 0, self.comma > 0) {
             (false, false) => EvidenceBias::None,
             (true, false) => EvidenceBias::Dot,
             (false, true) => EvidenceBias::Comma,
@@ -340,41 +351,42 @@ fn resolve_ambiguous_three_digit_comma(ctx: ColumnParseContext) -> AmbiguousComm
     for scope_ev in [ctx.col_ev, ctx.table_ev] {
         match scope_ev.bias() {
             EvidenceBias::Comma => return AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: false },
-            EvidenceBias::Dot => return AmbiguousCommaResolution::Thousands { warned_zero_context: false },
+            EvidenceBias::Dot => return scope_ev.thousands(),
             EvidenceBias::Conflicting => return AmbiguousCommaResolution::ConflictingKeepText,
             EvidenceBias::None => {}
         }
     }
     match ctx.doc_ev.bias() {
         EvidenceBias::Comma => return AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: false },
-        EvidenceBias::Dot => return AmbiguousCommaResolution::Thousands { warned_zero_context: false },
-        EvidenceBias::None | EvidenceBias::Conflicting => {}
+        EvidenceBias::Dot => return ctx.doc_ev.thousands(),
+        // Values stored to three decimals look exactly like `ddd,ddd`, so the column settles it.
+        EvidenceBias::Conflicting if ctx.col_decimals != Some(3) => return AmbiguousCommaResolution::ConflictingKeepText,
+        EvidenceBias::Conflicting | EvidenceBias::None => {}
     }
-    match ctx.col_decimals {
-        Some(3) => AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: true },
-        Some(0) => AmbiguousCommaResolution::Thousands { warned_zero_context: false },
-        Some(_) => AmbiguousCommaResolution::Thousands { warned_zero_context: true },
-        None if ctx.doc_ev.bias() == EvidenceBias::Conflicting => AmbiguousCommaResolution::ConflictingKeepText,
-        None => AmbiguousCommaResolution::Thousands { warned_zero_context: true },
-    }
+    AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: true }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ParsedPzfxScalar {
+/// How to read a lone `ddd,ddd` scalar when nothing else in the file settles its separator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoneCommaReading {
+    /// Machine-written attributes: applications do not group thousands there.
+    Decimal,
+    /// Hand-typed constants, where `10,000` conventionally means ten thousand.
+    Thousands,
+}
+
+/// Parsed scalar plus whether its separator was guessed via [`LoneCommaReading`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ParsedScalar {
     pub(super) value: f64,
-    pub(super) warned_ambiguous_thousands: bool,
+    pub(super) separator_guessed: bool,
 }
 
-pub(super) fn parse_pzfx_scalar_f64(
-    raw: &str,
-    local_ev: DecimalEvidence,
-    doc_ev: DecimalEvidence,
-    explicit_decimal_comma: Option<bool>,
-) -> Option<ParsedPzfxScalar> {
+pub(super) fn parse_pzfx_scalar_f64(raw: &str, scope: NumericParseScope, lone_comma: LoneCommaReading) -> Option<ParsedScalar> {
+    let NumericParseScope { table_ev: local_ev, doc_ev, explicit_decimal_comma } = scope;
+    let settled = |value: f64| Some(ParsedScalar { value, separator_guessed: false });
     match classify_pzfx_numeric_token(raw) {
-        PzfxTokenClass::NeutralNumber(value) | PzfxTokenClass::DotNumber(value) | PzfxTokenClass::CommaNumber(value) => {
-            Some(ParsedPzfxScalar { value, warned_ambiguous_thousands: false })
-        }
+        PzfxTokenClass::NeutralNumber(v) | PzfxTokenClass::DotNumber(v) | PzfxTokenClass::CommaNumber(v) => settled(v),
         PzfxTokenClass::AmbiguousThreeDigitComma { as_decimal, as_thousands } => {
             match resolve_ambiguous_three_digit_comma(ColumnParseContext {
                 col_ev: local_ev,
@@ -383,10 +395,12 @@ pub(super) fn parse_pzfx_scalar_f64(
                 col_decimals: None,
                 explicit_decimal_comma,
             }) {
-                AmbiguousCommaResolution::Decimal { .. } => Some(ParsedPzfxScalar { value: as_decimal, warned_ambiguous_thousands: false }),
-                AmbiguousCommaResolution::Thousands { warned_zero_context } => {
-                    Some(ParsedPzfxScalar { value: as_thousands, warned_ambiguous_thousands: warned_zero_context })
+                AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: true } => {
+                    let value = if lone_comma == LoneCommaReading::Decimal { as_decimal } else { as_thousands };
+                    Some(ParsedScalar { value, separator_guessed: true })
                 }
+                AmbiguousCommaResolution::Decimal { .. } => settled(as_decimal),
+                AmbiguousCommaResolution::Thousands { .. } => settled(as_thousands),
                 AmbiguousCommaResolution::ConflictingKeepText => None,
             }
         }
@@ -438,8 +452,12 @@ fn table_x_is_numeric_source(table_el: &XmlElement, kind: TableKind) -> bool {
     }
     let x_fmt = table_el.attr("XFormat").unwrap_or("").trim();
     !(x_fmt.eq_ignore_ascii_case("date")
+        || x_fmt.eq_ignore_ascii_case("dates")
+        || x_fmt.eq_ignore_ascii_case("startenddate")
+        || x_fmt.eq_ignore_ascii_case("start-end-date")
         || x_fmt.eq_ignore_ascii_case("time")
         || x_fmt.eq_ignore_ascii_case("elapsed-time")
+        || x_fmt.eq_ignore_ascii_case("series")
         || x_fmt.eq_ignore_ascii_case("start-step")
         || x_fmt.eq_ignore_ascii_case("sequence"))
 }
@@ -447,13 +465,15 @@ fn table_x_is_numeric_source(table_el: &XmlElement, kind: TableKind) -> bool {
 pub(super) fn collect_table_decimal_evidence_plan(table_el: &XmlElement, kind: TableKind) -> TableDecimalEvidence {
     let mut table_ev = DecimalEvidence::default();
     let x_fmt = table_el.attr("XFormat").unwrap_or("").trim();
-    if x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
+    if x_fmt.eq_ignore_ascii_case("series") || x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
         let x_el = table_el.first_child("XColumn");
-        for names in [&["X0", "Start"][..], &["DeltaX", "Step"][..]] {
-            if let Some(val) = table_attr_or_x_prop(table_el, x_el, names) {
-                table_ev.record(classify_pzfx_numeric_token(&val));
+        let mut attr_ev = DecimalEvidence::default();
+        for names in [&["StartAt", "X0", "Start"][..], &["Interval", "DeltaX", "Step"][..]] {
+            if let Some((_, val)) = table_attr_or_x_prop(table_el, x_el, names) {
+                attr_ev.record(classify_pzfx_numeric_token(&val));
             }
         }
+        table_ev.merge(DecimalEvidence { dot: 0, comma: attr_ev.comma, attr_dot: attr_ev.dot });
     }
     let x_el = table_el.first_child("XColumn");
     let x_adv_el = table_el.first_child("XAdvancedColumn");
@@ -494,11 +514,12 @@ fn peek_table_kind_quiet(table_type: Option<&str>, ext_table_type: Option<&str>)
     }
 }
 
-pub(super) fn collect_document_decimal_context(
+pub(super) fn collect_document_import_context(
     root: &XmlElement,
     ordered_tables: &[OrderedTableEntry<'_>],
     root_decimal_comma: Option<bool>,
-) -> DocDecimalContext {
+    legacy_curvebook_layout: bool,
+) -> DocImportContext {
     let mut doc_evidence = DecimalEvidence::default();
     for info_el in root.children_named("InfoSequence").flat_map(|s| s.children_named("Info")).chain(root.children_named("Info")) {
         doc_evidence.merge(collect_info_decimal_evidence(info_el));
@@ -513,7 +534,7 @@ pub(super) fn collect_document_decimal_context(
         doc_evidence.merge(plan.table_ev);
         table_evidences.push(plan);
     }
-    DocDecimalContext { root_decimal_comma, doc_evidence, table_evidences }
+    DocImportContext { legacy_curvebook_layout, root_decimal_comma, doc_evidence, table_evidences }
 }
 
 fn parse_pzfx_cell_with_context(d_el: &XmlElement, opts: CellParseOptions, ctx: ColumnParseContext, stats: &mut SubcolumnNumericStats) -> Cell {
@@ -698,7 +719,7 @@ pub(super) fn emit_table_numeric_cell_warnings(warnings: &mut Vec<ImportWarning>
             ImportWarningKind::CoercedValue,
             table_id,
             format!(
-                "table `{table_id}` (`{table_title}`) interpreted {} `ddd,ddd` cell(s) as decimal-comma numbers using column `Decimals=\"3\"` metadata",
+                "table `{table_id}` (`{table_title}`) interpreted {} ambiguous `ddd,ddd` cell(s) as decimal-comma numbers",
                 total.ambiguous_via_decimals_attr
             ),
         ));

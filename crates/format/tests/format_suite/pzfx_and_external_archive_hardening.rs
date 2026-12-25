@@ -422,7 +422,7 @@ fn r1_s06_11_xml_counts_text_cdata_attributes_and_rejects_duplicate_attrs() {
     for (label, xml, exact_nodes) in limit_cases {
         let too_tight = XmlLimits { max_bytes: 4096, max_depth: 16, max_nodes: exact_nodes - 1 };
         let exact = XmlLimits { max_bytes: 4096, max_depth: 16, max_nodes: exact_nodes };
-        assert!(matches!(parse_xml_with_limits(xml, too_tight), Err(FormatError::XmlParse { .. })), "{label} must count toward max_nodes");
+        assert!(matches!(parse_xml_with_limits(xml, too_tight), Err(FormatError::XmlLimitExceeded { .. })), "{label} must count toward max_nodes");
         assert!(parse_xml_with_limits(xml, exact).is_ok(), "{label} should pass at exact limit {exact_nodes}");
     }
 

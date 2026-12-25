@@ -143,7 +143,7 @@ fn pzfx_import_handles_hugetable_table1024_ext_table_types_mvtype_xformat_time_s
                 .title(r##"<b>Nested</b> <Font Face="Symbol">a</Font>"##)
                 .raw_child(r##"<Info ID="info-embedded"><Title>Nested Table Notes</Title><Notes>Per-table metadata</Notes><Constant><Name>Assay Date</Name><Value>2026-05-01</Value></Constant></Info>"##)
                 .raw_child(r##"<FloatingNote ID="fn-1" Color="Blue" Left="24" Top="40" Width="180" Height="90"><Font>Sticky<BR/>line two</Font></FloatingNote>"##)
-                .raw_child(r##"<SubColumnTitles OwnSet="1"><Subcolumn><d>Mouse A</d></Subcolumn><Subcolumn><d>Mouse B</d></Subcolumn><Subcolumn><d>Mouse C</d></Subcolumn><Subcolumn><d>Mouse D</d></Subcolumn></SubColumnTitles>"##)
+                .raw_child(r##"<SubColumnTitles OwnSet="1"><Subcolumn><d>Mouse A</d><d>Mouse C</d></Subcolumn><Subcolumn><d>Mouse B</d><d>Mouse D</d></Subcolumn></SubColumnTitles>"##)
                 .y_col(&[("Width", "81"), ("Decimals", "3"), ("Subcolumns", "2")], Some("Ctrl"), &[&["1.1"], &["1.2"]])
                 .y_col(&[("Width", "81"), ("Decimals", "3"), ("Subcolumns", "2")], Some("Drug"), &[&["2.1"], &["2.2"]]),
         )

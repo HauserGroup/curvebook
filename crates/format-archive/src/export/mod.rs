@@ -333,8 +333,14 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
         },
         _ => "Minutes",
     };
+    let mut dt_conv = serde_json::Map::new();
+    dt_conv.insert(String::from("units"), Value::String(dt_units.to_owned()));
+    dt_conv.insert(String::from("flags"), json!(["ZERO_DATE", "AUTO_UNITS"]));
+    if let Some(zd) = ds.format_metadata.as_ref().and_then(|fm| fm.x_zero_date.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+        dt_conv.insert(String::from("zeroDate"), Value::String(zd.to_owned()));
+    }
     sheet_obj.insert(String::from("subColumnTitleType"), Value::String(String::from("default")));
-    sheet_obj.insert(String::from("dateTimeConversion"), json!({ "units": dt_units, "flags": ["ZERO_DATE", "AUTO_UNITS"] }));
+    sheet_obj.insert(String::from("dateTimeConversion"), Value::Object(dt_conv));
 
     ctx.writer.add_dir(&format!("data/sheets/{sheet_uid}/"))?;
     let note_uids = write_data_sheet_floating_notes(ctx, &ds.floating_notes, sheet_uid)?;
@@ -376,7 +382,10 @@ fn write_info_sheet_entry(
         }
         if let ConstantValue::Text(ref raw) = c.value {
             let trimmed = raw.trim();
-            let would_coerce = trimmed.parse::<f64>().is_ok_and(f64::is_finite) || parse_strict_iso8601_date(trimmed).is_some();
+            let body = trimmed.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(trimmed);
+            let has_leading_zero = body.as_bytes().first() == Some(&b'0') && body.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+            let would_coerce =
+                (!has_leading_zero && trimmed.parse::<f64>().is_ok_and(f64::is_finite)) || parse_strict_iso8601_date(trimmed).is_some();
             if would_coerce {
                 ctx.warnings.push(ImportWarning::new(
                     ImportWarningKind::CoercedValue,

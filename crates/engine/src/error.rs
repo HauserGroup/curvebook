@@ -319,6 +319,12 @@ impl From<FormatError> for EngineError {
                 Some("Verify the XML file is well-formed and not truncated."),
                 false,
             ),
+            FormatError::XmlLimitExceeded { offset, reason } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "offset": offset, "reason": reason })),
+                Some("Reduce the XML file size, cell count, or element complexity below the import limit."),
+                false,
+            ),
             FormatError::XmlDepthExceeded { depth, max } => (ErrorCode::ResourceLimit, Some(json!({ "depth": depth, "max": max })), None, false),
             FormatError::UnsupportedFormat { reason } => (ErrorCode::UnsupportedFormat, Some(json!({ "reason": reason })), None, false),
             FormatError::InvalidPipeline { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
@@ -773,10 +779,15 @@ mod tests {
             FormatError::UnsupportedCompression { entry: String::from("document.json"), method: 93 },
             FormatError::MissingArchiveEntry { path: String::from("manifest.json") },
             FormatError::XmlParse { offset: 12, reason: String::from("unclosed tag") },
+            FormatError::XmlLimitExceeded { offset: 1024, reason: String::from("DOM heap budget exceeded") },
         ];
         for err in cases {
             let mapped = EngineError::from(err);
             assert!(mapped.remediation.as_deref().is_some_and(|r| !r.is_empty()), "expected remediation for {mapped:?}");
         }
+        assert_eq!(
+            EngineError::from(FormatError::XmlLimitExceeded { offset: 0, reason: String::from("DOM heap budget exceeded") }).code,
+            ErrorCode::ResourceLimit
+        );
     }
 }

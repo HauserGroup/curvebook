@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ConstantValue, DataSetColumn, DataSheet, InfoSheet, LevelOrderKind, ProjectDocument, ReplicateStacking,
-    SheetId, TableArchetype, TableFormatMetadata, VariableRole, VariableSource, XColumnMode,
+    SheetId, TableArchetype, TableFormatMetadata, VariableRole, VariableSource, XColumnMode, XyTable,
 };
 use curvebook_format_core::export_preflight as preflight_core;
 
@@ -57,7 +57,7 @@ fn collect_data_sheet_preflight_notes(
     unrep_items: &mut Vec<String>,
 ) {
     collect_sheet_metadata_preflight_notes(ds, doc, primary_info_id, embedded_by_table, unrep_items);
-    collect_archetype_preflight_notes(&ds.title, &ds.archetype, formula_count, formula_items, unrep_items);
+    collect_archetype_preflight_notes(&ds.title, &ds.archetype, ds.format_metadata.as_ref(), formula_count, formula_items, unrep_items);
 }
 
 fn collect_sheet_metadata_preflight_notes(
@@ -97,7 +97,11 @@ fn collect_sheet_metadata_preflight_notes(
         x_time_display,
     }) = &ds.format_metadata
     {
-        if !x_error_cells.is_empty() {
+        // `<XAdvancedColumn>` of date tables carries the end dates, labels and zero date.
+        let is_date_x = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }));
+        let writes_advanced_x =
+            is_date_x && (x_time_display.as_ref().is_some_and(|td| !td.is_empty()) || x_error_cells.iter().any(|c| !c.is_empty()));
+        if !is_date_x && !x_error_cells.is_empty() {
             unrep_items.push(format!("{label}: imported X error values"));
         }
         if *x_scientific || !scientific_columns.is_empty() || !scientific_ranges.is_empty() {
@@ -112,13 +116,13 @@ fn collect_sheet_metadata_preflight_notes(
         if subcolumn_title_type.is_some() {
             unrep_items.push(format!("{label}: subcolumn title scheme metadata"));
         }
-        if x_zero_date.is_some() {
+        if x_zero_date.is_some() && !writes_advanced_x {
             unrep_items.push(format!("{label}: X elapsed-time reference zero date"));
         }
         if pairwise_comparisons_data_uid.is_some() {
             unrep_items.push(format!("{label}: pairwise-comparison data link metadata"));
         }
-        if x_time_display.is_some() {
+        if x_time_display.is_some() && !writes_advanced_x {
             unrep_items.push(format!("{label}: X time-display formatting metadata"));
         }
     }
@@ -141,9 +145,23 @@ fn collect_sheet_metadata_preflight_notes(
     }
 }
 
+/// Count numeric X values in a calendar-date column that have no date label, usually because the
+/// value was edited after import.
+fn undated_x_row_count(xy: &XyTable, format_metadata: Option<&TableFormatMetadata>) -> usize {
+    let Some(td) = format_metadata.and_then(|fm| fm.x_time_display.as_ref()).filter(|td| td.is_calendar_date()) else {
+        return 0;
+    };
+    if !matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }) {
+        return 0;
+    }
+    let numeric = |row: &Vec<Cell>| row.first().is_some_and(|c| matches!(c.value, CellValue::Number(_)));
+    xy.x_cells.iter().enumerate().filter(|(r, row)| numeric(row) && td.formatted_labels.get(*r).is_none_or(String::is_empty)).count()
+}
+
 fn collect_archetype_preflight_notes(
     label: &str,
     arch: &TableArchetype,
+    format_metadata: Option<&TableFormatMetadata>,
     formula_count: &mut usize,
     formula_items: &mut Vec<String>,
     unrep_items: &mut Vec<String>,
@@ -160,6 +178,10 @@ fn collect_archetype_preflight_notes(
             }
             if !xy.x_subcolumn_titles.is_empty() {
                 unrep_items.push(format!("{label}: X-column subcolumn titles"));
+            }
+            let undated = undated_x_row_count(xy, format_metadata);
+            if undated > 0 {
+                unrep_items.push(format!("{label}: no calendar date label for {undated} X value(s); the elapsed X values are written"));
             }
         }
         TableArchetype::Column(col) => {

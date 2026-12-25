@@ -6,17 +6,22 @@ use crate::cmd::Caller;
 use crate::cmd::Ctx;
 use crate::cmd::project::merge_imported_document;
 use curvebook_doc::TableArchetype;
-use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_EXTERNAL_ARCHIVE_FILE_BYTES};
 
 #[test]
 fn sec12_03_import_prism_rejects_oversized_inline_bytes() {
-    let mut session = Session::new();
-    let cancelled = AtomicBool::new(false);
-    let mut ctx = Ctx { session: &mut session, caller: Caller::Cli, cancelled: &cancelled };
-    let params =
-        ImportPrismParams { path: None, bytes_base64: None, bytes: Some(vec![0u8; MAX_ARCHIVE_FILE_BYTES + 1]), merge: None, merged_at: None };
-    let res = import_prism_with_params(&mut ctx, params);
-    assert!(matches!(res, Err(err) if err.code == ErrorCode::ResourceLimit));
+    let import_code = |bytes: Option<Vec<u8>>, bytes_base64: Option<String>| {
+        let mut session = Session::new();
+        let cancelled = AtomicBool::new(false);
+        let mut ctx = Ctx { session: &mut session, caller: Caller::Cli, cancelled: &cancelled };
+        import_prism_with_params(&mut ctx, ImportPrismParams { path: None, bytes_base64, bytes, merge: None, merged_at: None }).unwrap_err().code
+    };
+    assert_eq!(import_code(Some(vec![0u8; MAX_EXTERNAL_ARCHIVE_FILE_BYTES + 1]), None), ErrorCode::ResourceLimit);
+
+    // `.prism` files may be larger than native projects (issue 644), so these fail only as invalid archives.
+    let above_native_limit = MAX_ARCHIVE_FILE_BYTES + 3;
+    assert_ne!(import_code(Some(vec![0u8; above_native_limit]), None), ErrorCode::ResourceLimit);
+    assert_ne!(import_code(None, Some("AAAA".repeat(above_native_limit.div_ceil(3)))), ErrorCode::ResourceLimit);
 }
 
 #[test]

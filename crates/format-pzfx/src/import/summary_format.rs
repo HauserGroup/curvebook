@@ -1,13 +1,11 @@
-use curvebook_doc::{
-    Cell, CellValue, DataSetColumn, NestedTable, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_subcolumns,
-};
+use curvebook_doc::{Cell, CellValue, SequenceProgression, SubcolumnMode, TableKind, XColumnMode, validate_subcolumns};
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::XmlElement;
 
 use crate::richtext::{pzfx_element_to_markup, pzfx_element_to_plain_text};
 
-use super::cell_parse::{NumericParseScope, parse_pzfx_scalar_f64};
-use super::sheet_id::{clamp_title, is_truthy_attr};
+use super::cell_parse::{LoneCommaReading, NumericParseScope, ParsedScalar, parse_pzfx_scalar_f64};
+use super::sheet_id::clamp_title;
 use super::{ParsedXColumn, ParsedYColumn};
 
 pub(super) fn parse_subcolumns_attr(
@@ -96,6 +94,21 @@ pub(super) fn warn_discarded_x_subcolumns(
     let col_label = format!("XColumn ({x_title})");
     match kind {
         TableKind::Xy => {
+            if matches!(x_mode, XColumnMode::GeneratedSequence { .. })
+                && x_cols.len() <= 1
+                && x_declared_subs.unwrap_or(0) <= 1
+                && x_cols.iter().all(|s| s.iter().all(|c| c.is_empty() && !c.excluded))
+            {
+                return;
+            }
+            if matches!(x_mode, XColumnMode::DateOrElapsedTime { .. })
+                && parsed_x.is_start_end_date
+                && x_cols.len() <= 2
+                && x_declared_subs.unwrap_or(0) <= 2
+                && (parsed_x.has_end_dates || x_cols.get(1).is_none_or(|end| end.iter().all(|c| c.is_empty() && !c.excluded)))
+            {
+                return;
+            }
             warn_discarded_subcolumns(
                 warnings,
                 table,
@@ -129,6 +142,7 @@ pub(super) struct XModeResolution {
     pub(super) is_plus_minus: bool,
     pub(super) is_text_x: bool,
     pub(super) is_no_n: bool,
+    pub(super) is_start_end_date: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,9 +213,16 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
             is_plus_minus: false,
             is_text_x: true,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
-    if x_fmt.eq_ignore_ascii_case("date") || x_fmt.eq_ignore_ascii_case("time") || x_fmt.eq_ignore_ascii_case("elapsed-time") {
+    let is_start_end_date = x_fmt.eq_ignore_ascii_case("startenddate") || x_fmt.eq_ignore_ascii_case("start-end-date");
+    if is_start_end_date
+        || x_fmt.eq_ignore_ascii_case("date")
+        || x_fmt.eq_ignore_ascii_case("dates")
+        || x_fmt.eq_ignore_ascii_case("time")
+        || x_fmt.eq_ignore_ascii_case("elapsed-time")
+    {
         let unit_label = explicit_x_title
             .map(str::to_owned)
             .or_else(|| x_el.and_then(extract_element_title).map(|raw| clamp_title(&raw, table_id, warnings)))
@@ -215,18 +236,25 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
                 ),
             ));
         }
-        return Ok(XModeResolution { mode: XColumnMode::DateOrElapsedTime { unit_label }, is_plus_minus: false, is_text_x: false, is_no_n: false });
+        return Ok(XModeResolution {
+            mode: XColumnMode::DateOrElapsedTime { unit_label },
+            is_plus_minus: false,
+            is_text_x: false,
+            is_no_n: false,
+            is_start_end_date,
+        });
     }
-    if x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
-        let start_raw = table_attr_or_x_prop(table_el, x_el, &["X0", "Start"]);
-        let step_raw = table_attr_or_x_prop(table_el, x_el, &["DeltaX", "Step"]);
-        let start = parse_sequence_param(start_raw.as_deref(), 0.0, "X0", scope, warnings, table_id);
-        let step = parse_sequence_param(step_raw.as_deref(), 1.0, "DeltaX", scope, warnings, table_id);
+    if x_fmt.eq_ignore_ascii_case("series") || x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
+        let start_raw = table_attr_or_x_prop(table_el, x_el, &["StartAt", "X0", "Start"]);
+        let step_raw = table_attr_or_x_prop(table_el, x_el, &["Interval", "DeltaX", "Step"]);
+        let start = parse_sequence_param(start_raw.as_ref(), 0.0, scope, warnings, table_id);
+        let step = parse_sequence_param(step_raw.as_ref(), 1.0, scope, warnings, table_id);
         return Ok(XModeResolution {
             mode: XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic },
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
     if x_fmt.eq_ignore_ascii_case("replicates") {
@@ -237,6 +265,7 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
     if kind != TableKind::Xy {
@@ -245,6 +274,7 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         });
     }
     let x_ev = table_el.attr("XEVFormat").map(str::trim).filter(|s| !s.is_empty());
@@ -260,6 +290,7 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
         is_plus_minus: false,
         is_text_x: false,
         is_no_n: false,
+        is_start_end_date: false,
     })
 }
 
@@ -288,6 +319,7 @@ fn resolve_err_x_mode(
             is_plus_minus: false,
             is_text_x: false,
             is_no_n: false,
+            is_start_end_date: false,
         };
     };
 
@@ -308,6 +340,7 @@ fn resolve_err_x_mode(
                 is_plus_minus: false,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             };
         }
     }
@@ -328,6 +361,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: false,
+                    is_start_end_date: false,
                 }
             } else {
                 XModeResolution {
@@ -335,6 +369,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: false,
+                    is_start_end_date: false,
                 }
             }
         }
@@ -357,6 +392,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: true,
+                    is_start_end_date: false,
                 };
             }
             XModeResolution {
@@ -364,6 +400,7 @@ fn resolve_err_x_mode(
                 is_plus_minus: false,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             }
         }
         SummaryFormatInfo::PlusMinus => {
@@ -382,6 +419,7 @@ fn resolve_err_x_mode(
                     is_plus_minus: false,
                     is_text_x: false,
                     is_no_n: false,
+                    is_start_end_date: false,
                 };
             }
             XModeResolution {
@@ -389,6 +427,7 @@ fn resolve_err_x_mode(
                 is_plus_minus: true,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             }
         }
         SummaryFormatInfo::ThreeSubcolumn(base_mode) => {
@@ -401,7 +440,13 @@ fn resolve_err_x_mode(
                     ),
                 ));
             }
-            XModeResolution { mode: XColumnMode::Numbers { subcolumn_mode: base_mode }, is_plus_minus: false, is_text_x: false, is_no_n: false }
+            XModeResolution {
+                mode: XColumnMode::Numbers { subcolumn_mode: base_mode },
+                is_plus_minus: false,
+                is_text_x: false,
+                is_no_n: false,
+                is_start_end_date: false,
+            }
         }
     }
 }
@@ -425,6 +470,7 @@ fn resolve_unspecified_err_x_mode(
                 is_plus_minus: false,
                 is_text_x: false,
                 is_no_n: false,
+                is_start_end_date: false,
             };
         }
         if decl > 3 {
@@ -437,23 +483,30 @@ fn resolve_unspecified_err_x_mode(
     }
     let is_two_sub = declared_subs == Some(2) || (declared_subs.is_none() && actual_subs == 2);
     let sub_mode = if is_two_sub { SubcolumnMode::MeanSd } else { SubcolumnMode::MeanSdN };
-    XModeResolution { mode: XColumnMode::Numbers { subcolumn_mode: sub_mode }, is_plus_minus: false, is_text_x: false, is_no_n: false }
+    XModeResolution {
+        mode: XColumnMode::Numbers { subcolumn_mode: sub_mode },
+        is_plus_minus: false,
+        is_text_x: false,
+        is_no_n: false,
+        is_start_end_date: false,
+    }
 }
 
-pub(super) fn table_attr_or_x_prop(table_el: &XmlElement, x_el: Option<&XmlElement>, names: &[&str]) -> Option<String> {
-    for name in names {
+/// First non-empty property among `names`, with the name the file used.
+pub(super) fn table_attr_or_x_prop(table_el: &XmlElement, x_el: Option<&XmlElement>, names: &[&'static str]) -> Option<(&'static str, String)> {
+    for &name in names {
         if let Some(v) = table_el.attr(name).map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(v.to_owned());
+            return Some((name, v.to_owned()));
         }
         if let Some(el) = x_el {
             if let Some(v) = el.attr(name).map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(v.to_owned());
+                return Some((name, v.to_owned()));
             }
             if let Some(child) = el.first_child(name) {
                 let text = pzfx_element_to_plain_text(child);
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
-                    return Some(trimmed.to_owned());
+                    return Some((name, trimmed.to_owned()));
                 }
             }
         }
@@ -462,26 +515,27 @@ pub(super) fn table_attr_or_x_prop(table_el: &XmlElement, x_el: Option<&XmlEleme
 }
 
 fn parse_sequence_param(
-    raw: Option<&str>,
+    raw: Option<&(&'static str, String)>,
     default: f64,
-    label: &str,
     scope: NumericParseScope,
     warnings: &mut Vec<ImportWarning>,
     table_id: &str,
 ) -> f64 {
-    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some((label, text)) = raw else {
         return default;
     };
-    match parse_pzfx_scalar_f64(text, scope.table_ev, scope.doc_ev, scope.explicit_decimal_comma) {
-        Some(parsed) => {
-            if parsed.warned_ambiguous_thousands {
+    match parse_pzfx_scalar_f64(text, scope, LoneCommaReading::Decimal) {
+        Some(ParsedScalar { value, separator_guessed }) => {
+            if separator_guessed {
                 warnings.push(ImportWarning::new(
                     ImportWarningKind::CoercedValue,
                     table_id,
-                    format!("table `{table_id}` sequence attribute {label}=\"{text}\" interpreted ambiguous `ddd,ddd` value as a thousands-grouped integer"),
+                    format!(
+                        "read ambiguous `ddd,ddd` sequence attribute {label}=\"{text}\" in table `{table_id}` as the decimal-comma number {value}"
+                    ),
                 ));
             }
-            parsed.value
+            value
         }
         None => {
             warnings.push(ImportWarning::new(
@@ -546,20 +600,51 @@ pub(super) struct ErrorSubcolumnMeta {
     pub(super) mode: SubcolumnMode,
     pub(super) is_plus_minus: bool,
     pub(super) is_no_n: bool,
+    /// The file already stores limits as `[Center, Lower, Upper]`; see [`legacy_limits_are_lower_first`].
+    pub(super) limits_lower_first: bool,
 }
 
+/// Whether the limits of a file exported by an older CurveBook release are stored lower-first.
+///
+/// Those releases wrote `[Center, Lower, Upper]`, but also passed the `[Center, Upper, Lower]` order of
+/// imported files straight through, so values that only fit the upper-first order override the default.
+pub(super) fn legacy_limits_are_lower_first<'a>(columns: impl Iterator<Item = &'a [Vec<Cell>]>) -> bool {
+    let (mut lower_first, mut upper_first) = (0_usize, 0_usize);
+    for subcolumns in columns {
+        let [center, first, second, ..] = subcolumns else { continue };
+        for ((c, a), b) in center.iter().zip(first).zip(second) {
+            if let (Some(c), Some(a), Some(b)) = (c.value.finite_f64(), a.value.finite_f64(), b.value.finite_f64())
+                && a != b
+            {
+                lower_first += usize::from(a <= c && c <= b);
+                upper_first += usize::from(b <= c && c <= a);
+            }
+        }
+    }
+    lower_first >= upper_first
+}
+
+/// Reorder summary subcolumns to CurveBook's `[Center, Lower, Upper]`.
+///
+/// Returns whether the file stores the upper limit first, so that titles kept outside the column can follow.
 pub(super) fn normalize_error_subcolumns(
     subcolumns: &mut Vec<Vec<Cell>>,
-    sub_titles: &mut [Option<String>],
+    sub_titles: &mut Vec<Option<String>>,
     meta: ErrorSubcolumnMeta,
     location: (&str, &str),
     warnings: &mut Vec<ImportWarning>,
-) {
+) -> bool {
     let (table_id, col_label) = location;
     if !meta.mode.is_pre_summarized() {
-        return;
+        return false;
     }
+    let s1 = sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref()));
+    let s2 = sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref()));
     let non_empty_count = subcolumns.len();
+    // `.pzfx` `upper-lower-limits` natively stores `[Center, Upper, Lower]`, unless the titles say otherwise.
+    let limits_upper_first = meta.mode == SubcolumnMode::UpperLowerLimits
+        && !meta.limits_lower_first
+        && !(s1 == Some(false) && (s2 == Some(true) || non_empty_count == 2));
     if meta.is_plus_minus && non_empty_count == 2 {
         if let Some(err_col) = subcolumns.get(1).cloned() {
             subcolumns.push(err_col);
@@ -568,33 +653,40 @@ pub(super) fn normalize_error_subcolumns(
             );
             warnings.push(ImportWarning::new(ImportWarningKind::CoercedValue, table_id, msg));
         }
-        return;
+        return limits_upper_first;
     }
     if non_empty_count == 2 && meta.mode.subcolumn_count() == 3 {
         if !meta.is_no_n {
             let msg = format!(
-                "table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; third subcolumn (N/limit) left empty",
-                meta.mode
+                "table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; {} left empty",
+                meta.mode,
+                if limits_upper_first { "lower limit" } else { "third subcolumn (N/limit)" }
             );
             warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, table_id, msg));
         }
-        return;
-    }
-    if matches!(meta.mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits)
-        && subcolumns.len() >= 3
-        && sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(true)
-        && sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(false)
-    {
-        subcolumns.swap(1, 2);
-        if sub_titles.len() >= 3 {
-            sub_titles.swap(1, 2);
+        if !limits_upper_first {
+            return false;
         }
+        let rows = subcolumns.get(1).map_or(0, Vec::len);
+        subcolumns.push(vec![Cell::empty(); rows]);
+        sub_titles.resize(sub_titles.len().max(3), None);
+    }
+    let reorder_low_high = meta.mode == SubcolumnMode::MeanLowHigh && s1 == Some(true) && s2 == Some(false);
+    if !limits_upper_first && !reorder_low_high || subcolumns.len() < 3 {
+        return limits_upper_first;
+    }
+    subcolumns.swap(1, 2);
+    if sub_titles.len() >= 3 {
+        sub_titles.swap(1, 2);
+    }
+    if reorder_low_high {
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             table_id,
             format!("reordered asymmetric error subcolumns in table `{table_id}` column `{col_label}` to place Lower/-Error before Upper/+Error"),
         ));
     }
+    true
 }
 
 pub(super) fn warn_domain_and_non_numeric_anomalies(
@@ -981,119 +1073,6 @@ pub(super) fn warn_ignored_sections(root: &XmlElement, warnings: &mut Vec<Import
                     format!("section `<{tag}>` ({desc}) is not imported automatically; data tables and info constants were preserved"),
                 ));
                 break;
-            }
-        }
-    }
-}
-
-pub(super) struct ParsedSubColumnTitles {
-    own_set: bool,
-    flat: Vec<String>,
-}
-
-pub(super) fn parse_subcolumn_titles_element(
-    table_el: &XmlElement,
-    table_id: &str,
-    warnings: &mut Vec<ImportWarning>,
-) -> Option<ParsedSubColumnTitles> {
-    let sct_el = table_el.first_child("SubColumnTitles")?;
-    let own_set = is_truthy_attr(sct_el.attr("OwnSet"));
-    let mut flat = Vec::new();
-    for sub_el in sct_el.children_named("Subcolumn") {
-        let mut saw_d = false;
-        for d_el in sub_el.children_named("d") {
-            saw_d = true;
-            let raw = pzfx_element_to_markup(d_el);
-            flat.push(clamp_title(raw.trim(), table_id, warnings));
-        }
-        if !saw_d {
-            flat.push(String::new());
-        }
-    }
-    Some(ParsedSubColumnTitles { own_set, flat })
-}
-
-pub(super) fn merge_table_subcolumn_titles_into_parsed_y(
-    parsed_y: &mut [ParsedYColumn],
-    expected_subcols: usize,
-    sct: Option<&ParsedSubColumnTitles>,
-) {
-    let Some(spec) = sct else {
-        return;
-    };
-    for (c_idx, col) in parsed_y.iter_mut().enumerate() {
-        if col.sub_titles.len() < expected_subcols {
-            col.sub_titles.resize(expected_subcols, None);
-        }
-        let offset = if spec.own_set { c_idx.saturating_mul(expected_subcols) } else { 0 };
-        for s_idx in 0..expected_subcols {
-            if let Some(title) = spec.flat.get(offset + s_idx)
-                && !title.is_empty()
-                && let Some(slot) = col.sub_titles.get_mut(s_idx)
-            {
-                *slot = Some(title.clone());
-            }
-        }
-    }
-}
-
-pub(super) fn apply_table_subcolumn_titles(arch: &mut TableArchetype, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
-    match arch {
-        TableArchetype::Xy(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.y_subcolumn_mode.subcolumn_count(), parsed_y),
-        TableArchetype::Column(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), parsed_y),
-        TableArchetype::Grouped(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), parsed_y),
-        TableArchetype::Contingency(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, 1, parsed_y),
-        TableArchetype::Survival(t) => apply_dataset_subcolumn_titles(&mut t.cohorts, 1, parsed_y),
-        TableArchetype::PartsOfWhole(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, 1, parsed_y),
-        TableArchetype::MultipleVariables(_) => {}
-        TableArchetype::Nested(nested) => apply_nested_subcolumn_titles(nested, parsed_y, sct),
-    }
-}
-
-fn apply_dataset_subcolumn_titles(data_sets: &mut [DataSetColumn], expected_subcols: usize, parsed_y: &[ParsedYColumn]) {
-    if expected_subcols == 0 {
-        return;
-    }
-    for (c_idx, ds) in data_sets.iter_mut().enumerate() {
-        let mut resolved = vec![String::new(); expected_subcols];
-        if let Some(col) = parsed_y.get(c_idx) {
-            for (s_idx, slot) in resolved.iter_mut().enumerate() {
-                if let Some(Some(sub_title)) = col.sub_titles.get(s_idx)
-                    && !sub_title.is_empty()
-                {
-                    *slot = sub_title.clone();
-                }
-            }
-        }
-        if resolved.iter().any(|t| !t.is_empty()) {
-            ds.subcolumn_titles = resolved;
-        }
-    }
-}
-
-fn apply_nested_subcolumn_titles(nested: &mut NestedTable, parsed_y: &[ParsedYColumn], sct: Option<&ParsedSubColumnTitles>) {
-    let mut flat_cursor = 0_usize;
-    for (g_idx, grp) in nested.groups.iter_mut().enumerate() {
-        let units = grp.subcolumn_titles.len();
-        if let Some(spec) = sct {
-            let offset = if spec.own_set { flat_cursor } else { 0 };
-            for (s_idx, slot) in grp.subcolumn_titles.iter_mut().enumerate() {
-                if let Some(title) = spec.flat.get(offset + s_idx)
-                    && !title.is_empty()
-                {
-                    *slot = title.clone();
-                }
-            }
-            flat_cursor = flat_cursor.saturating_add(units);
-        }
-        if let Some(col) = parsed_y.get(g_idx) {
-            for (s_idx, maybe_title) in col.sub_titles.iter().enumerate() {
-                if let Some(sub_title) = maybe_title
-                    && !sub_title.is_empty()
-                    && let Some(slot) = grp.subcolumn_titles.get_mut(s_idx)
-                {
-                    *slot = sub_title.clone();
-                }
             }
         }
     }

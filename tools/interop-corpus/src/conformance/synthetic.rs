@@ -401,6 +401,7 @@ pub(super) fn format_error_class(err: &curvebook_format::FormatError) -> &'stati
         FormatError::NonFiniteFloat { .. } => "NonFiniteFloat",
         FormatError::CsvParse { .. } => "CsvParse",
         FormatError::XmlParse { .. } => "XmlParse",
+        FormatError::XmlLimitExceeded { .. } => "XmlLimitExceeded",
         FormatError::XmlDepthExceeded { .. } => "XmlDepthExceeded",
         FormatError::UnsupportedFormat { .. } => "UnsupportedFormat",
         FormatError::InvalidPipeline { .. } => "InvalidPipeline",

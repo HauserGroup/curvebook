@@ -6,8 +6,9 @@ use std::sync::Arc;
 use curvebook_doc::{DataSheet, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, TableKind, Warned};
 
 use crate::archive::{
-    MAX_ARCHIVE_FILE_BYTES, is_unpacked_project_dir, open_project_bytes_with_warnings, open_project_unpacked_dir_with_warnings,
-    open_template_bytes_with_warnings, save_project_bytes, save_project_unpacked_dir, save_template_bytes, validate_data_sheet_floats,
+    MAX_ARCHIVE_FILE_BYTES, MAX_EXTERNAL_ARCHIVE_FILE_BYTES, is_unpacked_project_dir, open_project_bytes_with_warnings,
+    open_project_unpacked_dir_with_warnings, open_template_bytes_with_warnings, save_project_bytes, save_project_unpacked_dir, save_template_bytes,
+    validate_data_sheet_floats,
 };
 use crate::archive::{platform_read_regular_file, save_project_file, save_template_file};
 use crate::csv::{CsvOptions, MAX_CSV_FILE_BYTES, decode_delimited_text_bytes, export_datasheet_to_csv, import_csv_to_datasheet};
@@ -550,6 +551,10 @@ struct PrismAdapter;
 impl Importer for PrismAdapter {
     fn descriptor(&self) -> FormatDescriptor {
         DESC_PRISM
+    }
+
+    fn max_input_bytes(&self) -> usize {
+        MAX_EXTERNAL_ARCHIVE_FILE_BYTES
     }
 
     fn import_bytes(&self, bytes: &[u8], _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {

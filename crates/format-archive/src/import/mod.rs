@@ -16,9 +16,10 @@ use crate::schema::{
     ArchiveIdIndex, ExternalDocumentIndex, MAX_ARCHIVE_CELL_ATTR_RANGES, is_external_indexed_document, looks_like_external_indexed_document_bytes,
 };
 use curvebook_format_core::archive::{
-    ArchiveDocumentRef, BoundedJsonOutcome, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, StreamedDocumentOutcome,
-    clamp_peek_schema_version, count_legacy_waffle_layouts_in_json, finalize_and_migrate_streamed_document, migrate_document_json,
-    parse_bounded_json_outcome, parse_streamed_document_outcome, validate_archive_save_limits, validate_project_document_with_mode,
+    ArchiveDocumentRef, BoundedJsonOutcome, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, MAX_EXTERNAL_ARCHIVE_FILE_BYTES,
+    StreamedDocumentOutcome, clamp_peek_schema_version, count_legacy_waffle_layouts_in_json, finalize_and_migrate_streamed_document,
+    migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome, validate_archive_save_limits,
+    validate_project_document_with_mode,
 };
 use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind};
 use curvebook_format_core::image_asset::check_stored_image_asset;
@@ -48,11 +49,11 @@ pub fn import_prism_bytes(bytes: &[u8]) -> Result<ImportReport, FormatError> {
 
 /// Import a `.prism` ZIP container enforcing explicit [`ZipLimits`].
 pub fn import_prism_bytes_with_limits(bytes: &[u8], limits: ZipLimits) -> Result<ImportReport, FormatError> {
-    if bytes.len() > MAX_ARCHIVE_FILE_BYTES {
+    if bytes.len() > MAX_EXTERNAL_ARCHIVE_FILE_BYTES {
         return Err(FormatError::FileTooLarge {
             path: String::from(".prism"),
             actual_bytes: Some(bytes.len() as u64),
-            limit_bytes: MAX_ARCHIVE_FILE_BYTES,
+            limit_bytes: MAX_EXTERNAL_ARCHIVE_FILE_BYTES,
         });
     }
     if curvebook_format_pzfx::is_binary_pzf_bytes(bytes) {

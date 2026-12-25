@@ -579,7 +579,7 @@ impl<'a> EncodedXmlReader<'a> {
                 let next_event = self.event_utf8_bytes.saturating_add(encoded.len());
                 if next_event > remaining_dom {
                     let attempted = dom_cap.saturating_sub(remaining_dom).saturating_add(next_event);
-                    self.decode_error = Some(FormatError::XmlParse {
+                    self.decode_error = Some(FormatError::XmlLimitExceeded {
                         offset: char_offset,
                         reason: format!("parsed XML DOM byte length {attempted} exceeds limit {dom_cap}"),
                     });

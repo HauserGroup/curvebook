@@ -8,8 +8,7 @@ use curvebook_doc::{
     SubcolumnMode, TableArchetype, TableKind, XColumnMode,
 };
 use curvebook_format_core::{
-    CsvOptions, FormatError, ImportWarning, ImportWarningKind, MAX_XML_BYTES, MAX_XML_NODES, export_datasheet_to_csv, import_csv_to_datasheet,
-    validate_project_document,
+    CsvOptions, FormatError, ImportWarning, ImportWarningKind, export_datasheet_to_csv, import_csv_to_datasheet, validate_project_document,
 };
 use curvebook_format_pzfx::import_pzfx_str;
 
@@ -82,7 +81,7 @@ fn pzfx_hardens_plusminus_asymmetric_limits_and_missing_n_summary_modes() {
     let xml = PzfxXmlBuilder::new()
         .table(Tbl::new("xy-pm", "XY").y_format("PlusMinus").raw_child("<XColumn><d>1</d><d>2</d></XColumn>").y_col(&[], Some("SymErr"), &[&["10", "20"], &["1.5", "2.5"]]))
         .table(Tbl::new("grp-ul", "Grouped").y_format("upper-lower-limits").raw_child("<YColumn><Subcolumn><Title>Mean</Title><d>50</d></Subcolumn><Subcolumn><Title>Upper CI</Title><d>62</d></Subcolumn><Subcolumn><Title>Lower CI</Title><d>38</d></Subcolumn></YColumn>"))
-        .table(Tbl::new("col-ul-coerce", "Column").y_format("upper-lower-limits").y_col(&[], None, &[&["50"], &["38"], &["62"]]))
+        .table(Tbl::new("col-ul-coerce", "Column").y_format("upper-lower-limits").y_col(&[], None, &[&["50"], &["62"], &["38"]]))
         .table(Tbl::new("col-sd2", "Column").y_format("SEM").y_col(&[], Some("MissingN"), &[&["8"], &["0.4"]]))
         .build();
     let report = import_pzfx_str(&xml).unwrap();
@@ -126,11 +125,9 @@ fn pzfx_hardens_plusminus_asymmetric_limits_and_missing_n_summary_modes() {
         (SubcolumnMode::MeanSem, Some(8.0), Some(0.4), None)
     );
     assert!(!report.warnings.iter().any(|w| w.source == "col-sd2"), "unexpected warnings for native MeanSem: {:?}", report.warnings);
+    assert!(!report.warnings.iter().any(|w| w.source == "grp-ul"), "canonical [Center, Upper, Lower] should not warn: {:?}", report.warnings);
 
-    assert_warnings_present(
-        &report.warnings,
-        &[(Some(ImportWarningKind::CoercedValue), Some("xy-pm"), None), (Some(ImportWarningKind::CoercedValue), Some("grp-ul"), None)],
-    );
+    assert_warnings_present(&report.warnings, &[(Some(ImportWarningKind::CoercedValue), Some("xy-pm"), None)]);
 }
 
 #[test]
@@ -328,19 +325,19 @@ fn r1_s06_10_pzfx_overlong_row_titles_and_pow_slice_labels_truncate_safely() {
 
 #[test]
 fn pzfx_import_rejects_shallow_xml_element_flood_via_dom_heap_budget() {
-    let count = 700_000_usize;
-    let mut body = String::with_capacity(count * 4);
+    let count = 1_600_000_usize;
+    let mut body = String::with_capacity(count * 10);
     for _ in 0..count {
-        body.push_str("<a/>");
+        body.push_str(r#"<a x="1"/>"#);
     }
     let flood_xml = pzfx_doc(&body);
-    assert!(flood_xml.len() < MAX_XML_BYTES / 16);
-    assert!(count + 1 < MAX_XML_NODES);
+    assert!(flood_xml.len() < curvebook_format_core::xml::MAX_XML_OPAQUE_BYTES / 8);
+    assert!(count * 2 + 1 < curvebook_format_core::xml::MAX_XML_OPAQUE_NODES);
 
-    let err = import_pzfx_str(&flood_xml).expect_err("shallow <a/> flood in .pzfx must be rejected by DOM heap budget");
+    let err = import_pzfx_str(&flood_xml).expect_err("shallow element flood in .pzfx must be rejected by DOM heap budget");
     assert!(
-        matches!(err, FormatError::XmlParse { ref reason, .. } if reason.contains("DOM heap") && reason.contains("budget")),
-        "expected DOM heap budget error for .pzfx flood, got {err:?}"
+        matches!(err, FormatError::XmlLimitExceeded { ref reason, .. } if reason.contains("DOM heap") && reason.contains("budget")),
+        "expected DOM heap budget XmlLimitExceeded for .pzfx flood, got {err:?}"
     );
 
     // Ordinary `.pzfx` tables continue to import cleanly under the same DOM heap budget.

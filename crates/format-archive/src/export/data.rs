@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    Cell, CellValue, DataSetColumn, DataSheet, MultipleVariablesTable, SequenceProgression, SubcolumnMode, TableArchetype, VariableRole, XColumnMode,
-    XyTable,
+    Cell, CellValue, DataSetColumn, DataSheet, MultipleVariablesTable, SequenceProgression, SubcolumnMode, TableArchetype, TableFormatMetadata,
+    VariableRole, XColumnMode, XyTable,
 };
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ use curvebook_format_core::csv::{CsvOptions, CsvStreamWriter, format_cell_token}
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 
 use super::richtext::encode_rich_text_value;
-use super::xy_x::{ExportedXyXRow, compute_cv_sd, convert_xy_x_row, elapsed_milliseconds, format_elapsed_hms, xy_x_export_width};
+use super::xy_x::{ExportedXyXRow, compute_cv_sd, convert_xy_x_row, elapsed_milliseconds, format_elapsed_hms, x_is_date_text, xy_x_export_width};
 pub(super) use super::xy_x::{normalize_datetime_unit, requires_numeric_elapsed_x};
 use super::{ExportCtx, SCHEMA_DATA_SET};
 
@@ -23,7 +23,7 @@ pub(super) enum ExportSubcolTransform {
     Direct,
     /// CurveBook `MeanLowHigh` `[Mean, -Err, +Err]` -> `.prism` `y_plus_minus` `[Y, +Err, -Err]`.
     SwapMeanLowHigh,
-    /// CurveBook `MeanCvN` `[Mean, %CV, N]` -> `.prism` `y_cv_n` `[Mean, SD, N]`.
+    /// CurveBook `MeanCvN` `[Mean, %CV, N]` -> `.prism` `y_sd_n` `[Mean, SD, N]`.
     ConvertCvPercentToSd,
     /// CurveBook `[Center, Lower, Upper]` -> `.prism` `y_high_low` `[Center, Upper - Center, Center - Lower]`.
     ConvertLimitsToOffsets,
@@ -58,7 +58,14 @@ fn resolve_export_data_format(
         SubcolumnMode::RawReplicates(n) => ("y_replicates", Some(n), ExportSubcolTransform::Direct),
         SubcolumnMode::MeanSdN => ("y_sd_n", None, ExportSubcolTransform::Direct),
         SubcolumnMode::MeanSemN => ("y_se_n", None, ExportSubcolTransform::Direct),
-        SubcolumnMode::MeanCvN => ("y_cv_n", None, ExportSubcolTransform::ConvertCvPercentToSd),
+        SubcolumnMode::MeanCvN => {
+            warnings.push(ImportWarning::new(
+                ImportWarningKind::CoercedValue,
+                sheet_id,
+                format!("subcolumn mode MeanCvN on `{sheet_id}` converted to `y_sd_n` (SD = |Mean| * %CV / 100) for `.prism` export"),
+            ));
+            ("y_sd_n", None, ExportSubcolTransform::ConvertCvPercentToSd)
+        }
         SubcolumnMode::MeanSd => ("y_sd", None, ExportSubcolTransform::Direct),
         SubcolumnMode::MeanSem => ("y_se", None, ExportSubcolTransform::Direct),
         SubcolumnMode::MeanLowHigh => ("y_plus_minus", None, ExportSubcolTransform::SwapMeanLowHigh),
@@ -79,7 +86,7 @@ pub(super) fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) 
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
             let (data_format, reps_count, y_transform) = resolve_export_data_format(xy.y_subcolumn_mode, sheet_id, ctx.warnings);
-            let x_meta = write_xy_x_dataset(ctx, xy, sheet_id, &csv_opts)?;
+            let x_meta = write_xy_x_dataset(ctx, xy, ds.format_metadata.as_ref(), sheet_id, &csv_opts)?;
             let (y_uids, y_total_csv_width) = write_dataset_columns_json(ctx, &xy.data_sets, data_format, y_transform, &csv_opts, sheet_id)?;
             let subcol_titles_uid = write_subcol_titles_if_any(ctx, &xy.data_sets, y_transform)?;
             Ok(PreparedArchetype {
@@ -282,7 +289,7 @@ pub(super) fn stream_data_sheet_csv(
         }
         match &ds.archetype {
             TableArchetype::Xy(xy) => {
-                write_xy_x_csv_row(&mut csv, xy, r, &csv_opts);
+                write_xy_x_csv_row(&mut csv, xy, ds.format_metadata.as_ref(), r, &csv_opts);
                 write_dataset_cols_csv_row(&mut csv, &xy.data_sets, r, prepared.y_transform, &csv_opts);
             }
             TableArchetype::Column(t) => write_dataset_cols_csv_row(&mut csv, &t.data_sets, r, prepared.y_transform, &csv_opts),
@@ -326,7 +333,55 @@ fn write_cell_opt(csv: &mut CsvStreamWriter<'_>, cell: Option<&Cell>, csv_opts: 
     }
 }
 
-fn write_xy_x_csv_row(csv: &mut CsvStreamWriter<'_>, xy: &XyTable, r: usize, csv_opts: &CsvOptions) {
+/// Unit written for a date column whose label is not a time unit; the format needs one.
+const DEFAULT_DATETIME_UNIT: &str = "Hours";
+const DEFAULT_SECONDS_PER_UNIT: f64 = 3_600.0;
+
+fn xy_exports_as_date_se(xy: &XyTable, format_metadata: Option<&TableFormatMetadata>) -> bool {
+    if !matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }) {
+        return false;
+    }
+    let Some(fm) = format_metadata else {
+        return false;
+    };
+    if fm.x_error_cells.iter().any(|c| !c.is_empty() || c.excluded) {
+        return true;
+    }
+    has_calendar_x_labels(fm) && xy.x_cells.iter().filter_map(|r| r.first()).any(|c| matches!(c.value, CellValue::Text(_)))
+}
+
+fn has_calendar_x_labels(fm: &TableFormatMetadata) -> bool {
+    fm.x_time_display.as_ref().is_some_and(|td| td.is_calendar_date() && td.formatted_labels.iter().any(|s| !s.is_empty()))
+}
+
+/// Whether `.prism` export leaves out imported calendar labels. X cells are authoritative because the
+/// labels do not follow cell edits, so a table with numeric X writes its elapsed values instead.
+pub(super) fn omits_calendar_x_labels(xy: &XyTable, fm: &TableFormatMetadata) -> bool {
+    let labels = fm.x_time_display.as_ref().map_or(&[][..], |td| td.formatted_labels.as_slice());
+    matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. })
+        && has_calendar_x_labels(fm)
+        && labels
+            .iter()
+            .zip(xy.x_cells.iter())
+            .any(|(label, row)| !label.is_empty() && !row.first().is_some_and(|c| matches!(c.value, CellValue::Text(_))))
+}
+
+fn write_elapsed_or_text_cell(csv: &mut CsvStreamWriter<'_>, cell: Option<&Cell>, milliseconds_per_unit: f64, csv_opts: &CsvOptions) {
+    match cell {
+        None => csv.write_field("", false),
+        Some(c) => {
+            if let Some(hms) =
+                c.value.finite_f64().and_then(|v| elapsed_milliseconds(v, milliseconds_per_unit).map(|ms| format_elapsed_hms(ms, v < 0.0)))
+            {
+                csv.write_field(&hms, false);
+            } else {
+                write_cell_opt(csv, Some(c), csv_opts);
+            }
+        }
+    }
+}
+
+fn write_xy_x_csv_row(csv: &mut CsvStreamWriter<'_>, xy: &XyTable, format_metadata: Option<&TableFormatMetadata>, r: usize, csv_opts: &CsvOptions) {
     match &xy.x_mode {
         XColumnMode::GeneratedSequence { progression: SequenceProgression::Arithmetic, .. } => {
             // Series X occupies 0 columns in `data.csv`.
@@ -335,20 +390,15 @@ fn write_xy_x_csv_row(csv: &mut CsvStreamWriter<'_>, xy: &XyTable, r: usize, csv
             let cell = xy.materialized_x_cell_at(r);
             write_cell_opt(csv, Some(&cell), csv_opts);
         }
+        XColumnMode::DateOrElapsedTime { unit_label } if xy_exports_as_date_se(xy, format_metadata) => {
+            let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label).unwrap_or(DEFAULT_SECONDS_PER_UNIT) * 1_000.0;
+            write_elapsed_or_text_cell(csv, xy.x_cells.get(r).and_then(|row| row.first()), milliseconds_per_unit, csv_opts);
+            let second = format_metadata.and_then(|fm| fm.x_error_cells.get(r));
+            write_elapsed_or_text_cell(csv, second, milliseconds_per_unit, csv_opts);
+        }
         XColumnMode::DateOrElapsedTime { unit_label } if !requires_numeric_elapsed_x(xy, unit_label) => {
-            let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label).unwrap_or(0.0) * 1_000.0;
-            match xy.x_cells.get(r).and_then(|row| row.first()) {
-                None => csv.write_field("", false),
-                Some(cell) => {
-                    if let Some(hms) =
-                        cell.value.finite_f64().and_then(|v| elapsed_milliseconds(v, milliseconds_per_unit).map(|ms| format_elapsed_hms(ms, v < 0.0)))
-                    {
-                        csv.write_field(&hms, false);
-                    } else {
-                        write_cell_opt(csv, Some(cell), csv_opts);
-                    }
-                }
-            }
+            let milliseconds_per_unit = elapsed_unit_seconds_factor(unit_label).unwrap_or(DEFAULT_SECONDS_PER_UNIT) * 1_000.0;
+            write_elapsed_or_text_cell(csv, xy.x_cells.get(r).and_then(|row| row.first()), milliseconds_per_unit, csv_opts);
         }
         XColumnMode::DateOrElapsedTime { .. } => {
             write_cell_opt(csv, xy.x_cells.get(r).and_then(|cells| cells.first()), csv_opts);
@@ -505,15 +555,9 @@ fn build_variable_replicate_json(cells: &[Cell], decimals: Option<u8>) -> Value 
         }
     }
     let mut cell_attrs = Vec::new();
-    if !text_plain.is_empty() {
-        cell_attrs.push(json!({ "rows": format_row_ranges(&text_plain), "attributes": [] }));
-    }
-    if !text_excl.is_empty() {
-        cell_attrs.push(json!({ "rows": format_row_ranges(&text_excl), "attributes": ["EXCLUDED"] }));
-    }
-    if !num_excl.is_empty() {
-        cell_attrs.push(json!({ "rows": format_row_ranges(&num_excl), "attributes": ["NUMERIC", "EXCLUDED"] }));
-    }
+    push_row_range_attrs(&mut cell_attrs, &text_plain, json!([]));
+    push_row_range_attrs(&mut cell_attrs, &text_excl, json!(["EXCLUDED"]));
+    push_row_range_attrs(&mut cell_attrs, &num_excl, json!(["NUMERIC", "EXCLUDED"]));
     if !cell_attrs.is_empty() {
         map.insert(String::from("cellAttributes"), Value::Array(cell_attrs));
     }
@@ -564,7 +608,23 @@ fn build_variable_categories(cells: &[Cell], csv_opts: &CsvOptions) -> Vec<Value
         .collect()
 }
 
-fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv_opts: &CsvOptions) -> Result<ExportedXMeta, FormatError> {
+fn build_datetime_conversion_json(units: &str, zero_date: Option<&str>) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(String::from("units"), Value::String(units.to_owned()));
+    map.insert(String::from("flags"), json!(["ZERO_DATE", "AUTO_UNITS"]));
+    if let Some(zd) = zero_date.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert(String::from("zeroDate"), Value::String(zd.to_owned()));
+    }
+    Value::Object(map)
+}
+
+fn write_xy_x_dataset(
+    ctx: &mut ExportCtx<'_>,
+    xy: &XyTable,
+    format_metadata: Option<&TableFormatMetadata>,
+    sheet_id: &str,
+    csv_opts: &CsvOptions,
+) -> Result<ExportedXMeta, FormatError> {
     let uid = ctx.alloc.next_uid();
     let fen = ctx.alloc.next_fen_id();
     let row_count = xy.row_count();
@@ -587,7 +647,9 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             rep.insert(String::from("interval"), json!(step));
             let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
             if !excl.is_empty() {
-                rep.insert(String::from("cellAttributes"), json!([{ "rows": format_row_ranges(&excl), "attributes": ["EXCLUDED"] }]));
+                let mut cell_attrs = Vec::new();
+                push_row_range_attrs(&mut cell_attrs, &excl, json!(["EXCLUDED"]));
+                rep.insert(String::from("cellAttributes"), Value::Array(cell_attrs));
             }
             let x_json = json!({
                 "@class": "DataSet",
@@ -630,22 +692,51 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             Ok(ExportedXMeta { uid, format: "y_single", csv_width: 1 })
         }
-        XColumnMode::DateOrElapsedTime { unit_label } if !requires_numeric_elapsed_x(xy, unit_label) => {
-            let norm_units = normalize_datetime_unit(unit_label).unwrap_or("Hours");
-            let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
+        XColumnMode::DateOrElapsedTime { unit_label } if xy_exports_as_date_se(xy, format_metadata) => {
+            let norm_units = normalize_datetime_unit(unit_label).unwrap_or(DEFAULT_DATETIME_UNIT);
+            let zero_date = format_metadata.and_then(|fm| fm.x_zero_date.as_deref());
+            let has_date_text0 = xy.x_cells.iter().filter_map(|r| r.first()).any(|c| matches!(c.value, CellValue::Text(_)));
+            let has_date_text1 = format_metadata.is_some_and(|fm| fm.x_error_cells.iter().any(|c| matches!(c.value, CellValue::Text(_))));
+            let vt0 = if has_date_text0 { "date" } else { "timespan" };
+            let vt1 = if has_date_text1 || has_date_text0 { "date" } else { "timespan" };
+            let excl0 = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
+            let excl1 = format_metadata.map_or_else(Vec::new, |fm| collect_excluded_rows(fm.x_error_cells.iter()));
+            let dec = xy.x_display_decimals.map(|d| d.min(15));
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
                 "uid": uid,
                 "fenID": fen,
-                "format": "timeSpan",
+                "format": "date_se",
                 "attributes": ["DS_ATTR_X"],
                 "title": encode_rich_text_value(&xy.x_title),
-                "dateTimeConversion": { "units": norm_units, "flags": ["ZERO_DATE", "AUTO_UNITS"] },
-                "replicates": [build_replicate_json("timespan", xy.x_display_decimals.map(|d| d.min(15)), row_count, &excl)]
+                "dateTimeConversion": build_datetime_conversion_json(norm_units, zero_date),
+                "replicates": [
+                    build_replicate_json(vt0, dec, row_count, &excl0),
+                    build_replicate_json(vt1, dec, row_count, &excl1)
+                ]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
-            Ok(ExportedXMeta { uid, format: "timeSpan", csv_width: 1 })
+            Ok(ExportedXMeta { uid, format: "date_se", csv_width: 2 })
+        }
+        XColumnMode::DateOrElapsedTime { unit_label } if !requires_numeric_elapsed_x(xy, unit_label) => {
+            let norm_units = normalize_datetime_unit(unit_label).unwrap_or(DEFAULT_DATETIME_UNIT);
+            let zero_date = format_metadata.and_then(|fm| fm.x_zero_date.as_deref());
+            let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
+            let (format, value_type) = if x_is_date_text(xy) { ("date", "date") } else { ("timeSpan", "timespan") };
+            let x_json = json!({
+                "@class": "DataSet",
+                "$id": SCHEMA_DATA_SET,
+                "uid": uid,
+                "fenID": fen,
+                "format": format,
+                "attributes": ["DS_ATTR_X"],
+                "title": encode_rich_text_value(&xy.x_title),
+                "dateTimeConversion": build_datetime_conversion_json(norm_units, zero_date),
+                "replicates": [build_replicate_json(value_type, xy.x_display_decimals.map(|d| d.min(15)), row_count, &excl)]
+            });
+            ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
+            Ok(ExportedXMeta { uid, format, csv_width: 1 })
         }
         XColumnMode::DateOrElapsedTime { unit_label } => {
             let unit = unit_label.trim();
@@ -755,7 +846,7 @@ fn write_dataset_columns_json(
             ctx.warnings.push(ImportWarning::new(
                 ImportWarningKind::CoercedValue,
                 sheet_id,
-                format!("MeanCvN row with Mean = 0 on `{sheet_id}` converted to SD = 0 in `.prism` `y_cv_n` export"),
+                format!("MeanCvN row with Mean = 0 on `{sheet_id}` converted to SD = 0 in `.prism` `y_sd_n` export"),
             ));
         }
         if acc.warned_overflow {
@@ -980,27 +1071,24 @@ fn collect_excluded_rows<'a>(cells: impl Iterator<Item = &'a Cell>) -> Vec<usize
     cells.enumerate().filter_map(|(r, c)| c.excluded.then_some(r)).collect()
 }
 
-fn format_row_ranges(rows: &[usize]) -> String {
-    if rows.is_empty() {
-        return String::new();
-    }
-    let mut parts = Vec::new();
+fn push_row_range_attrs(dest: &mut Vec<Value>, rows: &[usize], attributes: Value) {
     let mut iter = rows.iter().copied();
     let Some(mut start) = iter.next() else {
-        return String::new();
+        return;
     };
     let mut prev = start;
     for r in iter {
         if r == prev + 1 {
             prev = r;
         } else {
-            parts.push(if start == prev { format!("{start}") } else { format!("{start}~{prev}") });
+            let span = if start == prev { format!("{start}") } else { format!("{start}~{prev}") };
+            dest.push(json!({ "rows": span, "attributes": attributes }));
             start = r;
             prev = r;
         }
     }
-    parts.push(if start == prev { format!("{start}") } else { format!("{start}~{prev}") });
-    parts.join(",")
+    let span = if start == prev { format!("{start}") } else { format!("{start}~{prev}") };
+    dest.push(json!({ "rows": span, "attributes": attributes }));
 }
 
 pub(super) fn build_replicate_json(value_type: &str, decimals: Option<u8>, row_count: usize, excluded_rows: &[usize]) -> Value {
@@ -1022,10 +1110,9 @@ pub(super) fn build_replicate_json(value_type: &str, decimals: Option<u8>, row_c
         map.insert(String::from("lastRow"), json!(row_count - 1));
     }
     if !excluded_rows.is_empty() {
-        map.insert(
-            String::from("cellAttributes"),
-            Value::Array(vec![json!({ "rows": format_row_ranges(excluded_rows), "attributes": ["EXCLUDED"] })]),
-        );
+        let mut cell_attrs = Vec::new();
+        push_row_range_attrs(&mut cell_attrs, excluded_rows, json!(["EXCLUDED"]));
+        map.insert(String::from("cellAttributes"), Value::Array(cell_attrs));
     }
     Value::Object(map)
 }

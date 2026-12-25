@@ -938,10 +938,10 @@ impl ExternalInfoSheetJson {
                 };
                 let name = cobj.get("name").map(|v| parse_rich_text_value(v).1).unwrap_or_default();
                 let trimmed = name.trim();
-                if trimmed.is_empty() {
+                let value = cobj.get("value").map(|v| parse_rich_text_value(v).1).unwrap_or_default();
+                if trimmed.is_empty() && value.trim().is_empty() {
                     continue;
                 }
-                let value = cobj.get("value").map(|v| parse_rich_text_value(v).1).unwrap_or_default();
                 constants.push((trimmed.to_owned(), value));
             }
         }

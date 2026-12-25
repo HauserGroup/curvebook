@@ -124,9 +124,9 @@ fn issue_59_pzfx_distinguishes_thousands_separators_from_decimal_commas() {
             expect_warning: Some(("od-3dec", None)),
         },
         Case {
-            label: "zero_ctx_thousands",
+            label: "zero_ctx_decimal_comma",
             table_xml: r#"<Table ID="counts-0" TableType="Column"><Title>Raw Counts</Title><YColumn><Title>Count</Title><Subcolumn><d>500</d><d>1,000</d><d>2,500</d></Subcolumn></YColumn></Table>"#,
-            expected_cols: &[&[500.0, 1000.0, 2500.0]],
+            expected_cols: &[&[500.0, 1.0, 2.5]],
             expect_warning: Some(("counts-0", Some("2"))),
         },
     ];

@@ -536,6 +536,8 @@ mod fifo_and_oversized_file_guards {
         let big_archive = dir.child("oversized.curvebook");
         create_sparse_file(&big_archive, (MAX_ARCHIVE_FILE_BYTES as u64).saturating_add(1))?;
         let big_archive_str = big_archive.display().to_string();
+        let big_external = dir.child("oversized.prism");
+        create_sparse_file(&big_external, (curvebook_format::MAX_EXTERNAL_ARCHIVE_FILE_BYTES as u64).saturating_add(1))?;
 
         let mut base = Session::from_document(ProjectDocument::new("Oversized Matrix")?);
         base.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }))?;
@@ -545,7 +547,7 @@ mod fifo_and_oversized_file_guards {
             ("table.importTidyLong", json!({ "path": big_csv_str })),
             ("table.pasteLink", json!({ "target_sheet_id": "d1", "source_path": big_csv_str })),
             ("table.importPzfx", json!({ "path": big_pzfx_str })),
-            ("table.importPrism", json!({ "path": big_archive_str })),
+            ("table.importPrism", json!({ "path": big_external.display().to_string() })),
             ("project.open", json!({ "path": big_archive_str })),
             ("project.instantiateTemplate", json!({ "path": big_archive_str })),
         ] {

@@ -248,6 +248,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FormatError::NonFiniteFloat { location: String::from("y[0]") },
         FormatError::CsvParse { line: 3, reason: String::from("quote") },
         FormatError::XmlParse { offset: 12, reason: String::from("eof") },
+        FormatError::XmlLimitExceeded { offset: 12, reason: String::from("DOM heap budget exceeded") },
         FormatError::XmlDepthExceeded { depth: 200, max: 128 },
         FormatError::UnsupportedFormat { reason: String::from("unknown") },
         FormatError::InvalidPipeline { reason: String::from("bad") },
@@ -279,6 +280,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | FormatError::UnsupportedFormat { .. } => ErrorCode::UnsupportedFormat,
             FormatError::ZipBomb { .. }
             | FormatError::FileTooLarge { .. }
+            | FormatError::XmlLimitExceeded { .. }
             | FormatError::XmlDepthExceeded { .. }
             | FormatError::JournalLimitExceeded { .. }
             | FormatError::WorksheetRangeExceeded { .. } => ErrorCode::ResourceLimit,

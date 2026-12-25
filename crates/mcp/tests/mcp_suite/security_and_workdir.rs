@@ -16,7 +16,8 @@ use curvebook_doc::{
 };
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_format::{
-    FormatRegistry, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES, save_project_bytes, save_project_unpacked_dir,
+    FormatRegistry, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_EXTERNAL_ARCHIVE_FILE_BYTES, MAX_XML_OPAQUE_BYTES, save_project_bytes,
+    save_project_unpacked_dir,
 };
 use curvebook_mcp::{GuiSessionHost, McpServerState, ToolCallError, call_tool, dispatch_json_value, list_gui_tools, list_tools_for_state};
 use serde_json::{Value, json};
@@ -93,7 +94,7 @@ fn r1_x1_03_mcp_open_file_rejects_oversized_inputs_before_allocation() -> BoxRes
         ("huge.pzfx", MAX_XML_OPAQUE_BYTES),
         ("huge.curvebook", MAX_ARCHIVE_FILE_BYTES),
         ("huge.cbtemplate", MAX_ARCHIVE_FILE_BYTES),
-        ("huge.prism", MAX_ARCHIVE_FILE_BYTES),
+        ("huge.prism", MAX_EXTERNAL_ARCHIVE_FILE_BYTES),
     ] {
         let p = dir.child(name);
         create_sparse_file(&p, (cap as u64).saturating_add(1))?;

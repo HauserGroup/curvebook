@@ -104,7 +104,17 @@ pub(super) fn normalize_datetime_unit(unit_label: &str) -> Option<&'static str> 
     }
 }
 
+/// Whether *X* holds only text, as calendar dates do; elapsed times are numbers.
+pub(super) fn x_is_date_text(xy: &XyTable) -> bool {
+    let mut filled = xy.x_cells.iter().filter_map(|r| r.first()).filter(|c| !c.is_empty()).peekable();
+    filled.peek().is_some() && filled.all(|c| matches!(c.value, CellValue::Text(_)))
+}
+
 pub(super) fn requires_numeric_elapsed_x(xy: &XyTable, unit_label: &str) -> bool {
+    // Dates do not depend on the unit label, so an unknown one must not turn them into plain numbers.
+    if x_is_date_text(xy) {
+        return false;
+    }
     let Some(secs_per_unit) = elapsed_unit_seconds_factor(unit_label) else {
         return true;
     };

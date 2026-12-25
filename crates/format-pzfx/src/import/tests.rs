@@ -83,6 +83,8 @@ fn estimate_table_cells_matches_allocated_cell_slots_across_all_archetypes() {
             cols: x_cols,
             sub_stats: Vec::new(),
             is_text_x: x_res.is_text_x,
+            is_start_end_date: x_res.is_start_end_date,
+            has_end_dates: false,
         };
         let parsed_y: Vec<ParsedYColumn> = table_el
             .children_named("YColumn")
@@ -138,10 +140,10 @@ fn estimate_table_cells_rejects_usize_overflow_cleanly() {
         .collect();
     let x_mode = XColumnMode::default();
     let err = estimate_table_cells(TableKind::Xy, SubcolumnMode::RawReplicates(512), &x_mode, &parsed_y, usize::MAX).unwrap_err();
-    assert!(matches!(err, FormatError::XmlParse { offset: 0, .. }));
+    assert!(matches!(err, FormatError::XmlLimitExceeded { offset: 0, .. }));
 
     let surv_err = estimate_table_cells(TableKind::Survival, SubcolumnMode::Single, &x_mode, &parsed_y, usize::MAX).unwrap_err();
-    assert!(matches!(surv_err, FormatError::XmlParse { offset: 0, .. }));
+    assert!(matches!(surv_err, FormatError::XmlLimitExceeded { offset: 0, .. }));
 }
 
 #[test]
@@ -225,5 +227,5 @@ fn r1_s06_04_widens_compatible_tables_and_warns_when_subcolumns_discarded() {
         rows_xml.push_str(&format!("<YColumn Subcolumns=\"500\"><Title>Y{c}</Title></YColumn>"));
     }
     let budget_xml = format!("<PrismFile><Table ID=\"budget-widen\" TableType=\"XY\">{rows_xml}</Table></PrismFile>");
-    assert!(matches!(import_pzfx_str(&budget_xml), Err(FormatError::XmlParse { offset: 0, .. })));
+    assert!(matches!(import_pzfx_str(&budget_xml), Err(FormatError::XmlLimitExceeded { offset: 0, .. })));
 }
