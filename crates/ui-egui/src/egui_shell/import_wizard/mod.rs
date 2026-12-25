@@ -476,7 +476,7 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         w.row_match_drop_column = preset.row_match_drop_column;
         wiz.delimiter = preset.delimiter;
         wiz.decimal_separator = preset.decimal_separator;
-        wiz.set_header_rows(usize::from(preset.propagate_title_header));
+        wiz.choose_header_rows(usize::from(preset.propagate_title_header));
         wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
         wiz.filter.parse_asterisk_exclusions = preset.parse_asterisk_exclusions;
         wiz.placement.mode = preset.placement_mode;

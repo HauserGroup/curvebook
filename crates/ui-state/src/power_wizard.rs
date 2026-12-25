@@ -208,6 +208,9 @@ pub struct PowerWizardState {
     pub survival_event_prob_set: bool,
     #[serde(default)]
     pub survival_event_prob_group2: Option<f64>,
+    /// `(original, inverted)` hazard ratio while a one-sided direction holds the inverted value.
+    #[serde(skip)]
+    pub inverted_hazard_ratio: Option<(f64, f64)>,
     #[serde(default)]
     pub survival_method: SurvivalPowerMethod,
     #[serde(default)]
@@ -292,6 +295,7 @@ impl Default for PowerWizardState {
             survival_event_prob: default_survival_event_prob(),
             survival_event_prob_set: true,
             survival_event_prob_group2: None,
+            inverted_hazard_ratio: None,
             survival_method: SurvivalPowerMethod::Schoenfeld,
             target_events: None,
             retrodesign_enabled: false,
@@ -335,8 +339,13 @@ impl PowerWizardState {
     }
 
     /// Align effect sign/direction with `one_sided_greater` when switching to a one-sided hypothesis (`CB-1902`).
+    ///
+    /// An inverted hazard ratio is restored exactly once the tail no longer requires the inversion.
     pub fn align_effect_direction_for_tail(&mut self) {
         if self.two_tailed || !self.family.supports_one_sided() {
+            if self.family == PowerTestFamily::LogRankSurvival {
+                self.undo_hazard_ratio_inversion();
+            }
             return;
         }
         let want_negative = !self.one_sided_greater;
@@ -366,14 +375,34 @@ impl PowerWizardState {
                 }
             }
             PowerTestFamily::LogRankSurvival => {
-                if self.survival_hazard_ratio.is_finite() && self.survival_hazard_ratio > 0.0 {
-                    let hr = self.survival_hazard_ratio;
-                    if (want_negative && hr > 1.0) || (!want_negative && hr < 1.0) {
-                        self.survival_hazard_ratio = (1.0 / hr).clamp_or_lo(0.10, 5.0);
-                    }
+                let hr = self.survival_hazard_ratio;
+                let wrong_direction = (want_negative && hr > 1.0) || (!want_negative && hr < 1.0);
+                if hr.is_finite() && hr > 0.0 && wrong_direction && !self.undo_hazard_ratio_inversion() {
+                    let inverted = (1.0 / hr).clamp_or_lo(0.10, 5.0);
+                    self.set_hazard_ratio_and_event_probs(inverted);
+                    self.inverted_hazard_ratio = Some((hr, inverted));
                 }
             }
             PowerTestFamily::OneWayAnova | PowerTestFamily::ChiSquare => {}
+        }
+    }
+
+    /// Set the hazard ratio and recompute the group-2 event probability that depends on it.
+    fn set_hazard_ratio_and_event_probs(&mut self, hazard_ratio: f64) {
+        self.survival_hazard_ratio = hazard_ratio;
+        if self.survival_event_prob_set {
+            self.sync_survival_proportions();
+        }
+    }
+
+    /// Restore the hazard ratio that a tail switch inverted, unless it was edited since.
+    fn undo_hazard_ratio_inversion(&mut self) -> bool {
+        match self.inverted_hazard_ratio.take() {
+            Some((original, inverted)) if inverted.to_bits() == self.survival_hazard_ratio.to_bits() => {
+                self.set_hazard_ratio_and_event_probs(original);
+                true
+            }
+            _ => false,
         }
     }
 

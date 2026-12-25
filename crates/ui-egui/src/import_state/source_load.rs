@@ -26,8 +26,21 @@ impl ImportState {
         let detected_hdr = detect_delimited_header_rows(&text, &detected);
         self.set_header_rows(detected_hdr);
         self.detected_header_rows = detected_hdr;
+        self.header_rows_chosen = false;
         self.raw_text = text;
         self.touch();
+    }
+
+    /// Detect the header rows of the typed or pasted source text under the current delimiter and
+    /// decimal separator, unless the user already chose them.
+    pub fn redetect_header_rows(&mut self) {
+        if self.header_rows_chosen {
+            return;
+        }
+        let opts = CsvOptions { delimiter: self.delimiter, decimal_separator: self.decimal_separator, ..CsvOptions::csv() };
+        let detected_hdr = detect_delimited_header_rows(&self.raw_text, &opts);
+        self.set_header_rows(detected_hdr);
+        self.detected_header_rows = detected_hdr;
     }
 
     /// Open the 5-stage Import & Paste Special / Paste Link wizard.

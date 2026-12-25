@@ -784,3 +784,167 @@ fn placeholder_and_disabled_control_contrast_tokens_meet_thresholds() {
         }
     }
 }
+
+fn edit_params_driver(source: &str, kind: AnalysisKind) -> EguiHumanPathDriver<'static, ShellTestState> {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 900.0);
+    open_create_analysis(&mut driver, AnalysisSpec::new("res-edit", source, kind).expect("spec"));
+    driver
+}
+
+fn scroll_dialog_to(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
+    for _ in 0..12 {
+        if has_widget(driver, wid) {
+            return Ok(());
+        }
+        let center = driver.state().dialog_rect_pt.ok_or("no dialog")?.center();
+        driver.wheel_at(center, egui::vec2(0.0, -120.0))?;
+    }
+    Err(format!("`{wid}` never scrolled into view"))
+}
+
+#[test]
+fn familywise_alpha_stepper_moves_on_every_click_and_keeps_confidence_in_step() -> TestRes {
+    let mut driver = edit_params_driver("ds-anova", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()));
+    driver.click_widget_id("edit.tab.multiple_comparisons")?;
+    let read = |d: &EguiHumanPathDriver<'_, ShellTestState>| {
+        let spec = d.state().app.canvas_dialogs.edit_params.draft.clone().expect("draft");
+        (spec.kind.multiplicity_spec().expect("multiplicity").threshold, spec.confidence_level.percent())
+    };
+    for (button, alpha) in [("inc", 0.06), ("inc", 0.07), ("dec", 0.06)] {
+        let wid = format!("edit.mult_threshold.{button}");
+        scroll_dialog_to(&mut driver, &wid)?;
+        driver.click_widget_id(&wid)?;
+        let (threshold, confidence) = read(&driver);
+        assert!((threshold - alpha).abs() < 1e-9, "alpha after {button}: {threshold}, expected {alpha}");
+        assert!((confidence - (1.0 - alpha) * 100.0).abs() < 1e-6, "confidence after {button}: {confidence}");
+    }
+    Ok(())
+}
+
+#[test]
+fn trying_rout_and_returning_to_least_squares_stops_removing_outliers() -> TestRes {
+    let fit = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    let mut driver = edit_params_driver("ds-xy", AnalysisKind::NonlinearRegression(Box::new(fit)));
+    let handling = |d: &EguiHumanPathDriver<'_, ShellTestState>| match d.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|s| &s.kind) {
+        Some(AnalysisKind::NonlinearRegression(f)) => f.effective_outlier_handling(),
+        other => panic!("expected a nonlinear draft, got {other:?}"),
+    };
+    driver.click_widget_id("fit.tab.weight")?;
+    scroll_dialog_to(&mut driver, "fit.method.rout")?;
+    driver.click_widget_id("fit.method.rout")?;
+    assert_eq!(handling(&driver), curvebook_doc::OutlierHandling::Eliminate);
+    driver.click_widget_id("fit.method.ls")?;
+    assert_eq!(handling(&driver), curvebook_doc::OutlierHandling::None);
+    Ok(())
+}
+
+fn paste_into_source_box(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, text: &str) -> TestRes {
+    driver.click_widget_id("import_paste.input.csv")?;
+    driver.dispatch_events(vec![Event::Paste(text.to_owned())]);
+    driver.run_settled();
+    assert_eq!(driver.state().app.grid.import.raw_text, text);
+    Ok(())
+}
+
+#[test]
+fn text_pasted_into_the_import_source_box_keeps_a_numeric_first_row_as_data() -> TestRes {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 900.0);
+    let header_rows = |d: &EguiHumanPathDriver<'_, ShellTestState>| d.state().app.grid.import.header_rows;
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    paste_into_source_box(&mut driver, "1\t10\n2\t20\n")?;
+    assert_eq!(header_rows(&driver), 0, "numeric first row");
+
+    // Text that only splits into numbers under another delimiter is judged again after picking it.
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    paste_into_source_box(&mut driver, "1;10\n2;20\n")?;
+    driver.click_widget_id("import_paste.delim.semi")?;
+    assert_eq!(header_rows(&driver), 0, "numeric first row after choosing the delimiter");
+
+    // Leaving the clipboard for an internal sheet and coming back judges the text again.
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    paste_into_source_box(&mut driver, "Dose\tResponse\n1\t10\n")?;
+    assert_eq!(header_rows(&driver), 1, "titles in the first row");
+    driver.click_widget_id("import_paste.source.internal_data")?;
+    assert_eq!(header_rows(&driver), 0);
+    driver.click_widget_id("import_paste.source.clipboard")?;
+    assert_eq!(header_rows(&driver), 1, "titles after switching origin back");
+    Ok(())
+}
+
+#[test]
+fn typing_in_the_import_source_box_never_replaces_a_header_choice_made_by_the_user() -> TestRes {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 900.0);
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    paste_into_source_box(&mut driver, "2023\t2024\n1\t10\n")?;
+    driver.click_widget_id("import_paste.opt.propagate_headers")?;
+    assert_eq!(driver.state().app.grid.import.header_rows, 1);
+    driver.click_widget_id("import_paste.input.csv")?;
+    driver.type_text("3")?;
+    assert_eq!(driver.state().app.grid.import.header_rows, 1);
+    driver.click_widget_id("import_paste.delim.comma")?;
+    assert_eq!(driver.state().app.grid.import.header_rows, 1);
+    Ok(())
+}
+
+fn manage_variables_driver() -> Result<EguiHumanPathDriver<'static, ShellTestState>, String> {
+    let mut mv = MultipleVariablesTable::new(2, 2).map_err(err_str)?;
+    for (var, title, levels) in [(0, "Sex", ["M", "F"]), (1, "Arm", ["Ctrl", "Drug"])] {
+        mv.variables[var].title = title.to_owned();
+        mv.variables[var].lock_role(VariableRole::Categorical);
+        mv.variables[var].cells = levels.map(Cell::text).to_vec().into();
+    }
+    let mut doc = ProjectDocument::new("Recodes").map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new("ds-mv", "MV", TableArchetype::MultipleVariables(mv)).map_err(err_str)?).map_err(err_str)?;
+    let mut driver = make_doc_driver(doc, 1280.0, 900.0);
+    push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::new("ds-mv"), column: Some(0) })?;
+    Ok(driver)
+}
+
+fn first_variable_levels(driver: &EguiHumanPathDriver<'_, ShellTestState>) -> Vec<String> {
+    let sheet = driver.state().app.document().data_sheet(&SheetId::new("ds-mv")).expect("ds-mv");
+    let TableArchetype::MultipleVariables(mv) = &sheet.archetype else { panic!("expected a multiple variables table") };
+    mv.variables[0].cells.iter().map(|c| c.active_text().unwrap_or_default().to_owned()).collect()
+}
+
+#[test]
+fn a_recode_with_only_the_old_level_typed_does_not_blank_that_level() -> TestRes {
+    for visit_other_variable in [false, true] {
+        let mut driver = manage_variables_driver()?;
+        set_textbox(&mut driver, "mv_formula.vars.recode_from.input", "M")?;
+        if visit_other_variable {
+            driver.click_widget_id("mv_formula.vars.col.1")?;
+        }
+        driver.click_widget_id("modal.ok")?;
+        assert_eq!(first_variable_levels(&driver), ["M", "F"], "visited the other variable: {visit_other_variable}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_recode_typed_before_visiting_another_variable_is_shown_and_can_be_cleared() -> TestRes {
+    let mut driver = manage_variables_driver()?;
+    set_textbox(&mut driver, "mv_formula.vars.recode_from.input", "M")?;
+    set_textbox(&mut driver, "mv_formula.vars.recode_to.input", "Male")?;
+    click_seq(&mut driver, &["mv_formula.vars.col.1", "mv_formula.vars.col.0"])?;
+    let preview = widget_label(&driver, "mv_formula.vars.recode_preview")?;
+    assert!(preview.contains("M -> Male"), "pending recode is not shown: {preview}");
+    driver.click_widget_id("mv_formula.vars.recode_clear")?;
+    assert_eq!(widget_label(&driver, "mv_formula.vars.recode_preview")?, "No staged recodes");
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(first_variable_levels(&driver), ["M", "F"]);
+    Ok(())
+}
+
+#[test]
+fn a_level_rename_typed_before_visiting_another_variable_is_shown_and_can_be_typed_back() -> TestRes {
+    let rename = "mv_formula.vars.level_rename.0";
+    let mut driver = manage_variables_driver()?;
+    driver.click_widget_id("mv_formula.vars.level.0")?;
+    set_textbox(&mut driver, rename, "Male")?;
+    click_seq(&mut driver, &["mv_formula.vars.col.1", "mv_formula.vars.col.0", "mv_formula.vars.level.0"])?;
+    assert_eq!(driver.state().views.manage_vars_modal.rename_draft, "Male", "pending rename is shown in the box");
+    set_textbox(&mut driver, rename, "M")?;
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(first_variable_levels(&driver), ["M", "F"]);
+    Ok(())
+}

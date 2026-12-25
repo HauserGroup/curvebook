@@ -357,6 +357,35 @@ pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, mut an
     apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
 }
 
+/// Run `update` on the inertial camera of the focused pane's figure and draw that figure there.
+///
+/// The camera starts from the pan the pane shows and the result is limited to the same bounds as a
+/// pointer drag, so callers can report `pan_zoom.pan_pt` as the position on screen.
+pub(crate) fn apply_focused_pan<R>(app: &mut UiApp, update: impl FnOnce(&mut curvebook_tools::PanZoomInertiaState) -> R) -> R {
+    let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
+    let figure = target_sid.filter(|id| app.document().graph_sheet(id).is_some() || app.document().layout_sheet(id).is_some());
+    let Some(sheet_id) = figure else {
+        return update(&mut app.canvas_dialogs.pan_zoom);
+    };
+    let slot = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    let mut view = std::mem::take(slot);
+    super::sync_canvas_sheet_viewport_state(&mut view, app.document(), &app.canvas_dialogs, &sheet_id);
+    app.canvas_dialogs.pan_zoom.pan_pt = view.pan_pt.map(f64::from);
+    let out = update(&mut app.canvas_dialogs.pan_zoom);
+    let mut pan = app.canvas_dialogs.pan_zoom.pan_pt;
+    if let Some([mx, my]) = view.last_max_pan_pt.map(|m| m.map(f64::from)) {
+        pan = [pan[0].clamp_or_lo(-mx, mx), pan[1].clamp_or_lo(-my, my)];
+    }
+    app.canvas_dialogs.pan_zoom.pan_pt = pan;
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        view.pan_pt = pan.map(|v| v as f32);
+    }
+    let slot = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    *slot = view;
+    out
+}
+
 /// Default logical display density (points per physical inch) when physical monitor size is unknown.
 pub const DEFAULT_SCREEN_PPI: f32 = 96.0;
 

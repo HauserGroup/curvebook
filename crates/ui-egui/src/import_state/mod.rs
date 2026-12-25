@@ -107,6 +107,9 @@ pub struct ImportState {
     pub header_rows: usize,
     #[serde(default = "default_header_rows")]
     pub detected_header_rows: usize,
+    /// Whether the user (or a saved preset) picked `header_rows`, so later detection leaves it alone.
+    #[serde(skip)]
+    pub header_rows_chosen: bool,
     pub has_row_titles: bool,
 
     // --- XLSX Workbook Options ---
@@ -181,6 +184,7 @@ impl Default for ImportState {
             decimal_separator: default_decimal_separator(),
             header_rows: default_header_rows(),
             detected_header_rows: default_header_rows(),
+            header_rows_chosen: false,
             has_row_titles: false,
             xlsx_sheets: Vec::new(),
             xlsx_tables: Vec::new(),
@@ -231,5 +235,11 @@ impl ImportState {
     pub fn set_header_rows(&mut self, rows: usize) {
         self.header_rows = rows;
         self.placement.propagate_title_header = rows > 0;
+    }
+
+    /// Set a header row count picked by the user, which later detection must not replace.
+    pub fn choose_header_rows(&mut self, rows: usize) {
+        self.set_header_rows(rows);
+        self.header_rows_chosen = true;
     }
 }

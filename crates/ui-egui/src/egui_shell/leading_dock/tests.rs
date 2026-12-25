@@ -644,17 +644,61 @@ fn cb_1890_drag_drop_adjusts_downward_and_maps_filtered_target_to_full_section()
     nav.sync_from_document(&doc);
     let target_d = nav.folders.iter().flat_map(|f| f.entries.iter()).find(|e| e.sheet_id.as_str() == "d").expect("entry d").clone();
     // Dragging A (full index 0) onto D (full index 3) must send final index 2 -> [B, C, A, D].
-    let outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 3);
-    assert_eq!(outcome, state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2 });
+    let outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 3, state::DropEdge::Above);
+    assert_eq!(outcome, state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2, edge: state::DropEdge::Above });
 
     // Even when a search filter puts D at display_index 1, full section index still maps to 2.
-    let filtered_outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 1);
-    assert_eq!(filtered_outcome, state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2 });
+    let filtered_outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 1, state::DropEdge::Above);
+    assert_eq!(
+        filtered_outcome,
+        state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2, edge: state::DropEdge::Above }
+    );
 
     // Verify engine produces [b, c, a, d].
     let mut sess = curvebook_engine::Session::from_document(doc);
     sess.execute("sheet.reorder", json!({ "sheet_id": "a", "index": 2 }))?;
     let ids: Vec<&str> = sess.document().data_sheets.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, vec!["b", "c", "a", "d"]);
+    Ok(())
+}
+
+#[test]
+fn every_other_row_is_a_reorder_target_and_the_last_row_reaches_the_end_of_the_section() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+    use state::DropEdge::{Above, Below};
+
+    let ids = ["a", "b", "c", "d"];
+    let mut doc = ProjectDocument::new("Reorder")?;
+    for id in ids {
+        doc.data_sheets.push(DataSheet::new(
+            SheetId::new(id),
+            id,
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+        )?);
+    }
+    let mut nav = crate::workspace_nav::WorkspaceNavState::default();
+    nav.sync_from_document(&doc);
+    // (dragged, hovered, pointed edge) -> (drawn edge, order after the drop)
+    for (drag, target, pointed, drawn, expected) in [
+        ("a", "d", Below, Below, "bcda"),
+        ("a", "d", Above, Above, "bcad"),
+        ("a", "c", Below, Below, "bcad"),
+        ("a", "b", Above, Below, "bacd"),
+        ("a", "b", Below, Below, "bacd"),
+        ("d", "a", Above, Above, "dabc"),
+        ("d", "a", Below, Below, "adbc"),
+        ("d", "c", Below, Above, "abdc"),
+    ] {
+        let entry = nav.folders.iter().flat_map(|f| f.entries.iter()).find(|e| e.sheet_id.as_str() == target).ok_or("entry")?;
+        let outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new(drag)), entry, 0, pointed);
+        let state::DragDropOutcome::ReorderCandidate { target_index, edge, .. } = outcome else {
+            return Err(format!("{drag} onto {target} ({pointed:?}) is not a drop target").into());
+        };
+        assert_eq!(edge, drawn, "{drag} onto {target} ({pointed:?})");
+        let mut sess = curvebook_engine::Session::from_document(doc.clone());
+        sess.execute("sheet.reorder", json!({ "sheet_id": drag, "index": target_index }))?;
+        let order: String = sess.document().data_sheets.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, expected, "{drag} onto {target} ({pointed:?})");
+    }
     Ok(())
 }

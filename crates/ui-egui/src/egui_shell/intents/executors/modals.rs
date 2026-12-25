@@ -451,8 +451,9 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             app.canvas_dialogs.edit_params.active_tab = tab;
         }
         UiIntent::SetEditParamsConfidence { level } => {
-            if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
-                spec.confidence_level = level;
+            // Also moves the familywise alpha, which must equal `1 - confidence` outside FDR methods.
+            if app.canvas_dialogs.edit_params.draft.is_some() {
+                app.canvas_dialogs.edit_params.set_confidence_percent(level.percent()).map_err(|e| EngineError::new(e.to_string()))?;
             }
         }
         UiIntent::SelectRetargetSource { target_data_sheet_id } => {

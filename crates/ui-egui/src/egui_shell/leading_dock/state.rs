@@ -101,10 +101,17 @@ pub enum NavigatorTreeNode {
     Sheet(SheetId),
 }
 
+/// Edge of the hovered navigator row where a dragged sheet will land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropEdge {
+    Above,
+    Below,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DragDropOutcome {
     None,
-    ReorderCandidate { section: SheetSection, target_index: usize },
+    ReorderCandidate { section: SheetSection, target_index: usize, edge: DropEdge },
     RetargetCompatible,
     RetargetIncompatible,
 }

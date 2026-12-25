@@ -41,8 +41,8 @@ pub use state::{
     ImageTransformGestureState, InlineTextBoxEditState, LayoutPanelDragState, actual_print_size_scale,
 };
 pub(crate) use state::{
-    apply_focused_actual_print_size_zoom, apply_focused_manual_zoom, apply_focused_pinch_zoom, apply_pane_pinch_zoom, focused_canvas_view,
-    focused_pane_sheet_and_slot, reset_focused_zoom_to_fit, step_focused_manual_zoom,
+    apply_focused_actual_print_size_zoom, apply_focused_manual_zoom, apply_focused_pan, apply_focused_pinch_zoom, apply_pane_pinch_zoom,
+    focused_canvas_view, focused_pane_sheet_and_slot, reset_focused_zoom_to_fit, step_focused_manual_zoom,
 };
 pub use task_bar::{KeyedPlace, TaskBarPlace};
 

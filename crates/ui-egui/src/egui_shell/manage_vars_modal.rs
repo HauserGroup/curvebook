@@ -198,6 +198,51 @@ fn upsert_level_rename(entries: &mut Vec<(String, String)>, from: &str, to: &str
 }
 
 impl ManageVarsModalEguiState {
+    /// Merge the typed level rename and From/To recode boxes into `pairs`.
+    ///
+    /// Typing a level's own name back cancels its pending rename. A recode without a target would
+    /// blank the level, so it only counts once the user presses Stage.
+    fn merge_typed_recodes(&self, pairs: &mut Vec<(String, String)>) {
+        if let Some(level) = self.selected_level.as_deref() {
+            let renamed = self.rename_draft.trim();
+            if renamed == level {
+                pairs.retain(|(from, _)| from != level);
+            } else if !renamed.is_empty() {
+                upsert_level_rename(pairs, level, renamed);
+            }
+        }
+        if let Some((from, to)) = self.typed_recode() {
+            upsert_level_rename(pairs, from, to);
+        }
+    }
+
+    /// The From/To recode boxes, once both are filled with different names.
+    fn typed_recode(&self) -> Option<(&str, &str)> {
+        let (from, to) = (self.recode_from_draft.trim(), self.recode_to_draft.trim());
+        (!from.is_empty() && !to.is_empty() && from != to).then_some((from, to))
+    }
+
+    /// Keep the typed recodes of variable `key` while another variable is shown.
+    fn stage_typed_recodes(&mut self, key: (SheetId, usize)) {
+        let mut pairs = self.staged_level_renames.remove(&key).unwrap_or_default();
+        self.merge_typed_recodes(&mut pairs);
+        if !pairs.is_empty() {
+            self.staged_level_renames.insert(key, pairs);
+        }
+        self.recode_from_draft.clear();
+        self.recode_to_draft.clear();
+    }
+
+    /// Select `level` for editing, showing the rename already pending for it, if any.
+    fn begin_level_rename(&mut self, key: &(SheetId, usize), level: &str) {
+        self.synced_level_key = Some(level.to_owned());
+        self.rename_draft = self
+            .staged_level_renames
+            .get(key)
+            .and_then(|pairs| pairs.iter().find(|(from, _)| from == level))
+            .map_or_else(|| level.to_owned(), |(_, to)| to.clone());
+    }
+
     /// Reset all transient edit drafts, recode inputs, and filter/search state when the modal
     /// closes or switches to a different sheet (`CB-1928`).
     pub(crate) fn clear_transient_drafts(&mut self) {
@@ -234,21 +279,7 @@ fn stage_active_manage_var_title_draft(app: &UiApp, mv_ctx: Option<(&DataSheet, 
             state.staged_title_unit_drafts.insert((ds.id.clone(), col), (state.title_draft.clone(), state.unit_draft.clone()));
         }
     }
-    if let Some(sel_lvl) = state.selected_level.as_deref() {
-        let trimmed = state.rename_draft.trim();
-        if !trimmed.is_empty() && trimmed != sel_lvl {
-            let entry = state.staged_level_renames.entry((ds.id.clone(), col)).or_default();
-            upsert_level_rename(entry, sel_lvl, trimmed);
-        }
-    }
-    let recode_from = state.recode_from_draft.trim();
-    let recode_to = state.recode_to_draft.trim();
-    if !recode_from.is_empty() && recode_from != recode_to {
-        let entry = state.staged_level_renames.entry((ds.id.clone(), col)).or_default();
-        upsert_level_rename(entry, recode_from, recode_to);
-        state.recode_from_draft.clear();
-        state.recode_to_draft.clear();
-    }
+    state.stage_typed_recodes((ds.id.clone(), col));
 }
 
 /// Build atomic commit commands for `Manage Variables` (`OK` / `Enter`) (`AUD-10-22`, `AUD-10-43`, `CB-1838`).
@@ -281,19 +312,7 @@ pub(super) fn build_manage_vars_ok_commands(app: &UiApp) -> Vec<(String, serde_j
             upsert_level_rename(target, from, to);
         }
     }
-    if let Some(sel_lvl) = state.selected_level.as_deref() {
-        let trimmed = state.rename_draft.trim();
-        if !trimmed.is_empty() && trimmed != sel_lvl {
-            let target = recodes_by_col.entry(col).or_default();
-            upsert_level_rename(target, sel_lvl, trimmed);
-        }
-    }
-    let recode_from = state.recode_from_draft.trim();
-    let recode_to = state.recode_to_draft.trim();
-    if !recode_from.is_empty() && recode_from != recode_to {
-        let target = recodes_by_col.entry(col).or_default();
-        upsert_level_rename(target, recode_from, recode_to);
-    }
+    state.merge_typed_recodes(recodes_by_col.entry(col).or_default());
     for (staged_col, pairs) in app.grid.variables_dialog.all_staged_recodes_by_col() {
         let target = recodes_by_col.entry(staged_col).or_default();
         for (from, to) in pairs {
@@ -439,19 +458,7 @@ pub fn render_manage_vars_modal(
                                     .insert((prev_sid.clone(), prev_col), (state.title_draft.clone(), state.unit_draft.clone()));
                             }
                         }
-                        if let Some(sel_lvl) = state.selected_level.as_deref() {
-                            let trimmed = state.rename_draft.trim();
-                            if !trimmed.is_empty() && trimmed != sel_lvl {
-                                let entry = state.staged_level_renames.entry((prev_sid.clone(), prev_col)).or_default();
-                                upsert_level_rename(entry, sel_lvl, trimmed);
-                            }
-                        }
-                        let recode_from = state.recode_from_draft.trim();
-                        let recode_to = state.recode_to_draft.trim();
-                        if !recode_from.is_empty() && recode_from != recode_to {
-                            let entry = state.staged_level_renames.entry((prev_sid, prev_col)).or_default();
-                            upsert_level_rename(entry, recode_from, recode_to);
-                        }
+                        state.stage_typed_recodes((prev_sid, prev_col));
                     }
                     state.synced_sheet_col = Some((ds.id.clone(), sel_col));
                     state.selected_level = None;
@@ -1007,9 +1014,12 @@ fn render_detail_bulk_recode_section(
     ui.horizontal_wrapped(|row| {
         let pending_draft_from = state.recode_from_draft.trim().to_owned();
         let pending_draft_to = state.recode_to_draft.trim().to_owned();
-        let has_pending_draft = !pending_draft_from.is_empty();
-        let can_apply = !ds.frozen && (!vd.recode_mappings.is_empty() || has_pending_draft);
-        let can_clear = !ds.frozen && (!vd.recode_mappings.is_empty() || has_pending_draft || !pending_draft_to.is_empty());
+        let has_pending_draft = state.typed_recode().is_some();
+        // Recodes typed earlier and kept while another variable was shown (`stage_typed_recodes`).
+        let key = (ds.id.clone(), sheet.col);
+        let has_staged = !vd.recode_mappings.is_empty() || state.staged_level_renames.get(&key).is_some_and(|pairs| !pairs.is_empty());
+        let can_apply = !ds.frozen && (has_staged || has_pending_draft);
+        let can_clear = !ds.frozen && (has_staged || !pending_draft_from.is_empty() || !pending_draft_to.is_empty());
         let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some("Stage or enter at least one recode mapping first"));
         let clear_reason = frozen_reason.or_else(|| (!can_clear).then_some("No staged or typed recode mapping to clear"));
         let clear_r =
@@ -1024,6 +1034,9 @@ fn render_detail_bulk_recode_section(
         if clear_r.clicked() {
             state.recode_from_draft.clear();
             state.recode_to_draft.clear();
+            if state.staged_level_renames.remove(&key).is_some() {
+                state.synced_level_key = None;
+            }
             intents.push(UiIntent::ClearManageVarRecodes);
         }
         let mut apply_spec = crate::egui_shell::ui_kit::ButtonSpec::new("Apply Recodes").with_enabled(can_apply);
@@ -1040,6 +1053,11 @@ fn render_detail_bulk_recode_section(
             );
         }
         if apply_clicked {
+            for (from, to) in state.staged_level_renames.remove(&key).unwrap_or_default() {
+                if !vd.recode_mappings.iter().any(|(staged, _)| *staged == from) {
+                    intents.push(UiIntent::StageManageVarRecode { from, to });
+                }
+            }
             if has_pending_draft {
                 intents.push(UiIntent::StageManageVarRecode { from: pending_draft_from, to: pending_draft_to });
                 state.recode_from_draft.clear();
@@ -1047,9 +1065,12 @@ fn render_detail_bulk_recode_section(
             }
             intents.push(UiIntent::ApplyManageVarRecodes { sheet_id: ds.id.clone() });
         }
-        let mut preview_mappings = vd.recode_mappings.clone();
-        if !state.recode_from_draft.trim().is_empty() {
-            upsert_level_rename(&mut preview_mappings, state.recode_from_draft.trim(), state.recode_to_draft.trim());
+        let mut preview_mappings = state.staged_level_renames.get(&key).cloned().unwrap_or_default();
+        for (from, to) in &vd.recode_mappings {
+            upsert_level_rename(&mut preview_mappings, from, to);
+        }
+        if let Some((from, to)) = state.typed_recode() {
+            upsert_level_rename(&mut preview_mappings, from, to);
         }
         let preview_txt = if preview_mappings.is_empty() {
             String::from("No staged recodes")

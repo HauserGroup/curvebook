@@ -8,7 +8,7 @@ use crate::grid_view::parse_localized_number_input;
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::{PendingUiIntents, UiIntent};
 use super::helpers::{TransformModalCtx, modal_text_field};
-use super::state::TransformModalsEguiState;
+use super::state::{SimulateDraft, TransformModalsEguiState};
 
 pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpec, intents: &mut PendingUiIntents) {
     if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
@@ -41,6 +41,27 @@ pub(super) fn default_params_for_equation(equation_id: &str, preset: &crate::i18
     if preset.decimal_separator == '.' { en.to_owned() } else { en.replace('.', &preset.decimal_separator.to_string()) }
 }
 
+/// Default `(X min, X max)` text for `equation_id`: log concentrations, except where X itself is a
+/// concentration and cannot be negative.
+const fn default_x_range_for_equation(equation_id: &str) -> (&'static str, &'static str) {
+    if equation_id.eq_ignore_ascii_case("michaelis_menten") { ("0", "50") } else { ("-9", "-3") }
+}
+
+/// Switch to preset `equation_id`, replacing parameters and X range only while they are untouched defaults.
+pub(super) fn choose_simulate_preset(draft: &mut SimulateDraft, equation_id: &str, preset: &crate::i18n::LocalePreset) {
+    let previous = draft.equation_id_draft.trim().to_owned();
+    let cur_params = draft.params_draft.trim();
+    if cur_params.is_empty() || cur_params == default_params_for_equation(&previous, preset) {
+        draft.params_draft = default_params_for_equation(equation_id, preset);
+    }
+    if (draft.x_min_draft.trim(), draft.x_max_draft.trim()) == default_x_range_for_equation(&previous) {
+        let (x_min, x_max) = default_x_range_for_equation(equation_id);
+        draft.x_min_draft = x_min.to_owned();
+        draft.x_max_draft = x_max.to_owned();
+    }
+    draft.equation_id_draft = equation_id.to_owned();
+}
+
 pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let from_edit = cx.from_edit;
@@ -63,12 +84,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     form.section_title("Equation Preset & Curve Expression");
     let eq_items = SIMULATE_PRESETS.map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id));
     if let Some(eq_id) = form.radio_grid(eq_items, |eq| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq)) {
-        let prev_default = default_params_for_equation(&state.simulate.equation_id_draft, &app.locale_preset);
-        let cur_params = state.simulate.params_draft.trim();
-        if cur_params.is_empty() || cur_params == prev_default {
-            state.simulate.params_draft = default_params_for_equation(eq_id, &app.locale_preset);
-        }
-        state.simulate.equation_id_draft = eq_id.to_owned();
+        choose_simulate_preset(&mut state.simulate, eq_id, &app.locale_preset);
         changed = true;
     }
 

@@ -10,7 +10,7 @@ use super::super::analysis_catalog::{
 };
 use super::super::edit_params::toggle_sorted_col;
 use super::candidates::{collect_result_tab_candidates, collect_variable_candidates};
-use super::{AnalyzeDialogState, AnalyzeDuplicateChoice, DoseResponseXScale, DuplicateChoice, VariableCandidate};
+use super::{AnalyzeDialogState, AnalyzeDuplicateChoice, DoseResponseXScale, DuplicateChoice, ResponseChoice, VariableCandidate};
 
 impl AnalyzeDialogState {
     /// Resolve the active `duplicate_choice` / `duplicate_target_id` into an engine [`ToolCommandIntent`].
@@ -104,6 +104,10 @@ impl AnalyzeDialogState {
             self.show_all_analyses = true;
         }
         if entering_pcr {
+            self.response_before_pcr = Some(ResponseChoice {
+                explicit: self.explicit_response_column,
+                flagged: self.variable_candidates.iter().find(|c| c.is_response).map(|c| c.col_index),
+            });
             self.selected_data_sets.clear();
             self.mv_corr.clear_pca_selection();
             for cand in &mut self.variable_candidates {
@@ -111,8 +115,12 @@ impl AnalyzeDialogState {
             }
         } else if leaving_pcr {
             self.mv_corr.pcr_outcome_column = None;
-            for cand in &mut self.variable_candidates {
-                cand.is_response = false;
+            // The PCR outcome must not carry over, but the response chosen before PCR must survive.
+            if let Some(before) = self.response_before_pcr.take() {
+                self.explicit_response_column = before.explicit;
+                for cand in &mut self.variable_candidates {
+                    cand.is_response = Some(cand.col_index) == before.flagged;
+                }
             }
             if self.selected_data_sets.is_empty() {
                 for cand in &mut self.variable_candidates {

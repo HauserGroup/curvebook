@@ -328,6 +328,9 @@ pub struct ExportFigureState {
     pub open_folder_after_export: bool,
     #[serde(default)]
     pub dimension_clamp_note: Option<String>,
+    /// Whether width, height or a journal preset was set since the size was last seeded from a sheet.
+    #[serde(skip)]
+    pub size_chosen: bool,
 }
 
 impl Default for ExportFigureState {
@@ -343,6 +346,7 @@ impl Default for ExportFigureState {
             lock_aspect_ratio: true,
             open_folder_after_export: false,
             dimension_clamp_note: None,
+            size_chosen: false,
         }
     }
 }
@@ -416,10 +420,35 @@ impl ExportFigureState {
         self.width_px = w;
         self.height_px = h;
         self.dimension_clamp_note = note;
+        self.size_chosen = false;
+    }
+
+    /// Pixel size for `sheet_id` in a batch export opened from `reference_id`.
+    ///
+    /// A size the user chose (typed, or a journal width) applies to every sheet: with the aspect
+    /// locked each sheet gets that width and its own proportional height, otherwise exactly the
+    /// chosen width and height. An untouched size only describes `reference_id`, so each sheet then
+    /// keeps its own size at the chosen DPI.
+    #[must_use]
+    pub fn batch_dimensions_px(&self, doc: &curvebook_doc::ProjectDocument, reference_id: &SheetId, sheet_id: &SheetId) -> (u32, u32) {
+        let mut out = self.clone();
+        out.seed_from_sheet(doc, reference_id);
+        // One point of slack absorbs rounding when a DPI change rescaled the seeded size.
+        let slack = u32::from(self.dpi.max(72)).div_ceil(72);
+        let chosen = self.size_chosen || out.width_px.abs_diff(self.width_px) > slack || out.height_px.abs_diff(self.height_px) > slack;
+        out.width_px = self.width_px;
+        out.height_px = self.height_px;
+        if chosen {
+            out.set_width_preserving_aspect(self.width_px, self.target_aspect_ratio(doc, sheet_id));
+        } else {
+            out.seed_from_sheet(doc, sheet_id);
+        }
+        (out.width_px, out.height_px)
     }
 
     /// Update `width_px` and, when `lock_aspect_ratio` is active, proportionally scale `height_px`.
     pub fn set_width_preserving_aspect(&mut self, width_px: u32, aspect_ratio: f64) {
+        self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
             let raw_w = f64::from(width_px);
             let raw_h = raw_w / aspect_ratio;
@@ -438,6 +467,7 @@ impl ExportFigureState {
 
     /// Update `height_px` and, when `lock_aspect_ratio` is active, proportionally scale `width_px`.
     pub fn set_height_preserving_aspect(&mut self, height_px: u32, aspect_ratio: f64) {
+        self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
             let raw_h = f64::from(height_px);
             let raw_w = raw_h * aspect_ratio;
