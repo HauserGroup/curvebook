@@ -26,6 +26,7 @@ use cox_sheet::{
     CoxDesignSpec, CoxSheetFormatOpts, append_cox_nested_comparison, append_cox_ph_diagnostics, append_cox_ph_scalars_and_tabs,
     append_cox_profile_curves, append_cox_snell_and_covariate_tabs, build_cox_design_subjects, cell_has_entry,
 };
+pub use km_sheet::executed_survival_multiplicity_method;
 use km_sheet::{
     KmComparisonOpts, KmEndpointData, KmFormatOpts, MvKmSpec, append_km_endpoint_comparisons, append_km_rmst_tab, extract_mv_km_cohorts,
     partition_km_comparison_endpoints,

@@ -1115,6 +1115,77 @@ fn supersample_eliminates_adjacent_shape_seam() {
     }
 }
 
+/// Darkness summed over one pixel column (`horizontal = false`) or row, as whole-pixel ink per line.
+fn supersampled_ink_profile(width_pt: f64, at_pt: f64, dpi: u16, horizontal: bool) -> Vec<f64> {
+    let mut scene = ChartScene::new("ss-line", "SupersampleLine", 40.0, 40.0, Some(Rgba8::WHITE));
+    let (a, b) =
+        if horizontal { (PointPt::new(0.0, at_pt), PointPt::new(40.0, at_pt)) } else { (PointPt::new(at_pt, 0.0), PointPt::new(at_pt, 40.0)) };
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(a, b),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, width_pt)),
+        clip: None,
+    });
+    let px = 40 * u32::from(dpi) / 72;
+    let target = RenderTargetSpec { width_px: px, height_px: px, dpi };
+    let img = render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+        .expect("supersampled line");
+    let mid = px / 2;
+    (0..px)
+        .map(|i| {
+            let (x, y) = if horizontal { (mid, i) } else { (i, mid) };
+            1.0 - f64::from(img.rgba[((y * px + x) * 4) as usize]) / 255.0
+        })
+        .collect()
+}
+
+#[test]
+fn supersampled_straight_lines_cover_whole_output_pixels() {
+    // CB-2024: snapping to the doubled grid left axis lines half covering two output pixels.
+    for horizontal in [false, true] {
+        for at_pt in [10.0, 10.25, 10.5, 10.75, 20.1] {
+            for (width_pt, dpi, expected_px) in [(1.0, 72, 1.0), (0.75, 144, 2.0), (1.0, 216, 3.0)] {
+                let ink = supersampled_ink_profile(width_pt, at_pt, dpi, horizontal);
+                assert!(ink.iter().all(|&v| v < 0.01 || v > 0.99), "blurred {width_pt} pt line at {at_pt} pt, {dpi} dpi: {ink:?}");
+                assert!((ink.iter().sum::<f64>() - expected_px).abs() < 0.05, "line width at {at_pt} pt, {dpi} dpi: {ink:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn supersampled_thin_diagonal_lines_never_break_up() {
+    // CB-2026: the hard coverage threshold erased samples of strokes thinner than one sample.
+    let mut scene = ChartScene::new("ss-hair", "Hairline", 60.0, 60.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(0.0, 5.3), PointPt::new(60.0, 48.9)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.2)),
+        clip: None,
+    });
+    let target = RenderTargetSpec { width_px: 60, height_px: 60, dpi: 72 };
+    let img = render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+        .expect("hairline render");
+    for x in 1..59usize {
+        let ink: f64 = (0..60usize).map(|y| 1.0 - f64::from(img.rgba[(y * 60 + x) * 4]) / 255.0).sum();
+        assert!((0.15..0.6).contains(&ink), "hairline column {x} has uneven ink {ink}");
+    }
+}
+
+#[test]
+fn small_text_snaps_by_whole_pixels_across_zero() {
+    // CB-2025: `round()` sends 0.5 up but -0.5 down, so panning across zero moved text by two pixels.
+    let snapped_x = |tx: f64| tx + small_text_snap_delta_px(tx, 20.0, 8.0, 0.0, Affine::IDENTITY).0;
+    let snapped_y = |ty: f64| ty + small_text_snap_delta_px(10.0, ty, 8.0, 0.0, Affine::IDENTITY).1;
+    for start in [-3.5, -3.25, -2.75] {
+        for step in 0..6 {
+            let at = start + f64::from(step);
+            assert_eq!(snapped_x(at + 1.0) - snapped_x(at), 1.0, "x pan step from {at}");
+            assert_eq!(snapped_y(at + 1.0) - snapped_y(at), 1.0, "y pan step from {at}");
+        }
+    }
+}
+
 #[test]
 fn scene_renderer_reuses_buffers_and_matches_stateless_and_multithreaded() {
     use curvebook_text::ExportTypography;

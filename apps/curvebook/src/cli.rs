@@ -244,7 +244,9 @@ pub(crate) fn parse_args_with_all_env(
         cli_frame_latency.as_deref(),
         env_frame_latency,
     )?;
-    if cfg.presentation.has_override() {
+    // A command-line override must reach a process of its own. Environment overrides are standing
+    // settings that every launch shares, so they leave file handoff and crash recovery alone.
+    if cli_present_mode.is_some() || cli_frame_latency.is_some() {
         cfg.new_instance = true;
     }
     apply_env_control_overrides(&mut cfg, env_port, env_token)?;
@@ -332,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn presentation_cli_flags_and_env_precedence_imply_new_instance() -> Result<(), String> {
+    fn presentation_cli_flags_imply_new_instance_but_env_does_not() -> Result<(), String> {
         assert!(USAGE.contains("--present-mode") && USAGE.contains("--frame-latency"));
 
         // Default launch without presentation overrides leaves new_instance = false.
@@ -359,12 +361,12 @@ mod tests {
         assert_eq!(cli_eq.presentation, PresentationConfig { mode: Some(PresentModeChoice::NoVsync), frame_latency: Some(3), source: "cli" });
         assert!(cli_eq.new_instance);
 
-        // Env-only override also implies new_instance = true.
+        // Env-only override applies the presentation settings without changing the launch mode.
         let CliAction::Launch(env_only) = parse_args_with_all_env(&sv(&[]), None, None, None, Some("autovsync"), None)? else {
             return Err(String::from("expected Launch"));
         };
         assert_eq!(env_only.presentation, PresentationConfig { mode: Some(PresentModeChoice::AutoVsync), frame_latency: None, source: "env" });
-        assert!(env_only.new_instance);
+        assert!(!env_only.new_instance);
 
         // Latency-only override implies new_instance = true.
         let CliAction::Launch(latency_only) = parse_args_with_all_env(&sv(&["--frame-latency=1"]), None, None, None, None, None)? else {

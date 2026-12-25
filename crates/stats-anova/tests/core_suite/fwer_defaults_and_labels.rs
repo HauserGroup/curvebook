@@ -461,3 +461,52 @@ fn rank_posthoc_labels_match_executed_correction_and_missing_rm_reports_reml_ass
     assert!(assump.explanation.contains("MAR"), "explanation={}", assump.explanation);
     assert!(!assump.explanation.contains("classical F assumes sphericity"), "explanation={}", assump.explanation);
 }
+
+#[test]
+fn repeated_measures_none_emits_no_pairwise_tab_with_or_without_sphericity_correction() {
+    use curvebook_doc::ColumnDesignHint;
+
+    let sheet = crate::common::col_sheet_hint(
+        "rm-none",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[("A", &[10.0, 11.0, 9.5, 12.0, 10.5, 11.0]), ("B", &[14.0, 15.5, 13.5, 16.0, 15.0, 14.2]), ("C", &[20.0, 21.0, 19.0, 24.0, 20.5, 19.5])],
+    );
+    for geisser_greenhouse in [false, true] {
+        let run = |method| {
+            let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse });
+            spec.multiplicity.method = method;
+            run_kind(&sheet, AnalysisKind::OneWayAnova(spec)).expect("repeated-measures ANOVA")
+        };
+        let none = run(MultiplicityMethod::None);
+        assert!(none.pairwise_comparisons.is_empty(), "gg={geisser_greenhouse}: {:?}", none.pairwise_comparisons);
+        assert!(!none.tabs.iter().any(|t| t.kind == curvebook_doc::ResultTabKind::MultipleComparisons), "gg={geisser_greenhouse}");
+        assert_eq!(run(MultiplicityMethod::HolmSidak).pairwise_comparisons.len(), 3, "gg={geisser_greenhouse}");
+    }
+}
+
+#[test]
+fn factorial_reml_rejects_unequal_variance_follow_ups() {
+    use curvebook_doc::{Cell, FactorialAnovaSpec, RepeatedMeasuresDesign, TableArchetype};
+    use curvebook_stats_core::error::StatsError;
+
+    let mut sheet = crate::common::build_grouped_grid("reml-gh", 2, 3, 5);
+    let TableArchetype::Grouped(table) = &mut sheet.archetype else { panic!("grouped fixture") };
+    table.data_sets[2].cells[1][4] = Cell::empty();
+    let run = |method| {
+        let mut spec = FactorialAnovaSpec {
+            mixed_effects_reml: true,
+            fit_reml_on_missing: true,
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            ..Default::default()
+        };
+        spec.multiplicity.method = method;
+        run_kind(&sheet, AnalysisKind::FactorialAnova(spec))
+    };
+    for method in [MultiplicityMethod::GamesHowell, MultiplicityMethod::TamhaneT2, MultiplicityMethod::DunnettT3] {
+        let err = run(method).expect_err("one pooled covariance cannot support an unequal-variance procedure");
+        assert!(matches!(err, StatsError::IncompatibleAnalysisSpec { .. }), "{method:?}: {err:?}");
+    }
+    for method in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::Sidak] {
+        assert!(!run(method).expect("supported follow-up").pairwise_comparisons.is_empty(), "{method:?}");
+    }
+}

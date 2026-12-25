@@ -8,11 +8,11 @@ use curvebook_chart::scales::LegendEntry;
 use curvebook_chart::scene::{ChartScene, PathCmd, ScenePrimitive};
 use curvebook_chart::{compile_graph, compile_layout, merge_and_dedupe_legend_entries, preflight_check_scene};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AspectMode, AxisSlot, AxisSpec, Cell, ColorChannelMapping, CurveSamplePoint, DataSheet, FigureStyleProfile,
-    FittedCurveOverlay, GraphSheet, GraphicalDataObject, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LegendMode,
-    LinearRegressionSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument, ProtrusionGridSpec, Protrusions,
-    RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SharedLegendPosition, SharedLegendSpec, SheetId,
-    SizeChannelMapping, SubcolumnMode, TableArchetype, XyTable,
+    AnalysisKind, AnalysisSpec, AspectMode, AxisSlot, AxisSpec, Cell, ColorChannelMapping, ConstantValue, CurveSamplePoint, DataSheet,
+    FigureStyleProfile, FittedCurveOverlay, GraphSheet, GraphicalDataObject, GridPanelPlacement, InfoSheet, JournalWidthPreset, LayoutItem,
+    LayoutSheet, LayoutSpec, LegendMode, LinearRegressionSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
+    PageOrientation, PhysicalUnit, ProjectDocument, ProtrusionGridSpec, Protrusions, RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode,
+    ResultSheet, ResultStatus, SharedLegendPosition, SharedLegendSpec, SheetId, SizeChannelMapping, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::SpanWeight;
@@ -849,5 +849,104 @@ fn panel_metrics_are_keyed_by_layout_item_position() -> Result<(), Box<dyn std::
             assert_eq!(layout.spec.items.get(m.panel_index).map(LayoutItem::id), Some(m.panel_id.as_str()), "grid={grid}: {m:?}");
         }
     }
+    Ok(())
+}
+
+fn count_plain_text(scene: &ChartScene, label: &str) -> usize {
+    scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == label)).count()
+}
+
+fn legend_cut_off_warnings(scene: &ChartScene) -> usize {
+    scene.warnings.iter().filter(|w| w.code == "shared_legend_entries_cut_off").count()
+}
+
+#[test]
+fn tall_side_legend_continues_in_extra_columns_and_warns_only_when_entries_do_not_fit() -> TestResult {
+    let compile_series = |n: usize, position: SharedLegendPosition| -> TestResult<(Vec<String>, ChartScene)> {
+        let titles: Vec<String> = (0..n).map(|i| format!("Dose {i:02}")).collect();
+        let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut doc = ProjectDocument::default();
+        let (d, g, _) = make_xy_panel_doc("tall", &refs, 1.0, false)?;
+        doc.add_data_sheet(d)?;
+        doc.add_graph_sheet(g.clone())?;
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        (spec.width, spec.height, spec.unit) = (170.0, 60.0, PhysicalUnit::Millimeters);
+        spec.orientation = PageOrientation::Landscape;
+        spec.protrusion_grid = grid_spec(vec![GridPanelPlacement::new("p", 0, 0)]);
+        spec.protrusion_grid.tight_fit = false;
+        spec.shared_legend = SharedLegendSpec { enabled: true, position, ..SharedLegendSpec::default() };
+        spec.items = vec![live_graph("p", &g, DocRectPt::new(0.0, 0.0, 220.0, 120.0))];
+        let scene = compile_layout(&LayoutSheet::new(SheetId::new("lay-tall"), "Tall", spec)?, &doc)?;
+        Ok((titles, scene))
+    };
+    for position in [SharedLegendPosition::Right, SharedLegendPosition::Left] {
+        let (titles, scene) = compile_series(18, position)?;
+        let missing: Vec<&String> = titles.iter().filter(|t| count_plain_text(&scene, t) != 1).collect();
+        assert!(missing.is_empty(), "{position:?} legend lost {missing:?}");
+        assert_eq!(legend_cut_off_warnings(&scene), 0, "{:?}", scene.warnings);
+    }
+    let (_, crowded) = compile_series(80, SharedLegendPosition::Right)?;
+    assert_eq!(legend_cut_off_warnings(&crowded), 1, "entries that cannot fit must be reported: {:?}", crowded.warnings);
+    Ok(())
+}
+
+#[test]
+fn shared_legend_expands_info_hooks_per_panel_before_merging() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let mut items = Vec::new();
+    for (idx, (prefix, compound)) in [("i1", "Aspirin"), ("i2", "Ibuprofen"), ("i3", "Aspirin")].into_iter().enumerate() {
+        let (mut d, mut g, _) = make_xy_panel_doc(prefix, &["Y"], 1.0, false)?;
+        let mut info = InfoSheet::new_preseeded(SheetId::new(format!("info-{prefix}")), "Info")?;
+        info.set_constant("Compound", ConstantValue::Text(compound.to_owned()), None)?;
+        d.info_sheet_id = Some(info.id.clone());
+        g.spec.series[0].legend_label = Some(String::from("{{info:Compound}}"));
+        items.push(live_graph(prefix, &g, DocRectPt::new(150.0 * idx as f64, 0.0, 130.0, 120.0)));
+        doc.add_info_sheet(info)?;
+        doc.add_data_sheet(d)?;
+        doc.add_graph_sheet(g)?;
+    }
+    let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    spec.shared_legend = SharedLegendSpec { enabled: true, position: SharedLegendPosition::Bottom, ..SharedLegendSpec::default() };
+    spec.items = items;
+    let scene = compile_layout(&LayoutSheet::new(SheetId::new("lay-info"), "Info", spec)?, &doc)?;
+    assert_eq!((count_plain_text(&scene, "Aspirin"), count_plain_text(&scene, "Ibuprofen")), (1, 1));
+    // Different compounds also take different vocabulary colours across the panels.
+    let swatch = |label: &str| -> Option<Rgba8> {
+        let at = scene.primitives.iter().position(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == label))?;
+        scene.primitives[..at].iter().rev().find_map(|p| match p {
+            ScenePrimitive::Path { fill: Some(f), .. } => Some(f.color),
+            ScenePrimitive::Path { stroke: Some(s), .. } => Some(s.color),
+            _ => None,
+        })
+    };
+    assert!(swatch("Aspirin").is_some());
+    assert_ne!(swatch("Aspirin"), swatch("Ibuprofen"));
+    Ok(())
+}
+
+#[test]
+fn protrusion_grid_panel_letters_follow_grid_cells_not_stored_bounds() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d, g, _) = make_xy_panel_doc("swap", &["A1"], 1.0, false)?;
+    doc.add_data_sheet(d)?;
+    doc.add_graph_sheet(g.clone())?;
+    let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    // Stored left-to-right as first, second; the grid draws them the other way round.
+    spec.items =
+        vec![live_graph("first", &g, DocRectPt::new(0.0, 0.0, 180.0, 120.0)), live_graph("second", &g, DocRectPt::new(200.0, 0.0, 180.0, 120.0))];
+    spec.protrusion_grid = grid_spec(vec![GridPanelPlacement::new("first", 0, 1), GridPanelPlacement::new("second", 0, 0)]);
+    let layout = LayoutSheet::new(SheetId::new("lay-swap"), "Swap", spec)?;
+    let scene = compile_layout(&layout, &doc)?;
+    let badge_x = |letter: &str| {
+        scene.primitives.iter().find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == letter && t.rich.spans.iter().any(|s| s.weight == SpanWeight::Bold) => {
+                Some(t.anchor_pt.x)
+            }
+            _ => None,
+        })
+    };
+    let (a, b) = (badge_x("A").ok_or("no A")?, badge_x("B").ok_or("no B")?);
+    assert!(a < b, "left panel must be A: A at {a}, B at {b}");
+    assert_eq!(curvebook_chart::multivariate_layout::layout_panel_badges(&layout), [Some(String::from("B")), Some(String::from("A"))]);
     Ok(())
 }

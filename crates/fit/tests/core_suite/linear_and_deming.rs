@@ -4,6 +4,7 @@
 
 use crate::common::exec_lin;
 use crate::common::exec_lin_res;
+use crate::common::exec_nl;
 use crate::common::find_tab;
 use crate::common::nl_fast;
 use crate::common::xy_pts;
@@ -12,9 +13,11 @@ use crate::common::xy_sheet_single;
 use curvebook_doc::AnalysisKind;
 use curvebook_doc::AnalysisSpec;
 use curvebook_doc::Cell;
+use curvebook_doc::ChecklistStatus;
 use curvebook_doc::CiBound;
 use curvebook_doc::DataSheet;
 use curvebook_doc::LinearRegressionSpec;
+use curvebook_doc::NonlinearFitSpec;
 use curvebook_doc::ResultCell;
 use curvebook_doc::SheetId;
 use curvebook_doc::SubcolumnMode;
@@ -905,4 +908,24 @@ fn deming_duplicate_pair_repeatability_matches_r_4_6_1_oracle_and_edge_cases() {
         execute_linear_analysis(&spec, &bad_spec, &ds_single),
         Err(FitError::InvalidParameter { name: "deming_error_from_duplicates", .. })
     ));
+}
+
+#[test]
+fn new_fits_never_report_an_assumption_as_passed() {
+    let xs: Vec<f64> = (0..12).map(f64::from).collect();
+    let noise = [0.3, -0.2, 0.1, -0.4, 0.2, 0.35, -0.3, 0.05, -0.1, 0.25, -0.25, 0.15];
+    let line: Vec<f64> = xs.iter().zip(noise).map(|(x, e)| 2.0 + 1.5 * x + e).collect();
+    let decay: Vec<f64> = xs.iter().zip(noise).map(|(x, e)| 10.0 + 90.0 * (-0.35 * x).exp() + e).collect();
+
+    let line_sheet = xy_sheet_single("xy-line", "Line", "Obs", &xs, &line);
+    let spec = AnalysisSpec::new("res-line", "xy-line", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("spec");
+    let linear = execute_analysis(&spec, &line_sheet, &HookContext::default()).expect("linear fit");
+    let nonlinear = exec_nl(
+        &xy_sheet_single("xy-decay", "Decay", "Obs", &xs, &decay),
+        NonlinearFitSpec { identify_unstable_parameters: true, ..nl_fast("one_phase_decay") },
+    );
+    for res in [&linear, &nonlinear] {
+        assert!(res.checklist.iter().any(|c| c.status == ChecklistStatus::Info), "{:?}", res.checklist);
+        assert!(res.checklist.iter().all(|c| c.status != ChecklistStatus::Pass), "{:?}", res.checklist);
+    }
 }

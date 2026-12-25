@@ -13,8 +13,8 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use curvebook_stats_core::multiplicity::{adjust_holm_sidak, adjust_sidak};
 use curvebook_stats_survival::survival::{
-    CoxSubject, compare_rmst_groups, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, kaplan_meier_rmst_group, log_rank_trend_test,
-    two_cohort_hazard_ratio,
+    CoxSubject, compare_rmst_groups, compare_survival_curves, cox_ph_regression, executed_survival_multiplicity_method, kaplan_meier_curve,
+    kaplan_meier_rmst_group, log_rank_trend_test, two_cohort_hazard_ratio,
 };
 use curvebook_stats_survival::{StatsError, run_survival_and_cif_analysis as run_analysis};
 use curvebook_testkit::oracle::CaseFile;
@@ -1425,4 +1425,71 @@ fn compare_rmst_groups_validates_inputs_and_guards_ratio_ci_overflow() {
     let cmp = compare_rmst_groups(&make_grp("A", 1e-4, 1.0), &make_grp("B", 1.0, 0.1), ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(cmp.ratio.is_some());
     assert_eq!(cmp.ratio_ci, None, "overflowing RMST ratio CI must be omitted as None");
+}
+
+#[test]
+fn pairwise_log_rank_names_the_executed_adjustment_not_the_requested_one() {
+    let sheet = survival_sheet(
+        "km-names",
+        &[
+            ("A", &[(2.0, true), (3.0, true), (4.0, true), (5.0, false), (6.0, true)]),
+            ("B", &[(3.0, true), (5.0, true), (7.0, true), (9.0, false), (11.0, true)]),
+            ("C", &[(4.0, true), (8.0, true), (12.0, true), (14.0, false), (18.0, true)]),
+        ],
+    );
+    let run = |method, control_column| {
+        let kind = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec { method, control_column, ..Default::default() },
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        });
+        let res = run_kind(&sheet, kind).unwrap();
+        let tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("pairwise tab").clone();
+        let p: Vec<f64> = res.pairwise_comparisons.iter().map(|r| r.raw_p_or_q).collect();
+        (tab.column_headers.join(" | "), tab.footnotes.join(" "), format!("{:?}", tab.rows), p)
+    };
+    let (headers, notes, rows, _) = run(MultiplicityMethod::TukeyHsd, None);
+    let (bonferroni_headers, bonferroni_notes, bonferroni_rows, _) = run(MultiplicityMethod::Bonferroni, None);
+    assert_eq!(rows, bonferroni_rows, "Tukey falls back to Bonferroni on log-rank P values");
+    assert_eq!(headers, bonferroni_headers);
+    assert!(notes.contains("Bonferroni") && notes.contains(&bonferroni_notes), "{notes}\nvs\n{bonferroni_notes}");
+
+    // oracle: exact closed-form single-step adjustments, min(1, m p) (Dunn 1961) and 1 - (1 - p)^m (Šidák 1967).
+    for (requested, control) in [
+        (MultiplicityMethod::FisherLsd, None),
+        (MultiplicityMethod::Sidak, None),
+        (MultiplicityMethod::Scheffe, None),
+        (MultiplicityMethod::TamhaneT2, None),
+        (MultiplicityMethod::TamhaneT2, Some(0)),
+        (MultiplicityMethod::DunnettT3, Some(0)),
+    ] {
+        let executed = executed_survival_multiplicity_method(&MultiplicitySpec { method: requested, control_column: control, ..Default::default() });
+        let raw = run(if control.is_some() { MultiplicityMethod::FisherLsd } else { MultiplicityMethod::None }, control).3;
+        let adjusted = run(requested, control).3;
+        assert_eq!(raw.len(), if control.is_some() { 2 } else { 3 });
+        assert_eq!(adjusted.len(), raw.len());
+        let m = raw.len() as f64;
+        for (p, got) in raw.iter().zip(&adjusted) {
+            let want = match executed {
+                MultiplicityMethod::None => *p,
+                MultiplicityMethod::Bonferroni => (m * p).min(1.0),
+                MultiplicityMethod::Sidak => 1.0 - (1.0 - p).powf(m),
+                other => panic!("{requested:?} reported as {other:?}"),
+            };
+            assert!((got - want).abs() < 1e-12, "{requested:?} as {executed:?}: {got} vs {want}");
+        }
+    }
 }

@@ -208,6 +208,37 @@ fn describe_rm_one_way_header(s: &OneWayAnovaSpec, res: &ResultSheet, sph_corr: 
     }
 }
 
+/// Describe run-blocked contrasts, which compare each condition only with the reference condition
+/// (`CB-1421`).
+fn append_run_blocked_contrast_runs(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, res: &ResultSheet, has_ci: bool) {
+    let reference = res
+        .tabs
+        .iter()
+        .find(|t| t.id == "run-blocked-contrasts")
+        .and_then(|t| t.row_labels.first())
+        .and_then(|label| label.rsplit_once(" - "))
+        .map(|(_, reference)| reference.to_owned());
+    runs.push(plain(" Within-run contrasts compared each condition only with the reference condition"));
+    if let Some(reference) = reference {
+        runs.push(plain(" "));
+        runs.push(code(reference));
+    }
+    runs.push(plain(". "));
+    match mult.method {
+        MultiplicityMethod::None => runs.push(plain("Their P values and confidence intervals are not adjusted for multiple comparisons.")),
+        MultiplicityMethod::TukeyHsd => {
+            let ci_note = if mult.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
+            runs.extend(multiplicity_adjustment_clause(
+                "Multiple comparisons used the Tukey-Kramer studentized range adjustment at ",
+                false,
+                &format_exact_float(mult.threshold),
+                format!("{ci_note}."),
+            ));
+        }
+        _ => runs.extend(describe_multiplicity_runs(mult, has_ci)),
+    }
+}
+
 fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) {
     let has_ci = result_has_posthoc_ci(res);
     match s.method {
@@ -229,6 +260,10 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
             ) && matches!(res.status, ResultStatus::Failed { .. })
             {
                 runs.push(plain(" The requested post-hoc procedure is incompatible with parametric repeated-measures ANOVA."));
+                return;
+            }
+            if res.tabs.iter().any(|t| t.id == "run-blocked-contrasts") && s.multiplicity.method != MultiplicityMethod::LinearTrend {
+                append_run_blocked_contrast_runs(runs, &s.multiplicity, res, has_ci);
                 return;
             }
             append_control_clause(runs, &s.multiplicity, source_ds);

@@ -895,3 +895,72 @@ fn cb_1735_cb_1739_cb_1741_cb_1744_cb_1745_brackets_stale_spacing_whiskers_and_n
         }
     }
 }
+
+fn two_series_three_row_graph(arrangement: GroupedArrangement, values: [[f64; 3]; 2]) -> (DataSheet, GraphSheet) {
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 3).expect("grouped");
+    for (c, (title, col)) in ["Alpha", "Beta"].into_iter().zip(values).enumerate() {
+        g.data_sets[c].title = String::from(title);
+        g.data_sets[c].cells = col.map(|v| vec![Cell::number(v)]).to_vec().into();
+    }
+    let ds = DataSheet::new(SheetId::new("grp-series"), "Series", TableArchetype::Grouped(g)).expect("sheet");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-series"), &ds).expect("graph");
+    gs.spec.grouped_arrangement = arrangement;
+    (ds, gs)
+}
+
+#[test]
+fn grouped_scene_has_one_semantic_group_per_series() {
+    // CB-2023: groups used to be numbered by cell (`series-6-beta-row-3`).
+    let series_groups = |arrangement, values| -> Vec<String> {
+        let (ds, gs) = two_series_three_row_graph(arrangement, values);
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add data");
+        doc.add_graph_sheet(gs.clone()).expect("add graph");
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let ids = scene.primitives.iter().filter_map(|p| match p {
+            ScenePrimitive::PushGroup { id } if id.starts_with("series-") => Some(id.clone()),
+            _ => None,
+        });
+        ids.collect()
+    };
+    let rising = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+    for arrangement in [GroupedArrangement::Interleaved, GroupedArrangement::Separated, GroupedArrangement::Stacked] {
+        assert_eq!(series_groups(arrangement, rising), ["series-1-alpha", "series-2-beta"], "{arrangement:?}");
+    }
+    // Overlapping bars keep larger bars behind smaller ones, so a series may need several groups.
+    let crossing = series_groups(GroupedArrangement::Superimposed, [[1.0, 9.0, 1.0], [5.0, 5.0, 5.0]]);
+    assert!(crossing.len() > 2 && crossing.iter().all(|id| id == "series-1-alpha" || id == "series-2-beta"), "{crossing:?}");
+}
+
+#[test]
+fn categorical_legend_shows_no_line_for_marker_and_line_series() {
+    use curvebook_palette::{LineDashStyle, MarkerStyle, PaletteId};
+
+    // CB-2022: category plots draw markers only, so the key must not show a (dashed) line.
+    let line = curvebook_doc::ConnectingLineStyle {
+        kind: curvebook_doc::LineConnectionKind::PointToPoint,
+        dash_style: LineDashStyle::Dashed,
+        stroke_width_pt: 1.0,
+        color: Rgba8::BLACK,
+    };
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).expect("column table");
+    col.data_sets[0].title = String::from("A");
+    col.data_sets[1].title = String::from("B");
+    let col_ds = DataSheet::new(SheetId::new("col-dash"), "Column", TableArchetype::Column(col)).expect("col ds");
+    let col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dash"), &col_ds).expect("col gs");
+    let grouped = two_series_three_row_graph(GroupedArrangement::Interleaved, [[1.0; 3], [2.0; 3]]);
+    for (ds, mut gs) in [(col_ds, col_gs), grouped] {
+        gs.spec.set_palette(PaletteId::MonochromePrint);
+        for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+            s.gdo = GraphicalDataObject::ScatterAndLine {
+                marker: (idx == 0).then(MarkerStyle::default),
+                line: Some(line),
+                replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+                area_fill: None,
+            };
+        }
+        let entries = super::build_legend_items(&gs, &ds);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| e.dash_style.is_none()), "{entries:?}");
+    }
+}

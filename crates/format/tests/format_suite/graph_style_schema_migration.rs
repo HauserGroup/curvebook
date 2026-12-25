@@ -292,3 +292,21 @@ fn schema_v13_to_v14_strips_protrusion_grid_default_gutter_sentinel_and_preserve
     assert_eq!(r_inherit.spec.protrusion_grid.row_gap_pt, Some(12.0));
     Ok(())
 }
+
+#[test]
+fn schema_v13_figures_stay_vector_after_migration() -> TestResult {
+    let mut value = serde_json::to_value(styled_project()?)?;
+    value["schema_version"] = json!(13);
+    for stored in [None, Some(json!(null)), Some(json!(2_500))] {
+        let mut v13 = value.clone();
+        let spec = v13["graph_sheets"][0]["spec"].as_object_mut().ok_or("graph spec")?;
+        spec.remove("rasterize_dense_scatter_threshold");
+        if let Some(threshold) = stored.clone() {
+            spec.insert(String::from("rasterize_dense_scatter_threshold"), threshold);
+        }
+        let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v13, 13)?)?;
+        let expected = if stored == Some(json!(2_500)) { Some(2_500) } else { Some(0) };
+        assert_eq!(upgraded.graph_sheets[0].spec.rasterize_dense_scatter_threshold, expected, "{stored:?}");
+    }
+    Ok(())
+}

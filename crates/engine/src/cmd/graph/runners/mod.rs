@@ -596,6 +596,9 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         } else if spec_overrode_title && new_spec.title != current_spec.title && patch.get("custom_title").is_none() {
             new_spec.custom_title = true;
         }
+        if patch.get("palette").is_some() && patch.get("series").is_none() && new_spec.palette != current_spec.palette {
+            new_spec.recolor_palette_bound_series(current_spec.palette);
+        }
         let explicit_point_overrides = patch.get("point_overrides").is_some();
         if explicit_point_overrides {
             for ov in &new_spec.point_overrides {
@@ -603,8 +606,6 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
             }
         } else if new_spec.series != current_spec.series {
             reconcile_point_overrides_on_series_change(doc, &current_spec.series, &mut new_spec);
-        } else if patch.get("palette").is_some() && patch.get("series").is_none() && new_spec.palette != current_spec.palette {
-            new_spec.recolor_palette_bound_series(current_spec.palette);
         }
         for (slot, old_axis, new_axis) in [(AxisSlot::X, &old_x, &new_spec.x_axis), (AxisSlot::Y, &old_y, &new_spec.y_axis)] {
             if let Some(group) = doc.axis_link_group_for_graph(&id, slot)

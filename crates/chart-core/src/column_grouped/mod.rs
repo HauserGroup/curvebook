@@ -396,26 +396,68 @@ fn render_non_connector_items(
     let r = scene.plot_rect_pt;
     let mut stacks = StackAccum::default();
     let default_val_ext = if flags.is_horizontal { r.x } else { r.bottom() };
-    for (idx, item) in items.iter_mut().enumerate() {
-        if matches!(item.gdo, GraphicalDataObject::BeforeAfterLines { .. }) {
+    let order = series_draw_order(items, flags.legacy_v1);
+    let mut slot_bounds: Vec<(usize, RenderedSlotBound)> = Vec::with_capacity(order.len());
+    for run in order.chunk_by(|a, b| a.0 == b.0) {
+        let Some(group_id) = run.first().and_then(|&(series, idx)| Some((series, items.get(idx)?))).map(|(series, item)| {
+            let label = if item.row_index.is_some() { &item.col_label } else { &item.match_label };
+            crate::cartesian::series_group_id(series, label)
+        }) else {
             continue;
-        }
-        let target_val = if !flags.is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
-        let group_id = crate::cartesian::series_group_id(idx, &item.match_label);
-        let val_ext =
-            scene.with_group(group_id, |scene| render_single_item_oriented(scene, override_idx, item, axes.x, target_val, &mut stacks, flags));
-        if let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) {
-            bounds.push(RenderedSlotBound {
-                group_key: item.group_key,
-                label: item.match_label.clone(),
-                alt_label: item.alt_label.clone(),
-                row_label: item.row_label.clone(),
-                col_label: item.col_label.clone(),
-                cat_pt,
-                val_ext_pt: val_ext.unwrap_or(default_val_ext),
-            });
-        }
+        };
+        scene.with_group(group_id, |scene| {
+            for &(_, idx) in run {
+                let Some(item) = items.get_mut(idx) else {
+                    continue;
+                };
+                let target_val = if !flags.is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
+                let val_ext = render_single_item_oriented(scene, override_idx, item, axes.x, target_val, &mut stacks, flags);
+                if let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) {
+                    slot_bounds.push((
+                        idx,
+                        RenderedSlotBound {
+                            group_key: item.group_key,
+                            label: item.match_label.clone(),
+                            alt_label: item.alt_label.clone(),
+                            row_label: item.row_label.clone(),
+                            col_label: item.col_label.clone(),
+                            cat_pt,
+                            val_ext_pt: val_ext.unwrap_or(default_val_ext),
+                        },
+                    ));
+                }
+            }
+        });
     }
+    slot_bounds.sort_by_key(|(idx, _)| *idx);
+    bounds.extend(slot_bounds.into_iter().map(|(_, bound)| bound));
+}
+
+/// Series index naming the semantic group of `item`: the data set for grouped tables, else the slot.
+fn series_group_index(item: &CategorySlotItem) -> usize {
+    if item.row_index.is_some() { item.col_index } else { item.group_key }
+}
+
+/// `(series, item index)` pairs in drawing order, with each series contiguous so it forms one semantic group
+/// (`CB-2023`).
+///
+/// Superimposed slots share an X position and are already sorted back to front; when that order
+/// differs from series order it wins, and a series may then span several groups. `LegacyV1` figures
+/// keep their original drawing order for the same reason.
+fn series_draw_order(items: &[CategorySlotItem], legacy_v1: bool) -> Vec<(usize, usize)> {
+    let mut draw_order: Vec<(usize, usize)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| !matches!(it.gdo, GraphicalDataObject::BeforeAfterLines { .. }))
+        .map(|(idx, it)| (series_group_index(it), idx))
+        .collect();
+    let mut by_slot: Vec<(f64, usize)> = draw_order.iter().filter_map(|&(series, idx)| Some((items.get(idx)?.x_pos, series))).collect();
+    by_slot.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let overlaps_out_of_order = by_slot.windows(2).any(|w| matches!(w, [a, b] if (a.0 - b.0).abs() < 1e-6 && a.1 > b.1));
+    if !legacy_v1 && !overlaps_out_of_order {
+        draw_order.sort_by_key(|&(series, _)| series);
+    }
+    draw_order
 }
 
 #[doc(hidden)]
@@ -1423,6 +1465,16 @@ const fn gdo_summary_measure(gdo: &GraphicalDataObject) -> SummaryMeasure {
     }
 }
 
+/// Legend entry for a categorical slot. Marker-and-line series plot markers only on a category axis,
+/// so their key shows no connecting line (`CB-2022`).
+fn categorical_legend_entry(label: String, gdo: &GraphicalDataObject, palette_color: Rgba8) -> crate::scales::LegendEntry {
+    let mut drawn = gdo.clone();
+    if let GraphicalDataObject::ScatterAndLine { line, .. } = &mut drawn {
+        *line = None;
+    }
+    crate::scales::annotations::entry_from_gdo(label, &drawn, palette_color)
+}
+
 fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> Vec<crate::scales::LegendEntry> {
     if !matches!(sheet.archetype, TableArchetype::Grouped(_)) && graph.spec.series.len() <= 1 {
         return Vec::new();
@@ -1446,14 +1498,8 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
                     return None;
                 }
                 let style = resolve_series_style(graph, c, group_count);
-                let mut entry = crate::scales::annotations::entry_from_gdo(label, &style.gdo, graph.spec.palette.color_at(c));
+                let mut entry = categorical_legend_entry(label, &style.gdo, graph.spec.palette.color_at(c));
                 entry.fill_pattern = style.fill_pattern;
-                if let Some(dash) = entry.dash_style
-                    && !matches!(style.gdo, GraphicalDataObject::BeforeAfterLines { .. })
-                {
-                    let slot_idx = series_spec.and_then(|s| s.palette_slot).unwrap_or(c);
-                    entry.dash_style = Some(crate::hatching::resolve_line_dash_style(dash, graph.spec.palette, slot_idx, group_count, legacy_v1));
-                }
                 Some(entry)
             })
             .collect();
@@ -1478,14 +1524,9 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             if label.trim().is_empty() {
                 return None;
             }
-            let mut entry = crate::scales::annotations::entry_from_gdo(label, &s.gdo, graph.spec.palette.color_at(idx));
+            let mut entry = categorical_legend_entry(label, &s.gdo, graph.spec.palette.color_at(idx));
             let slot_idx = s.palette_slot.unwrap_or(idx);
             entry.fill_pattern = crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, series_count, legacy_v1);
-            if let Some(dash) = entry.dash_style
-                && !matches!(s.gdo, GraphicalDataObject::BeforeAfterLines { .. })
-            {
-                entry.dash_style = Some(crate::hatching::resolve_line_dash_style(dash, graph.spec.palette, slot_idx, series_count, legacy_v1));
-            }
             Some(entry)
         })
         .collect()

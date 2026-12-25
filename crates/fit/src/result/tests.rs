@@ -804,7 +804,9 @@ fn partial_independent_convergence_quarantines_summary_residuals_cov_unknowns_an
     let conv = res.checklist.iter().find(|c| c.assumption == "Solver convergence").expect("Solver convergence item");
     assert_eq!(conv.status, ChecklistStatus::Violated);
     assert!(conv.explanation.contains("1 of 4 datasets (TooFew)"));
-    assert!(res.checklist.iter().any(|c| c.assumption == "Parameter identifiability" && c.status == ChecklistStatus::Pass));
+    assert!(res.checklist.iter().any(|c| c.assumption == "Parameter identifiability"
+        && c.status == ChecklistStatus::Info
+        && c.explanation.starts_with("No identifiability problem")));
 
     let h_cmp = super::compare_nonlinear_analysis_vs_horizontal_line(&spec, &sheet, &HookContext::default()).unwrap();
     assert_eq!(h_cmp.per_dataset.len(), 4);

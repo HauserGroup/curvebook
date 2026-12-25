@@ -412,7 +412,7 @@ fn target_needs_literal_reparse(target: &DataSheet, spec: &ImportLinkSpec, opts:
     let TableArchetype::MultipleVariables(mv) = &target.archetype else {
         return false;
     };
-    (spec.placement.anchor.col..mv.variables.len()).any(|col| target.column_parse_mode(col) == CellParseMode::LiteralText)
+    (spec.placement.anchor.col..mv.variables.len()).any(|col| target.column_parse_mode(col) != CellParseMode::Numeric)
 }
 
 fn extract_stage1(
@@ -1317,7 +1317,8 @@ fn reparse_target_literal_text_columns(
                 continue;
             };
             let dst_col = start_col.saturating_add(dst_offset);
-            let is_literal = target.column_parse_mode(dst_col) == CellParseMode::LiteralText;
+            let mode = target.column_parse_mode(dst_col);
+            let is_literal = mode != CellParseMode::Numeric;
             let mut is_blank = false;
             if placement.skip_contiguous_blanks {
                 is_blank = row.iter().all(Cell::is_empty);
@@ -1331,6 +1332,9 @@ fn reparse_target_literal_text_columns(
             }
             if is_literal && !is_blank {
                 for (dc, cell) in row.iter_mut().enumerate() {
+                    if keep_inferred_number(mode, cell) {
+                        continue;
+                    }
                     if let Some((raw_text, quoted)) = raw_row.get(dc) {
                         *cell = parse_delimited_field_cell_with_mode(raw_text, *quoted, '.', None, parse_asterisk, &[], CellParseMode::LiteralText);
                     }
@@ -1346,7 +1350,8 @@ fn reparse_target_literal_text_columns(
         };
         for (dc, cell) in row.iter_mut().enumerate() {
             let dst_col = start_col.saturating_add(dc);
-            if target.column_parse_mode(dst_col) != CellParseMode::LiteralText {
+            let mode = target.column_parse_mode(dst_col);
+            if mode == CellParseMode::Numeric || keep_inferred_number(mode, cell) {
                 continue;
             }
             if let Some((raw_text, quoted)) = raw_row.get(dc) {
@@ -1354,6 +1359,11 @@ fn reparse_target_literal_text_columns(
             }
         }
     }
+}
+
+/// Keep a plain number already parsed with the source's separators in an inferred text column.
+fn keep_inferred_number(mode: CellParseMode, cell: &Cell) -> bool {
+    mode == CellParseMode::InferredText && matches!(cell.value, CellValue::Number(_)) && !cell.excluded
 }
 
 fn collapse_contiguous_blank_rows_with_headers(grid: Vec<Vec<Cell>>, row_headers: &mut Vec<Cell>) -> Vec<Vec<Cell>> {

@@ -192,6 +192,21 @@ fn copy_cut_paste_and_equals_script_shortcuts_work() {
 }
 
 #[test]
+fn caret_at_a_style_boundary_reports_and_toggles_the_style_it_will_type() {
+    let target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-1") };
+    let mut session = InlineTextSession::start(target, "<b>Bold</b> plain");
+    session.click(4, 1, false);
+
+    // Typing at the boundary extends the bold run, so the button must read as on.
+    assert!(session.has_style(StyleToggle::Bold));
+    assert!(!session.toggle_style(StyleToggle::Bold), "pressing Bold must turn it off");
+    session.paste_plain_text("X");
+    assert_eq!(session.plain_text(), "BoldX plain");
+    let spans = &session.rich.spans;
+    assert_eq!(spans.iter().filter(|s| s.weight == SpanWeight::Bold).map(|s| s.text.as_str()).collect::<String>(), "Bold");
+}
+
+#[test]
 fn apply_style_patch_handles_selection_collapsed_caret_and_title_alignment() {
     use curvebook_palette::Rgba8;
     use curvebook_text::{TextBoxAlign, TextBoxStylePatch};

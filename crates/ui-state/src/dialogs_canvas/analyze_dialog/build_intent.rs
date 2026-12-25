@@ -7,7 +7,7 @@ use curvebook_doc::{
 use curvebook_tools::ToolCommandIntent;
 use serde_json::json;
 
-use super::super::analysis_catalog::default_analysis_kind_for_id;
+use super::super::analysis_catalog::default_analysis_kind_for_table;
 use super::candidates::same_analysis_family;
 use super::{AnalyzeDialogState, AnalyzeDuplicateChoice};
 
@@ -17,7 +17,7 @@ impl AnalyzeDialogState {
     #[must_use]
     pub fn build_analysis_kind(&self) -> Option<AnalysisKind> {
         let id = self.selected_entry_id.as_deref()?;
-        let mut kind = default_analysis_kind_for_id(id)?;
+        let mut kind = default_analysis_kind_for_table(id, self.source_table_kind)?;
         let response_col = self.variable_candidates.iter().find(|v| v.is_response).map(|v| v.col_index);
         let predictor_cols: Vec<usize> = self
             .variable_candidates
@@ -444,5 +444,21 @@ mod tests {
         dlg.select_pcr_outcome(1).expect("pcr outcome");
         dlg.select_catalog_entry("stats.multiple_regression");
         assert_eq!(dlg.build_analysis_kind(), before);
+    }
+
+    #[test]
+    fn grouped_table_lists_one_way_anova_and_opens_it_as_repeated_measures() {
+        use curvebook_doc::{OneWayMethod, TableKind};
+
+        let mut az = AnalyzeDialogState { source_table_kind: Some(TableKind::Grouped), ..Default::default() };
+        assert!(az.compatible_entries().iter().any(|item| item.id == "stats.one_way_anova"));
+        az.selected_entry_id = Some(String::from("stats.one_way_anova"));
+        let kind = az.build_analysis_kind().expect("one-way kind");
+        assert!(kind.is_compatible_with(TableKind::Grouped));
+        assert!(matches!(&kind, AnalysisKind::OneWayAnova(s) if matches!(s.method, OneWayMethod::RepeatedMeasures { .. })), "{kind:?}");
+
+        az.source_table_kind = Some(TableKind::Column);
+        let kind = az.build_analysis_kind().expect("one-way kind");
+        assert!(matches!(&kind, AnalysisKind::OneWayAnova(s) if s.method == OneWayMethod::WelchAnova), "{kind:?}");
     }
 }

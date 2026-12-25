@@ -575,7 +575,7 @@ Registered commands: 142
 - **Menu:** `Change/Variable Properties`
 - **Summary:** Lock or re-infer the analytical role of a column in a MultipleVariables table.
 - **Beginner note:** Mark a variable column as continuous, categorical, label, calculated, or auto-inferred.
-- **Parameters:** `col` (any), `role*` (string), `sheet_id*` (string), `title` (string|null)
+- **Parameters:** `col` (any), `decimal_separator` (string|null), `role*` (string), `sheet_id*` (string), `title` (string|null)
 
 ### `table.setXCells` — Set X / Time Column
 

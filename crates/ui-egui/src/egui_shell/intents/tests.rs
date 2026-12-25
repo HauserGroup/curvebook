@@ -479,3 +479,26 @@ fn atomic_batch_rolls_back_app_about_and_rejects_removed_export_figure_alias() -
     assert_eq!(app.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::None);
     Ok(())
 }
+
+#[test]
+fn role_change_reads_text_in_the_active_locale() -> Result<(), Box<dyn std::error::Error>> {
+    for (locale_preset, typed, expected) in [
+        (crate::i18n::LocalePreset::comma_semicolon("de"), "2,5", 2.5),
+        (crate::i18n::LocalePreset::comma_semicolon("de"), "1.500", 1500.0),
+        (crate::i18n::LocalePreset::for_locale("en"), "1.500", 1.5),
+    ] {
+        let mut app = UiApp::new();
+        app.locale_preset = locale_preset;
+        let id = curvebook_doc::SheetId::new("mv");
+        let mut intents = PendingUiIntents::new();
+        intents.push_engine("sheet.createData", json!({"sheet_id": "mv", "kind": "multiple_variables", "cols": 1, "rows": 2, "auto_graph": false}));
+        intents.push_variable_role(&id, 0, "categorical", app.locale_preset.decimal_separator);
+        intents.push_engine("table.setCell", json!({"sheet_id": "mv", "row": 0, "col": 0, "value": typed}));
+        intents.push_variable_role(&id, 0, "continuous", app.locale_preset.decimal_separator);
+        intents.commit_if_settled(&mut app, false)?;
+        let sheet = app.document().data_sheet(&id).ok_or("sheet")?;
+        let value = sheet.cell(curvebook_doc::CellCoord::new(0, 0, 0)).and_then(curvebook_doc::Cell::active_number);
+        assert_eq!(value, Some(expected), "{typed}");
+    }
+    Ok(())
+}

@@ -454,35 +454,15 @@ fn layout_item_hosted_title(doc: &curvebook_doc::ProjectDocument, item: &curvebo
     }
 }
 
-fn layout_item_badge_override(item: &curvebook_doc::LayoutItem) -> Option<&str> {
-    match item {
-        curvebook_doc::LayoutItem::LiveGraph { badge_override, .. } | curvebook_doc::LayoutItem::EmbeddedImage { badge_override, .. } => {
-            badge_override.as_deref()
-        }
-        curvebook_doc::LayoutItem::LiveTable { .. } | curvebook_doc::LayoutItem::TextCallout { .. } => None,
-    }
-}
-
+/// Name each panel with the badge printed on the figure; items without one get `P` plus their
+/// spatial position so they never borrow another panel's letter.
 fn resolve_layout_visual_badges(ls: &curvebook_doc::LayoutSheet, ordered_indices: &[usize]) -> Vec<String> {
-    let mut badges = vec![String::new(); ls.spec.items.len()];
-    let mut live_graph_rank = 0usize;
+    let mut badges: Vec<String> = curvebook_chart::multivariate_layout::layout_panel_badges(ls).into_iter().map(Option::unwrap_or_default).collect();
     for (spatial_rank, &idx) in ordered_indices.iter().enumerate() {
-        let Some(item) = ls.spec.items.get(idx) else {
-            continue;
-        };
-        let auto_rank = if matches!(item, curvebook_doc::LayoutItem::LiveGraph { .. }) {
-            let r = live_graph_rank;
-            live_graph_rank += 1;
-            r
-        } else {
-            spatial_rank
-        };
-        let badge = layout_item_badge_override(item)
-            .map(str::to_owned)
-            .or_else(|| ls.spec.panel_badges.badge_for(auto_rank))
-            .unwrap_or_else(|| format!("P{}", spatial_rank + 1));
-        if let Some(slot) = badges.get_mut(idx) {
-            *slot = badge;
+        if let Some(slot) = badges.get_mut(idx)
+            && slot.is_empty()
+        {
+            *slot = format!("P{}", spatial_rank + 1);
         }
     }
     badges
@@ -658,6 +638,38 @@ mod tests {
         let order = spatial_reading_order(&items, SPATIAL_ROW_BAND_TOLERANCE_PT);
         let ordered_labels: Vec<&str> = order.iter().map(|&i| items[i].label.as_str()).collect();
         assert_eq!(ordered_labels, vec!["Panel A", "Panel B", "Panel C", "Panel D"]);
+    }
+
+    #[test]
+    fn layout_panel_names_match_letters_printed_on_the_figure() -> Result<(), curvebook_doc::DocError> {
+        use curvebook_doc::{FigureStyleProfile, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, SheetId};
+
+        let live = |id: &str, x: f64, y: f64| LayoutItem::LiveGraph {
+            id: id.to_owned(),
+            graph_sheet_id: SheetId::new("g"),
+            bounds_pt: curvebook_doc::RectPt::new(x, y, 180.0, 120.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        };
+        let doc = ProjectDocument::default();
+        let names = |spec: &LayoutSpec| -> Result<Vec<String>, curvebook_doc::DocError> {
+            let ls = LayoutSheet::new(SheetId::new("lay"), "Page", spec.clone())?;
+            let bounds: Vec<_> = ls.spec.items.iter().map(LayoutItem::bounds_pt).collect();
+            let mut named = order_layout_panels(&doc, &ls, &bounds, "en");
+            named.sort_by_key(|(idx, ..)| *idx);
+            Ok(named.into_iter().map(|(_, badge, ..)| badge).collect())
+        };
+        // The right panel sits 40 pt higher but overlaps the left one, so the figure reads them as one row.
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        spec.items = vec![live("left", 10.0, 50.0), live("right", 220.0, 10.0)];
+        assert_eq!(names(&spec)?, ["A", "B"]);
+
+        // Legacy pages keep stored order even when the stored first panel is drawn last.
+        spec.items = vec![live("right", 220.0, 10.0), live("left", 10.0, 10.0)];
+        assert_eq!(names(&spec)?, ["B", "A"]);
+        spec.style_profile = FigureStyleProfile::LegacyV1;
+        assert_eq!(names(&spec)?, ["A", "B"]);
+        Ok(())
     }
 
     #[test]

@@ -199,7 +199,7 @@ fn single_param_ode_profile_ci_respects_sweep_order_and_cancellation() {
 
 #[test]
 fn hougaard_g1_stays_accurate_when_location_parameter_is_near_zero() {
-    use curvebook_doc::{ChecklistStatus, NonlinearFitSpec};
+    use curvebook_doc::NonlinearFitSpec;
 
     // CB-1548 probe: 3PL sigmoid with Top = 100, LogEC50 = 0, 21 points, sigma ~ 3.
     // Varying Bottom from 2.0 down to 1e-6 must not corrupt Hougaard skewness across parameters
@@ -239,9 +239,5 @@ fn hougaard_g1_stays_accurate_when_location_parameter_is_near_zero() {
     let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_3pl");
     nl.profile_likelihood_ci = false;
     let res = crate::common::exec_nl(&sheet, nl);
-    assert!(
-        !res.checklist.iter().any(|c| c.status != ChecklistStatus::Pass && c.assumption.contains("nonlinearity")),
-        "unexpected nonlinearity warning: {:?}",
-        res.checklist
-    );
+    assert!(!res.checklist.iter().any(|c| c.assumption.contains("nonlinearity")), "unexpected nonlinearity warning: {:?}", res.checklist);
 }

@@ -28,7 +28,7 @@ fn fa_sec07_01_unconverged_and_not_assessed_identifiability() {
     let rs_capped = exec_nl(&sheet, NonlinearFitSpec { max_iters: 1, identify_unstable_parameters: true, ..nl_fast("one_phase_decay") });
     assert!(matches!(rs_capped.status, ResultStatus::Failed { code: ErrorCode::SolverFailed, .. }), "got {:?}", rs_capped.status);
     assert!(rs_capped.checklist.iter().any(|c| c.assumption == "Solver convergence" && c.status == ChecklistStatus::Violated));
-    assert!(!rs_capped.checklist.iter().any(|c| c.assumption == "Parameter identifiability" && c.status == ChecklistStatus::Pass));
+    assert!(!rs_capped.checklist.iter().any(|c| c.explanation.starts_with("No identifiability problem")));
 
     let rs_no_id = exec_nl(&sheet, NonlinearFitSpec { identify_unstable_parameters: false, ..nl_fast("one_phase_decay") });
     assert_eq!(rs_no_id.status, ResultStatus::UpToDate);

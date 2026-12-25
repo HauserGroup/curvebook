@@ -442,6 +442,7 @@ fn ascii_edit_distance(a: &str, b: &str) -> usize {
     prev.last().copied().unwrap_or(usize::MAX)
 }
 
+/// Nearest candidate by edit distance; ties keep the earliest, so pass candidates in a stable order.
 fn suggest_closest<'a>(needle: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     if needle.is_empty() || needle.len() > 32 {
         return None;
@@ -498,7 +499,9 @@ pub(in crate::dsl) fn compile_ident_diagnostic(
                 code.push(OpCode::LoadParam(pidx));
                 return Ok(());
             }
-            let candidates = params.keys().map(String::as_str).chain(BUILTIN_SYMBOL_NAMES.iter().copied());
+            let mut param_names: Vec<&str> = params.keys().map(String::as_str).collect();
+            param_names.sort_unstable();
+            let candidates = param_names.into_iter().chain(BUILTIN_SYMBOL_NAMES.iter().copied());
             let mut diag = DslDiagnostic::new(span, format!("Unknown symbol `{name}`"));
             if let Some(suggestion) = suggest_closest(name, candidates) {
                 diag = diag.with_hint(format!("Did you mean `{suggestion}`?"));

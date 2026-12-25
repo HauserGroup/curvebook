@@ -79,6 +79,10 @@ pub enum CellParseMode {
     /// `"1.5"`, `"2024-01-02"`, `"MARCH1"`, `"OCT4"`, `"SEPT2"`, or `"*tag"` into `Empty`,
     /// `Number`, dates, or excluded cells. Empty / whitespace-only text clears to [`Cell::empty`].
     LiteralText,
+    /// Column whose `VariableRole::Categorical` was inferred rather than chosen: plain numbers parse
+    /// as [`CellValue::Number`] so correcting a typo lets the role return to `Continuous`
+    /// (`CB-1425`), while every other token stays verbatim as under [`Self::LiteralText`].
+    InferredText,
 }
 
 /// Grid cell pairing a [`CellValue`] with a non-destructive exclusion mask (`excluded: bool`).
@@ -196,6 +200,13 @@ impl Cell {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
             }
+            CellParseMode::InferredText => parse_import_number(raw, decimal_separator, thousands_separator).map_or_else(
+                || {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
+                },
+                Self::number,
+            ),
         }
     }
 
@@ -292,20 +303,23 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
 /// Parse a literal text cell into `(finite_number, starred_exclusion)` without coercing
 /// non-numeric strings or missing-value sentinels (`"Na"`, `"NA"`, `"N/A"`, `"nan"`, `"*tag"`)
 /// into `Empty`. Used when a `Categorical`/`Label` column is switched to `Continuous` (`R36.8`).
+///
+/// The separators must match the locale the text was typed in: under a comma-decimal locale
+/// `"1.234"` is 1234 (`CB-1424`).
 #[must_use]
-pub fn parse_numeric_text_cell(raw: &str) -> Option<(f64, bool)> {
+pub fn parse_numeric_text_cell(raw: &str, decimal_separator: char, thousands_separator: Option<char>) -> Option<(f64, bool)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(num) = parse_import_number(trimmed, '.', None) {
+    if let Some(num) = parse_import_number(trimmed, decimal_separator, thousands_separator) {
         return Some((num, false));
     }
     let (core, starred) = strip_asterisk_exclusion(trimmed);
     if !starred || core.is_empty() {
         return None;
     }
-    parse_import_number(core, '.', None).map(|num| (num, true))
+    parse_import_number(core, decimal_separator, thousands_separator).map(|num| (num, true))
 }
 
 /// Resolved `(decimal_separator, thousands_separator)` for a delimited block given a requested

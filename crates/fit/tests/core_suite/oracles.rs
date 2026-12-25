@@ -645,7 +645,9 @@ fn r13_1_sparse_4pl_identifiability_recovery_r_oracle() {
     nl_rec.parameter_rules = vec![rule_const("Bottom", 0.0), rule_shared("Top"), rule_shared("HillSlope"), rule_local("LogEC50")];
     let rec_res = exec_nl(&sheet, nl_rec);
     assert!(rec_res.checklist.iter().all(|i| i.assumption != "Parameter identifiability (Ambiguous)"));
-    assert!(rec_res.checklist.iter().any(|i| i.assumption == "Parameter identifiability" && i.status == ChecklistStatus::Pass));
+    assert!(rec_res.checklist.iter().any(|i| i.assumption == "Parameter identifiability"
+        && i.status == ChecklistStatus::Info
+        && i.explanation.starts_with("No identifiability problem")));
     let extrap_warn = rec_res
         .checklist
         .iter()

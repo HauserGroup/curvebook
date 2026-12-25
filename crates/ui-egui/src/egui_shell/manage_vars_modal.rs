@@ -100,6 +100,7 @@ struct ManageVarsSheetCtx<'a> {
     col: usize,
     mutation_seq: u64,
     tokens: &'a Tokens,
+    decimal_separator: char,
 }
 
 fn cached_missing_counts(state: &mut ManageVarsModalEguiState, sheet: ManageVarsSheetCtx<'_>) -> std::sync::Arc<Vec<usize>> {
@@ -480,7 +481,14 @@ pub fn render_manage_vars_modal(
                     }
                 }
 
-                let sheet = ManageVarsSheetCtx { ds, mv, col: sel_col, mutation_seq: app.mutation_seq(), tokens };
+                let sheet = ManageVarsSheetCtx {
+                    ds,
+                    mv,
+                    col: sel_col,
+                    mutation_seq: app.mutation_seq(),
+                    tokens,
+                    decimal_separator: app.locale_preset.decimal_separator,
+                };
                 let compact = inner_w < 540.0;
                 if compact {
                     egui::ScrollArea::vertical()
@@ -724,7 +732,7 @@ fn render_detail_metadata_and_role_section(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ManageVarsSheetCtx { ds, col, tokens, .. } = sheet;
+    let ManageVarsSheetCtx { ds, col, tokens, decimal_separator, .. } = sheet;
     let is_calc = matches!(var.source, VariableSource::Calculated { .. });
 
     // Title & Unit metadata editing.
@@ -822,12 +830,7 @@ fn render_detail_metadata_and_role_section(
                     VariableRole::Continuous | VariableRole::Calculated => "continuous",
                 }
             };
-            intents.push_exec(curvebook_engine::EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
-                sheet_id: ds.id.as_str().to_owned(),
-                col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
-                title: None,
-                role: target_role.to_owned(),
-            }));
+            intents.push_variable_role(&ds.id, col, target_role, decimal_separator);
         }
         let role_reason = frozen_reason.or_else(|| is_calc.then_some("Calculated variables always use the Calculated role"));
         for (role_kind, slug, label) in [
@@ -841,12 +844,7 @@ fn render_detail_metadata_and_role_section(
             let wid = format!("mv_formula.vars.role.{slug}");
             record_mv_btn(row, &rr, tokens, meta, MvBtnMeta { wid: &wid, label, enabled: role_en, disabled_reason: role_reason });
             if rr.clicked() {
-                intents.push_exec(curvebook_engine::EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
-                    sheet_id: ds.id.as_str().to_owned(),
-                    col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
-                    title: None,
-                    role: slug.to_owned(),
-                }));
+                intents.push_variable_role(&ds.id, col, slug, decimal_separator);
             }
         }
     });

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     BaselineOperation, Cell, CellCoord, CellParseMode, ColumnEqualsFilter, DataSheet, ImportFilterSpec, LinkedDataRegion, PlacementMode,
-    ProjectDocument, SheetCellRange, SheetId, validate_project_cells,
+    ProjectDocument, SheetCellRange, SheetId, parse_import_number, validate_project_cells,
 };
 use curvebook_format::CsvOptions;
 use curvebook_transform::TargetArchetypeKind;
@@ -192,7 +192,8 @@ pub(super) fn parse_cell_value_with_mode(val: &Value, dec: char, parse_asterisk:
         }
         Value::String(s) => match mode {
             CellParseMode::Numeric => Ok(Cell::parse_import_token_with_thousands(s, dec, (dec == ',').then_some('.'), parse_asterisk)),
-            CellParseMode::LiteralText => Ok(Cell::parse_inline_text_literal(s)),
+            CellParseMode::InferredText if let Some(num) = parse_import_number(s, dec, (dec == ',').then_some('.')) => Ok(Cell::number(num)),
+            CellParseMode::LiteralText | CellParseMode::InferredText => Ok(Cell::parse_inline_text_literal(s)),
         },
         Value::Object(_) => {
             let nested: CellPayloadFields = deserialize_strict(val, "/value")?;

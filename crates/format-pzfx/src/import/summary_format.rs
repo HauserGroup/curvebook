@@ -990,14 +990,21 @@ pub(super) fn resolve_subcolumn_mode(
 
     let candidate = match fmt_lower.as_str() {
         "replicates" | "raw" | "raw-replicates" => {
-            if reps.explicit {
+            // Nested groups may hold fewer replicates than the table declares.
+            let fits_nested = kind == TableKind::Nested && parsed_y.iter().all(|c| c.declared_subcolumns.is_none_or(|n| n <= reps.count));
+            if reps.explicit && !fits_nested {
                 warn_declared_y_contradictions(parsed_y, reps.count, &format!("Replicates=\"{}\" on YFormat=\"{fmt}\"", reps.count), id, warnings);
             }
             let all_declared = !parsed_y.is_empty() && parsed_y.iter().all(|c| c.declared_subcolumns.is_some());
             let max_declared = parsed_y.iter().filter_map(|c| c.declared_subcolumns).max();
             let max_actual = parsed_y.iter().map(|c| c.subcolumns.len()).max().unwrap_or(0);
             let target_count = if all_declared && let Some(decl_max) = max_declared { decl_max.max(max_actual).max(1) } else { reps.count.max(1) };
-            SubcolumnMode::RawReplicates(target_count)
+            // One replicate is a single value, which kinds without replicate columns store as is.
+            if target_count == 1 && !kind.allows_subcolumn_mode(SubcolumnMode::RawReplicates(1)) {
+                SubcolumnMode::Single
+            } else {
+                SubcolumnMode::RawReplicates(target_count)
+            }
         }
         "" | "none" | "single" => {
             if !fmt.is_empty() && matches!(kind, TableKind::Xy | TableKind::Grouped) {

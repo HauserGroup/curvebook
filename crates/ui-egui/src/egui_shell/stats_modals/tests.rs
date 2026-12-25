@@ -906,3 +906,22 @@ fn cb_1895_cb_1896_dunnett_lists_mv_group_levels_and_formula_preview_reflects_cu
     let preview = build_live_symbolic_formula(&glm_spec, &doc).expect("glm preview");
     assert!(preview.contains("Group:Age"), "formula preview must show saved interaction term, got {preview}");
 }
+
+#[test]
+fn saved_one_way_default_does_not_override_repeated_measures_on_a_grouped_table() {
+    use curvebook_doc::{GroupedTable, OneWayAnovaSpec, OneWayMethod, SubcolumnMode};
+
+    let mut doc = ProjectDocument::new("Saved default").unwrap();
+    let grouped = GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 4).unwrap();
+    doc.add_data_sheet(DataSheet::new("grp-1", "Runs", TableArchetype::Grouped(grouped)).unwrap()).unwrap();
+    let anova = |id: &str, method| AnalysisSpec::new(id, "grp-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(method))).unwrap();
+    let draft = anova("res-new", OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+
+    let welch_default = anova("res-saved", OneWayMethod::WelchAnova);
+    assert_eq!(super::apply_saved_default_to_create_spec(&doc, &draft, &welch_default), draft);
+
+    // A saved default the table allows still applies.
+    let rm_default = anova("res-saved", OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+    let applied = super::apply_saved_default_to_create_spec(&doc, &draft, &rm_default);
+    assert_eq!(applied.kind, rm_default.kind);
+}

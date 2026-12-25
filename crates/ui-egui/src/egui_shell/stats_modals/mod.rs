@@ -99,6 +99,10 @@ fn sanitize_multiplicity_for_columns(mult: &mut curvebook_doc::MultiplicitySpec,
 pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDocument, spec: &AnalysisSpec, saved: &AnalysisSpec) -> AnalysisSpec {
     use curvebook_doc::{AnalysisKind, GlmWeightSpec, MultivariateSpec, NormalizeAnchor, SurvivalAnalysisSpec, TransformAnalysisSpec};
 
+    let source_kind = spec.source_sheet_id.as_ref().and_then(|id| doc.resolve_source_data_sheet(id)).map(curvebook_doc::DataSheet::kind);
+    if source_kind.is_some_and(|kind| spec.kind.is_compatible_with(kind) && !saved.kind.is_compatible_with(kind)) {
+        return spec.clone();
+    }
     let mut applied = saved.clone();
     applied.id = spec.id.clone();
     applied.source_sheet_id = spec.source_sheet_id.clone();

@@ -436,7 +436,11 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             if is_lognormal {
                 out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &inputs));
             }
-            if sph_corr != RmSphericityCorrection::None && anova_spec.multiplicity.method != MultiplicityMethod::None {
+            if anova_spec.multiplicity.method == MultiplicityMethod::None {
+                // CB-1422: `None` computes no pairwise contrasts, matching the REML, Welch and
+                // factorial paths and the methods text.
+                let _ = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(&anova_spec.multiplicity)?;
+            } else if sph_corr != RmSphericityCorrection::None {
                 match anova_spec.multiplicity.method {
                     MultiplicityMethod::LinearTrend => {
                         append_rm_subject_linear_trend(out, blocks, rm.ss_total, p_fmt, confidence.alpha())?;
@@ -776,7 +780,8 @@ fn run_grouped_run_blocked_anova_sheet(
         Some(ds) if mult_method != MultiplicityMethod::FisherLsd => {
             let ci_kind = if has_simultaneous_ci { "simultaneous" } else { "marginal (unadjusted)" };
             format!(
-                " Multiplicity correction: {mult_method:?} across m = {} within-run contrast(s) against {}; reported {pct}% CIs are {ci_kind}.",
+                " Multiplicity correction: {} across m = {} within-run contrast(s) against {}; reported {pct}% CIs are {ci_kind}.",
+                mult_method.display_name(),
                 ds.len(),
                 cond_labels[ref_cond]
             )
@@ -785,7 +790,7 @@ fn run_grouped_run_blocked_anova_sheet(
             " Fisher's unprotected LSD applied across m = {} within-run contrast(s); P values and {pct}% CIs are unadjusted.",
             rb.contrasts.len()
         ),
-        None => format!(" Within-run contrast P values and {pct}% block CIs are unadjusted (multiplicity method: {mult_method:?})."),
+        None => format!(" Within-run contrast P values and {pct}% block CIs are unadjusted (multiplicity method: {}).", mult_method.display_name()),
     };
     contrast_tab.push_footnote(format!(
         "Unit of inference: n = {} independent runs ({}; {} technical replicates collapsed to one summary mean per run and condition). Individual run contrasts are shown beside the pooled within-run estimate and {pct}% block CI.{adj_note}{omitted_note}",

@@ -14,7 +14,7 @@ use super::layout_sheet::{
     emit_layout_contents,
 };
 use super::layout_vocab::{LiveGraphMeta, compute_grid_label_suppressions, suppression_key};
-use super::shared_legend::prepare_layout_shared_legend;
+use super::shared_legend::{LegendSizeLimit, prepare_layout_shared_legend};
 use crate::scene::{ChartError, ChartScene, ChartWarning, LayoutCompileOverrides, PointPt, RectPt, with_layout_overrides};
 
 const MIN_CORE_TRACK_PT: f64 = 24.0;
@@ -350,13 +350,20 @@ fn first_free_cell(occupied: &[GridCellBlock], row: usize, col: usize, grid_cols
     (start..end).map(|i| (i / grid_cols, i % grid_cols)).find(|&(r, c)| is_free(r, c)).unwrap_or((row_limit, 0))
 }
 
-fn resolve_grid_assignments(
+/// Grid cell of every layout item plus the row and column of every live graph panel.
+pub(super) struct ResolvedGridAssignments {
+    items: Vec<Option<GridAssignment>>,
+    pub panel_rows: Vec<usize>,
+    pub panel_cols: Vec<usize>,
+}
+
+pub(super) fn resolve_grid_assignments(
     layout: &LayoutSheet,
     live_graph_metas: &[LiveGraphMeta<'_>],
     band_rows: &[usize],
     band_cols: &[usize],
     reading_rank_of: &[usize],
-) -> (Vec<Option<GridAssignment>>, Vec<usize>, Vec<usize>) {
+) -> ResolvedGridAssignments {
     let pg = &layout.spec.protrusion_grid;
     let distinct_rows = band_rows.iter().copied().max().unwrap_or(0) + 1;
     let distinct_cols = band_cols.iter().copied().max().unwrap_or(0) + 1;
@@ -418,15 +425,14 @@ fn resolve_grid_assignments(
             all_assignments.push(None);
         }
     }
-    (all_assignments, panel_rows, panel_cols)
+    ResolvedGridAssignments { items: all_assignments, panel_rows, panel_cols }
 }
 
 pub(super) struct ProtrusionCompileCtx<'a> {
     pub live_graph_metas: &'a [LiveGraphMeta<'a>],
     pub reading_order: &'a [usize],
     pub reading_rank_of: &'a [usize],
-    pub band_rows: &'a [usize],
-    pub band_cols: &'a [usize],
+    pub grid: &'a ResolvedGridAssignments,
     pub visual_vocab: &'a HashMap<String, (Rgba8, MarkerShape)>,
     pub typography: &'a ExportTypography,
 }
@@ -489,9 +495,7 @@ pub(super) fn compile_protrusion_grid_layout(
     let page_pt = layout.spec.page_size_pt();
     let pg = &layout.spec.protrusion_grid;
     let shared_spec = &layout.spec.shared_legend;
-    let (assignments, panel_rows, panel_cols) =
-        resolve_grid_assignments(layout, ctx.live_graph_metas, ctx.band_rows, ctx.band_cols, ctx.reading_rank_of);
-    let suppressions = compute_grid_label_suppressions(layout, doc, ctx.live_graph_metas, &panel_rows, &panel_cols, false);
+    let suppressions = compute_grid_label_suppressions(layout, doc, ctx.live_graph_metas, &ctx.grid.panel_rows, &ctx.grid.panel_cols, false);
 
     // Pass 1: compile each unique (graph_sheet_id, suppression) to measure natural core sizes,
     // outer chrome protrusions, and discrete legend entries.
@@ -512,7 +516,7 @@ pub(super) fn compile_protrusion_grid_layout(
 
     with_layout_overrides(pass1_ov, || {
         for (item_idx, item) in layout.spec.items.iter().enumerate() {
-            let assign_opt = assignments.get(item_idx).and_then(Option::as_ref);
+            let assign_opt = ctx.grid.items.get(item_idx).and_then(Option::as_ref);
             match item {
                 LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, badge_override, .. } => {
                     let badge_index = ctx.reading_rank_of.get(panel_counter).copied().unwrap_or(panel_counter);
@@ -618,13 +622,16 @@ pub(super) fn compile_protrusion_grid_layout(
         margins.right = margins.right.max(layout_style.axis_title_pt + 14.0);
     }
 
-    let prepared_legend = prepare_layout_shared_legend(
+    let mut prepared_legend = prepare_layout_shared_legend(
         layout,
         doc,
         &pass1_panels,
         &pass1_graphs,
         ctx.reading_order,
-        Some((page_pt.width - margins.horizontal()).max(80.0)),
+        &LegendSizeLimit {
+            width_pt: (page_pt.width - margins.horizontal()).max(80.0),
+            height_pt: (shared_spec.position == SharedLegendPosition::Explicit).then(|| (page_pt.height - 8.0).max(16.0)),
+        },
         ctx.typography,
     );
 
@@ -670,7 +677,34 @@ pub(super) fn compile_protrusion_grid_layout(
 
     let col_gap_pt = pg.col_gap_pt.unwrap_or(layout.spec.col_gutter_pt);
     let row_gap_pt = pg.row_gap_pt.unwrap_or(layout.spec.row_gutter_pt);
-    let solved = solve_protrusion_grid(&grid_inputs, page_pt.width, page_pt.height, col_gap_pt, row_gap_pt, margins, pg.tight_fit);
+    let solve = |inputs: &[ProtrusionGridItemInput]| {
+        solve_protrusion_grid(inputs, page_pt.width, page_pt.height, col_gap_pt, row_gap_pt, margins, pg.tight_fit)
+    };
+    let mut solved = solve(&grid_inputs);
+
+    // A side legend spans the panel rows without setting their height, so a long one continues in
+    // extra columns (up to half the page) instead of losing entries (`CB-2009`).
+    if matches!(shared_spec.position, SharedLegendPosition::Left | SharedLegendPosition::Right)
+        && let Some(gi) = legend_grid_idx
+        && let Some(core_h) = solved.items.get(gi).map(|s| s.core_rect_pt.height)
+        && prepared_legend.as_ref().is_some_and(|(prep, _)| prep.box_h_pt > core_h + 0.5)
+        && let Some(wider) = prepare_layout_shared_legend(
+            layout,
+            doc,
+            &pass1_panels,
+            &pass1_graphs,
+            ctx.reading_order,
+            &LegendSizeLimit { width_pt: (page_pt.width - margins.horizontal()).max(80.0) * 0.5, height_pt: Some(core_h) },
+            ctx.typography,
+        )
+    {
+        if let Some(input) = grid_inputs.get_mut(gi) {
+            input.intrinsic_core_w = wider.0.box_w_pt;
+            input.intrinsic_core_h = wider.0.box_h_pt;
+        }
+        prepared_legend = Some(wider);
+        solved = solve(&grid_inputs);
+    }
     let mut scene =
         ChartScene::new(layout.id.as_str(), layout.title.clone(), solved.page_width_pt, solved.page_height_pt, layout.spec.background_fill);
     scene.warnings.extend(pass1_warnings);

@@ -583,3 +583,41 @@ fn cb_1525_unedited_focus_and_blur_on_1_25pt_spinner_does_not_commit() {
     assert!(!state.editing, "outside click must blur text editor");
     assert_eq!(committed, None, "CB-1525: blurring an unedited 1.25 pt spinner must not commit rounded value");
 }
+
+#[test]
+fn wrapped_label_row_keeps_its_height_when_scrolled_off_screen() {
+    let tokens = Tokens::default();
+    let cfg = ScrubUnitFieldConfig {
+        widget_id: "test.wrapped",
+        label: "Outline thickness",
+        command_id: None,
+        min: 0.0,
+        max: 10.0,
+        step_per_pt: 0.1,
+        decimals: 2,
+        enabled: true,
+        disabled_reason: None,
+        allow_unit_switch: false,
+        buffer_keyboard_steps: false,
+        preset_stops: &[],
+        z_layer: ZLayer::Workspace,
+    };
+    let height_at = |top: f32| {
+        let ctx = egui::Context::default();
+        let mut meta = FrameInspectMeta::default();
+        let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
+        let mut height = 0.0;
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(220.0, 120.0));
+        ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let row = egui::Rect::from_min_size(Pos2::new(0.0, top), Vec2::new(220.0, 200.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
+                height = render_scrub_unit_field(ui, 1.0, &mut state, cfg, &tokens, &mut meta).response.rect.height();
+            });
+        })
+        .drop_without_applying_deltas();
+        height
+    };
+    let on_screen = height_at(10.0);
+    assert!(on_screen > tokens.metrics.min_hit_target_pt, "label must wrap for this test, got {on_screen}");
+    assert!((height_at(400.0) - on_screen).abs() < 0.01);
+}

@@ -78,7 +78,7 @@ pub use km::{
     compare_rmst_groups, compare_survival_curves, kaplan_meier_curve, kaplan_meier_rmst, kaplan_meier_rmst_group, log_rank_trend_test,
     resolve_rmst_horizon, two_cohort_hazard_ratio,
 };
-pub use sheet::run_survival_analysis;
+pub use sheet::{executed_survival_multiplicity_method, run_survival_analysis};
 
 use curvebook_doc::CoxTieMethod;
 use curvebook_math::ConfidenceLevel;

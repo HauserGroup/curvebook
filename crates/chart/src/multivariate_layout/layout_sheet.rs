@@ -6,14 +6,13 @@ use curvebook_doc::{FigureStyleProfile, LayoutItem, LayoutSheet, MAX_IMAGE_PIXEL
 use curvebook_palette::{LineDashStyle, MarkerShape, Rgba8};
 use curvebook_text::{ExportTypography, parse_markup};
 
-use super::layout_vocab::{
-    LiveGraphMeta, apply_layout_visual_vocabulary, build_layout_visual_vocabulary, compute_column_bands, compute_grid_label_suppressions,
-    compute_reading_order_and_rows, suppression_key,
-};
+use super::layout_vocab::{apply_layout_visual_vocabulary, build_layout_visual_vocabulary, compute_grid_label_suppressions, suppression_key};
+use super::panel_order::{PanelOrder, collect_live_graph_metas, resolve_panel_order};
 pub use super::protrusions::ResolvedLayoutPanelMetrics;
 use super::protrusions::{ProtrusionCompileCtx, collect_resolved_panel_metrics, compile_protrusion_grid_layout};
 use super::shared_legend::{
-    compute_freeform_shared_legend_rect, emit_shared_legend_primitives, prepare_layout_shared_legend, warn_if_shared_legend_overlaps_panels,
+    LegendSizeLimit, compute_freeform_shared_legend_rect, emit_shared_legend_primitives, prepare_layout_shared_legend,
+    warn_if_shared_legend_overlaps_panels,
 };
 use crate::ResolvedFigureStyle;
 use crate::scales::legend_merge::PreparedSharedLegend;
@@ -228,30 +227,11 @@ fn compile_layout_scene_internal(
     let mut scene = ChartScene::new(layout.id.as_str(), layout.title.clone(), page_pt.width, page_pt.height, layout.spec.background_fill);
 
     let is_legacy_layout = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
-    let live_graph_metas: Vec<LiveGraphMeta<'_>> = layout
-        .spec
-        .items
-        .iter()
-        .enumerate()
-        .filter_map(|(item_index, item)| match item {
-            LayoutItem::LiveGraph { id, graph_sheet_id, bounds_pt, .. } => {
-                Some(LiveGraphMeta { item_index, item_id: id.as_str(), graph_sheet_id, bounds: RectPt::from(*bounds_pt) })
-            }
-            _ => None,
-        })
-        .collect();
-    let panel_bounds: Vec<RectPt> = live_graph_metas.iter().map(|m| m.bounds).collect();
-    let (reading_order, row_indices) = compute_reading_order_and_rows(&panel_bounds, is_legacy_layout);
-    let col_indices = compute_column_bands(&panel_bounds);
-    let mut reading_rank_of = vec![0usize; live_graph_metas.len()];
-    for (rank, &stored_idx) in reading_order.iter().enumerate() {
-        if let Some(slot) = reading_rank_of.get_mut(stored_idx) {
-            *slot = rank;
-        }
-    }
+    let live_graph_metas = collect_live_graph_metas(layout);
+    let PanelOrder { reading_order, reading_rank_of, row_indices, col_indices, grid } = resolve_panel_order(layout, &live_graph_metas);
     let visual_vocab = if is_legacy_layout { HashMap::new() } else { build_layout_visual_vocabulary(doc, &live_graph_metas, &reading_order) };
 
-    if !is_legacy_layout && layout.spec.protrusion_grid.enabled {
+    if let Some(grid) = &grid {
         return compile_protrusion_grid_layout(
             layout,
             doc,
@@ -259,8 +239,7 @@ fn compile_layout_scene_internal(
                 live_graph_metas: &live_graph_metas,
                 reading_order: &reading_order,
                 reading_rank_of: &reading_rank_of,
-                band_rows: &row_indices,
-                band_cols: &col_indices,
+                grid,
                 visual_vocab: &visual_vocab,
                 typography,
             },
@@ -349,13 +328,20 @@ fn compile_layout_scene_internal(
     }
 
     let shared_legend_draw = if !is_legacy_layout && layout.spec.shared_legend.enabled {
-        prepare_layout_shared_legend(layout, doc, &panels, &compiled_graphs, &reading_order, Some((page_pt.width - 16.0).max(80.0)), typography).map(
-            |(prep, lstyle)| {
-                let rect = compute_freeform_shared_legend_rect(&layout.spec.shared_legend, &prep, &panels, page_pt.width, page_pt.height);
-                warn_if_shared_legend_overlaps_panels(&mut scene, rect, &panels);
-                (prep, lstyle, rect)
-            },
+        prepare_layout_shared_legend(
+            layout,
+            doc,
+            &panels,
+            &compiled_graphs,
+            &reading_order,
+            &LegendSizeLimit { width_pt: (page_pt.width - 16.0).max(80.0), height_pt: Some((page_pt.height - 8.0).max(16.0)) },
+            typography,
         )
+        .map(|(prep, lstyle)| {
+            let rect = compute_freeform_shared_legend_rect(&layout.spec.shared_legend, &prep, &panels, page_pt.width, page_pt.height);
+            warn_if_shared_legend_overlaps_panels(&mut scene, rect, &panels);
+            (prep, lstyle, rect)
+        })
     } else {
         None
     };

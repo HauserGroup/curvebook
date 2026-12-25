@@ -1,17 +1,22 @@
 //! Page-level shared & merged layout legend placement and rendering (`F2.8`, `F6.4`).
 
-use curvebook_doc::{LayoutSheet, ProjectDocument, SharedLegendPosition};
+use curvebook_doc::{LayoutItem, LayoutSheet, ProjectDocument, SharedLegendPosition, SheetId};
 use curvebook_text::ExportTypography;
 
 use super::layout_sheet::{CompiledGraphEntry, PlacedPanel};
 use crate::ResolvedFigureStyle;
 use crate::markers::MarkerSizingMode;
-use crate::scales::LegendEntry;
 use crate::scales::legend_merge::{PreparedSharedLegend, prepare_shared_legend, render_shared_legend_in_rect};
+use crate::scales::{LegendEntry, resolve_template_hooks};
 use crate::scene::{ChartError, ChartScene, ChartWarning, RectPt, check_layout_primitive_budget};
 
 /// Collect raw [`LegendEntry`] rows from compiled panels in reading order (`F6.5`).
+///
+/// Labels are expanded against each panel's own info sheet, so two panels that share a
+/// `{{info:...}}` template but name different things keep separate entries (`CB-2019`).
 pub(super) fn collect_panel_legend_entries(
+    layout: &LayoutSheet,
+    doc: &ProjectDocument,
     panels: &[PlacedPanel],
     compiled_graphs: &[CompiledGraphEntry],
     reading_order: &[usize],
@@ -22,15 +27,34 @@ pub(super) fn collect_panel_legend_entries(
             *slot = Some(p);
         }
     }
+    let graph_ids: Vec<&SheetId> = layout
+        .spec
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            LayoutItem::LiveGraph { graph_sheet_id, .. } => Some(graph_sheet_id),
+            _ => None,
+        })
+        .collect();
     let mut raw = Vec::new();
     for &p_idx in reading_order {
         let Some(panel) = panel_by_idx.get(p_idx).copied().flatten() else { continue };
         let Some(sub) = panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|e| e.scene.as_ref()) else {
             continue;
         };
-        raw.extend(sub.legend_entries.iter().cloned());
+        let source_id = graph_ids.get(p_idx).and_then(|id| doc.graph_sheet(id)).map(|gs| &gs.spec.primary_source_sheet_id);
+        raw.extend(sub.legend_entries.iter().cloned().map(|mut entry| {
+            entry.label = resolve_template_hooks(&entry.label, doc, source_id);
+            entry
+        }));
     }
     raw
+}
+
+/// Space a page-level legend may use before it wraps into more rows or columns.
+pub(super) struct LegendSizeLimit {
+    pub width_pt: f64,
+    pub height_pt: Option<f64>,
 }
 
 pub(super) fn prepare_layout_shared_legend(
@@ -39,16 +63,16 @@ pub(super) fn prepare_layout_shared_legend(
     panels: &[PlacedPanel],
     compiled_graphs: &[CompiledGraphEntry],
     reading_order: &[usize],
-    max_width_hint_pt: Option<f64>,
+    limit: &LegendSizeLimit,
     typography: &ExportTypography,
 ) -> Option<(PreparedSharedLegend, ResolvedFigureStyle)> {
     let spec = &layout.spec.shared_legend;
     if !spec.enabled {
         return None;
     }
-    let raw = collect_panel_legend_entries(panels, compiled_graphs, reading_order);
+    let raw = collect_panel_legend_entries(layout, doc, panels, compiled_graphs, reading_order);
     let style = crate::resolve_layout_figure_style(doc);
-    let prepared = prepare_shared_legend(spec, &raw, doc, &style, max_width_hint_pt, typography)?;
+    let prepared = prepare_shared_legend(spec, &raw, doc, &style, Some(limit.width_pt), limit.height_pt, typography)?;
     Some((prepared, style))
 }
 
@@ -134,6 +158,21 @@ pub(super) fn emit_shared_legend_primitives(
 ) -> Result<(), ChartError> {
     let needed = prepared.entries.len().saturating_mul(6).saturating_add(4);
     check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), needed, "layout shared legend")?;
+    let hidden = prepared.hidden_entry_count(rect.width, rect.height);
+    if hidden > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "shared_legend_entries_cut_off",
+            format!(
+                "shared legend has room for {} of {} entries ({:.1}x{:.1} pt available, {:.1}x{:.1} pt needed); enlarge the page or move the legend",
+                prepared.entries.len() - hidden,
+                prepared.entries.len(),
+                rect.width,
+                rect.height,
+                prepared.box_w_pt,
+                prepared.box_h_pt
+            ),
+        ));
+    }
     let marker_sizing = MarkerSizingMode::from_profile(style.profile);
     render_shared_legend_in_rect(scene, prepared, &layout.spec.shared_legend, rect, style, marker_sizing);
     Ok(())

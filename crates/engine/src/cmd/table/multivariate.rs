@@ -16,7 +16,7 @@ use super::cells::{
     ensure_mv_columns_editable, mutate_data_sheet_and_recalc, mutate_doc_data_sheet_and_recalc,
     mutate_doc_data_sheet_and_recalc_with_evaluated_formulas,
 };
-use super::schema::{ColRef, ensure_range_outside_linked_regions};
+use super::schema::{ColRef, ensure_range_outside_linked_regions, parse_explicit_decimal_opt};
 use super::titles::{
     collect_downstream_mv_formulas, collect_downstream_mv_role_names, propagate_mv_variable_renames, validate_mv_title_edits_no_formula_collision,
 };
@@ -72,10 +72,15 @@ pub struct SetVariableRoleParams {
     /// Role: continuous, categorical, label, calculated, or auto.
     #[schemars(length(min = 1))]
     pub role: String,
+    /// Decimal separator for text cells re-read as numbers: `.` (default) or `,`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_separator: Option<String>,
 }
 
 pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
+    let dec = parse_explicit_decimal_opt(p.decimal_separator.as_deref())?.unwrap_or('.');
+    let thousands = (dec == ',').then_some('.');
     let (id, (col_idx, final_role, role_inferred), recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
         let col_idx = {
             let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
@@ -108,18 +113,18 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
         if let Some(role) = requested_role {
             var.lock_role(role);
             if role == VariableRole::Continuous && matches!(prev_role, VariableRole::Categorical | VariableRole::Label) {
-                var.reparse_numeric_text_cells();
+                var.reparse_numeric_text_cells(dec, thousands);
             }
         } else {
             var.role_inferred = true;
             if matches!(prev_role, VariableRole::Categorical | VariableRole::Label) {
                 let all_non_empty_numeric = var.cells.iter().filter(|c| !c.is_empty()).all(|c| match &c.value {
                     CellValue::Number(_) => true,
-                    CellValue::Text(raw) => parse_numeric_text_cell(raw).is_some(),
+                    CellValue::Text(raw) => parse_numeric_text_cell(raw, dec, thousands).is_some(),
                     CellValue::Empty => true,
                 });
                 if all_non_empty_numeric {
-                    var.reparse_numeric_text_cells();
+                    var.reparse_numeric_text_cells(dec, thousands);
                 }
             }
             var.refresh_inferred_role();

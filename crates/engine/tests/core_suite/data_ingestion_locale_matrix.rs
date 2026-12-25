@@ -1060,3 +1060,67 @@ fn ingestion_matrix_structured_rows_paste_and_xy_dates_equivalence() {
         check_xy(&s2.document().data_sheets[0], &format!("xy pzfx roundtrip [{tag}]"));
     }
 }
+
+fn first_variable(session: &Session) -> &VariableColumn {
+    let TableArchetype::MultipleVariables(mv) = &ds(session, "mv").archetype else { panic!("multiple-variables sheet") };
+    &mv.variables[0]
+}
+
+fn mv_session() -> Session {
+    let mut session = Session::new();
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "mv", "kind": "multiple_variables", "cols": 1, "rows": 4, "auto_graph": false }));
+    session
+}
+
+#[test]
+fn role_change_reads_text_numbers_with_the_supplied_decimal_separator() {
+    for (separator, expected) in [(None, [1.5, 1234.5]), (Some(","), [1500.0, 1.2345])] {
+        for (role, expect_locked) in [("continuous", true), ("auto", false)] {
+            let mut session = mv_session();
+            ok_cmd(&mut session, "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "categorical" }));
+            let texts = if separator.is_some() { ["1.500", "1,2345"] } else { ["1.500", "1234.5"] };
+            for (row, text) in texts.iter().enumerate() {
+                ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "mv", "row": row, "col": 0, "value": text }));
+            }
+            let mut params = json!({ "sheet_id": "mv", "col": 0, "role": role });
+            if let Some(sep) = separator {
+                params["decimal_separator"] = json!(sep);
+            }
+            ok_cmd(&mut session, "table.setVariableRole", params);
+            let var = first_variable(&session);
+            assert_eq!((var.role, var.role_inferred), (VariableRole::Continuous, !expect_locked), "{separator:?} {role}");
+            assert_eq!([cell_num(&session, "mv", 0, 0, 0), cell_num(&session, "mv", 1, 0, 0)], expected.map(Some), "{separator:?} {role}");
+        }
+    }
+    let err =
+        err_cmd(&mut mv_session(), "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "continuous", "decimal_separator": ";" }));
+    assert_eq!(err.code, curvebook_engine::ErrorCode::BadInput);
+}
+
+#[test]
+fn correcting_a_text_typo_returns_an_inferred_column_to_continuous() {
+    let mut session = mv_session();
+    let set = |session: &mut Session, row: usize, value: &str| {
+        ok_cmd(session, "table.setCell", json!({ "sheet_id": "mv", "row": row, "col": 0, "value": value }));
+    };
+    set(&mut session, 0, "Ctrl");
+    set(&mut session, 1, "Na");
+    set(&mut session, 2, "7*");
+    let var = first_variable(&session);
+    assert_eq!((var.role, var.role_inferred), (VariableRole::Categorical, true));
+    // Everything that is not a plain number still stays verbatim (`R36.8`).
+    assert_eq!(var.cells[1].value, CellValue::Text(String::from("Na")));
+    assert_eq!((&var.cells[2].value, var.cells[2].excluded), (&CellValue::Text(String::from("7*")), false));
+
+    for (row, value) in ["5", "6", "7"].iter().enumerate() {
+        set(&mut session, row, value);
+    }
+    let var = first_variable(&session);
+    assert_eq!((var.role, var.role_inferred), (VariableRole::Continuous, true));
+    assert_eq!(var.cells.iter().filter_map(Cell::active_number).collect::<Vec<_>>(), vec![5.0, 6.0, 7.0]);
+
+    // A role the user chose keeps numeric-looking identifiers as text.
+    ok_cmd(&mut session, "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "categorical" }));
+    set(&mut session, 3, "007");
+    assert_eq!(first_variable(&session).cells[3].value, CellValue::Text(String::from("007")));
+}

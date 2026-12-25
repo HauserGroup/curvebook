@@ -422,3 +422,41 @@ fn cld_methods_report_explains_letters_test_and_alpha() -> Result<(), Box<dyn st
     }
     Ok(())
 }
+
+#[test]
+fn chained_normalisation_reports_every_step_and_keeps_the_control_note() {
+    let sheet = col_sheet("d", "Raw", &[("Control", &[10.0, 10.3, 10.6, 10.9, 11.2]), ("Drug", &[14.0, 14.5, 15.0, 15.5, 16.0])]);
+    let mut session = session_with("Chained normalisation", vec![sheet]);
+    let transform = |spec| AnalysisKind::Transform(spec);
+    run_analysis(
+        &mut session,
+        "t1",
+        "d",
+        transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::ColumnsMean(vec![0])),
+            retain_unselected_columns: false,
+        }),
+    );
+    run_analysis(
+        &mut session,
+        "t2",
+        "t1",
+        transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(0.0),
+            hundred_anchor: NormalizeAnchor::FixedValue(100.0),
+            output_percent: false,
+            per_data_set: false,
+        }),
+    );
+    let one_sample =
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 1.0 }, ..Default::default() });
+    run_analysis(&mut session, "r", "t2", one_sample);
+    assert!(rs(&session, "r").checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample")));
+
+    let report = generate_methods_report(session.document(), &SheetId::new("r"), ReportFormat::PlainText).expect("report");
+    assert!(report.contains("normalised from 'Raw'"), "{report}");
+    assert!(report.contains("each value was divided by") && report.contains("), then ("), "both steps must be described:\n{report}");
+    assert!(report.contains("The control's own variation is not included in this one-sample test"), "{report}");
+}

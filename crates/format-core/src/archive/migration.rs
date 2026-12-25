@@ -141,6 +141,12 @@ fn migrate_v13_to_v14(value: &mut serde_json::Value) -> Result<(), FormatError> 
             let Some(spec) = gs.get_mut("spec").and_then(serde_json::Value::as_object_mut) else {
                 continue;
             };
+            // v14 turned automatic dense-scatter rasterization on for a missing threshold; keep older
+            // figures fully vector (`0` disables it).
+            let threshold = spec.entry(String::from("rasterize_dense_scatter_threshold")).or_insert(serde_json::Value::Null);
+            if threshold.is_null() {
+                *threshold = serde_json::Value::from(0_u32);
+            }
             if let Some(series_arr) = spec.get_mut("series").and_then(serde_json::Value::as_array_mut) {
                 for (idx, series) in series_arr.iter_mut().enumerate() {
                     let Some(s_obj) = series.as_object_mut() else {

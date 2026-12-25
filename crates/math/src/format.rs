@@ -242,34 +242,6 @@ pub fn format_estimate_with_se(estimate: f64, se: Option<f64>) -> String {
     }
 }
 
-/// Format a raw *P*-value in `[0.0, 1.0]` using the adaptive decimal schedule of Cole (2015)
-/// (*Arch. Dis. Child.* 100(7):608–609; `I6.10`):
-/// - `p < 0.0001`: `"< 0.0001"`
-/// - `0.0001 <= p < 0.001`: 4 decimal places (`0.0004`)
-/// - `0.001 <= p < 0.10`: 3 decimal places (`0.042`)
-/// - `0.10 <= p < 0.995`: 2 decimal places (`0.23`)
-/// - `0.995 <= p < 1.0`: `"> 0.99"`
-/// - `p == 1.0`: `"1.00"`
-///
-/// Non-finite or out-of-range values return `"NaN"`.
-#[must_use]
-pub fn format_adaptive_p_value(p: f64) -> String {
-    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-        return String::from("NaN");
-    }
-    if p < 0.0001 {
-        String::from("< 0.0001")
-    } else if p < 0.001 {
-        format!("{p:.4}")
-    } else if p < 0.10 {
-        format!("{p:.3}")
-    } else if (0.995..1.0).contains(&p) {
-        String::from("> 0.99")
-    } else {
-        format!("{p:.2}")
-    }
-}
-
 /// Format a diagnostic checklist *P*-value to four fixed decimal places with a `< 0.0001` display
 /// floor (Cole 2015, *Arch. Dis. Child.* 100(7):608–609; Wasserstein et al. 2019; `SP1.5`).
 ///
@@ -399,28 +371,6 @@ mod tests {
         assert_eq!(format_estimate_with_se(1.2345e13, Some(1.0)), "1.23e13");
         assert_eq!(format_estimate_with_se(f64::NAN, Some(0.1)), "");
         assert_eq!(format_estimate_with_se(f64::INFINITY, Some(0.1)), "");
-    }
-
-    #[test]
-    fn adaptive_p_value_follows_cole_2015_schedule() {
-        use super::format_adaptive_p_value;
-
-        assert_eq!(format_adaptive_p_value(0.0), "< 0.0001");
-        assert_eq!(format_adaptive_p_value(0.000_04), "< 0.0001");
-        assert_eq!(format_adaptive_p_value(0.0001), "0.0001");
-        assert_eq!(format_adaptive_p_value(0.000_42), "0.0004");
-        assert_eq!(format_adaptive_p_value(0.001), "0.001");
-        assert_eq!(format_adaptive_p_value(0.0423), "0.042");
-        assert_eq!(format_adaptive_p_value(0.0994), "0.099");
-        assert_eq!(format_adaptive_p_value(0.10), "0.10");
-        assert_eq!(format_adaptive_p_value(0.234), "0.23");
-        assert_eq!(format_adaptive_p_value(0.994), "0.99");
-        assert_eq!(format_adaptive_p_value(0.996), "> 0.99");
-        assert_eq!(format_adaptive_p_value(1.0), "1.00");
-        assert_eq!(format_adaptive_p_value(f64::NAN), "NaN");
-        assert_eq!(format_adaptive_p_value(-0.01), "NaN");
-        assert_eq!(format_adaptive_p_value(1.01), "NaN");
-        assert_eq!(format_adaptive_p_value(f64::INFINITY), "NaN");
     }
 
     #[test]

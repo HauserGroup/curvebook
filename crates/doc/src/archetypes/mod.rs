@@ -246,12 +246,14 @@ impl TableArchetype {
     /// column `col` (`docs/design-philosophy.md` §1.1, `DP4`, `R36.8`).
     ///
     /// `MultipleVariables` columns with [`VariableRole::Categorical`] or [`VariableRole::Label`]
-    /// preserve entered/pasted/imported text verbatim (`LiteralText`); numeric/continuous/count/
+    /// preserve entered/pasted/imported text verbatim (`LiteralText`), except that plain numbers stay
+    /// numbers while the categorical role is only inferred (`InferredText`); numeric/continuous/count/
     /// survival/calculated columns parse numbers and `*` exclusions (`Numeric`).
     #[must_use]
     pub fn column_parse_mode(&self, col: usize) -> crate::cell::CellParseMode {
         match self {
             Self::MultipleVariables(mv) => mv.variables.get(col).map_or(crate::cell::CellParseMode::Numeric, |v| match v.role {
+                VariableRole::Categorical if v.role_inferred => crate::cell::CellParseMode::InferredText,
                 VariableRole::Categorical | VariableRole::Label => crate::cell::CellParseMode::LiteralText,
                 VariableRole::Continuous | VariableRole::Calculated => crate::cell::CellParseMode::Numeric,
             }),

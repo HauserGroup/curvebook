@@ -62,24 +62,24 @@ fn record_linear_fit_scalars_and_checklist(result: &mut ResultSheet, data_set_in
     let runs = &fit.runs_test;
     result.checklist.push(ChecklistItem {
         assumption: format!("Linearity (Runs test — {label})"),
-        status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+        status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Info },
         diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(runs.p_too_few_runs), runs.runs)),
         explanation: if runs.deviates_significantly {
             "Points deviate systematically from a straight line (too few runs).".to_owned()
         } else {
-            "No significant systematic departure from linearity detected.".to_owned()
+            "The runs test did not detect a systematic departure from linearity; this does not confirm that the relationship is linear.".to_owned()
         },
         remediation: None,
     });
     if let Some(lof) = &fit.lack_of_fit {
         result.checklist.push(ChecklistItem {
             assumption: format!("Replicates lack-of-fit ({label})"),
-            status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             diagnostic_metric: Some(format!("F = {}, {}", format_adaptive_scalar(lof.f_stat, 4), format_p_eq_or_lt(lof.p_value))),
             explanation: if lof.significant_lack_of_fit {
                 "Scatter around the line significantly exceeds pure replicate variation.".to_owned()
             } else {
-                "Model agrees with replicate variation.".to_owned()
+                "The test did not detect scatter around the line beyond pure replicate variation; this does not confirm the model.".to_owned()
             },
             remediation: None,
         });

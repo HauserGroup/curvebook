@@ -10,7 +10,7 @@
 
 use super::{CiBound, ResultCell, ResultTab};
 
-pub use curvebook_math::{format_adaptive_p_value, format_estimate_with_se, format_with_decimal_places, se_decimal_places};
+pub use curvebook_math::{format_estimate_with_se, format_with_decimal_places, se_decimal_places};
 
 /// Format a confidence interval's `(lower, upper)` bounds to match the decimal places of a paired
 /// standard error `se` (2 significant digits on `se`, Cole 2015), falling back to 3 significant

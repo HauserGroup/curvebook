@@ -650,6 +650,13 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             expected: "parametric pairwise, vs-control, or selected-pairs factorial post-hoc procedure (None, TukeyHsd, NewmanKeuls, Dunnett, GamesHowell, TamhaneT2, DunnettT3, Bonferroni, Sidak, HolmSidak, FisherLsd, or FDR)",
         });
     }
+    // CB-1423: REML contrasts use one model-based covariance, so an unequal-variance procedure
+    // would silently run on pooled standard errors under its own name.
+    if matches!(post_hoc, FactorialPostHocContext::Reml(_)) && is_unequal_variance_method(mult_spec.method) {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "post-hoc procedure compatible with a mixed-effects REML factorial fit (None, TukeyHsd, NewmanKeuls, Dunnett, Bonferroni, Sidak, HolmSidak, FisherLsd, or FDR); Games-Howell, Tamhane's T2 and Dunnett's T3 need separate group variances",
+        });
+    }
     let family_target = resolve_factorial_family_target(obs, mult_spec, control_factor)?;
     if !result.df_residual.is_finite() || result.df_residual < 1.0 || !result.ms_residual.is_finite() || result.ms_residual < 0.0 {
         return Ok(());

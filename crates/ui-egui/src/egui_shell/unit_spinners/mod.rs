@@ -700,27 +700,6 @@ pub fn render_scrub_unit_field(
     let focus_edit_flag = Id::unique(("scrub_unit_request_focus", cfg.widget_id));
     let focus_chip_flag = Id::unique(("scrub_unit_request_chip_focus", cfg.widget_id));
     let avail_w = ui.available_width().max(110.0);
-    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
-    let row_top = ui.cursor().top();
-    if !state.editing && !state.dragging && (row_top >= vis_clip.bottom() || row_top + row_h <= vis_clip.top()) {
-        if state.stepping && !cfg.buffer_keyboard_steps {
-            state.stepping = false;
-            let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
-            if (finalized - clamped_in).abs() > 1e-9 {
-                state.last_committed_value = Some(finalized);
-                committed_value = Some(finalized);
-            }
-        }
-        let (_, resp) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::hover());
-        return ScrubUnitFieldOutput {
-            response: resp,
-            display_value: committed_value.unwrap_or(clamped_in),
-            display_unit: state.unit,
-            committed_value,
-            pending_step_value: None,
-            step_cancelled: false,
-        };
-    }
     let has_unit_widget = (state.unit.is_length() && cfg.allow_unit_switch) || !state.unit.suffix().is_empty();
     let unit_w = if has_unit_widget { 26.0 } else { 0.0 };
     let unit_slot = if has_unit_widget { unit_w + gap } else { 0.0 };
@@ -741,9 +720,7 @@ pub fn render_scrub_unit_field(
         let chosen_chip = (avail_w - chosen_label - col_gap - unit_slot).max(min_chip);
         (chosen_label, chosen_chip)
     };
-    let bounds = ScrubChipBounds { min_val, max_val, active_display, clamped_in, decimals, chip_w, unit_w, focus_edit_flag, focus_chip_flag };
-
-    let mut label_ellipsized = false;
+    // Measure the label before the off-screen exit so a wrapped row keeps one height while scrolling.
     let pre_lbl_fg = if !cfg.enabled {
         tokens.text_disabled
     } else if state.dragging {
@@ -757,6 +734,30 @@ pub fn render_scrub_unit_field(
     } else {
         (None, false, row_h)
     };
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if !state.editing && !state.dragging && (row_top >= vis_clip.bottom() || row_top + eff_row_h <= vis_clip.top()) {
+        if state.stepping && !cfg.buffer_keyboard_steps {
+            state.stepping = false;
+            let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
+            if (finalized - clamped_in).abs() > 1e-9 {
+                state.last_committed_value = Some(finalized);
+                committed_value = Some(finalized);
+            }
+        }
+        let (_, resp) = ui.allocate_exact_size(Vec2::new(avail_w, eff_row_h), Sense::hover());
+        return ScrubUnitFieldOutput {
+            response: resp,
+            display_value: committed_value.unwrap_or(clamped_in),
+            display_unit: state.unit,
+            committed_value,
+            pending_step_value: None,
+            step_cancelled: false,
+        };
+    }
+    let bounds = ScrubChipBounds { min_val, max_val, active_display, clamped_in, decimals, chip_w, unit_w, focus_edit_flag, focus_chip_flag };
+
+    let mut label_ellipsized = false;
     let resp = ui
         .allocate_ui_with_layout(Vec2::new(avail_w, eff_row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;

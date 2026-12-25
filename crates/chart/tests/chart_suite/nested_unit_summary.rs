@@ -236,3 +236,26 @@ fn nested_single_unit_bar_with_replicates_and_low_n_box_whisker_disclosures_are_
     assert!(whiskers.is_empty(), "nested box plot falling back to points (n < 5) must not disclose whiskers: {whiskers:?}");
     Ok(())
 }
+
+#[test]
+fn nested_caption_names_every_error_bar_type_in_use() -> TestResult {
+    // CB-2021: the first group's error bars used to name all groups.
+    let nested = build_mice_wells_nested_table()?;
+    let ds = DataSheet::new(SheetId::new("ds-nested-mixed"), "Mixed", TableArchetype::Nested(nested.clone()))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-mixed"), &ds)?;
+    for (s, metric) in gs.spec.series.iter_mut().zip([ErrorBarMetric::Sd, ErrorBarMetric::Sem]) {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+        s.y_error_bars = Some(ErrorBarSpec { metric, ..ErrorBarSpec::default() });
+    }
+    assert_eq!(
+        nested_graph_unit_summary(&gs, &nested).as_deref(),
+        Some("n = 4 mice/group (from wells); points are unit means; bars show SD or SEM of unit means")
+    );
+    Ok(())
+}
