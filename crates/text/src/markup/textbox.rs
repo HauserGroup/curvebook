@@ -101,7 +101,7 @@ fn strip_all_attr_tags(input: &str, open_prefix: &str, close_tag: &str) -> Strin
 }
 
 /// Maximum byte length of a `<font="...">` attribute value so it always fits within
-/// [`find_bounded_attr_tag_end`]'s 66-byte scan window (64 value bytes + `">`).
+/// the parser's 66-byte tag scan window (64 value bytes + `">`).
 pub const MAX_FONT_ATTR_BYTES: usize = 64;
 
 /// Canonical validator shared by `<font="...">` markup parsing, serialization, and text-box
