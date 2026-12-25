@@ -43,13 +43,13 @@ fn mean_and_sd(values: &[f64]) -> (f64, f64) {
 
 #[test]
 fn r1_s04_05_place_grid_grows_columns_across_overwrite_insert_and_append_rows() {
-    let csv = "10,20,30,40\n11,21,31,41\n";
     for (mode, row_offset) in [(PlacementMode::Overwrite, 0), (PlacementMode::InsertRows, 0), (PlacementMode::AppendRows, 2)] {
         let mut target = col_empty("grow", 2, 2);
-        let spec = clipboard_spec(mode, CellCoord::new(0, 0, 0), ImportFilterSpec::default());
-        let report = import_csv(&mut target, csv, &spec).unwrap();
-        assert_eq!(report.cols_placed, 4, "expected 4 columns placed under {mode:?}");
-        assert_eq!(target.archetype.column_count(), 4);
+        let _ = (mode == PlacementMode::AppendRows).then(|| target.set_cell(CellCoord::new(1, 0, 0), Cell::number(1.0)).unwrap());
+        let report =
+            import_csv(&mut target, "10,20,30,40\n11,21,31,41\n", &clipboard_spec(mode, CellCoord::new(0, 0, 0), ImportFilterSpec::default()))
+                .unwrap();
+        assert_eq!((report.cols_placed, target.archetype.column_count()), (4, 4), "expected 4 columns under {mode:?}");
         let col = as_col(&target);
         assert_approx(col.data_sets[3].cells[row_offset][0].active_number().unwrap(), 40.0, 1e-12);
         assert_approx(col.data_sets[3].cells[row_offset + 1][0].active_number().unwrap(), 41.0, 1e-12);

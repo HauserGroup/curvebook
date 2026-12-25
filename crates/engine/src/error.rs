@@ -345,6 +345,18 @@ impl From<FormatError> for EngineError {
                 Some("Specify `cell_range` (for example `A1:D10`) to import a smaller region, or remove stray distant cells."),
                 false,
             ),
+            FormatError::ReadOnlyTarget { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "read_only_target", "path": path })),
+                Some("Use Save As to write to a new file, or clear the read-only attribute on the target file."),
+                false,
+            ),
+            FormatError::ModifiedExternally { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "external_modification", "path": path })),
+                Some("Use Save As to save a separate copy, or retry with overwrite confirmation to replace the external changes."),
+                false,
+            ),
         };
         build_mapped_error(code, msg, details, remediation, retryable)
     }
@@ -461,6 +473,12 @@ impl From<FitError> for EngineError {
                 Some("Provide at least as many distinct points as fitted parameters."),
                 false,
             ),
+            FitError::InsufficientNumericColumns { required, actual } => (
+                ErrorCode::InsufficientData,
+                Some(json!({ "required": required, "actual": actual })),
+                Some("Add at least two numeric variables (one for X and one for Y) before running regression."),
+                false,
+            ),
             FitError::UnknownEquation { id } => (
                 ErrorCode::NotFound,
                 Some(json!({ "equation_id": id })),
@@ -477,7 +495,9 @@ impl From<FitError> for EngineError {
             FitError::ImpossibleWeights { reason } => {
                 (ErrorCode::BadInput, Some(json!({ "reason": reason })), Some("Switch weighting mode or remove non-positive Y values."), false)
             }
-            FitError::RequiresRawReplicates => (ErrorCode::BadInput, None, Some("Provide raw Y replicates instead of summary-only entries."), false),
+            FitError::RequiresRawReplicates { analysis } => {
+                (ErrorCode::BadInput, Some(json!({ "analysis": analysis })), Some("Provide raw Y replicates instead of summary-only entries."), false)
+            }
             FitError::UnsupportedSubcolumnMode { analysis, table_kind, mode, reason } => (
                 ErrorCode::BadInput,
                 Some(

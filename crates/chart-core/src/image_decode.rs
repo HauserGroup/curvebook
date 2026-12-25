@@ -9,7 +9,7 @@ use curvebook_doc::{
     validate_encoded_image_headers,
 };
 use curvebook_text::parse_markup;
-use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 
 use crate::scene::{
     ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint, TextAnchor,
@@ -35,6 +35,10 @@ fn bounded_reader(bytes: &[u8], kind: ImageMimeKind) -> ImageReader<Cursor<&[u8]
 
 /// Decode a stored [`ProjectImageAsset`] into straight-alpha RGBA8 pixels under strict dimension
 /// and allocation bounds.
+///
+/// Image frames are sized from `asset.pixel_size`, so the returned pixels keep that shape: a camera
+/// orientation tag that swaps width and height is applied only when `pixel_size` is the upright size.
+/// A photo recorded at its unrotated size is drawn as stored, never squeezed into the wrong frame.
 pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<u8>), String> {
     if asset.bytes.is_empty() {
         return Err(format!("embedded image asset `{}` has empty payload", asset.asset_id));
@@ -50,9 +54,10 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     }
     validate_encoded_image_headers(&asset.bytes, asset.media_type, MAX_STORED_IMAGE_WORKING_BYTES)
         .map_err(|err| format!("embedded image asset `{}` failed header pre-check: {err}", asset.asset_id))?;
-    let decoder = bounded_reader(&asset.bytes, asset.media_type)
+    let mut decoder = bounded_reader(&asset.bytes, asset.media_type)
         .into_decoder()
         .map_err(|err| format!("failed to probe image asset `{}` dimensions: {err}", asset.asset_id))?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX {
         return Err(format!("embedded image `{}` dimensions {w}x{h} exceed limit {MAX_IMAGE_DIM_PX}", asset.asset_id));
@@ -69,7 +74,13 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     if rgba_bytes > MAX_IMAGE_DECODED_BYTES {
         return Err(format!("embedded image `{}` RGBA8 byte size {rgba_bytes} exceeds limit {MAX_IMAGE_DECODED_BYTES}", asset.asset_id));
     }
-    let decoded = image::DynamicImage::from_decoder(decoder).map_err(|err| format!("failed to decode embedded image `{}`: {err}", asset.asset_id))?;
+    let mut decoded =
+        image::DynamicImage::from_decoder(decoder).map_err(|err| format!("failed to decode embedded image `{}`: {err}", asset.asset_id))?;
+    let swaps_sides =
+        matches!(orientation, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH);
+    if !swaps_sides || asset.pixel_size == (h, w) {
+        decoded.apply_orientation(orientation);
+    }
     let rgba = decoded.into_rgba8();
     Ok(((rgba.width(), rgba.height()), rgba.into_raw()))
 }
@@ -449,5 +460,77 @@ mod tests {
         };
         let err = decode_asset_rgba8(&jpeg_asset).expect_err("oversized progressive JPEG must fail pre-check");
         assert!(err.contains("exceeds limit"), "unexpected error: {err}");
+    }
+
+    /// A stored 4x2 JPEG tagged with EXIF Orientation = 6 (shown upright as 2x4).
+    fn quarter_turned_jpeg_bytes() -> Vec<u8> {
+        use image::codecs::jpeg::JpegEncoder;
+
+        // Encode a 4x2 JPEG (width=4, height=2) then inject an APP1 EXIF segment with Orientation = 6 (90° CW).
+        let mut raw_img = RgbaImage::new(4, 2);
+        for y in 0..2 {
+            for x in 0..4 {
+                raw_img.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        let mut base_jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut base_jpeg, 100)
+            .encode(&image::DynamicImage::ImageRgba8(raw_img).into_rgb8(), 4, 2, image::ExtendedColorType::Rgb8)
+            .expect("encode jpeg");
+        assert_eq!(&base_jpeg[..2], &[0xFF, 0xD8]);
+
+        // Minimal little-endian TIFF/EXIF APP1 payload with 1 IFD entry: tag 0x0112 (Orientation) = 6 (Rotate 90 CW).
+        let mut exif_payload = Vec::new();
+        exif_payload.extend_from_slice(b"Exif\0\0");
+        exif_payload.extend_from_slice(b"II");
+        exif_payload.extend_from_slice(&42u16.to_le_bytes());
+        exif_payload.extend_from_slice(&8u32.to_le_bytes());
+        exif_payload.extend_from_slice(&1u16.to_le_bytes());
+        exif_payload.extend_from_slice(&0x0112u16.to_le_bytes());
+        exif_payload.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        exif_payload.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        exif_payload.extend_from_slice(&6u16.to_le_bytes()); // Orientation = 6 (Rotate90)
+        exif_payload.extend_from_slice(&0u16.to_le_bytes());
+        exif_payload.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+        let mut oriented_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let seg_len = (exif_payload.len() + 2) as u16;
+        oriented_jpeg.extend_from_slice(&seg_len.to_be_bytes());
+        oriented_jpeg.extend_from_slice(&exif_payload);
+        oriented_jpeg.extend_from_slice(&base_jpeg[2..]);
+        oriented_jpeg
+    }
+
+    #[test]
+    fn cb_1718_decode_asset_rgba8_applies_jpeg_exif_orientation() {
+        let bytes = quarter_turned_jpeg_bytes();
+        let asset = ProjectImageAsset { asset_id: content_addressed_asset_id(&bytes), media_type: ImageMimeKind::Jpeg, pixel_size: (2, 4), bytes };
+        let ((w, h), rgba) = decode_asset_rgba8(&asset).expect("decode oriented JPEG");
+        assert_eq!((w, h), (2, 4), "EXIF Orientation=6 must rotate 4x2 image to 2x4");
+        assert_eq!(rgba.len(), 2 * 4 * 4);
+    }
+
+    #[test]
+    fn photo_placed_at_its_unrotated_size_is_drawn_without_stretching() {
+        let bytes = quarter_turned_jpeg_bytes();
+        let asset_id = content_addressed_asset_id(&bytes);
+        let mut doc = ProjectDocument::new("Phone photo").unwrap();
+        doc.image_assets.push(ProjectImageAsset { asset_id: asset_id.clone(), media_type: ImageMimeKind::Jpeg, pixel_size: (4, 2), bytes });
+        let mut scene = ChartScene::new("s", "t", 100.0, 100.0, None);
+        let spec = EmbeddedImageDrawSpec {
+            asset_id: &asset_id,
+            bounds_pt: DocRectPt { x: 0.0, y: 0.0, width: 80.0, height: 40.0 },
+            rotation_deg: 0.0,
+            crop: CropInsetsPt::default(),
+            border: None,
+            clip: None,
+            badge_override: None,
+        };
+        emit_embedded_image_primitive_cached(&mut scene, &doc, &spec, None, None);
+        let [ScenePrimitive::RasterImage(img)] = scene.primitives.as_slice() else {
+            panic!("expected one raster, got {:?}", scene.primitives);
+        };
+        let (w, h) = img.pixel_size;
+        assert_eq!((w, h), (4, 2), "pixels must keep the shape of the {}x{} pt frame", img.bounds_pt.width, img.bounds_pt.height);
     }
 }

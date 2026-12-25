@@ -435,6 +435,25 @@ impl AxisSpec {
         Ok(())
     }
 
+    /// Normalize legacy 0.2.0-compatible axis settings (negative `gap_width_pt` and non-positive
+    /// `major_tick_interval`) into valid geometry with human-readable load warnings (`CB-1553`).
+    pub(crate) fn normalize_legacy_geometry(&mut self, axis_label: &str, warnings: &mut Vec<String>) {
+        if self.gap_width_pt.is_finite() && self.gap_width_pt < 0.0 {
+            let old = self.gap_width_pt;
+            self.gap_width_pt = 8.0;
+            warnings.push(format!("reset negative {axis_label} axis gap_width_pt ({old}) to default 8.0 pt"));
+        }
+        for (idx, seg) in self.segments.iter_mut().enumerate() {
+            if let Some(iv) = seg.major_tick_interval
+                && iv.is_finite()
+                && iv <= 0.0
+            {
+                seg.major_tick_interval = None;
+                warnings.push(format!("cleared non-positive {axis_label} axis segment {idx} major_tick_interval ({iv})"));
+            }
+        }
+    }
+
     /// Enforce that discontinuous axes carry `1`, `2`, or `3` segments (`docs/implementation/graphing-and-layouts.md` §3.2)
     /// and validate axis labels, custom tick labels, stroke widths, segment shares/ranges, and float finiteness.
     pub fn validate(&self) -> Result<(), DocError> {

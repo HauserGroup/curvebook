@@ -12,7 +12,6 @@ mod helpers;
 mod linear_regression;
 mod model_formula;
 mod nested_row_t;
-mod result_viewer;
 mod stat_params;
 mod term_glossary;
 mod two_group;
@@ -32,7 +31,6 @@ pub(super) use helpers::{
     render_modal_action_button, render_mv_role_badge, render_pvalue_format_controls, render_tex_equation_preview, render_x_scale_warning_banner,
     resolve_source_data_sheet, show_analysis_modal,
 };
-pub use result_viewer::render_result_viewer_modal;
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};
 pub(in crate::egui_shell) use term_glossary::{
     AnovaTerm, TwoGroupOptionTerm, anova_term_definition, fit_compare_definition, fit_method_definition, fit_weighting_definition,
@@ -348,7 +346,7 @@ struct FactorialCellsCacheEntry {
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatsModalPredicateCache {
-    paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, crate::modal_predicates::ControlEnablement)>,
+    paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, Vec<usize>, crate::modal_predicates::ControlEnablement)>,
     incomplete_rm: Option<IncompleteRmCacheEntry>,
     survival_groups: Option<(u64, Option<curvebook_doc::SheetId>, Option<usize>, usize)>,
     factorial_cells: Option<FactorialCellsCacheEntry>,
@@ -400,15 +398,17 @@ impl StatsModalPredicateCache {
         mutation_seq: u64,
         doc: &curvebook_doc::ProjectDocument,
         source_sheet_id: Option<&curvebook_doc::SheetId>,
+        selected_data_sets: &[usize],
     ) -> crate::modal_predicates::ControlEnablement {
-        if let Some((seq, sid, en)) = self.paired_allowed.as_ref()
+        if let Some((seq, sid, sel, en)) = self.paired_allowed.as_ref()
             && *seq == mutation_seq
             && sid.as_ref() == source_sheet_id
+            && sel.as_slice() == selected_data_sets
         {
             return en.clone();
         }
-        let en = crate::modal_predicates::r1_paired_or_matched_allowed(doc, source_sheet_id);
-        self.paired_allowed = Some((mutation_seq, source_sheet_id.cloned(), en.clone()));
+        let en = crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(doc, source_sheet_id, selected_data_sets);
+        self.paired_allowed = Some((mutation_seq, source_sheet_id.cloned(), selected_data_sets.to_vec(), en.clone()));
         en
     }
 

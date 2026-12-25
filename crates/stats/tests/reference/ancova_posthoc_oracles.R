@@ -247,6 +247,36 @@ p_span3 <- 1 - stats::ptukey((lm_d4[3L] - lm_d4[1L]) * sqrt(2), nmeans = 3, df =
 cf_u <- oracle_set_expected(cf_u, "posthoc_duncan_4mean_df12", p_span4, "span4_adjusted_p")
 cf_u <- oracle_set_expected(cf_u, "posthoc_duncan_4mean_df12", p_span3, "span3_adjusted_p")
 
+# High-accuracy Studentized range upper-tail probability matching `lognormal_anova_kmeans_oracles.R`
+# (avoids R `stats::ptukey` AS-190 quadrature drift below ~1e-5).
+ptukey_sf_exact <- function(q_val, k_g, df) {
+  p0 <- stats::ptukey(q_val, nmeans = k_g, df = df, lower.tail = FALSE)
+  if (!is.finite(p0) || p0 >= 1e-5) return(p0)
+  range_sf_scalar <- function(r) {
+    if (r <= 0) return(1.0)
+    if (r > 12) return(k_g * (k_g - 1) * stats::pnorm(-r / sqrt(2)))
+    f_int <- function(z) {
+      sz <- stats::pnorm(z, lower.tail = FALSE)
+      szr <- stats::pnorm(z + r, lower.tail = FALSE)
+      ratio <- ifelse(sz > 0, pmin(1.0, szr / sz), 0.0)
+      tail_f <- ifelse(ratio >= 1.0, 1.0, -expm1((k_g - 1) * log1p(-ratio)))
+      stats::dnorm(z) * (sz^(k_g - 1)) * tail_f
+    }
+    k_g * stats::integrate(f_int, -12, 12, rel.tol = 1e-12, abs.tol = 0)$value
+  }
+  u_peak <- max(1e-6, df / (1.0 + q_val^2 / (2.0 * df)))
+  u_hi <- max(10 * u_peak, df + 10 * sqrt(2 * df))
+  integrand <- function(u) {
+    vapply(u, function(uu) {
+      if (uu <= 0) return(0.0)
+      stats::dchisq(uu, df = df) * range_sf_scalar(q_val * sqrt(uu / df))
+    }, numeric(1L))
+  }
+  stats::integrate(integrand, 0, u_peak, rel.tol = 1e-12, abs.tol = 0)$value +
+    stats::integrate(integrand, u_peak, u_hi, rel.tol = 1e-12, abs.tol = 0)$value +
+    stats::integrate(integrand, u_hi, Inf, rel.tol = 1e-12, abs.tol = 0)$value
+}
+
 # 4.4 & 4.5 Multiplicity Holm & Duncan (wide & moderate sep)
 compute_holm_duncan <- function(cf_obj, cid) {
   inp <- oracle_get_inputs(cf_obj, cid)
@@ -270,7 +300,8 @@ compute_holm_duncan <- function(cf_obj, cid) {
       e <- s + span - 1L
       se <- sqrt(mse * (1 / ns_s[s] + 1 / ns_s[e]))
       q_s <- abs(ms_s[e] - ms_s[s]) / se * sqrt(2)
-      rp <- 1 - (1 - stats::ptukey(q_s, span, df, lower.tail = FALSE))^(1 / (span - 1))
+      p_r <- ptukey_sf_exact(q_s, span, df)
+      rp <- if (span <= 2L) p_r else -expm1(log1p(-p_r) / (span - 1))
       p_d[s, e] <- rp
       if (s > 1L) p_d[s, e] <- max(p_d[s, e], p_d[s - 1L, e])
       if (e < k) p_d[s, e] <- max(p_d[s, e], p_d[s, e + 1L])

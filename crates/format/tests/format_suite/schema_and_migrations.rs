@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use crate::common::{
     RawZipEntry, TempDirGuard, bracket_spec, build_archive_zip, build_archive_zip_from_value, build_raw_zip, build_zip_entries, callout_item,
     col_sheet, create_sparse_file, encode_rgb_jpeg, encode_rgba_png, encode_rgba_tiff, live_graph_item, make_array_bomb_json,
-    make_nested_empty_array_json, param_rule, result_sheet_with_kind, rnum, sample_audit_project, sample_column_project, xy_sheet,
+    make_nested_empty_array_json, make_valid_xy_x_cells_bomb, param_rule, result_sheet_with_kind, rnum, sample_audit_project, sample_column_project,
+    xy_sheet,
 };
 use curvebook_doc::{
     AdditionalTick, AnalysisKind, AnalysisSpec, AreaFillSpec, AreaUnderCurveSpec, AucBaseline, AxisThreshold, CURRENT_SCHEMA_VERSION, Cell,
@@ -1105,11 +1106,15 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
 
 #[test]
 fn r1_s06_05_document_json_amplification_bounded_and_legacy_v0_loads() {
-    for (label, payload, schema_ver) in [
-        ("v_curr_array_bomb", make_array_bomb_json(250_000), CURRENT_SCHEMA_VERSION),
-        ("v0_dom_bomb", make_nested_empty_array_json(r#"{"schema_version":0,"bomb":["#, 1_010_000, "]}"), 0),
-    ] {
-        assert!(open_project_bytes(&build_archive_zip(&payload, schema_ver, "Project", "Audit Test")).is_err(), "{label}");
+    let v_curr_array_bomb = make_valid_xy_x_cells_bomb("Audit Test", CURRENT_SCHEMA_VERSION, 1_000_005);
+    let v0_dom_bomb = make_nested_empty_array_json(
+        r#"{"schema_version":0,"title":"Audit Test","bomb":["#,
+        1_010_000,
+        r#"],"data_sheets":[],"info_sheets":[],"result_sheets":[],"graph_sheets":[],"layout_sheets":[]}"#,
+    );
+    for (label, payload, schema_ver) in [("v_curr_array_bomb", v_curr_array_bomb, CURRENT_SCHEMA_VERSION), ("v0_dom_bomb", v0_dom_bomb, 0)] {
+        let err = open_project_bytes(&build_archive_zip(&payload, schema_ver, "Project", "Audit Test")).unwrap_err();
+        assert!(matches!(err, FormatError::Json(ref msg) if msg.contains("exceeds")), "{label}: expected JSON array/budget limit error, got {err:?}");
     }
 
     let mut doc = ProjectDocument::new("Valid Project").unwrap();
@@ -1171,12 +1176,12 @@ fn fa_sec04_05_large_v0_v6_and_container_projects_load_while_bombs_fail() {
     assert!(matches!(open_project_bytes(&build_archive_zip(&top_bomb, 0, "Project", "Bomb")), Err(FormatError::Json(_))));
     assert!(matches!(import_prism_bytes(&build_zip_entries(&[("document.json", &make_array_bomb_json(1_005_000))])), Err(FormatError::Json(_))));
 
-    let seq_bomb = make_nested_empty_array_json(
-        r#"{"schema_version":0,"title":"SeqBomb","data_sheets":[{"id":"d1","title":"D1","archetype":{"Xy":{"x_title":"X","x_mode":"Numeric","y_subcolumn_mode":"Single","x_cells":["#,
-        1_000_005,
-        r#"],"row_titles":[],"data_sets":[]}}}],"info_sheets":[],"result_sheets":[],"graph_sheets":[],"layout_sheets":[]}"#,
+    let seq_bomb = make_valid_xy_x_cells_bomb("SeqBomb", 0, 1_000_005);
+    let seq_err = open_project_bytes(&build_archive_zip(&seq_bomb, 0, "Project", "SeqBomb")).unwrap_err();
+    assert!(
+        matches!(seq_err, FormatError::Json(ref msg) if msg.contains("JSON array length exceeds limit")),
+        "expected JSON array length limit error for seq_bomb, got {seq_err:?}"
     );
-    assert!(open_project_bytes(&build_archive_zip(&seq_bomb, 0, "Project", "SeqBomb")).is_err());
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use curvebook::desktop_host::{DesktopHostConfig, DesktopHostRuntime, DesktopWindowId};
 use curvebook::gui_window::CurveBookNativeApp;
-use curvebook_doc::{ProjectDocument, SheetId};
+use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, TableArchetype};
 use curvebook_engine::Session;
 use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, save_project_file};
 use curvebook_ui_egui::interaction::ViewportMetrics;
@@ -406,5 +406,76 @@ fn spinner_buffered_edit_stays_pending_on_journal_failure_and_commits_on_recover
         assert_eq!(win.app().session().undo_depth(), 2);
         assert!(!win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()));
     }
+    Ok(())
+}
+
+#[test]
+fn os_open_files_are_preserved_when_studio_edit_flush_fails_and_open_after_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb1971-os-open-requeue")?;
+    let p1 = dir.child("first.curvebook");
+    let p2 = dir.child("second.curvebook");
+    let mut doc1 = ProjectDocument::new("First")?;
+    doc1.add_data_sheet(DataSheet::new("d1", "First Table", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?))?)?;
+    save_project_file(&p1, &doc1)?;
+    save_project_file(&p2, &ProjectDocument::new("Second")?)?;
+
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "xy-requeue", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false }))?;
+    s.execute("table.setXCells", json!({ "sheet_id": "xy-requeue", "values": [1.0, 2.0, 3.0, 4.0] }))?;
+    s.execute("table.setCells", json!({ "sheet_id": "xy-requeue", "rows": [[2.0], [4.0], [6.0], [8.0]] }))?;
+    s.execute("graph.create", json!({ "sheet_id": "g-requeue", "data_sheet_id": "xy-requeue", "title": "Requeue Graph" }))?;
+    let mut doc = s.document().clone();
+    doc.select_in_navigator(&SheetId::from("g-requeue"))?;
+
+    let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
+    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "cb1971-owner", 60_000, 1_000)?;
+    {
+        let win = app.runtime_mut().window_mut(win_id)?;
+        win.attach_recovery_journal(journal);
+        let _ = win.checkpoint_recovery_journal()?;
+        win.app_mut().nav.inspector_open = true;
+        win.app_mut().egui_views.trailing_collapsed_rail = false;
+        win.app_mut().sync_views();
+    }
+    wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
+
+    let key_press =
+        |key: egui::Key| egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let spinner_pt =
+        app.inspect_meta().find_by_widget_id("inspector.graph.symbol_size_pt").ok_or("missing inspector.graph.symbol_size_pt")?.clipped_rect.center();
+    let _ = step_one(
+        &ctx,
+        &mut app,
+        &count,
+        &mut sim,
+        0.016,
+        vec![
+            egui::Event::PointerMoved(spinner_pt),
+            egui::Event::PointerButton { pos: spinner_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: spinner_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+    );
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![]);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![key_press(egui::Key::Escape)]);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![]);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![key_press(egui::Key::ArrowUp)]);
+    assert!(
+        app.runtime().window(win_id)?.app().egui_views.trailing_studio.has_effective_pending_edit(app.runtime().window(win_id)?.app().document())
+    );
+
+    // Fail studio edit flush, then enqueue two OS open-file paths (`CB-1971`).
+    handle.set_fail_writes(true);
+    assert!(app.enqueue_os_open_file(p1.clone()));
+    assert!(app.enqueue_os_open_file(p2.clone()));
+    assert!(!app.drain_os_open_files(None), "blocked drain must return false without dropping queued paths");
+    assert!(app.runtime().find_open_window_for_path(&p1).is_none());
+    assert!(app.runtime().find_open_window_for_path(&p2).is_none());
+
+    // Once the studio edit can flush, draining opens BOTH previously queued files!
+    handle.set_fail_writes(false);
+    assert!(app.drain_os_open_files(None), "subsequent drain must open re-queued OS paths");
+    assert!(app.runtime().find_open_window_for_path(&p1).is_some(), "first re-queued file must open");
+    assert!(app.runtime().find_open_window_for_path(&p2).is_some(), "second re-queued file must open");
     Ok(())
 }

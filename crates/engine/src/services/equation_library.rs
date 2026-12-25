@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use curvebook_doc::ErrorCode;
 use curvebook_fit::{CompiledDslModel, EquationCategory, ParametricModel, get_builtin_model};
-use curvebook_platform::fs::{read_regular_file_bytes_no_symlink_if_exists, write_atomic};
+use curvebook_platform::fs::{read_regular_file_bytes_no_symlink_if_exists, write_atomic_guarded};
+use curvebook_platform::{AtomicWriteGuard, FileFingerprint, PlatformError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -31,6 +32,9 @@ pub const MAX_USER_EQUATION_LIBRARY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum number of saved user equations permitted in one store.
 pub const MAX_USER_EQUATIONS: usize = 512;
+
+/// Maximum optimistic compare-and-swap retry attempts on concurrent `user_equations.json` updates (`CB-1701`).
+const MAX_STORE_CAS_RETRIES: usize = 16;
 
 /// Maximum length of a user equation identifier slug in bytes.
 pub const MAX_USER_EQUATION_ID_LEN: usize = 96;
@@ -268,10 +272,10 @@ impl UserEquationLibrary {
     /// Returns [`EngineError`] on path-policy/symlink violation, I/O error, oversized file,
     /// invalid JSON, or unsupported version.
     pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
-        self.load_store_with_direction(false)
+        Ok(self.load_store_with_direction(false)?.0)
     }
 
-    fn load_store_with_direction(&self, for_write_update: bool) -> Result<UserEquationStoreFile, EngineError> {
+    fn load_store_with_direction(&self, for_write_update: bool) -> Result<(UserEquationStoreFile, FileFingerprint), EngineError> {
         let use_write_root = for_write_update || self.store_in_write_root;
         let path = self.resolve_store_path_with_direction(Some(use_write_root))?;
         let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
@@ -292,8 +296,9 @@ impl UserEquationLibrary {
             None => read_regular_file_bytes_no_symlink_if_exists(&path, MAX_USER_EQUATION_LIBRARY_BYTES)?,
         };
         let Some(bytes) = bytes_opt else {
-            return Ok(UserEquationStoreFile::default());
+            return Ok((UserEquationStoreFile::default(), FileFingerprint::absent_sentinel()));
         };
+        let loaded_fp = FileFingerprint::from_bytes_without_metadata(&bytes);
         let mut store: UserEquationStoreFile = serde_json::from_slice(&bytes).map_err(|err| {
             EngineError::with_code(ErrorCode::BadInput, format!("corrupt user equation library `{}`: {err}", path.display()))
                 .with_remediation("Repair or remove the corrupted `user_equations.json` store.")
@@ -308,11 +313,12 @@ impl UserEquationLibrary {
             ));
         }
         store.equations.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(store)
+        Ok((store, loaded_fp))
     }
 
-    /// Persist `store` atomically to `user_equations.json`.
-    fn persist_store(&self, store: &mut UserEquationStoreFile) -> Result<(), EngineError> {
+    /// Persist `store` atomically to `user_equations.json` only if the on-disk file still matches
+    /// `expected_fp` (`CB-1701`). Returns `Ok(true)` if written, or `Ok(false)` on concurrent change.
+    fn persist_store_if_unchanged(&self, store: &mut UserEquationStoreFile, expected_fp: FileFingerprint) -> Result<bool, EngineError> {
         store.schema_version = USER_EQUATION_LIBRARY_SCHEMA_VERSION;
         store.equations.sort_by(|a, b| a.id.cmp(&b.id));
         let bytes = serde_json::to_vec_pretty(store)
@@ -327,6 +333,7 @@ impl UserEquationLibrary {
             )
             .with_remediation("Remove unused user equations or shorten equation DSL/descriptions before saving."));
         }
+        let write_guard = AtomicWriteGuard::default().with_expected_fingerprint(Some(expected_fp));
         let path = self.resolve_store_path_with_direction(Some(true))?;
         let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
         match self.path_policy.guard_for_write(raw)? {
@@ -340,8 +347,11 @@ impl UserEquationLibrary {
                         format!("user equation library store `{}` must not be a symbolic link", path.display()),
                     ));
                 }
-                let _ = guard.write_atomic_guarded(raw, &bytes, &curvebook_platform::AtomicWriteGuard::default())?;
-                Ok(())
+                match guard.write_atomic_guarded(raw, &bytes, &write_guard) {
+                    Ok(_) => Ok(true),
+                    Err(PlatformError::ModifiedExternally { .. }) => Ok(false),
+                    Err(err) => Err(EngineError::from(err)),
+                }
             }
             None => {
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -350,8 +360,11 @@ impl UserEquationLibrary {
                     })?;
                 }
                 let path = self.resolve_store_path_with_direction(Some(true))?;
-                write_atomic(&path, &bytes)?;
-                Ok(())
+                match write_atomic_guarded(&path, &bytes, &write_guard) {
+                    Ok(_) => Ok(true),
+                    Err(PlatformError::ModifiedExternally { .. }) => Ok(false),
+                    Err(err) => Err(EngineError::from(err)),
+                }
             }
         }
     }
@@ -427,43 +440,49 @@ impl UserEquationLibrary {
         };
 
         let validated = validate_user_equation_dsl(&id, &req.dsl_source)?;
-        let mut store = self.load_store_with_direction(true)?;
-        // Overwriting keeps whatever the caller did not mention.
-        let previous = store.equations.iter().find(|e| e.id == id).cloned();
-        let entry = UserEquationEntry {
-            id: id.clone(),
-            name,
-            category: category.or_else(|| previous.as_ref().map(|p| p.category.clone())).unwrap_or_else(default_user_category),
-            description: description.or_else(|| previous.as_ref().map(|p| p.description.clone())).unwrap_or_default(),
-            dsl_source: req.dsl_source.trim().to_owned(),
-            cloned_from_builtin: cloned_from_builtin.or_else(|| previous.and_then(|p| p.cloned_from_builtin)),
-            param_names: validated.param_names,
-            mandatory_constants: validated.mandatory_constants,
-            relational_constraints_count: validated.relational_constraints_count,
-            transforms_count: validated.transforms_count,
-        };
+        let dsl_trimmed = req.dsl_source.trim().to_owned();
+        for _ in 0..MAX_STORE_CAS_RETRIES {
+            let (mut store, loaded_fp) = self.load_store_with_direction(true)?;
+            // Overwriting keeps whatever the caller did not mention.
+            let previous = store.equations.iter().find(|e| e.id == id).cloned();
+            let entry = UserEquationEntry {
+                id: id.clone(),
+                name: name.clone(),
+                category: category.clone().or_else(|| previous.as_ref().map(|p| p.category.clone())).unwrap_or_else(default_user_category),
+                description: description.clone().or_else(|| previous.as_ref().map(|p| p.description.clone())).unwrap_or_default(),
+                dsl_source: dsl_trimmed.clone(),
+                cloned_from_builtin: cloned_from_builtin.clone().or_else(|| previous.and_then(|p| p.cloned_from_builtin)),
+                param_names: validated.param_names.clone(),
+                mandatory_constants: validated.mandatory_constants.clone(),
+                relational_constraints_count: validated.relational_constraints_count,
+                transforms_count: validated.transforms_count,
+            };
 
-        if let Some(slot) = store.equations.iter_mut().find(|e| e.id == id) {
-            if !req.overwrite {
-                return Err(EngineError::with_code(
-                    ErrorCode::AlreadyExists,
-                    format!("user equation `{id}` already exists; pass `overwrite: true` to replace it"),
-                )
-                .with_remediation("Choose a unique `id` or pass `overwrite: true`.")
-                .with_details(json!({ "id": id })));
+            if let Some(slot) = store.equations.iter_mut().find(|e| e.id == id) {
+                if !req.overwrite {
+                    return Err(EngineError::with_code(
+                        ErrorCode::AlreadyExists,
+                        format!("user equation `{id}` already exists; pass `overwrite: true` to replace it"),
+                    )
+                    .with_remediation("Choose a unique `id` or pass `overwrite: true`.")
+                    .with_details(json!({ "id": id })));
+                }
+                *slot = entry.clone();
+            } else {
+                if store.equations.len() >= MAX_USER_EQUATIONS {
+                    return Err(EngineError::with_code(
+                        ErrorCode::ResourceLimit,
+                        format!("user equation library reached maximum capacity ({MAX_USER_EQUATIONS} equations)"),
+                    ));
+                }
+                store.equations.push(entry.clone());
             }
-            *slot = entry.clone();
-        } else {
-            if store.equations.len() >= MAX_USER_EQUATIONS {
-                return Err(EngineError::with_code(
-                    ErrorCode::ResourceLimit,
-                    format!("user equation library reached maximum capacity ({MAX_USER_EQUATIONS} equations)"),
-                ));
+            if self.persist_store_if_unchanged(&mut store, loaded_fp)? {
+                return Ok(entry);
             }
-            store.equations.push(entry.clone());
         }
-        self.persist_store(&mut store)?;
-        Ok(entry)
+        Err(EngineError::with_code(ErrorCode::Conflict, format!("user equation library changed concurrently while saving `{id}`; please retry"))
+            .with_retryable(true))
     }
 
     /// Atomically remove a saved user equation by ID. Returns `true` if an entry was removed.
@@ -472,14 +491,20 @@ impl UserEquationLibrary {
     /// Returns [`EngineError`] on invalid ID or I/O failure.
     pub fn delete(&self, raw_id: &str) -> Result<bool, EngineError> {
         let id = validate_user_equation_id(raw_id)?;
-        let mut store = self.load_store_with_direction(true)?;
-        let before = store.equations.len();
-        store.equations.retain(|e| e.id != id);
-        let removed = store.equations.len() < before;
-        if removed {
-            self.persist_store(&mut store)?;
+        for _ in 0..MAX_STORE_CAS_RETRIES {
+            let (mut store, loaded_fp) = self.load_store_with_direction(true)?;
+            let before = store.equations.len();
+            store.equations.retain(|e| e.id != id);
+            let removed = store.equations.len() < before;
+            if !removed {
+                return Ok(false);
+            }
+            if self.persist_store_if_unchanged(&mut store, loaded_fp)? {
+                return Ok(true);
+            }
         }
-        Ok(removed)
+        Err(EngineError::with_code(ErrorCode::Conflict, format!("user equation library changed concurrently while deleting `{id}`; please retry"))
+            .with_retryable(true))
     }
 
     /// Clone any built-in equation into an editable DSL template and immediately persist it.
@@ -892,7 +917,8 @@ Ratio = \\
             e.dsl_source = pad_dsl.clone();
             store.equations.push(e);
         }
-        let err_cap = lib.persist_store(&mut store).expect_err("store > 4 MiB must fail before write");
+        let err_cap =
+            lib.persist_store_if_unchanged(&mut store, FileFingerprint::absent_sentinel()).expect_err("store > 4 MiB must fail before write");
         assert_eq!(err_cap.code, ErrorCode::ResourceLimit);
 
         // Original on-disk store remains readable and intact.
@@ -982,5 +1008,90 @@ Ratio = \\
         assert_eq!(err.code, ErrorCode::PathEscape);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cloned_concentration_builtins_evaluate_at_zero_concentration() {
+        use curvebook_fit::{CompiledDslModel, ParametricModel, get_builtin_model};
+
+        let concentration_ids = [
+            "agonist_vs_response_3pl",
+            "agonist_vs_response_4pl",
+            "agonist_vs_response_normalized",
+            "agonist_vs_response_normalized_var",
+            "agonist_vs_response_5pl",
+            "biphasic_dose_response_conc",
+            "agonist_vs_response_ecf",
+            "operational_model_agonist_conc",
+            "operational_model_depletion_conc",
+            "inhibitor_vs_response_3pl",
+            "inhibitor_vs_response_4pl",
+            "inhibitor_vs_response_normalized",
+            "inhibitor_vs_response_normalized_var",
+        ];
+        for id in concentration_ids {
+            let entry = clone_builtin_equation_template(id, None, None).unwrap_or_else(|e| panic!("clone {id}: {e:?}"));
+            let cloned = CompiledDslModel::compile(&entry.id, &entry.dsl_source).unwrap_or_else(|e| panic!("compile {id}: {e:?}"));
+            let builtin = get_builtin_model(id).unwrap_or_else(|| panic!("missing builtin {id}"));
+            let params: Vec<f64> = builtin
+                .param_names()
+                .iter()
+                .map(|name| match name.as_str() {
+                    "Bottom" => 5.0,
+                    "Top" | "Emax" => 100.0,
+                    "Basal" => 10.0,
+                    "EC50" | "IC50" | "EC50_1" | "ECF" | "KA" | "KB" => 2.0,
+                    "EC50_2" => 20.0,
+                    "HillSlope" | "nH1" | "nH2" | "n" => 1.5,
+                    "F" => 50.0,
+                    "Frac" => 0.4,
+                    "Tau" => 3.0,
+                    _ => 1.0,
+                })
+                .collect();
+            let y_builtin = builtin.eval(&[0.0], &params, 0).unwrap_or_else(|| panic!("{id} builtin eval(0)"));
+            let y_cloned = cloned.eval(&[0.0], &params, 0).unwrap_or_else(|| panic!("{id} cloned eval(0) returned None"));
+            assert!((y_cloned - y_builtin).abs() <= 1e-10 * y_builtin.abs().max(1.0), "{id} at X=0: cloned={y_cloned} vs builtin={y_builtin}");
+        }
+    }
+
+    #[test]
+    fn concurrent_saves_preserve_both_equations_via_cas_retry() {
+        // CB-1701: concurrent saves to the same user_equations.json must reload & retry instead of
+        // silently dropping one writer's equation.
+        let dir = std::env::temp_dir().join(format!(
+            "cb-eq-cas-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for idx in 0..2 {
+            let dir_c = dir.clone();
+            let b = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let lib = UserEquationLibrary::new(dir_c);
+                b.wait();
+                for k in 0..4 {
+                    lib.save(SaveUserEquationRequest {
+                        id: format!("eq_t{idx}_{k}"),
+                        name: format!("Eq T{idx} {k}"),
+                        category: None,
+                        description: None,
+                        dsl_source: String::from("Y = A * X + B"),
+                        cloned_from_builtin: None,
+                        overwrite: true,
+                    })
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let listed = UserEquationLibrary::new(dir.clone()).list().unwrap();
+        assert_eq!(listed.len(), 8, "all 8 concurrent equations must be preserved; got {:?}", listed.iter().map(|e| &e.id).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

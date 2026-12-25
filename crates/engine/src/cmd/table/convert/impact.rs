@@ -5,8 +5,8 @@ use curvebook_transform::{ConversionPreview, TargetArchetypeKind};
 use serde_json::{Value, json};
 
 use super::col_plan::{ColMapTarget, ConversionColPlan};
-use super::remap_analysis::{analysis_references_sheet, remap_analysis_spec_for_conversion};
-use super::remap_graph::{graph_references_sheet, remap_graph_spec_for_conversion};
+use super::remap_analysis::{SourceRemapMeta, analysis_references_sheet, remap_analysis_spec_for_conversion};
+use super::remap_graph::{GraphRemapContext, graph_references_sheet, remap_graph_spec_for_conversion};
 
 pub(super) struct ConversionImpact {
     pub(super) col_plan: ConversionColPlan,
@@ -38,13 +38,14 @@ pub(super) fn plan_conversion_impacts(doc: &ProjectDocument, old_ds: &DataSheet,
         }
     }
 
+    let source_meta = SourceRemapMeta::from_data_sheet(old_ds);
     let mut broken_result_reasons = Vec::new();
     for rs in &doc.result_sheets {
         if rs.is_imported() || !analysis_references_sheet(&rs.analysis, &old_ds.id) {
             continue;
         }
         let mut staged = rs.analysis.clone();
-        if let Err(reason) = remap_analysis_spec_for_conversion(&mut staged, &old_ds.id, &col_plan, &mut warnings) {
+        if let Err(reason) = remap_analysis_spec_for_conversion(&mut staged, &old_ds.id, &col_plan, &source_meta, &mut warnings) {
             warnings.push(format!("Result sheet `{}` will be marked failed: {reason}", rs.id));
             broken_result_reasons.push((rs.id.clone(), reason));
         }
@@ -66,12 +67,13 @@ pub(super) fn plan_conversion_impacts(doc: &ProjectDocument, old_ds: &DataSheet,
         }
     }
 
+    let graph_ctx = GraphRemapContext { converted_bounds: None, result_sheets: &doc.result_sheets, source_row_count: source_meta.row_count };
     for gs in &doc.graph_sheets {
         if !graph_references_sheet(&gs.spec, &old_ds.id) {
             continue;
         }
         let mut staged_gs = gs.spec.clone();
-        remap_graph_spec_for_conversion(&mut staged_gs, &old_ds.id, &col_plan, None, &mut warnings, &gs.id);
+        remap_graph_spec_for_conversion(&mut staged_gs, &old_ds.id, &col_plan, &graph_ctx, &mut warnings, &gs.id);
     }
 
     ConversionImpact {

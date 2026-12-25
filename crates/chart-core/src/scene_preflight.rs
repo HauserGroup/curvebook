@@ -655,17 +655,25 @@ pub fn detect_inlay_overlaps(scene: &ChartScene) -> Vec<PreflightIssue> {
         }
     }
 
-    // 2. Inlays intersecting the plot area checked against plotted points and series/curve geometry.
-    let plot_inlays: Vec<&super::SceneInlayBounds> = scene
+    // 2. Inlays intersecting their plot area checked against plotted points and series/curve geometry.
+    let plot_inlays: Vec<(&super::SceneInlayBounds, RectPt)> = scene
         .inlay_bounds
         .iter()
-        .filter(|inlay| {
-            let (ox, oy) = rects_overlap_by(inlay.bounds_pt, scene.plot_rect_pt);
-            ox > 0.0 && oy > 0.0
+        .filter_map(|inlay| {
+            let plot_rect = inlay.plot_rect_pt.unwrap_or(scene.plot_rect_pt);
+            let (ox, oy) = rects_overlap_by(inlay.bounds_pt, plot_rect);
+            (ox > 0.0 && oy > 0.0).then_some((inlay, plot_rect))
         })
         .collect();
     if plot_inlays.is_empty() {
         return issues;
+    }
+
+    let mut active_plot_rects: Vec<RectPt> = Vec::new();
+    for &(_, pr) in &plot_inlays {
+        if !active_plot_rects.contains(&pr) {
+            active_plot_rects.push(pr);
+        }
     }
 
     let mut data_segments: Vec<(PointPt, PointPt)> = Vec::new();
@@ -705,19 +713,28 @@ pub fn detect_inlay_overlaps(scene: &ChartScene) -> Vec<PreflightIssue> {
                     continue;
                 }
                 let in_data_group = group_stack.iter().any(|g| is_data_group(g));
-                let clipped_to_plot = effective_primitive_clip(&clip_stack, *clip).is_some_and(|c| {
-                    let (ox, oy) = rects_overlap_by(c, scene.plot_rect_pt);
-                    ox > 0.0 && oy > 0.0
-                });
-                if in_data_group || clipped_to_plot {
-                    append_path_segments_in_plot(path, scene.plot_rect_pt, &mut data_segments, MAX_DATA_SEGMENTS);
+                let eff_clip = effective_primitive_clip(&clip_stack, *clip);
+                for &pr in &active_plot_rects {
+                    if data_segments.len() >= MAX_DATA_SEGMENTS {
+                        break;
+                    }
+                    let clipped_to_plot = eff_clip.is_some_and(|c| {
+                        let (ox, oy) = rects_overlap_by(c, pr);
+                        ox > 0.0 && oy > 0.0
+                    });
+                    if in_data_group || clipped_to_plot {
+                        let sample_rect = eff_clip.map_or(pr, |c| intersect_clip_rect(c, pr));
+                        if sample_rect.width > 0.0 && sample_rect.height > 0.0 {
+                            append_path_segments_in_plot(path, sample_rect, &mut data_segments, MAX_DATA_SEGMENTS);
+                        }
+                    }
                 }
             }
             ScenePrimitive::Text(_) | ScenePrimitive::RasterImage(_) => {}
         }
     }
 
-    for inlay in plot_inlays {
+    for (inlay, _) in plot_inlays {
         let b = inlay.bounds_pt;
         let hit_point = scene.plotted_points.iter().any(|m| {
             m.center_pt.x.is_finite()

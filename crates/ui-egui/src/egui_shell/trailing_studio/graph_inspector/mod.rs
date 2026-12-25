@@ -67,6 +67,15 @@ pub(super) struct MvLevelsCacheKey {
 
 /// Persistent Graph Inspector UI state (collapsible Advanced sections, live draft inputs,
 /// scrub spinners, active popups, and inline categorical guard state).
+/// Per-graph custom bracket label draft state (`CB-1519`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BracketCustomLabelDraft {
+    pub custom_mode: bool,
+    pub draft: String,
+    pub dirty: bool,
+    pub synced_seq: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphInspectorEguiState {
     pub data_advanced_open: bool,
@@ -149,14 +158,13 @@ pub struct GraphInspectorEguiState {
     // Pairwise one-click auto-add brackets picker (`R10.51`)
     pub auto_brackets_picker_open: Option<SheetId>,
 
-    // Bracket custom label draft (`F4.6`) & Figure Style disclosure (`F2.7`)
-    pub bracket_custom_label_mode: bool,
-    pub bracket_custom_label_draft: String,
-    pub bracket_label_synced_key: Option<(SheetId, u64)>,
+    // Per-graph custom bracket label drafts (`F4.6`, `CB-1519`) & Figure Style disclosure (`F2.7`)
+    pub bracket_custom_labels: BTreeMap<SheetId, BracketCustomLabelDraft>,
     pub figure_style_open: bool,
 
     // Volcano plot spinners (`R26.11`)
     pub volcano_p_spinner: ScrubUnitFieldState,
+    pub volcano_fc_lower_spinner: ScrubUnitFieldState,
     pub volcano_fc_spinner: ScrubUnitFieldState,
     pub volcano_top_n_spinner: ScrubUnitFieldState,
     pub volcano_ns_alpha_spinner: ScrubUnitFieldState,
@@ -164,7 +172,7 @@ pub struct GraphInspectorEguiState {
     // Per-window session style caches for switch-away-and-back restoration (`R27.8`, `I3.5`)
     pub saved_scatter_gdo: BTreeMap<(SheetId, usize), GraphicalDataObject>,
     pub saved_bar_gdo: BTreeMap<(SheetId, usize), GraphicalDataObject>,
-    pub saved_series_marker: BTreeMap<(SheetId, usize), MarkerStyle>,
+    pub saved_series_marker: BTreeMap<(SheetId, usize), (MarkerStyle, curvebook_doc::SeriesStyleOverrideFlags)>,
     pub saved_mv_cat_summary: BTreeMap<SheetId, MultivariatePlotMode>,
     pub saved_mv_color_constant: BTreeMap<SheetId, ColorChannelMapping>,
     pub saved_mv_color_categorical: BTreeMap<SheetId, ColorChannelMapping>,
@@ -234,15 +242,14 @@ impl Default for GraphInspectorEguiState {
             mv_clamp_min_draft: String::new(),
             mv_clamp_max_draft: String::new(),
             mv_clamp_error: None,
-            mv_out_of_range: InspectorMvOorPolicy::ClampToBounds,
+            mv_out_of_range: InspectorMvOorPolicy::Omit,
             mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             auto_brackets_picker_open: None,
-            bracket_custom_label_mode: false,
-            bracket_custom_label_draft: String::new(),
-            bracket_label_synced_key: None,
+            bracket_custom_labels: BTreeMap::new(),
             figure_style_open: false,
             volcano_p_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            volcano_fc_lower_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_top_n_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_ns_alpha_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
@@ -476,4 +483,41 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_inspector_studio(
         GraphStudioTab::Annotations => legends_annotations_canvas::render_annotations_tab(ui, app, gs, state, ctx_in, meta, intents),
         GraphStudioTab::Canvas => legends_annotations_canvas::render_canvas_tab(ui, app, gs, state, ctx_in, meta, intents),
     }
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) fn compute_drawn_heatmap_range_for_test(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+) -> (f64, f64) {
+    colormap_controls::compute_drawn_heatmap_range(doc, gs)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) fn resolve_volcano_fc_cutoffs_for_test(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    volc: &curvebook_doc::VolcanoSpec,
+) -> Option<(f64, f64)> {
+    data_tab::resolve_volcano_fc_cutoffs_for_test(doc, gs, volc)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) fn restore_or_default_marker_patch_for_test(
+    sheet_id: &SheetId,
+    series_index: usize,
+    series: &curvebook_doc::SeriesSpec,
+    state: &TrailingStudioEguiState,
+) -> serde_json::Value {
+    data_tab::restore_or_default_marker_patch(sheet_id, series_index, series, state)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) const fn graph_kind_supports_raw_data_for_test(kind: curvebook_doc::GraphKind) -> bool {
+    data_tab::graph_kind_supports_raw_data(kind)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) const fn graph_kind_supports_error_bars_for_test(kind: curvebook_doc::GraphKind) -> bool {
+    data_tab::graph_kind_supports_error_bars(kind)
 }

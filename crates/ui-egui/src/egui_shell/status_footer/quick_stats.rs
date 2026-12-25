@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, SheetId, TableArchetype};
+use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, SheetCellRange, SheetId, TableArchetype};
 use curvebook_tools::GridCellCoord;
 
 use crate::UiApp;
@@ -128,6 +128,7 @@ pub struct QuickStatsCache {
     selection_bounds_key: Option<(usize, usize, usize, usize, usize, usize)>,
     discontig_len: usize,
     discontig_hash: u64,
+    selected_ranges: Vec<SheetCellRange>,
     pub summary: QuickStatsSummary,
     /// Number of cold recomputations performed since initialization.
     pub recompute_count: u64,
@@ -412,42 +413,48 @@ fn scan_rect_selection(
     let cap_budget = total_selected.min(QUICK_STATS_CELL_CAP);
     let mut acc = StatsAccum::new(scratch_values, cap_budget);
     let mut remaining = cap_budget;
+    scan_rect_into(ds, r0, r1, col_subcols, &mut remaining, &mut acc);
+    (acc.finalize(total_selected, truncated_at_cap), total_selected)
+}
 
+/// Add rows `r0..=r1` of every `(col, subcol)` to `acc`, stopping once `remaining` cells were visited.
+fn scan_rect_into(ds: &DataSheet, r0: usize, r1: usize, col_subcols: &[(usize, usize)], remaining: &mut usize, acc: &mut StatsAccum<'_>) {
+    let total_rows = r1.saturating_sub(r0).saturating_add(1);
     for &(col, subcol) in col_subcols {
-        if remaining == 0 {
+        if *remaining == 0 {
             break;
         }
-        let rows_for_col = remaining.min(total_rows);
+        let rows_for_col = (*remaining).min(total_rows);
         let r_end = r0.saturating_add(rows_for_col - 1).min(r1);
         match &ds.archetype {
             TableArchetype::Xy(t) => {
                 if let Some(c) = t.data_sets.get(col) {
-                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, &mut acc);
+                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, acc);
                 }
             }
             TableArchetype::Column(t) => {
                 if let Some(c) = t.data_sets.get(col) {
-                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, &mut acc);
+                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, acc);
                 }
             }
             TableArchetype::Grouped(t) => {
                 if let Some(c) = t.data_sets.get(col) {
-                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, &mut acc);
+                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, acc);
                 }
             }
             TableArchetype::Contingency(t) => {
                 if let Some(c) = t.data_sets.get(col) {
-                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, &mut acc);
+                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, acc);
                 }
             }
             TableArchetype::Survival(t) => {
                 if let Some(c) = t.cohorts.get(col) {
-                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, &mut acc);
+                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, acc);
                 }
             }
             TableArchetype::PartsOfWhole(t) => {
                 if let Some(c) = t.data_sets.get(col) {
-                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, &mut acc);
+                    scan_dataset_col_range(&c.cells, r0, r_end, subcol, acc);
                 }
             }
             TableArchetype::MultipleVariables(t) => {
@@ -465,14 +472,39 @@ fn scan_rect_selection(
             }
             TableArchetype::Nested(t) => {
                 if let Some(grp) = t.groups.get(col) {
-                    scan_dataset_col_range(&grp.cells, r0, r_end, subcol, &mut acc);
+                    scan_dataset_col_range(&grp.cells, r0, r_end, subcol, acc);
                 }
             }
         }
-        remaining = remaining.saturating_sub(rows_for_col);
+        *remaining = remaining.saturating_sub(rows_for_col);
     }
+}
 
-    (acc.finalize(total_selected, truncated_at_cap), total_selected)
+/// Statistics over separate selection blocks, sharing one [`QUICK_STATS_CELL_CAP`] budget.
+fn scan_selected_ranges(ds: &DataSheet, ranges: &[SheetCellRange], scratch_values: &mut Vec<f64>) -> QuickStatsSummary {
+    let (Some(last_row), Some(last_col)) = (ds.archetype.row_count().checked_sub(1), ds.archetype.column_count().checked_sub(1)) else {
+        return QuickStatsSummary::default();
+    };
+    let mut total_selected = 0usize;
+    let mut blocks = Vec::with_capacity(ranges.len());
+    for range in ranges.iter().filter(|r| r.start.row <= last_row) {
+        let r1 = range.end.row.min(last_row);
+        let col_subcols: Vec<(usize, usize)> = (range.start.col..=range.end.col.min(last_col))
+            .flat_map(|col| {
+                let subs = crate::grid_view::data_set_subcolumn_count(&ds.archetype, col);
+                (range.start.subcol..=range.end.subcol).take_while(move |&subcol| subcol < subs).map(move |subcol| (col, subcol))
+            })
+            .collect();
+        let rows = r1.saturating_sub(range.start.row).saturating_add(1);
+        total_selected = total_selected.saturating_add(rows.saturating_mul(col_subcols.len()));
+        blocks.push((range.start.row, r1, col_subcols));
+    }
+    let mut remaining = total_selected.min(QUICK_STATS_CELL_CAP);
+    let mut acc = StatsAccum::new(scratch_values, remaining);
+    for (r0, r1, col_subcols) in &blocks {
+        scan_rect_into(ds, *r0, *r1, col_subcols, &mut remaining, &mut acc);
+    }
+    acc.finalize(total_selected, total_selected > QUICK_STATS_CELL_CAP)
 }
 
 /// Recompute [`QuickStatsSummary`] only when `(sheet_id, mutation_seq, selection_key)` changed,
@@ -495,12 +527,14 @@ pub fn compute_cached_quick_stats_for_sheet<'a>(
     let selected_coords = sheet_id.as_ref().map_or(&[][..], |sid| app.grid.selected_coords_for_sheet(sid));
     let discontig_len = selected_coords.len();
     let discontig_hash = hash_discontiguous_coords(selected_coords);
+    let selected_ranges = sheet_id.as_ref().map_or(&[][..], |sid| app.grid.selected_ranges_for_sheet(sid));
 
     if cache.sheet_id == sheet_id
         && cache.mutation_seq == mutation_seq
         && cache.selection_bounds_key == bounds_key
         && cache.discontig_len == discontig_len
         && cache.discontig_hash == discontig_hash
+        && cache.selected_ranges == selected_ranges
     {
         return &cache.summary;
     }
@@ -510,6 +544,7 @@ pub fn compute_cached_quick_stats_for_sheet<'a>(
     cache.selection_bounds_key = bounds_key;
     cache.discontig_len = discontig_len;
     cache.discontig_hash = discontig_hash;
+    cache.selected_ranges = selected_ranges.to_vec();
     cache.recompute_count = cache.recompute_count.saturating_add(1);
 
     let Some(ds) = sheet_id.as_ref().and_then(|id| doc.data_sheet(id).or_else(|| doc.result_sheet(id).and_then(|rs| rs.analyzable_data.as_ref())))
@@ -517,6 +552,11 @@ pub fn compute_cached_quick_stats_for_sheet<'a>(
         cache.summary = QuickStatsSummary::default();
         return &cache.summary;
     };
+
+    if !selected_ranges.is_empty() {
+        cache.summary = scan_selected_ranges(ds, selected_ranges, &mut cache.scratch_values.0);
+        return &cache.summary;
+    }
 
     if discontig_len > 1 {
         let total_selected = discontig_len;
@@ -575,13 +615,18 @@ pub(super) fn format_compact_stat(val: f64, preset: &crate::i18n::LocalePreset) 
     if !val.is_finite() {
         return String::from("—");
     }
+    if val == 0.0 {
+        return String::from("0");
+    }
     let abs = val.abs();
-    let raw = if abs != 0.0 && !(1e-3..1e6).contains(&abs) {
-        format!("{val:.2e}")
-    } else if (val - val.round()).abs() < 1e-9 && abs < 1e6 {
+    let raw = if !(1e-3..1e6).contains(&abs) {
+        format!("{val:.3e}")
+    } else if (val - val.round()).abs() < 1e-9 {
         format!("{:.0}", val.round())
     } else {
-        format!("{val:.3}")
+        // Use 4 significant digits so small values like `0.00125` retain meaningful digits (`CB-1892`).
+        let s = curvebook_doc::format_significant_digits(val, 4);
+        if s.contains('.') && !s.contains('e') && !s.contains('E') { s.trim_end_matches('0').trim_end_matches('.').to_owned() } else { s }
     };
     crate::grid_view::localize_decimal_str(raw, preset)
 }
@@ -679,5 +724,46 @@ mod tests {
         let full = summary.format_telemetry_with_preset("de", &de);
         assert!(full.contains(','), "expected comma decimal in German telemetry: `{full}`");
         assert!(!full.contains("1.06"), "unexpected dot decimal in German telemetry: `{full}`");
+    }
+
+    #[test]
+    fn cb_1892_format_compact_stat_preserves_significant_digits_for_small_values() {
+        let us = crate::i18n::LocalePreset::for_locale("en");
+        assert_eq!(super::format_compact_stat(0.00125, &us), "0.00125");
+        assert_eq!(super::format_compact_stat(0.004567, &us), "0.004567");
+        assert_eq!(super::format_compact_stat(12.5, &us), "12.5");
+        assert_eq!(super::format_compact_stat(0.0, &us), "0");
+    }
+
+    #[test]
+    fn quick_stats_cover_every_block_of_a_large_ctrl_click_selection() {
+        use super::{QuickStatsCache, compute_cached_quick_stats_for_sheet};
+        use curvebook_doc::{Cell, SheetId};
+        use curvebook_tools::GridCellCoord;
+
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5000).expect("column table");
+        for row in 0..5000 {
+            col.data_sets[0].cells[row][0] = Cell::number(1.0);
+        }
+        col.data_sets[0].cells[2500][0] = Cell::number(1.0e6);
+        col.data_sets[2].cells[0][0] = Cell::number(5001.0);
+        let ds = DataSheet::new("ds", "Large", TableArchetype::Column(col)).expect("ds");
+        let mut doc = curvebook_doc::ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add");
+        let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let sid = SheetId::new("ds");
+        let mut cache = QuickStatsCache::default();
+
+        app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+        app.grid.extend_shift_range(&ds, GridCellCoord::new(4999, 0, 0));
+        assert_eq!(compute_cached_quick_stats_for_sheet(&app, Some(&sid), &mut cache).n, 5000);
+
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(2500, 0, 0));
+        let punched = compute_cached_quick_stats_for_sheet(&app, Some(&sid), &mut cache);
+        assert_eq!((punched.n, punched.mean), (4999, Some(1.0)));
+
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(0, 2, 0));
+        let added = compute_cached_quick_stats_for_sheet(&app, Some(&sid), &mut cache);
+        assert_eq!((added.n, added.mean), (5000, Some(2.0)));
     }
 }

@@ -10,7 +10,7 @@ use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::CanvasViewEguiState;
 use super::a11y_spatial;
-use super::embedded_objects::{EmbeddedAnnKind, commit_graph_embedded_move, commit_graph_line_update};
+use super::embedded_objects::{EmbeddedAnnKind, commit_graph_line_update};
 use super::layout_hud::{layout_item_bounds_doc, round_tenth_pt, set_layout_item_bounds_doc};
 use super::state::{
     CanvasOverlayCtx, ImageTransformGestureState, LayoutPanelDragState, focused_pane_sheet_and_slot, has_active_canvas_drag, line_bounds_doc,
@@ -453,6 +453,98 @@ pub(super) fn commit_layout_move_or_duplicate(
     }
 }
 
+pub(super) fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnnKind, bounds: DocRectPt, intents: &mut PendingUiIntents) {
+    commit_graph_embedded_bounds(gs, ann_idx, kind, bounds, false, intents);
+}
+
+pub(super) fn commit_graph_embedded_bounds(
+    gs: &GraphSheet,
+    ann_idx: usize,
+    kind: EmbeddedAnnKind,
+    bounds: DocRectPt,
+    is_resize: bool,
+    intents: &mut PendingUiIntents,
+) {
+    if kind == EmbeddedAnnKind::Image {
+        intents.push_engine(
+            "graph.updateImage",
+            json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx, "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height] }),
+        );
+        return;
+    }
+    let mut updated = gs.spec.annotations.clone();
+    let changed = match updated.get_mut(ann_idx) {
+        Some(GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } | GraphAnnotation::Shape { bounds_pt, .. }) => {
+            *bounds_pt = bounds;
+            true
+        }
+        // Preserve point-anchored auto-size `(0, 0)` on pure moves while storing explicit width/height on resize (`CB-1841`).
+        Some(GraphAnnotation::TextBox { bounds_pt, .. }) => {
+            if is_resize || bounds_pt.width > 0.0 || bounds_pt.height > 0.0 {
+                *bounds_pt = bounds;
+            } else {
+                (bounds_pt.x, bounds_pt.y) = (bounds.x, bounds.y);
+            }
+            true
+        }
+        Some(GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
+            (bounds_pt.x, bounds_pt.y) = (bounds.x, bounds.y);
+            true
+        }
+        _ => false,
+    };
+    if changed {
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+    }
+}
+
+/// Forward a middle-mouse drag over a layout panel into canvas panning (`CB-1845`).
+pub(super) fn forward_panel_middle_drag_pan(resp: &egui::Response, secondary: bool, intents: &mut PendingUiIntents) {
+    if resp.dragged_by(egui::PointerButton::Middle) {
+        let delta = resp.drag_delta();
+        if delta != egui::Vec2::ZERO {
+            intents.push(UiIntent::CanvasPanDelta { secondary, delta_x: delta.x, delta_y: delta.y });
+        }
+    }
+}
+
+/// Finalize an active layout move or resize drag when the primary pointer was released while the
+/// panel or resize handle was clipped out of view (`CB-1842`).
+pub(super) fn finalize_clipped_layout_drag_if_released(
+    ui: &egui::Ui,
+    ls: &LayoutSheet,
+    doc: &ProjectDocument,
+    locale: &str,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    if ui.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    if !state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id) {
+        return;
+    }
+    let Some(drag) = state.layout_drag.take() else {
+        return;
+    };
+    let idx = drag.item_index;
+    if drag.resize_handle.is_none() {
+        commit_layout_move_or_duplicate(ls, idx, drag, doc, locale, state, intents);
+    } else if drag.current_bounds_pt != drag.initial_bounds_pt {
+        let mut updated_items = ls.spec.items.clone();
+        if let Some(target_item) = updated_items.get_mut(idx) {
+            set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
+            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+            let b = drag.current_bounds_pt;
+            a11y_spatial::announce_layout_panel(&mut state.live_announcements, doc, locale, ls, idx, |loc, obj| {
+                a11y_spatial::format_canvas_resized(loc, obj, b.width, b.height)
+            });
+        }
+    }
+    state.active_snap_guides.clear();
+    state.last_snap_readout = None;
+}
+
 /// Clone a `GraphAnnotation` placed at `bounds` (or `line_pts` for `LineOrArrow`).
 #[must_use]
 pub(super) fn clone_graph_annotation_at(ann: &GraphAnnotation, bounds: DocRectPt, line_pts: Option<[(f64, f64); 2]>) -> GraphAnnotation {
@@ -463,7 +555,14 @@ pub(super) fn clone_graph_annotation_at(ann: &GraphAnnotation, bounds: DocRectPt
         | GraphAnnotation::Shape { bounds_pt, .. } => {
             *bounds_pt = bounds;
         }
-        GraphAnnotation::TextBox { bounds_pt, .. } | GraphAnnotation::ModelEquation { bounds_pt, .. } => {
+        GraphAnnotation::TextBox { bounds_pt, .. } => {
+            if bounds_pt.width > 0.0 || bounds_pt.height > 0.0 {
+                *bounds_pt = bounds;
+            } else {
+                (bounds_pt.x, bounds_pt.y) = (bounds.x, bounds.y);
+            }
+        }
+        GraphAnnotation::ModelEquation { bounds_pt, .. } => {
             bounds_pt.x = bounds.x;
             bounds_pt.y = bounds.y;
         }
@@ -808,5 +907,124 @@ mod tests {
         );
         assert_eq!(g_state.selected_graph_annotation, Some(1));
         assert_eq!(g_intents.len(), 1);
+    }
+
+    #[test]
+    fn clipped_layout_drag_finalizes_on_release_and_middle_drag_pans_not_moves_cb1842_cb1845() {
+        let mut app = UiApp::new();
+        let ls_id = app.execute_command("layout.create", json!({ "title": "Clip Layout" })).expect("layout").payload["sheet_id"]
+            .as_str()
+            .map(SheetId::from)
+            .expect("ls id");
+        let orig_b = DocRectPt::new(20.0, 20.0, 100.0, 60.0);
+        let moved_b = DocRectPt::new(220.0, 120.0, 100.0, 60.0);
+        app.execute_command(
+            "layout.setSpec",
+            json!({ "sheet_id": ls_id.as_str(), "spec": { "items": [
+                LayoutItem::TextCallout { id: "p-clip".into(), markdown: "P".into(), bounds_pt: orig_b, font_size_pt: 11.0 }
+            ] } }),
+        )
+        .expect("setSpec");
+
+        let ls = app.document().layout_sheet(&ls_id).expect("ls");
+        let mut state = CanvasViewEguiState {
+            layout_drag: Some(LayoutPanelDragState {
+                sheet_id: ls_id.clone(),
+                item_index: 0,
+                start_scene_pt: [40.0, 40.0],
+                initial_bounds_pt: orig_b,
+                current_bounds_pt: moved_b,
+                resize_handle: None,
+                cmd_held_at_start: false,
+                duplicate_on_commit: false,
+            }),
+            ..CanvasViewEguiState::default()
+        };
+        let ctx = egui::Context::default();
+        let mut intents = PendingUiIntents::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            finalize_clipped_layout_drag_if_released(ui, ls, app.document(), &app.locale, &mut state, &mut intents);
+        });
+        out.textures_delta.clear();
+        assert!(state.layout_drag.is_none(), "released clipped layout drag must clear state.layout_drag");
+        assert_eq!(intents.len(), 1, "released clipped layout drag must commit layout.setSpec");
+
+        // CB-1845: middle-mouse dragging over a layout panel must NOT start a panel drag.
+        let tokens = Tokens::for_mode(crate::UiThemeMode::Light);
+        let mut view_state = CanvasViewEguiState { synchronous_raster: true, active_viewport_sheet: Some(ls_id.clone()), ..Default::default() };
+        let run_mid = |ev: Vec<egui::Event>, st: &mut CanvasViewEguiState| {
+            let mut its = PendingUiIntents::default();
+            let mut meta = FrameInspectMeta::default();
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                    events: ev,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = render_canvas_view_for_sheet(
+                        ui,
+                        &app,
+                        Some(&ls_id),
+                        st,
+                        CanvasViewContext {
+                            tokens: &tokens,
+                            enabled: true,
+                            pane_focused: true,
+                            is_secondary_split: false,
+                            preserve_inline_text_session: false,
+                        },
+                        &mut meta,
+                        &mut its,
+                    );
+                },
+            );
+            o.textures_delta.clear();
+            its
+        };
+        let _ = run_mid(Vec::new(), &mut view_state);
+        let paper = view_state.last_paper_rect_pt.expect("paper rect");
+        let panel_pos = Pos2::new(paper.left() + 40.0, paper.top() + 30.0);
+        let _ = run_mid(
+            vec![
+                egui::Event::PointerMoved(panel_pos),
+                egui::Event::PointerButton { pos: panel_pos, button: egui::PointerButton::Middle, pressed: true, modifiers: egui::Modifiers::NONE },
+            ],
+            &mut view_state,
+        );
+        let mid_intents = run_mid(vec![egui::Event::PointerMoved(panel_pos + vec2(30.0, 20.0))], &mut view_state);
+        assert!(view_state.layout_drag.is_none(), "middle-button drag over a panel must not start layout_drag");
+        assert!(
+            !mid_intents.intents().iter().any(|it| matches!(it, UiIntent::EngineCommand { command_id, .. } if command_id == "layout.setSpec")),
+            "middle-button drag must not move layout panel"
+        );
+    }
+
+    #[test]
+    fn layout_plot_origin_snap_respects_align_plot_origins_flag_cb1843() {
+        let mut app = UiApp::new();
+        app.canvas_dialogs.canvas.snap_to_grid = false;
+        let ls_id = app.execute_command("layout.create", json!({ "title": "Align" })).expect("layout").payload["sheet_id"]
+            .as_str()
+            .map(SheetId::from)
+            .expect("ls id");
+        app.execute_command(
+            "layout.setSpec",
+            json!({ "sheet_id": ls_id.as_str(), "spec": { "align_plot_origins": false, "items": [
+                LayoutItem::TextCallout { id: "a".into(), markdown: "A".into(), bounds_pt: DocRectPt::new(40.0, 40.0, 120.0, 80.0), font_size_pt: 11.0 },
+                LayoutItem::TextCallout { id: "b".into(), markdown: "B".into(), bounds_pt: DocRectPt::new(40.0, 160.0, 120.0, 80.0), font_size_pt: 11.0 }
+            ] } }),
+        )
+        .expect("setSpec");
+        let ls = app.document().layout_sheet(&ls_id).expect("ls");
+        let plot_origins = vec![(0usize, curvebook_chart::PointPt::new(30.0, 20.0)), (1usize, curvebook_chart::PointPt::new(15.0, 20.0))];
+        let cand = curvebook_chart::RectPt::new(54.0, 160.0, 120.0, 80.0);
+        let (snapped, guides) = super::super::layout_hud::snap_panel_with_tenth_precision(&app, ls, 1, cand, &plot_origins, &[]);
+        assert!(
+            !guides.iter().any(|g| g.source == curvebook_tools::SnapSource::PlotOrigin),
+            "align_plot_origins=false must suppress PlotOrigin snap guides"
+        );
+        assert!((snapped.x - 54.0).abs() < 1e-9, "panel must not snap to plot origin when disabled");
     }
 }

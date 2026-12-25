@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
     AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, DataSheet, DocError, FittedCurveOverlay, FloatingNote, GraphSheet,
-    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS,
-    MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting, PairwiseComparisonRecord,
-    PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry,
-    ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode, validate_project_cells,
-    validate_title_with_mode,
+    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_LINKED_REGIONS_PER_SHEET, MAX_PROJECT_IMAGE_ASSET_BYTES,
+    MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting,
+    PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode,
+    validate_project_cells, validate_title_with_mode,
 };
 
 use crate::error::FormatError;
@@ -110,6 +110,8 @@ pub struct StreamedResultHeavyParts {
 pub struct StreamedHeavyParts {
     pub data_sheets: Vec<DataSheet>,
     pub result_heavy_parts: Vec<StreamedResultHeavyParts>,
+    pub has_checkpoints: bool,
+    pub checkpoints: Vec<NamedCheckpoint>,
 }
 
 pub struct StreamedProjectDocument {
@@ -710,7 +712,14 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                         "frozen" => frozen = Some(map.next_value()?),
                         "info_sheet_id" => info_sheet_id = Some(map.next_value()?),
                         "linked_regions" => {
-                            linked_regions = Some(map.next_value_seed(BoundedTypedSeed::<Vec<LinkedDataRegion>>::new(self.0, 10_000, 100_000))?);
+                            let max_region_elems = MAX_SHEET_CELLS.saturating_add(10_000);
+                            linked_regions = Some(map.next_value_seed(bounded_typed_vec_seed::<LinkedDataRegion>(
+                                self.0,
+                                MAX_LINKED_REGIONS_PER_SHEET + 1,
+                                MAX_SHEET_CELLS,
+                                max_region_elems,
+                                "linked_regions",
+                            ))?);
                         }
                         "floating_notes" => {
                             floating_notes = Some(map.next_value_seed(BoundedTypedSeed::<Vec<FloatingNote>>::new(self.0, 10_000, 100_000))?);
@@ -1146,6 +1155,8 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
                 let mut data_sheets = Vec::new();
                 let mut result_heavy_parts = Vec::new();
                 let mut has_data_sheets_key = false;
+                let mut has_checkpoints = false;
+                let mut checkpoints = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
                     self.0.dom_budget.charge(0, key.len().saturating_add(64)).map_err(serde::de::Error::custom)?;
@@ -1161,6 +1172,17 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
                             result_heavy_parts = heavies;
                             meta_obj.insert(key, serde_json::Value::Array(metas));
                         }
+                        "checkpoints" => {
+                            has_checkpoints = true;
+                            checkpoints = map.next_value_seed(bounded_typed_vec_seed::<NamedCheckpoint>(
+                                self.0,
+                                MAX_CHECKPOINTS_PER_PROJECT + 1,
+                                1_000,
+                                4_000,
+                                "checkpoints",
+                            ))?;
+                            meta_obj.insert(key, serde_json::Value::Array(Vec::new()));
+                        }
                         _ => {
                             let val = map.next_value_seed(BoundedValueSeed(&mut self.0.dom_budget))?;
                             meta_obj.insert(key, val);
@@ -1171,7 +1193,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
                 Ok(Some(StreamedProjectDocument {
                     meta_doc: serde_json::Value::Object(meta_obj),
                     has_data_sheets_key,
-                    heavy: StreamedHeavyParts { data_sheets, result_heavy_parts },
+                    heavy: StreamedHeavyParts { data_sheets, result_heavy_parts, has_checkpoints, checkpoints },
                     warnings: std::mem::take(&mut self.0.warnings),
                 }))
             }
@@ -1596,6 +1618,9 @@ fn finalize_migrated_document_with_mode(
     warnings: &mut Vec<String>,
 ) -> Result<ProjectDocument, FormatError> {
     let mut doc = ProjectDocument::deserialize_with_mode(migrated_meta, mode, warnings)?;
+    if heavy.has_checkpoints {
+        doc.checkpoints = heavy.checkpoints;
+    }
     doc.data_sheets = heavy.data_sheets;
     for ds in &mut doc.data_sheets {
         ds.validate_with_mode(mode, warnings)?;

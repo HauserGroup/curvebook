@@ -470,6 +470,7 @@ pub(crate) fn exec_graph_update_image(ctx: &mut Ctx<'_>, params: GraphUpdateImag
         let asset_id_str = asset_id.clone();
         let intrinsic_px = doc.image_asset(&asset_id_str).map(|a| a.pixel_size);
         apply_opt!(params.lock_aspect_ratio => *lock_aspect_ratio);
+        let old_bounds = *bounds_pt;
         crate::cmd::image::apply_image_bounds_update(
             bounds_pt,
             params.bounds_pt.as_ref(),
@@ -479,7 +480,8 @@ pub(crate) fn exec_graph_update_image(ctx: &mut Ctx<'_>, params: GraphUpdateImag
             intrinsic_px,
         )?;
         *rotation_deg = crate::cmd::image::parse_rotation_deg(params.rotation_deg, *rotation_deg)?;
-        *crop = crate::cmd::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, *crop)?;
+        let scaled_crop = crate::cmd::image::scale_crop_for_bounds_change(*crop, old_bounds, *bounds_pt);
+        *crop = crate::cmd::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, scaled_crop)?;
         *border = crate::cmd::image::apply_border_patch(params.border.as_ref(), *border)?;
         Ok(json!({
             "sheet_id": graph_id.as_str(),

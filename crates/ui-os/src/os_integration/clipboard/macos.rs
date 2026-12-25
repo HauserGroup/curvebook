@@ -1,7 +1,17 @@
 use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate};
+use super::worker::{BINARY_OP_TIMEOUT, run_on_clipboard_worker};
 use super::{ClipboardBundle, stage_optional_file};
 
 pub(super) fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
+    let owned_bundle = bundle.clone();
+    let owned_flavors: Vec<String> = flavors.iter().map(|&f| f.to_owned()).collect();
+    match run_on_clipboard_worker(BINARY_OP_TIMEOUT, "write_bundle", move || write_os_clipboard_bundle_macos(&owned_bundle, &owned_flavors)) {
+        Ok(result) => result,
+        Err(err) => Ok(OsAdapterStatus::unavailable("os-pasteboard", err.to_string())),
+    }
+}
+
+fn write_os_clipboard_bundle_macos(bundle: &ClipboardBundle, flavors: &[String]) -> Result<OsAdapterStatus, String> {
     const JXA_WRITE_PASTEBOARD: &str = "\
 ObjC.import('Foundation');
 ObjC.import('AppKit');
@@ -39,26 +49,16 @@ function run(argv) {
 }";
 
     let stage_dir = StageDirGuard::create("pb-write")?;
-    let pdf_arg = stage_optional_file(stage_dir.path(), "clip.pdf", &bundle.pdf_bytes)?;
-    let tiff_arg = stage_optional_file(stage_dir.path(), "clip.tiff", bundle.tiff_bytes.as_deref().unwrap_or(&[]))?;
-    let png_arg = stage_optional_file(stage_dir.path(), "clip.png", &bundle.png_bytes)?;
-    let svg_arg = stage_optional_file(stage_dir.path(), "clip.svg", bundle.svg.as_bytes())?;
-    let html_arg = stage_optional_file(stage_dir.path(), "clip.html", bundle.html.as_bytes())?;
+    let pdf_arg = stage_optional_file(stage_dir.path(), "clip.pdf", &bundle.pdf_bytes).map_err(|e| e.to_string())?;
+    let tiff_arg = stage_optional_file(stage_dir.path(), "clip.tiff", bundle.tiff_bytes.as_deref().unwrap_or(&[])).map_err(|e| e.to_string())?;
+    let png_arg = stage_optional_file(stage_dir.path(), "clip.png", &bundle.png_bytes).map_err(|e| e.to_string())?;
+    let svg_arg = stage_optional_file(stage_dir.path(), "clip.svg", bundle.svg.as_bytes()).map_err(|e| e.to_string())?;
+    let html_arg = stage_optional_file(stage_dir.path(), "clip.html", bundle.html.as_bytes()).map_err(|e| e.to_string())?;
 
-    let candidate = OsCommandCandidate {
-        program: String::from("/usr/bin/osascript"),
-        args: vec![
-            String::from("-l"),
-            String::from("JavaScript"),
-            String::from("-e"),
-            String::from(JXA_WRITE_PASTEBOARD),
-            pdf_arg,
-            tiff_arg,
-            png_arg,
-            svg_arg,
-            html_arg,
-        ],
-    };
+    let candidate = OsCommandCandidate::new(
+        "/usr/bin/osascript",
+        &["-l", "JavaScript", "-e", JXA_WRITE_PASTEBOARD, &pdf_arg, &tiff_arg, &png_arg, &svg_arg, &html_arg],
+    );
     if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) {
         let wrote_count = String::from_utf8_lossy(&output.stdout).trim().parse::<usize>().unwrap_or(0);
         if wrote_count > 0 {

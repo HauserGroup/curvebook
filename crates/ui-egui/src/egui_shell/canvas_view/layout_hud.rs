@@ -47,9 +47,13 @@ fn collect_layout_snap_plot_origins(ctx: &egui::Context, app: &UiApp, ls: &Layou
         .iter()
         .enumerate()
         .filter_map(|(idx, item)| {
-            if let LayoutItem::LiveGraph { graph_sheet_id, .. } = item {
+            if let LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, .. } = item {
                 let gs_scene = resolve_cached_scene(ctx, app, graph_sheet_id, "layout_hud")?;
-                Some((idx, PointPt::new(gs_scene.plot_rect_pt.x, gs_scene.plot_rect_pt.y)))
+                // Match `crates/chart/src/multivariate_layout/layout_sheet.rs` panel fit scaling (`CB-1843`).
+                let pct = if scale_percent.is_finite() && *scale_percent > 0.0 { *scale_percent / 100.0 } else { 1.0 };
+                let fit = (bounds_pt.width / gs_scene.width_pt.max(1.0)).min(bounds_pt.height / gs_scene.height_pt.max(1.0));
+                let scale = (fit * pct).max(0.05);
+                Some((idx, PointPt::new(gs_scene.plot_rect_pt.x * scale, gs_scene.plot_rect_pt.y * scale)))
             } else {
                 None
             }
@@ -283,7 +287,8 @@ pub(super) fn render_layout_hud_overlays(
                 state.layout_context_menu = Some((ls.id.clone(), Some(idx), anchor));
                 panel_opened_ctx_menu = true;
             }
-            if !suppress_drag && p_resp.drag_started() {
+            super::nudge::forward_panel_middle_drag_pan(&p_resp, ctx_in.is_secondary_split, intents);
+            if !suppress_drag && p_resp.drag_started_by(egui::PointerButton::Primary) {
                 any_panel_clicked = true;
                 state.selected_panel_index = Some(idx);
                 let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
@@ -300,7 +305,7 @@ pub(super) fn render_layout_hud_overlays(
                     duplicate_on_commit: alt_modifier_held(ui),
                 });
             }
-            if p_resp.dragged()
+            if p_resp.dragged_by(egui::PointerButton::Primary)
                 && let Some(drag) = state.layout_drag.as_mut()
                 && drag.item_index == idx
                 && drag.resize_handle.is_none()
@@ -329,7 +334,7 @@ pub(super) fn render_layout_hud_overlays(
                 state.last_snap_readout = Some(readout.clone());
                 paint_hover_hud_card(painter, ptr + vec2(12.0, -18.0), &readout, tokens);
             }
-            if p_resp.drag_stopped()
+            if p_resp.drag_stopped_by(egui::PointerButton::Primary)
                 && state.layout_drag.as_ref().is_some_and(|d| d.item_index == idx && d.resize_handle.is_none())
                 && let Some(drag) = state.layout_drag.take()
             {
@@ -381,6 +386,7 @@ pub(super) fn render_layout_hud_overlays(
 
     paint_layout_snap_guides(painter, app, SnapGuideViewport { paper_rect, sx, sy }, tokens, state, report);
     report.distance_guide_count = super::distance_guides::render_layout_distance_guides(ui, &ov, ls, &panel_bounds, state);
+    super::nudge::finalize_clipped_layout_drag_if_released(ui, ls, doc, &app.locale, state, intents);
 
     render_layout_task_bar(ui, &ov, ls, state, meta, intents);
 
@@ -505,7 +511,7 @@ fn handle_layout_canvas_deselect_and_delete(
     }
 }
 
-fn snap_panel_with_tenth_precision(
+pub(super) fn snap_panel_with_tenth_precision(
     app: &UiApp,
     ls: &LayoutSheet,
     moving_index: usize,
@@ -542,12 +548,14 @@ fn snap_panel_with_tenth_precision(
     let mut snapped = snap.snapped_rect;
     let mut guides = snap.guides;
 
-    // 0.1 pt plot-axis frame alignment against sibling plot frames
-    if let Some((_, own_off)) = plot_origins.iter().find(|(idx, _)| *idx == moving_index) {
+    // 0.1 pt plot-axis frame alignment against sibling plot frames (respecting `align_plot_origins`, `CB-1843`).
+    if ls.spec.align_plot_origins
+        && let Some((_, own_off)) = plot_origins.iter().find(|(idx, _)| *idx == moving_index)
+    {
         let tol = app.canvas_dialogs.canvas.snap_tolerance_pt.max(2.0);
         let page = ls.spec.page_size_pt();
         for origin in &sibling_origins {
-            if ((snapped.x + own_off.x) - origin.x).abs() <= tol {
+            if ((candidate.x + own_off.x) - origin.x).abs() <= tol {
                 snapped.x = round_tenth_pt(origin.x - own_off.x);
                 guides.push(SnapGuide {
                     orientation: SnapOrientation::Vertical,
@@ -557,7 +565,7 @@ fn snap_panel_with_tenth_precision(
                     source: SnapSource::PlotOrigin,
                 });
             }
-            if ((snapped.y + own_off.y) - origin.y).abs() <= tol {
+            if ((candidate.y + own_off.y) - origin.y).abs() <= tol {
                 snapped.y = round_tenth_pt(origin.y - own_off.y);
                 guides.push(SnapGuide {
                     orientation: SnapOrientation::Horizontal,
@@ -1074,7 +1082,7 @@ fn render_layout_panel_resize_handles(
             );
         }
 
-        if enabled && h_resp.drag_started() {
+        if enabled && h_resp.drag_started_by(egui::PointerButton::Primary) {
             let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(h_rect.center());
             let sc = ov.screen_to_scene(ptr);
             let base_bounds = layout_item_bounds_doc(item);
@@ -1091,7 +1099,7 @@ fn render_layout_panel_resize_handles(
             });
         }
         if enabled
-            && (h_resp.dragged() || h_resp.drag_stopped())
+            && (h_resp.dragged_by(egui::PointerButton::Primary) || h_resp.drag_stopped_by(egui::PointerButton::Primary))
             && let Some(drag) = state.layout_drag.as_mut()
             && drag.sheet_id == ls.id
             && drag.item_index == sel_idx
@@ -1145,7 +1153,7 @@ fn render_layout_panel_resize_handles(
             paint_hover_hud_card(ov.painter, ptr + vec2(12.0, -18.0), &readout, ov.tokens);
         }
         if enabled
-            && h_resp.drag_stopped()
+            && h_resp.drag_stopped_by(egui::PointerButton::Primary)
             && state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resize_handle == Some(handle))
             && let Some(drag) = state.layout_drag.take()
         {

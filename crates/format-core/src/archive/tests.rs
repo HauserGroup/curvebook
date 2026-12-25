@@ -2,7 +2,7 @@ use curvebook_doc::{CURRENT_SCHEMA_VERSION, ColumnDesignHint, ColumnTable, DataS
 
 use super::unpacked::{
     MidCommitDirective, UNPACKED_TX_COMMIT_MARKER, UNPACKED_TX_DIR, UNPACKED_TX_NEXT_DIR, UNPACKED_TX_PREV_DIR, save_project_unpacked_dir_driven,
-    save_project_unpacked_dir_driven_with_rollback, save_project_unpacked_dir_with_hook,
+    save_project_unpacked_dir_driven_with_rollback, save_project_unpacked_dir_in_driven_with_rollback, save_project_unpacked_dir_with_hook,
 };
 use super::{DOCUMENT_PATH, MANIFEST_PATH, is_unpacked_project_dir, open_project_unpacked_dir, save_project_unpacked_dir};
 
@@ -42,6 +42,33 @@ fn unpacked_save_rolls_back_committed_files_on_mid_commit_failure() {
         assert!(!name.contains(".stage."), "leaked staging temp file: {name}");
     }
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unpacked_save_succeeds_with_a_warning_when_the_saved_files_cannot_be_reread() {
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-reread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut doc = ProjectDocument::new("Version One").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 10.0)).unwrap();
+    save_project_unpacked_dir(&doc, &dir).unwrap();
+    doc.title = String::from("Version Two");
+
+    // The unchanged CSV is not rewritten; while the manifest is committed, something else makes it unreadable.
+    let root = curvebook_platform::ConfinedDir::open_ambient(&dir).unwrap();
+    let csv = dir.join("sheets/sheet-a.csv");
+    let on_commit = |rel: &str| {
+        if rel == MANIFEST_PATH {
+            std::fs::remove_file(&csv).unwrap();
+            std::fs::create_dir(&csv).unwrap();
+        }
+        MidCommitDirective::Proceed
+    };
+    let saved =
+        save_project_unpacked_dir_in_driven_with_rollback(&doc, &root, None, true, on_commit, super::unpacked::confined_restore_file).unwrap();
+    assert!(std::fs::read_to_string(dir.join(DOCUMENT_PATH)).unwrap().contains("Version Two"));
+    assert_eq!(saved.fingerprint, None);
+    assert!(matches!(saved.warnings.as_slice(), [w] if w.contains("was saved")), "{:?}", saved.warnings);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -241,6 +268,11 @@ fn unpacked_save_preserves_tx_when_root_becomes_readonly_after_document_publish(
         assert!(is_unpacked_project_dir(&dir));
         assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
         save_project_unpacked_dir(&doc_v2, &dir).unwrap();
+        assert!(!dir.join(UNPACKED_TX_DIR).exists());
+    } else {
+        // Running with privileges that bypass 0o555 (e.g. root): save succeeded, so the reopened
+        // project must equal doc_v2 and the transaction directory must be cleaned up (`CB-1959`).
+        assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
         assert!(!dir.join(UNPACKED_TX_DIR).exists());
     }
 
@@ -1272,4 +1304,187 @@ fn archive_open_normalize_prunes_dangling_axis_link_group_members_with_warning()
         super::open_project_bytes_with_warnings(&dup_bytes).is_err(),
         "open_project_bytes_with_warnings must reject duplicate axis_link_groups.id even when members are dangling"
     );
+}
+
+#[test]
+fn validate_archive_entry_limits_enforces_entry_count_and_byte_budgets() {
+    use super::io::{ArchiveEntry, validate_archive_entry_limits};
+    use crate::FormatError;
+    use crate::zip::ZipLimits;
+    use std::borrow::Cow;
+
+    let limits = ZipLimits { max_entries: 2, max_entry_uncompressed_bytes: 8, max_total_uncompressed_bytes: 12 };
+    let ok_entries = [
+        ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
+        ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
+    ];
+    validate_archive_entry_limits(&ok_entries, limits).expect("entries within limits must pass");
+
+    let too_many = [
+        ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1"), crc32: None },
+        ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"2"), crc32: None },
+        ArchiveEntry { path: String::from("c.json"), bytes: Cow::Borrowed(b"3"), crc32: None },
+    ];
+    assert!(matches!(validate_archive_entry_limits(&too_many, limits), Err(FormatError::ZipBomb { .. })));
+
+    let entry_too_large = [ArchiveEntry { path: String::from("big.json"), bytes: Cow::Borrowed(b"123456789"), crc32: None }];
+    assert!(matches!(validate_archive_entry_limits(&entry_too_large, limits), Err(FormatError::ZipBomb { .. })));
+
+    let total_too_large = [
+        ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
+        ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
+    ];
+    assert!(matches!(validate_archive_entry_limits(&total_too_large, limits), Err(FormatError::ZipBomb { .. })));
+}
+
+#[test]
+fn ragged_linked_region_owned_cells_over_10k_and_100k_save_and_reopen() {
+    use super::{open_project_bytes, save_project_bytes};
+    use curvebook_doc::{
+        CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion,
+        MAX_LINKED_REGIONS_PER_SHEET, SheetCellRange, TableArchetype,
+    };
+
+    for rows in [3_400_usize, 34_000_usize] {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, rows).unwrap();
+        let mut owned = Vec::with_capacity(rows * 3 - 1);
+        for r in 0..rows {
+            let width = if r + 1 == rows { 2 } else { 3 };
+            for c in 0..width {
+                owned.push(CellCoord::new(r, c, 0));
+            }
+        }
+        col.data_sets[0].cells[0][0] = curvebook_doc::Cell::number(1.0);
+        let mut ds = DataSheet::new("d1", "Ragged Link", TableArchetype::Column(col)).unwrap();
+        ds.linked_regions.push(LinkedDataRegion {
+            id: String::from("link-1"),
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(rows - 1, 2, 0)),
+            owned_cells: Some(owned.clone()),
+            spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+            provenance_summary: String::from("ragged csv"),
+            source_digest: None,
+            record_source_constants: false,
+        });
+        let mut doc = ProjectDocument::new("Ragged Link Project").unwrap();
+        doc.add_data_sheet(ds).unwrap();
+
+        let bytes = save_project_bytes(&doc).unwrap();
+        let reopened = open_project_bytes(&bytes).unwrap();
+        assert_eq!(reopened.data_sheets[0].linked_regions[0].owned_cells.as_ref().map(Vec::len), Some(owned.len()));
+    }
+
+    // Separate region-count limit still rejects > MAX_LINKED_REGIONS_PER_SHEET regions.
+    let mut ds = test_col_sheet("d-many", "Too Many Regions", 1.0);
+    for idx in 0..=MAX_LINKED_REGIONS_PER_SHEET {
+        ds.linked_regions.push(LinkedDataRegion {
+            id: format!("r-{idx}"),
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+            owned_cells: None,
+            spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+            provenance_summary: String::from("r"),
+            source_digest: None,
+            record_source_constants: false,
+        });
+    }
+    assert!(ds.validate().is_err());
+}
+
+#[test]
+fn schema_14_project_with_over_64_mib_checkpoints_migrates_and_opens() {
+    use super::{DOCUMENT_PATH, MANIFEST_PATH, open_project_bytes, save_project_bytes};
+    use crate::zip::ZipWriter;
+
+    let mut base = ProjectDocument::new("Checkpoint Upgrade").unwrap();
+    base.add_data_sheet(test_col_sheet("d1", "Data 1", 7.0)).unwrap();
+    let mut base_v14 = serde_json::to_value(&base).unwrap();
+    base_v14["schema_version"] = serde_json::json!(14);
+    let compact_v14 = serde_json::to_string(&base_v14).unwrap();
+    // Pad each schema-14 checkpoint snapshot to ~16 MiB so 5 checkpoints = ~80 MiB (> 64 MiB DOM cap, <= 128 MiB limit).
+    let target_each: usize = 16 * 1024 * 1024;
+    let pad = " ".repeat(target_each.saturating_sub(compact_v14.len()));
+    let padded_v14 = format!("{compact_v14}{pad}");
+
+    let mut doc = base.clone();
+    for i in 0..5 {
+        doc.checkpoints.push(curvebook_doc::NamedCheckpoint {
+            id: format!("cp-{i}"),
+            name: format!("Milestone {i}"),
+            note: String::new(),
+            created_utc: String::from("2026-04-01T00:00:00Z"),
+            snapshot_json: padded_v14.clone(),
+        });
+    }
+
+    let saved = save_project_bytes(&doc).unwrap();
+    let zip = crate::zip::ZipArchive::from_bytes_with_limits(&saved, super::native_archive_zip_limits()).unwrap();
+    let doc_text = String::from_utf8(zip.get(DOCUMENT_PATH).unwrap().to_vec()).unwrap();
+    let v14_doc_bytes = doc_text.replacen("\"schema_version\":15", "\"schema_version\":14", 1).into_bytes();
+    let mut manifest: serde_json::Value = serde_json::from_slice(zip.get(MANIFEST_PATH).unwrap()).unwrap();
+    manifest["schema_version"] = serde_json::json!(14);
+    manifest["document_crc32"] = serde_json::json!(crc32fast::hash(&v14_doc_bytes));
+
+    let mut zw = ZipWriter::with_limits(super::native_archive_zip_limits());
+    zw.add_file(MANIFEST_PATH, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    zw.add_file(DOCUMENT_PATH, v14_doc_bytes).unwrap();
+    for (path, bytes) in zip.iter() {
+        if path != MANIFEST_PATH && path != DOCUMENT_PATH {
+            zw.add_file(path, bytes.to_vec()).unwrap();
+        }
+    }
+    let v14_archive = zw.finish().unwrap();
+
+    let reopened = open_project_bytes(&v14_archive).expect("schema-14 archive with >64 MiB checkpoints must open");
+    assert_eq!(reopened.checkpoints.len(), 5);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn save_and_validate_limits_reject_manifest_exceeding_max_manifest_bytes() {
+    use super::{FormatError, save_project_bytes, validate_archive_save_limits};
+    use curvebook_doc::InfoSheet;
+
+    // 500 info sheets × 4096-byte JSON-escaped titles (`\u0001` expands 6x -> ~24 KiB each) -> ~12 MiB > 4 MiB manifest.
+    let mut doc = ProjectDocument::new("Oversized Manifest").unwrap();
+    let escaped_title = "\u{0001}".repeat(curvebook_doc::MAX_TITLE_BYTES);
+    for i in 0..curvebook_doc::MAX_SHEETS_PER_PROJECT {
+        let info = InfoSheet::new_preseeded(format!("i{i}"), escaped_title.clone()).unwrap();
+        doc.add_info_sheet(info).unwrap();
+    }
+    assert!(
+        matches!(validate_archive_save_limits(&doc), Err(FormatError::ZipBomb { .. })),
+        "validate_archive_save_limits must reject >4 MiB manifest.json"
+    );
+    assert!(matches!(save_project_bytes(&doc), Err(FormatError::ZipBomb { .. })), "save_project_bytes must reject >4 MiB manifest.json");
+}
+
+#[test]
+fn open_archive_normalizes_and_prunes_dangling_layout_panel_settings() {
+    use super::{open_project_bytes_with_warnings, open_project_json_bytes_with_warnings, save_project_bytes};
+    use curvebook_doc::{GridPanelPlacement, LayoutSheet, LayoutSpec};
+
+    let mut doc = ProjectDocument::new("Stale Panel Settings").unwrap();
+    let mut spec = LayoutSpec::default();
+    spec.keep_own_axis_label_panel_ids.push(String::from("panel-2"));
+    spec.protrusion_grid.placements.push(GridPanelPlacement {
+        item_id: String::from("panel-2"),
+        row: 0,
+        col: 1,
+        row_span: 1,
+        col_span: 1,
+        tell_width: false,
+        tell_height: false,
+    });
+    doc.add_layout_sheet(LayoutSheet::new("l1", "Layout 1", spec).unwrap()).unwrap();
+
+    let saved = save_project_bytes(&doc).unwrap();
+    let (reopened, warnings) = open_project_bytes_with_warnings(&saved).unwrap();
+    assert!(reopened.layout_sheets[0].spec.keep_own_axis_label_panel_ids.is_empty());
+    assert!(reopened.layout_sheets[0].spec.protrusion_grid.placements.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("layout `l1`") && w.contains("stale")), "warnings={warnings:?}");
+
+    let json_bytes = serde_json::to_vec(&doc).unwrap();
+    let (reopened_json, json_warnings) = open_project_json_bytes_with_warnings(&json_bytes).unwrap();
+    assert!(reopened_json.layout_sheets[0].spec.keep_own_axis_label_panel_ids.is_empty());
+    assert!(reopened_json.layout_sheets[0].spec.protrusion_grid.placements.is_empty());
+    assert!(json_warnings.iter().any(|w| w.contains("layout `l1`") && w.contains("stale")), "warnings={json_warnings:?}");
 }

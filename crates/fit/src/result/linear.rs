@@ -8,16 +8,19 @@
 //! Reference: Linnet, K. (1990). *Statistics in Medicine* 9(12), 1463–1473.
 //! Reference: Bland, J. M. & Altman, D. G. (1996). Measurement error. *BMJ* 313(7059), 744.
 
+use std::collections::BTreeMap;
+
 use curvebook_doc::result_builder::{
     TabBuilder, append_observation_accounting_checklist, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell,
 };
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, DataSheet, DemingErrorSpec, FittedCurveOverlay,
+    AnalysisKind, AnalysisSpec, CellValue, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, DataSheet, DemingErrorSpec, FittedCurveOverlay,
     LinearRegressionSpec, ObservationAccounting, ReplicateFitMode, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind,
     SubcolumnMode, TableArchetype, XColumnMode,
 };
 
 use curvebook_math::format_adaptive_scalar;
+use curvebook_math::sum::NeumaierSum;
 
 use super::auc::append_auc_scalars_and_tab;
 use super::{ci_bounds_cell, format_p_eq_or_lt, format_percent_label};
@@ -27,7 +30,7 @@ use crate::linear::{
 };
 use curvebook_fit_models::error::FitError;
 use curvebook_fit_models::types::{
-    DataPoint, DatasetSeries, ExtractedFitData, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data,
+    DataPoint, DatasetSeries, ExtractedFitData, UnknownResponse, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data,
 };
 
 fn record_linear_fit_scalars_and_checklist(result: &mut ResultSheet, data_set_index: usize, label: &str, fit: &SimpleLinearResult) {
@@ -134,14 +137,33 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         );
     }
 
-    let mut fits: Vec<(usize, String, SimpleLinearResult)> = Vec::with_capacity(datasets.len());
+    let row_means_mode = lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly;
+    let mut fits: Vec<(usize, String, SimpleLinearResult, Vec<Option<String>>)> = Vec::with_capacity(datasets.len());
+    let mut withheld_row_means_single_rep = false;
     for (ds, n_excluded) in datasets.iter().zip(excluded) {
         let mut opts = options.clone();
+        let mut x_from_y_labels: Vec<Option<String>> = Vec::new();
+        let mut withhold_pred_flags: Vec<bool> = Vec::new();
         if lin_spec.interpolate_unknowns {
-            opts.unknown_y_values = ds.unknowns_y.iter().map(|value| value.value()).collect();
+            if row_means_mode {
+                let (vals, withhold_flags, labels) = collect_row_means_linear_unknowns(&ds.unknowns_y);
+                opts.unknown_y_values = vals;
+                withhold_pred_flags = withhold_flags;
+                x_from_y_labels = labels;
+            } else {
+                opts.unknown_y_values = ds.unknowns_y.iter().map(|value| value.value()).collect();
+                x_from_y_labels.resize(opts.unknown_y_values.len(), None);
+            }
             opts.unknown_x_values = ds.unknowns_x.iter().map(|&(_, x)| x).collect();
         }
         let mut fit = fit_linear_points(&ds.points, &opts, n_excluded)?;
+        for (item, &withhold) in fit.interpolated_x_from_y.iter_mut().zip(withhold_pred_flags.iter()) {
+            if withhold {
+                item.pred_lower = None;
+                item.pred_upper = None;
+                withheld_row_means_single_rep = true;
+            }
+        }
         let extend_x = if opts.extend_line_to_x_intercept { fit.x_intercept } else { None };
         let overlay_points = if fit.bands.is_empty() {
             build_linear_overlay_points(&ds.points, fit.slope, fit.intercept, &opts, extend_x)?
@@ -160,43 +182,43 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             points: overlay_points,
         });
         record_linear_fit_scalars_and_checklist(&mut result, ds.data_set_index, &ds.label, &fit);
-        fits.push((ds.data_set_index, ds.label.clone(), fit));
+        fits.push((ds.data_set_index, ds.label.clone(), fit, x_from_y_labels));
     }
 
     // Main summary tab across datasets.
     let conf_pct = format_percent_label(options.confidence_level.percent());
     let mut summary_tab = TabBuilder::new("linear_summary", "Best-Fit Values", ResultTabKind::MainSummary)
-        .headers(fits.iter().map(|(_, lbl, _)| lbl.as_str()))
-        .row("Slope", fits.iter().map(|(_, _, f)| num_cell(f.slope)))
-        .row("Y-intercept", fits.iter().map(|(_, _, f)| num_cell(f.intercept)))
-        .row("SE of Slope", fits.iter().map(|(_, _, f)| num_cell(f.se_slope)))
-        .row("SE of Intercept", fits.iter().map(|(_, _, f)| num_cell(f.se_intercept)))
-        .row(format!("{conf_pct}% CI Slope"), fits.iter().map(|(_, _, f)| ci_cell(f.ci_slope.0, f.ci_slope.1)))
-        .row("R squared", fits.iter().map(|(_, _, f)| num_cell(f.r_squared)))
-        .row("Sy.x", fits.iter().map(|(_, _, f)| num_cell(f.sy_x)))
-        .row("F", fits.iter().map(|(_, _, f)| num_cell(f.f_stat)))
-        .row("P value", fits.iter().map(|(_, _, f)| p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars)))
-        .row("Runs test P value", fits.iter().map(|(_, _, f)| p_cell_opt_stars(f.runs_test.p_too_few_runs, p_fmt, alpha, show_stars)))
-        .row("X-intercept", fits.iter().map(|(_, _, f)| opt_num_cell(f.x_intercept)))
+        .headers(fits.iter().map(|(_, lbl, _, _)| lbl.as_str()))
+        .row("Slope", fits.iter().map(|(_, _, f, _)| num_cell(f.slope)))
+        .row("Y-intercept", fits.iter().map(|(_, _, f, _)| num_cell(f.intercept)))
+        .row("SE of Slope", fits.iter().map(|(_, _, f, _)| num_cell(f.se_slope)))
+        .row("SE of Intercept", fits.iter().map(|(_, _, f, _)| num_cell(f.se_intercept)))
+        .row(format!("{conf_pct}% CI Slope"), fits.iter().map(|(_, _, f, _)| ci_cell(f.ci_slope.0, f.ci_slope.1)))
+        .row("R squared", fits.iter().map(|(_, _, f, _)| num_cell(f.r_squared)))
+        .row("Sy.x", fits.iter().map(|(_, _, f, _)| num_cell(f.sy_x)))
+        .row("F", fits.iter().map(|(_, _, f, _)| num_cell(f.f_stat)))
+        .row("P value", fits.iter().map(|(_, _, f, _)| p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars)))
+        .row("Runs test P value", fits.iter().map(|(_, _, f, _)| p_cell_opt_stars(f.runs_test.p_too_few_runs, p_fmt, alpha, show_stars)))
+        .row("X-intercept", fits.iter().map(|(_, _, f, _)| opt_num_cell(f.x_intercept)))
         .row(
             format!("{conf_pct}% CI X-intercept"),
-            fits.iter().map(|(_, _, f)| {
+            fits.iter().map(|(_, _, f, _)| {
                 let (lo, hi) = f.x_intercept_ci.to_ci_bounds();
                 ci_bounds_cell(lo, hi)
             }),
         );
     if lin_spec.standard_addition {
-        summary_tab.push_row("Unknown concentration (-X-intercept)", fits.iter().map(|(_, _, f)| opt_num_cell(f.standard_addition_concentration)));
+        summary_tab.push_row("Unknown concentration (-X-intercept)", fits.iter().map(|(_, _, f, _)| opt_num_cell(f.standard_addition_concentration)));
         summary_tab.push_row(
             format!("{conf_pct}% CI Unknown concentration"),
-            fits.iter().map(|(_, _, f)| {
+            fits.iter().map(|(_, _, f, _)| {
                 let (lo, hi) = f.standard_addition_ci.unwrap_or(InverseIntervalSet::Undefined).to_ci_bounds();
                 ci_bounds_cell(lo, hi)
             }),
         );
     }
     if x_filter.is_some() {
-        append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f)| [f.n, f.n_excluded_by_range, f.df_residual]));
+        append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
     }
     if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
         summary_tab.push_footnote("Replicates within each row were collapsed to unweighted row means (1 observation per row).");
@@ -266,29 +288,53 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             Some(x) if x.is_finite() => CiBound::Finite(x),
             _ => CiBound::Unavailable,
         };
-        for (_, lbl, f) in &fits {
-            for (dir, items) in [("X from Y", &f.interpolated_x_from_y), ("Y from X", &f.interpolated_y_from_x)] {
-                for item in items {
-                    has_rows = true;
-                    tab.push_row(
-                        format!("{lbl} ({dir}={})", format_adaptive_scalar(item.input_value, 6)),
-                        [
-                            num_cell(item.input_value),
-                            num_cell(item.estimate),
-                            ResultCell::ConfidenceInterval { lower: item.ci_lower, upper: item.ci_upper },
-                            ResultCell::ConfidenceInterval { lower: to_ci_bound(item.pred_lower), upper: to_ci_bound(item.pred_upper) },
-                        ],
-                    );
-                }
+        for (_, lbl, f, x_labels) in &fits {
+            for (idx, item) in f.interpolated_x_from_y.iter().enumerate() {
+                has_rows = true;
+                let row_label = match x_labels.get(idx).and_then(Option::as_deref) {
+                    Some(custom) => format!("{lbl} ({custom})"),
+                    None => format!("{lbl} (X from Y={})", format_adaptive_scalar(item.input_value, 6)),
+                };
+                tab.push_row(
+                    row_label,
+                    [
+                        num_cell(item.input_value),
+                        num_cell(item.estimate),
+                        ResultCell::ConfidenceInterval { lower: item.ci_lower, upper: item.ci_upper },
+                        ResultCell::ConfidenceInterval { lower: to_ci_bound(item.pred_lower), upper: to_ci_bound(item.pred_upper) },
+                    ],
+                );
+            }
+            for item in &f.interpolated_y_from_x {
+                has_rows = true;
+                tab.push_row(
+                    format!("{lbl} (Y from X={})", format_adaptive_scalar(item.input_value, 6)),
+                    [
+                        num_cell(item.input_value),
+                        num_cell(item.estimate),
+                        ResultCell::ConfidenceInterval { lower: item.ci_lower, upper: item.ci_upper },
+                        ResultCell::ConfidenceInterval { lower: to_ci_bound(item.pred_lower), upper: to_ci_bound(item.pred_upper) },
+                    ],
+                );
             }
         }
         if has_rows {
+            if row_means_mode {
+                tab.push_footnote(
+                    "In RowMeansOnly mode, unknown replicate rows are collapsed to unweighted row means (each treated as one row-mean observation matching Sy.x).",
+                );
+            }
+            if withheld_row_means_single_rep {
+                tab.push_footnote(
+                    "Calibration intervals were withheld for single-replicate unknown rows on multi-replicate tables in RowMeansOnly mode because Sy.x reflects row-mean scatter; switch to IndividualReplicates mode for single-replicate calibration intervals.",
+                );
+            }
             result.tabs.push(tab.build());
         }
     }
 
     append_auc_scalars_and_tab(&mut result, &datasets, None);
-    accounting.analyzed = fits.iter().map(|(_, _, f)| f.n).sum();
+    accounting.analyzed = fits.iter().map(|(_, _, f, _)| f.n).sum();
     append_observation_accounting_checklist(&mut result, "Linear regression", &accounting, &ignored_non_numeric);
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
@@ -332,6 +378,43 @@ fn append_linear_observation_counts(tab: &mut TabBuilder, counts: impl Iterator<
     }
 }
 
+fn collect_row_means_linear_unknowns(unknowns: &[UnknownResponse]) -> (Vec<f64>, Vec<bool>, Vec<Option<String>>) {
+    let mut values = Vec::new();
+    let mut withhold_pred = Vec::new();
+    let mut labels = Vec::new();
+    let mut by_row: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for &resp in unknowns {
+        match resp {
+            UnknownResponse::Replicate { row, value, .. } => by_row.entry(row).or_default().push(value),
+            UnknownResponse::Single((_, value)) => {
+                values.push(value);
+                withhold_pred.push(false);
+                labels.push(None);
+            }
+        }
+    }
+    for (row, reps) in by_row {
+        let count = reps.len();
+        if count == 0 {
+            continue;
+        }
+        let mut sum = NeumaierSum::new();
+        for v in reps {
+            sum.add(v / (count as f64));
+        }
+        let mean_y = sum.total();
+        values.push(mean_y);
+        withhold_pred.push(count == 1);
+        let label = if count == 1 {
+            format!("row {}, single replicate, X from Y={}", row + 1, format_adaptive_scalar(mean_y, 6))
+        } else {
+            format!("row {}, mean of {count}, X from Y={}", row + 1, format_adaptive_scalar(mean_y, 6))
+        };
+        labels.push(Some(label));
+    }
+    (values, withhold_pred, labels)
+}
+
 struct DemingDuplicateDataset {
     data_set_index: usize,
     label: String,
@@ -339,6 +422,10 @@ struct DemingDuplicateDataset {
     y_pairs: Vec<(f64, f64)>,
     mean_points: Vec<DataPoint>,
     excluded_by_range: usize,
+    omitted_excluded: usize,
+    omitted_non_numeric: usize,
+    omitted_invalid: usize,
+    omitted_missing: usize,
 }
 
 fn extract_deming_duplicate_datasets(
@@ -375,6 +462,10 @@ fn extract_deming_duplicate_datasets(
         let mut y_pairs = Vec::new();
         let mut mean_points = Vec::new();
         let mut excluded_by_range = 0_usize;
+        let mut omitted_excluded = 0_usize;
+        let mut omitted_non_numeric = 0_usize;
+        let mut omitted_invalid = 0_usize;
+        let mut omitted_missing = 0_usize;
         for r in 0..xy.row_count() {
             let Some([cx0, cx1, ..]) = xy.x_cells.get(r).map(Vec::as_slice) else {
                 continue;
@@ -382,13 +473,25 @@ fn extract_deming_duplicate_datasets(
             let Some([cy0, cy1, ..]) = ds.cells.get(r).map(Vec::as_slice) else {
                 continue;
             };
+            let cells = [cx0, cx1, cy0, cy1];
+            if cells.iter().all(|c| !c.excluded && matches!(c.value, CellValue::Empty)) {
+                continue;
+            }
             let (Some(x0), Some(x1), Some(y0), Some(y1)) = (cx0.active_number(), cx1.active_number(), cy0.active_number(), cy1.active_number())
             else {
+                if cells.iter().any(|c| c.excluded) {
+                    omitted_excluded += 1;
+                } else if cells.iter().any(|c| !matches!(c.value, CellValue::Empty) && c.active_number().is_none()) {
+                    omitted_non_numeric += 1;
+                } else {
+                    omitted_missing += 1;
+                }
                 continue;
             };
             let x_mean = x0 + 0.5 * (x1 - x0);
             let y_mean = y0 + 0.5 * (y1 - y0);
             if !x_mean.is_finite() || !y_mean.is_finite() {
+                omitted_invalid += 1;
                 continue;
             }
             if let Some((min, max)) = x_filter
@@ -401,7 +504,18 @@ fn extract_deming_duplicate_datasets(
             y_pairs.push((y0, y1));
             mean_points.push(DataPoint::xy(x_mean, y_mean));
         }
-        out.push(DemingDuplicateDataset { data_set_index: ds_idx, label: ds.title.clone(), x_pairs, y_pairs, mean_points, excluded_by_range });
+        out.push(DemingDuplicateDataset {
+            data_set_index: ds_idx,
+            label: ds.title.clone(),
+            x_pairs,
+            y_pairs,
+            mean_points,
+            excluded_by_range,
+            omitted_excluded,
+            omitted_non_numeric,
+            omitted_invalid,
+            omitted_missing,
+        });
     }
     if out.is_empty() {
         return Err(FitError::EmptyInput);
@@ -447,8 +561,13 @@ fn build_deming_result_sheet(
     let has_range = options.x_range_filter.is_some();
     let conf_pct = format_percent_label(options.confidence_level.percent());
 
+    let mut fitted_dup_datasets: Vec<DatasetSeries> = Vec::new();
     if lin_spec.deming_error_from_duplicates {
         let dup_sets = extract_deming_duplicate_datasets(sheet, selected_data_sets, options.x_range_filter)?;
+        accounting.omitted_excluded = dup_sets.iter().map(|d| d.omitted_excluded).sum();
+        accounting.omitted_non_numeric = dup_sets.iter().map(|d| d.omitted_non_numeric).sum();
+        accounting.omitted_invalid = dup_sets.iter().map(|d| d.omitted_invalid).sum();
+        accounting.omitted_missing = dup_sets.iter().map(|d| d.omitted_missing).sum();
         accounting.omitted_out_of_range = dup_sets.iter().map(|d| d.excluded_by_range).sum();
         for ds in dup_sets {
             let res = deming_regression_from_duplicate_pairs(&ds.x_pairs, &ds.y_pairs, options.confidence_level)?;
@@ -459,6 +578,15 @@ fn build_deming_result_sheet(
                 converged: true,
                 ambiguous: false,
                 points: build_linear_overlay_points(&ds.mean_points, res.deming.slope, res.deming.intercept, options, extend_x)?,
+            });
+            fitted_dup_datasets.push(DatasetSeries {
+                data_set_index: ds.data_set_index,
+                label: ds.label.clone(),
+                points: ds.mean_points,
+                unknowns_y: Vec::new(),
+                unknowns_x: Vec::new(),
+                is_pre_summarized: false,
+                column_title_value: None,
             });
             result.scalars.push(ResultScalarEntry {
                 key: "Slope".to_owned(),
@@ -527,7 +655,7 @@ fn build_deming_result_sheet(
         let opts = DemingOptions { variance_ratio_lambda: lambda, confidence_level: options.confidence_level };
         for (ds, &n_excluded) in datasets.iter().zip(excluded) {
             if ds.is_pre_summarized {
-                return Err(FitError::RequiresRawReplicates);
+                return Err(FitError::RequiresRawReplicates { analysis: "Deming (Model II) linear regression" });
             }
             let dem = deming_regression(&ds.points, &opts)?;
             let extend_x = if lin_spec.extend_line_to_x_intercept { dem.x_intercept } else { None };
@@ -604,7 +732,8 @@ fn build_deming_result_sheet(
         append_linear_observation_counts(&mut tab, dems.iter().map(|(_, d, n_excluded, _)| [d.n, *n_excluded, d.df]));
     }
     result.tabs.push(tab.build());
-    append_auc_scalars_and_tab(&mut result, datasets, None);
+    let auc_datasets = if lin_spec.deming_error_from_duplicates { fitted_dup_datasets.as_slice() } else { datasets };
+    append_auc_scalars_and_tab(&mut result, auc_datasets, None);
     accounting.analyzed = dems.iter().map(|(_, d, _, _)| d.n).sum();
     append_observation_accounting_checklist(&mut result, "Deming regression", &accounting, ignored_non_numeric);
     result.observation_accounting = Some(accounting);

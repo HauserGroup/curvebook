@@ -352,3 +352,222 @@ fn nanomolar_interior_parameters_do_not_trigger_false_bound_hits() {
     u_interior[top_slot] = 0.0;
     assert!(rel_layout.relational_bound_hits(&u_interior)[top_slot]);
 }
+
+#[test]
+fn case_distinct_parameter_rules_and_relational_constraints_do_not_collide() {
+    use curvebook_doc::{ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp};
+    use curvebook_fit_models::dsl::CompiledDslModel;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use crate::solver::{SolverConfig, fit_nonlinear};
+
+    // Logistic growth with case-distinct parameters `K` (carrying capacity) and `k` (rate).
+    let model =
+        CompiledDslModel::compile("logistic_case_test", "Y = K*Y0/((K-Y0)*exp(-k*X)+Y0)\n# Inits: K=80, Y0=4, k=0.4").expect("compile logistic");
+    let xs = [0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0];
+    let ys: Vec<f64> = xs.iter().map(|&x| 100.0 * 5.0 / ((100.0 - 5.0) * (-0.5 * x).exp() + 5.0)).collect();
+    let ds = vec![DatasetSeries {
+        data_set_index: 0,
+        label: "Growth".to_owned(),
+        points: xs.iter().zip(ys.iter()).map(|(&x, &y)| DataPoint::xy(x, y)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let base_cfg = SolverConfig { compute_profile_ci: false, compute_bands: false, curve_overlay_segments: 0, ..SolverConfig::default() };
+
+    // 1. Fixing lowercase `k = 0.5` must leave uppercase `K` free (~100).
+    let cfg_fix_k = SolverConfig {
+        parameter_rules: vec![ParameterRule {
+            name: "k".to_owned(),
+            scope: ParameterScope::Constant(0.5),
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        }],
+        ..base_cfg.clone()
+    };
+    let fit_k = fit_nonlinear(&model, &ds, &HookContext::default(), &cfg_fix_k).expect("fit with k fixed");
+    assert!(fit_k.fixed_constants.iter().any(|(n, v, _)| n == "k" && (*v - 0.5).abs() < 1e-12));
+    assert!(!fit_k.fixed_constants.iter().any(|(n, _, _)| n == "K"));
+    let p_cap_k = fit_k.parameters.iter().find(|p| p.name == "K").expect("K must remain free");
+    assert!((p_cap_k.estimate - 100.0).abs() < 1e-3, "expected K ~ 100, got {}", p_cap_k.estimate);
+
+    // 2. Fixing uppercase `K = 100` must leave lowercase `k` free (~0.5).
+    let cfg_fix_cap_k = SolverConfig {
+        parameter_rules: vec![ParameterRule {
+            name: "K".to_owned(),
+            scope: ParameterScope::Constant(100.0),
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        }],
+        ..base_cfg.clone()
+    };
+    let fit_cap_k = fit_nonlinear(&model, &ds, &HookContext::default(), &cfg_fix_cap_k).expect("fit with K fixed");
+    assert!(fit_cap_k.fixed_constants.iter().any(|(n, v, _)| n == "K" && (*v - 100.0).abs() < 1e-12));
+    let p_rate_k = fit_cap_k.parameters.iter().find(|p| p.name == "k").expect("k must remain free");
+    assert!((p_rate_k.estimate - 0.5).abs() < 1e-4, "expected k ~ 0.5, got {}", p_rate_k.estimate);
+
+    // 3. Simultaneous rules for `K` and `k` must NOT be rejected as duplicates.
+    let cfg_both = SolverConfig {
+        parameter_rules: vec![
+            ParameterRule {
+                name: "K".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(90.0),
+                lower_bound: Some(50.0),
+                upper_bound: Some(200.0),
+            },
+            ParameterRule {
+                name: "k".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(0.45),
+                lower_bound: Some(0.1),
+                upper_bound: Some(2.0),
+            },
+        ],
+        ..base_cfg.clone()
+    };
+    let fit_both = fit_nonlinear(&model, &ds, &HookContext::default(), &cfg_both).expect("both K and k rules allowed");
+    let both_cap_k = fit_both.parameters.iter().find(|p| p.name == "K").expect("K");
+    let both_rate_k = fit_both.parameters.iter().find(|p| p.name == "k").expect("k");
+    assert!((both_cap_k.estimate - 100.0).abs() < 1e-3);
+    assert!((both_rate_k.estimate - 0.5).abs() < 1e-4);
+
+    // 4. Relational constraint `Y0 > k` must target `k`, not `K`.
+    let rel = [RelationalConstraint { lhs_param: "Y0".to_owned(), op: RelationalConstraintOp::GreaterThan, rhs_param: "k".to_owned(), margin: 0.0 }];
+    let layout = ParameterLayout::build_with_constraints(&model, &ds, &HookContext::default(), &[], &rel).expect("Y0 > k layout");
+    let y0_slot = layout.free_slots.iter().position(|s| s.name == "Y0").expect("Y0");
+    let k_slot = layout.free_slots.iter().position(|s| s.name == "k").expect("k");
+    assert_eq!(layout.rel_edges.len(), 1);
+    assert_eq!(layout.rel_edges[0].high, y0_slot);
+    assert_eq!(layout.rel_edges[0].low, k_slot);
+}
+
+#[test]
+fn strict_relational_constraints_converge_at_picomolar_scales() {
+    use curvebook_doc::{ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp};
+    use curvebook_fit_models::dsl::CompiledDslModel;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use crate::solver::{SolverConfig, fit_nonlinear};
+
+    let model = CompiledDslModel::compile("picomolar_rel", "Y = A*X + B*(1 - X)").expect("compile linear mix");
+    let xs = [0.0, 0.25, 0.5, 0.75, 1.0];
+    for scale in [1e-12_f64, 1e-13_f64] {
+        let a_true = 1.002 * scale;
+        let b_true = 1.502 * scale;
+        let ds = vec![DatasetSeries {
+            data_set_index: 0,
+            label: "Pico".to_owned(),
+            points: xs.iter().map(|&x| DataPoint::xy(x, a_true * x + b_true * (1.0 - x))).collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        let cfg = SolverConfig {
+            parameter_rules: vec![
+                ParameterRule {
+                    name: "A".to_owned(),
+                    scope: ParameterScope::Local,
+                    initial_override: Some(1.2 * scale),
+                    lower_bound: Some(0.0),
+                    upper_bound: Some(10.0 * scale),
+                },
+                ParameterRule {
+                    name: "B".to_owned(),
+                    scope: ParameterScope::Local,
+                    initial_override: Some(1.1 * scale),
+                    lower_bound: Some(0.0),
+                    upper_bound: Some(10.0 * scale),
+                },
+            ],
+            relational_constraints: vec![RelationalConstraint {
+                lhs_param: "B".to_owned(),
+                op: RelationalConstraintOp::GreaterThan,
+                rhs_param: "A".to_owned(),
+                margin: 0.0,
+            }],
+            compute_profile_ci: false,
+            compute_bands: false,
+            curve_overlay_segments: 0,
+            ..SolverConfig::default()
+        };
+        let fit = fit_nonlinear(&model, &ds, &HookContext::default(), &cfg).expect("picomolar relational fit");
+        let a_est = fit.parameters.iter().find(|p| p.name == "A").expect("A").estimate;
+        let b_est = fit.parameters.iter().find(|p| p.name == "B").expect("B").estimate;
+        assert!((a_est - a_true).abs() < 1e-5 * scale, "scale={scale:e} expected A={a_true:e}, got {a_est:e}");
+        assert!((b_est - b_true).abs() < 1e-5 * scale, "scale={scale:e} expected B={b_true:e}, got {b_est:e}");
+        assert!(b_est > a_est);
+    }
+}
+
+#[test]
+fn multi_dataset_polynomial_rout_retains_centered_solve_on_calendar_years() {
+    use curvebook_doc::OutlierHandling;
+    use curvebook_fit_models::error::FitStatus;
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use crate::solver::{SolverConfig, fit_nonlinear};
+
+    let model = get_builtin_model("polynomial_2").expect("polynomial_2");
+    let years: Vec<f64> = (2000..=2019).map(f64::from).collect();
+    let ds = vec![
+        DatasetSeries {
+            data_set_index: 0,
+            label: "SeriesA".to_owned(),
+            points: years
+                .iter()
+                .enumerate()
+                .map(|(i, &x)| {
+                    let t = x - 2010.0;
+                    let base = 10.0 + 0.5 * t + 0.08 * t * t;
+                    let y = if i == 10 { base + 50.0 } else { base };
+                    DataPoint::xy(x, y)
+                })
+                .collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        },
+        DatasetSeries {
+            data_set_index: 1,
+            label: "SeriesB".to_owned(),
+            points: years
+                .iter()
+                .map(|&x| {
+                    let t = x - 2010.0;
+                    DataPoint::xy(x, 20.0 - 0.3 * t + 0.12 * t * t)
+                })
+                .collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        },
+    ];
+
+    for handling in [OutlierHandling::IdentifyAndCountOnly, OutlierHandling::Eliminate] {
+        let cfg = SolverConfig {
+            outlier_handling: handling,
+            compute_profile_ci: false,
+            compute_bands: false,
+            curve_overlay_segments: 0,
+            ..SolverConfig::default()
+        };
+        let fit = fit_nonlinear(model.as_ref(), &ds, &HookContext::default(), &cfg).expect("multi-ds poly2 ROUT fit");
+        assert_eq!(fit.status, FitStatus::Converged, "handling={handling:?} status={:?}", fit.status);
+        for d in &fit.datasets {
+            assert_eq!(d.status, FitStatus::Converged, "handling={handling:?} ds={} status={:?}", d.label, d.status);
+            assert!(!d.ambiguous, "handling={handling:?} ds={} unexpectedly ambiguous", d.label);
+        }
+        for p in &fit.parameters {
+            assert!(p.dependency < 0.99, "handling={handling:?} param {} dependency={}", p.name, p.dependency);
+        }
+    }
+}

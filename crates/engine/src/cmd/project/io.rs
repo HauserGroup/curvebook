@@ -183,6 +183,84 @@ fn collect_graph_referenced_sheet_ids(gs: &curvebook_doc::GraphSheet, refs: &mut
     }
 }
 
+fn collect_info_referenced_sheet_ids(info: &curvebook_doc::InfoSheet, refs: &mut HashSet<SheetId>) {
+    for ds_id in &info.linked_data_sheets {
+        refs.insert(ds_id.clone());
+    }
+    collect_inline_hook_sheet_ids(&info.notes_markdown, refs);
+    for note in &info.floating_notes {
+        collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+    }
+}
+
+fn collect_result_referenced_sheet_ids(rs: &curvebook_doc::ResultSheet, refs: &mut HashSet<SheetId>) {
+    if let Some(src) = &rs.analysis.source_sheet_id {
+        refs.insert(src.clone());
+    }
+    for up in rs.analysis.kind.upstream_sheet_ids() {
+        refs.insert(up);
+    }
+    for o in &rs.eliminated_outliers {
+        refs.insert(o.sheet_id.clone());
+    }
+    for note in &rs.floating_notes {
+        collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+    }
+    if let Some(analyzable) = &rs.analyzable_data {
+        if let Some(iid) = &analyzable.info_sheet_id {
+            refs.insert(iid.clone());
+        }
+        for reg in &analyzable.linked_regions {
+            if let Some(up) = reg.spec.source.upstream_sheet_id() {
+                refs.insert(up.clone());
+            }
+        }
+        for note in &analyzable.floating_notes {
+            collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+        }
+    }
+}
+
+fn collect_layout_referenced_sheet_ids(ls: &curvebook_doc::LayoutSheet, refs: &mut HashSet<SheetId>) {
+    for item in &ls.spec.items {
+        match item {
+            curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => {
+                refs.insert(graph_sheet_id.clone());
+            }
+            curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => {
+                refs.insert(source_sheet_id.clone());
+            }
+            curvebook_doc::LayoutItem::TextCallout { markdown, .. } => collect_inline_hook_sheet_ids(markdown, refs),
+            curvebook_doc::LayoutItem::EmbeddedImage { .. } => {}
+        }
+    }
+    for note in &ls.floating_notes {
+        collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+    }
+}
+
+pub(in crate::cmd) fn collect_slice_referenced_sheet_ids(
+    info: Option<&curvebook_doc::InfoSheet>,
+    results: &[curvebook_doc::ResultSheet],
+    graphs: &[curvebook_doc::GraphSheet],
+    layouts: &[curvebook_doc::LayoutSheet],
+) -> HashSet<SheetId> {
+    let mut refs = HashSet::new();
+    if let Some(info_sheet) = info {
+        collect_info_referenced_sheet_ids(info_sheet, &mut refs);
+    }
+    for rs in results {
+        collect_result_referenced_sheet_ids(rs, &mut refs);
+    }
+    for gs in graphs {
+        collect_graph_referenced_sheet_ids(gs, &mut refs);
+    }
+    for ls in layouts {
+        collect_layout_referenced_sheet_ids(ls, &mut refs);
+    }
+    refs
+}
+
 fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
     let mut refs = HashSet::new();
     for ds in &doc.data_sheets {
@@ -199,49 +277,51 @@ fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
         }
     }
     for info in &doc.info_sheets {
-        for ds_id in &info.linked_data_sheets {
-            refs.insert(ds_id.clone());
-        }
-        collect_inline_hook_sheet_ids(&info.notes_markdown, &mut refs);
-        for note in &info.floating_notes {
-            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
-        }
+        collect_info_referenced_sheet_ids(info, &mut refs);
     }
     for rs in &doc.result_sheets {
-        if let Some(src) = &rs.analysis.source_sheet_id {
-            refs.insert(src.clone());
-        }
-        for up in rs.analysis.kind.upstream_sheet_ids() {
-            refs.insert(up);
-        }
-        for o in &rs.eliminated_outliers {
-            refs.insert(o.sheet_id.clone());
-        }
-        for note in &rs.floating_notes {
-            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
-        }
+        collect_result_referenced_sheet_ids(rs, &mut refs);
     }
     for gs in &doc.graph_sheets {
         collect_graph_referenced_sheet_ids(gs, &mut refs);
     }
     for ls in &doc.layout_sheets {
-        for item in &ls.spec.items {
-            match item {
-                curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => {
-                    refs.insert(graph_sheet_id.clone());
-                }
-                curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => {
-                    refs.insert(source_sheet_id.clone());
-                }
-                curvebook_doc::LayoutItem::TextCallout { markdown, .. } => collect_inline_hook_sheet_ids(markdown, &mut refs),
-                curvebook_doc::LayoutItem::EmbeddedImage { .. } => {}
-            }
-        }
-        for note in &ls.floating_notes {
-            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
-        }
+        collect_layout_referenced_sheet_ids(ls, &mut refs);
     }
     refs
+}
+
+/// Isolate external-donor sheet references outside `mapped_donor_ids` so cloned/applied donor
+/// sheets never silently bind to unrelated host sheets sharing the same ID (`CB-1516`).
+pub(in crate::cmd) fn plan_external_donor_isolation_remap(
+    host_ids: &HashSet<String>,
+    mapped_donor_ids: &HashSet<SheetId>,
+    referenced_donor_ids: &HashSet<SheetId>,
+    reserved: &mut HashSet<String>,
+) -> Result<(BTreeMap<SheetId, SheetId>, Vec<String>), EngineError> {
+    let mut remap = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut candidates: Vec<SheetId> = referenced_donor_ids.iter().cloned().collect();
+    candidates.sort();
+    for ref_id in candidates {
+        if mapped_donor_ids.contains(&ref_id) {
+            continue;
+        }
+        if host_ids.contains(ref_id.as_str()) || reserved.contains(ref_id.as_str()) {
+            let unlinked_base = SheetId::new(format!("unlinked-{}", ref_id.as_str()));
+            let isolated = next_collision_free_sheet_id(&unlinked_base, reserved)?;
+            warnings.push(format!(
+                "isolated unmapped external donor reference `{}` as `{}` so it does not silently bind to host sheet `{}`",
+                ref_id.as_str(),
+                isolated.as_str(),
+                ref_id.as_str()
+            ));
+            remap.insert(ref_id, isolated);
+        } else {
+            warnings.push(format!("external donor reference `{}` is outside the cloned family and remains unlinked", ref_id.as_str()));
+        }
+    }
+    Ok((remap, warnings))
 }
 
 fn plan_dangling_host_collision_remap(
@@ -718,31 +798,97 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let allow_overwrite = parsed.overwrite.unwrap_or(false);
 
-    if let Some(ref path) = parsed.path
+    let prev_relative_paths: Option<Vec<(usize, usize, Option<String>)>> = if let Some(ref path) = parsed.path
         && let Ok(resolved_save_path) = ctx.session.path_policy.resolve_write_path(path, "project file")
-        && let Some(project_dir) = resolved_save_path.parent()
     {
-        crate::cmd::table::import::provenance::refresh_external_link_relative_paths(&mut ctx.session.doc, project_dir);
-    }
-    let pre_serialized = if return_bytes || parsed.path.is_none() {
-        let bytes = save_project_bytes(&ctx.session.doc)?;
-        check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes.len())?;
-        Some(bytes)
+        let abs_save_path = if resolved_save_path.is_absolute() { Some(resolved_save_path) } else { std::path::absolute(&resolved_save_path).ok() };
+        if let Some(project_dir) = abs_save_path.as_deref().and_then(std::path::Path::parent) {
+            let snapshot: Vec<(usize, usize, Option<String>)> = ctx
+                .session
+                .doc
+                .data_sheets
+                .iter()
+                .enumerate()
+                .flat_map(|(di, ds)| {
+                    ds.linked_regions.iter().enumerate().filter_map(move |(ri, reg)| {
+                        reg.spec
+                            .source
+                            .external_relative_path()
+                            .map(|p| (di, ri, Some(p.to_owned())))
+                            .or_else(|| reg.spec.source.is_external().then_some((di, ri, None)))
+                    })
+                })
+                .collect();
+            crate::cmd::table::import::provenance::refresh_external_link_relative_paths(&mut ctx.session.doc, project_dir);
+            Some(snapshot)
+        } else {
+            None
+        }
     } else {
         None
     };
 
-    let (used_unpacked, archive_bytes, bytes_len, saved_path, saved_fingerprint) = if let Some(ref path) = parsed.path {
-        let guard = ctx.session.write_guard_context(allow_overwrite);
-        let saved = ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, pre_serialized, &guard)?;
-        (saved.used_unpacked, saved.archive_bytes, saved.bytes_len, Some(saved.saved_path), saved.saved_fingerprint)
-    } else {
-        let bytes = match pre_serialized {
-            Some(bytes) => bytes,
-            None => save_project_bytes(&ctx.session.doc)?,
+    struct ProjectSaveOutput {
+        used_unpacked: bool,
+        archive_bytes: Vec<u8>,
+        bytes_len: usize,
+        saved_path: Option<std::path::PathBuf>,
+        saved_fingerprint: Option<curvebook_platform::FileFingerprint>,
+        durability_warnings: Vec<String>,
+    }
+
+    let save_result: Result<ProjectSaveOutput, EngineError> = (|| {
+        let pre_serialized = if return_bytes || parsed.path.is_none() {
+            let bytes = save_project_bytes(&ctx.session.doc)?;
+            check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes.len())?;
+            Some(bytes)
+        } else {
+            None
         };
-        let bytes_len = bytes.len();
-        (false, bytes, bytes_len, None, None)
+
+        if let Some(ref path) = parsed.path {
+            let guard = ctx.session.write_guard_context(allow_overwrite);
+            let saved = ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, pre_serialized, &guard)?;
+            Ok(ProjectSaveOutput {
+                used_unpacked: saved.used_unpacked,
+                archive_bytes: saved.archive_bytes,
+                bytes_len: saved.bytes_len,
+                saved_path: Some(saved.saved_path),
+                saved_fingerprint: saved.saved_fingerprint,
+                durability_warnings: saved.durability_warnings,
+            })
+        } else {
+            let bytes = match pre_serialized {
+                Some(bytes) => bytes,
+                None => save_project_bytes(&ctx.session.doc)?,
+            };
+            let bytes_len = bytes.len();
+            Ok(ProjectSaveOutput {
+                used_unpacked: false,
+                archive_bytes: bytes,
+                bytes_len,
+                saved_path: None,
+                saved_fingerprint: None,
+                durability_warnings: Vec::new(),
+            })
+        }
+    })();
+
+    let ProjectSaveOutput { used_unpacked, archive_bytes, bytes_len, saved_path, saved_fingerprint, durability_warnings } = match save_result {
+        Ok(res) => res,
+        Err(err) => {
+            if let Some(snapshot) = prev_relative_paths {
+                for (di, ri, prev_rel) in snapshot {
+                    if let Some(ds) = ctx.session.doc.data_sheets.get_mut(di)
+                        && let Some(reg) = ds.linked_regions.get_mut(ri)
+                        && let Some(slot) = reg.spec.source.external_relative_path_mut()
+                    {
+                        *slot = prev_rel;
+                    }
+                }
+            }
+            return Err(err);
+        }
     };
 
     let reported_path = saved_path.as_ref().map(|p| p.to_string_lossy().into_owned()).or(parsed.path);
@@ -761,7 +907,8 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
             "bytes_len": bytes_len,
             "bytes_base64": encoded,
         }),
-    ))
+    )
+    .with_warnings(durability_warnings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

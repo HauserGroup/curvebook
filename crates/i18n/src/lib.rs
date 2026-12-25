@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::io::Read as _;
 use std::sync::OnceLock;
 
+pub use curvebook_doc::{ResolvedNumberSeparators, resolve_delimited_number_separators};
 use curvebook_doc::{SheetSection, TableKind};
 use curvebook_format::CsvOptions;
 use curvebook_math::{AxisScale, PValueFormat};
@@ -56,13 +57,6 @@ pub const LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-
 /// picker (`R15.1`: every non-RTL registered locale, excluding RTL locales `ar`, `fa`, `he`, `ur`
 /// which are deferred until CurveBook `1.0`).
 pub const BETA_ACTIVE_LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da"];
-
-/// Single catalog entry containing translations for every registered [`LOCALES`] in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CatalogEntry {
-    pub key: &'static str,
-    pub translations: [&'static str; 17],
-}
 
 include!(concat!(env!("OUT_DIR"), "/i18n_catalog.rs"));
 
@@ -242,8 +236,21 @@ pub fn normalize_locale(locale: &str) -> &'static str {
         return "pt-BR";
     }
     if primary == "zh" {
-        let is_traditional = normalized.split('-').skip(1).any(|sub| matches!(sub, "tw" | "hk" | "mo" | "hant"));
-        return if is_traditional { "zh-TW" } else { "zh-CN" };
+        // Explicit script (`hans`/`hant`) takes precedence over region (`tw`/`hk`/`mo`) (`CB-1862`).
+        let mut subtags = normalized.split('-').skip(1);
+        let mut has_traditional_region = false;
+        for sub in &mut subtags {
+            if sub == "hans" {
+                return "zh-CN";
+            }
+            if sub == "hant" {
+                return "zh-TW";
+            }
+            if matches!(sub, "tw" | "hk" | "mo") {
+                has_traditional_region = true;
+            }
+        }
+        return if has_traditional_region { "zh-TW" } else { "zh-CN" };
     }
     if primary == "he" || primary == "iw" {
         return "he";
@@ -361,17 +368,6 @@ fn lookup_synonym_index(synonym_id: &str) -> Option<usize> {
 
 fn try_tr_prefixed_by_index(idx: usize, prefix: &str, suffix: &str) -> Option<&'static str> {
     lookup_prefixed_index(prefix, suffix).and_then(|row_idx| translation_at(idx, row_idx)).filter(|text| !text.trim().is_empty())
-}
-
-fn try_tr_in_entries<'a>(entries: impl Iterator<Item = &'a CatalogEntry>, locale: &str, key: &str) -> Option<&'static str> {
-    let idx = exact_locale_index(locale)?;
-    entries.filter(|entry| entry.key == key).filter_map(|entry| entry.translations.get(idx).copied()).find(|text| !text.trim().is_empty())
-}
-
-/// Look up a translation strictly for `locale` across custom [`CatalogEntry`] shard slices.
-#[must_use]
-pub fn try_tr_in_slices(slices: &[&[CatalogEntry]], locale: &str, key: &str) -> Option<&'static str> {
-    try_tr_in_entries(slices.iter().flat_map(|slice| slice.iter()), locale, key)
 }
 
 fn try_tr_by_index(idx: usize, key: &str) -> Option<&'static str> {
@@ -1034,3 +1030,19 @@ pub fn verify_untranslated_report_for_commands(commands: &[(&str, &str)]) -> Res
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod zh_script_tests {
+    use super::normalize_locale;
+
+    #[test]
+    fn zh_hans_script_takes_precedence_over_hk_mo_tw_regions() {
+        assert_eq!(normalize_locale("zh-Hans-HK"), "zh-CN");
+        assert_eq!(normalize_locale("zh-Hans-MO"), "zh-CN");
+        assert_eq!(normalize_locale("zh-Hans-TW"), "zh-CN");
+        assert_eq!(normalize_locale("zh-Hant-CN"), "zh-TW");
+        assert_eq!(normalize_locale("zh-HK"), "zh-TW");
+        assert_eq!(normalize_locale("zh-MO"), "zh-TW");
+        assert_eq!(normalize_locale("zh-TW"), "zh-TW");
+    }
+}

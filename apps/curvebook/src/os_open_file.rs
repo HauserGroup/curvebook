@@ -171,6 +171,17 @@ impl OsOpenFileQueue {
         self.pending.pop_front()
     }
 
+    /// Re-insert unconsumed paths at the front of the queue in their original FIFO order,
+    /// preserving any newer paths queued behind them up to [`MAX_PENDING_OS_OPEN_FILES`] (`CB-1971`).
+    pub fn prepend_paths(&mut self, paths: Vec<PathBuf>) {
+        let existing = std::mem::take(&mut self.pending);
+        for path in paths.into_iter().chain(existing) {
+            if !self.enqueue_path(path) {
+                break;
+            }
+        }
+    }
+
     /// Drain all queued paths in FIFO order.
     pub fn drain_all(&mut self) -> Vec<PathBuf> {
         self.pending.drain(..).collect()

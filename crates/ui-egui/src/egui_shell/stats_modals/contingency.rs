@@ -114,11 +114,9 @@ pub(super) fn render_contingency_design(
         },
     );
 
+    let locale = tokens.locale;
     form.ui.add_space(6.0);
-    form.section_title_with_tooltip(
-        "2×2 Effect-Size CI Methods",
-        "Confidence interval estimators computed automatically for proportions, odds ratios, and relative risks in 2×2 tables.",
-    );
+    form.section_title_with_tooltip(tr(locale, "stats.contingency.ci.section"), tr(locale, "stats.contingency.ci.section_tooltip"));
     let or_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike");
     let rr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios, "Koopman");
     let arr_ci_en = r6_contingency_ci_selector(
@@ -128,12 +126,13 @@ pub(super) fn render_contingency_design(
         "Newcombe-Wilson",
     );
     let diag_ci_en = r6_contingency_ci_selector(rows, cols, c.compute_sensitivity_specificity, "Wilson-Brown");
+    let readonly_tip = tr(locale, "stats.contingency.ci.read_only_tooltip");
     form.horizontal_wrapped(|row| {
         for (widget_id, label, en) in [
-            ("edit.contingency.ci.baptista_pike", "OR CI: Baptista-Pike", or_ci_en),
-            ("edit.contingency.ci.koopman", "RR CI: Koopman", rr_ci_en),
-            ("edit.contingency.ci.newcombe_wilson", "ARR CI: Newcombe-Wilson", arr_ci_en),
-            ("edit.contingency.ci.wilson_brown", "Diag CI: Wilson-Brown", diag_ci_en),
+            ("edit.contingency.ci.baptista_pike", tr(locale, "stats.contingency.ci.or"), or_ci_en),
+            ("edit.contingency.ci.koopman", tr(locale, "stats.contingency.ci.rr"), rr_ci_en),
+            ("edit.contingency.ci.newcombe_wilson", tr(locale, "stats.contingency.ci.arr"), arr_ci_en),
+            ("edit.contingency.ci.wilson_brown", tr(locale, "stats.contingency.ci.diag"), diag_ci_en),
         ] {
             let text_color = if en.enabled { row.tokens.text_primary } else { row.tokens.text_disabled };
             let bg = if en.enabled { row.tokens.panel_bg } else { row.tokens.surface_recessed };
@@ -146,7 +145,7 @@ pub(super) fn render_contingency_design(
                 .show(row.ui, |ui| {
                     ui.label(egui::RichText::new(label).size(row.tokens.metrics.font_ui_small_pt).color(text_color));
                 });
-            let tip = en.disabled_reason.as_deref().unwrap_or("Read-only indicator: computed automatically for 2×2 tables.");
+            let tip = en.disabled_reason.as_deref().unwrap_or(readonly_tip);
             let resp = inner.response.on_hover_ui(|ui| {
                 ui.add(egui::Label::new(tip).wrap());
             });

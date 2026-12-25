@@ -366,20 +366,14 @@ fn render_bar_item_oriented(
             (0.0, center)
         }
     } else {
-        let b = if let Some(seg) = val_axis.segments.first() {
-            if is_log_like(seg.scale) {
-                if center <= 0.0 {
-                    scene.warnings.push(ChartWarning::new("non_positive_on_log_axis", format!("bar value {center} omitted on log axis")));
-                    return None;
-                }
-                seg.domain_min
-            } else if seg.domain_min <= 0.0 && seg.domain_max >= 0.0 {
-                0.0
-            } else {
-                seg.domain_min
+        let b = if val_axis.segments.iter().any(|s| is_log_like(s.scale)) {
+            if center <= 0.0 {
+                scene.warnings.push(ChartWarning::new("non_positive_on_log_axis", format!("bar value {center} omitted on log axis")));
+                return None;
             }
+            crate::xy::resolve_bar_baseline(val_axis)
         } else {
-            0.0
+            crate::xy::resolve_bar_baseline(val_axis)
         };
         (b, center)
     };
@@ -909,9 +903,9 @@ pub(super) fn compute_box_whiskers(sorted: &[f64], q1: f64, q3: f64, method: Whi
             let iqr = (q3 - q1).max(0.0);
             let lo_fence = q1 - 1.5 * iqr;
             let hi_fence = q3 + 1.5 * iqr;
-            let w_lo = sorted.iter().copied().find(|&v| v >= lo_fence).unwrap_or(q1);
-            let w_hi = sorted.iter().rev().copied().find(|&v| v <= hi_fence).unwrap_or(q3);
-            let outliers = sorted.iter().enumerate().filter_map(|(idx, &v)| (v < w_lo || v > w_hi).then_some(idx)).collect();
+            let w_lo = sorted.iter().copied().find(|&v| v >= lo_fence).unwrap_or(q1).min(q1);
+            let w_hi = sorted.iter().rev().copied().find(|&v| v <= hi_fence).unwrap_or(q3).max(q3);
+            let outliers = sorted.iter().enumerate().filter_map(|(idx, &v)| (v < lo_fence || v > hi_fence).then_some(idx)).collect();
             (w_lo, w_hi, outliers)
         }
         WhiskerMethod::Percentile10To90 => percentile_whiskers(sorted, 0.10, 0.90),

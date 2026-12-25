@@ -321,9 +321,13 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     }
 
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
+    let (cur, cur_pan) = {
+        let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+        let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
+        (cur, [f64::from(cur_view.pan_pt[0]), f64::from(cur_view.pan_pt[1])])
+    };
     app.canvas_dialogs.pan_zoom.zoom = cur;
+    app.canvas_dialogs.pan_zoom.pan_pt = cur_pan;
     app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
     let next = app.canvas_dialogs.pan_zoom.zoom.clamp_or_lo(0.1, 8.0);
     app.canvas_dialogs.canvas.zoom = next;
@@ -331,7 +335,12 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     if let Some(ref sid) = target_sid {
         app.canvas_dialogs.mark_sheet_zoomed_in_session(sid);
     }
+    let next_pan = app.canvas_dialogs.pan_zoom.pan_pt;
     let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    #[allow(clippy::cast_possible_truncation)]
+    if next_pan.iter().all(|v| v.is_finite()) {
+        view.pan_pt = [next_pan[0] as f32, next_pan[1] as f32];
+    }
     view.apply_manual_zoom(target_sid.as_ref(), next);
 }
 
@@ -348,14 +357,46 @@ pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, mut an
     apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
 }
 
+/// Run `update` on the inertial camera of the focused pane's figure and draw that figure there.
+///
+/// The camera starts from the pan the pane shows and the result is limited to the same bounds as a
+/// pointer drag, so callers can report `pan_zoom.pan_pt` as the position on screen.
+pub(crate) fn apply_focused_pan<R>(app: &mut UiApp, update: impl FnOnce(&mut curvebook_tools::PanZoomInertiaState) -> R) -> R {
+    let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
+    let figure = target_sid.filter(|id| app.document().graph_sheet(id).is_some() || app.document().layout_sheet(id).is_some());
+    let Some(sheet_id) = figure else {
+        return update(&mut app.canvas_dialogs.pan_zoom);
+    };
+    let slot = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    let mut view = std::mem::take(slot);
+    super::sync_canvas_sheet_viewport_state(&mut view, app.document(), &app.canvas_dialogs, &sheet_id);
+    app.canvas_dialogs.pan_zoom.pan_pt = view.pan_pt.map(f64::from);
+    let out = update(&mut app.canvas_dialogs.pan_zoom);
+    let mut pan = app.canvas_dialogs.pan_zoom.pan_pt;
+    if let Some([mx, my]) = view.last_max_pan_pt.map(|m| m.map(f64::from)) {
+        pan = [pan[0].clamp_or_lo(-mx, mx), pan[1].clamp_or_lo(-my, my)];
+    }
+    app.canvas_dialogs.pan_zoom.pan_pt = pan;
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        view.pan_pt = pan.map(|v| v as f32);
+    }
+    let slot = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    *slot = view;
+    out
+}
+
 /// Default logical display density (points per physical inch) when physical monitor size is unknown.
 pub const DEFAULT_SCREEN_PPI: f32 = 96.0;
 
 /// Compute the effective canvas scale (`eff_scale`) for 100% physical "Actual Print Size" so that
 /// 1 typographic point (`1/72 in`) renders at `1/72` physical inch on a display at `screen_ppi`.
+///
+/// Accepts `screen_ppi` down to `16.0` (e.g., 96 PPI display at 300% UI scale -> 32 PPI) and up to
+/// `800.0` (e.g., 600 PPI display at 75% UI scale -> 800 PPI) (`CB-1570`).
 #[must_use]
 pub fn actual_print_size_scale(screen_ppi: f32) -> f64 {
-    let ppi = if screen_ppi.is_finite() && (48.0..=600.0).contains(&screen_ppi) { f64::from(screen_ppi) } else { f64::from(DEFAULT_SCREEN_PPI) };
+    let ppi = if screen_ppi.is_finite() && (16.0..=800.0).contains(&screen_ppi) { f64::from(screen_ppi) } else { f64::from(DEFAULT_SCREEN_PPI) };
     (ppi / 72.0).clamp_or_lo(0.1, 8.0)
 }
 
@@ -364,7 +405,7 @@ pub fn actual_print_size_scale(screen_ppi: f32) -> f64 {
 pub(crate) fn apply_focused_actual_print_size_zoom(app: &mut UiApp) -> (f64, f32) {
     let (_, is_secondary) = focused_pane_sheet_and_slot(app);
     let view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-    let ppi = if view.screen_ppi.is_finite() && (48.0..=600.0).contains(&view.screen_ppi) { view.screen_ppi } else { DEFAULT_SCREEN_PPI };
+    let ppi = if view.screen_ppi.is_finite() && (16.0..=800.0).contains(&view.screen_ppi) { view.screen_ppi } else { DEFAULT_SCREEN_PPI };
     let scale = actual_print_size_scale(ppi);
     let applied = apply_focused_manual_zoom(app, scale);
     (applied, ppi)

@@ -187,7 +187,9 @@ fn compute_glm_row_diagnostics(
         leverage.push(hi);
         cx_rows.push(cx);
 
-        pearson_chi2 += rp * rp;
+        if rp.is_finite() {
+            pearson_chi2 += rp * rp;
+        }
         pearson.push(rp);
         deviance.push(rd);
         let std_denom = phi_sqrt * omh.sqrt();
@@ -268,13 +270,51 @@ pub fn compute_poisson_diagnostics(
     compute_glm_row_diagnostics(x, y, mus, cov_canonical, phi, dfbeta_scale, poisson_row_stats)
 }
 
-/// Poisson (log link) working weight, Pearson residual, unit deviance and deviance residual.
-fn poisson_row_stats(yi: f64, mui: f64) -> (f64, f64, f64, f64) {
-    let mu = mui.max(1e-12);
-    let rp = (yi - mu) / mu.sqrt();
-    let dev_i = if yi > 0.0 { (2.0 * (yi * (yi / mu).ln() - (yi - mu))).max(0.0) } else { (2.0 * mu).max(0.0) };
-    let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
-    (mu, rp, dev_i, rd)
+/// Poisson (log link) working weight, Pearson residual, unit deviance, and deviance residual (`CB-1590`).
+///
+/// Uses one consistent vanishing-mean rule across residual and diagnostic tables: when `mui` is
+/// non-finite or `<= 0`, returns `(0.0, NaN, NaN, NaN)` without clamping positive rare-event means.
+pub(crate) fn poisson_row_stats(yi: f64, mui: f64) -> (f64, f64, f64, f64) {
+    if !mui.is_finite() || mui <= 0.0 || !yi.is_finite() {
+        return (0.0, f64::NAN, f64::NAN, f64::NAN);
+    }
+    let rp = (yi - mui) / mui.sqrt();
+    let dev_sq = if yi > 0.0 { 2.0 * (yi * (yi / mui).ln() - (yi - mui)) } else { 2.0 * mui };
+    let (dev_i, rd) = if dev_sq.is_finite() {
+        let d = dev_sq.max(0.0);
+        let mag = d.sqrt();
+        (d, if yi >= mui { mag } else { -mag })
+    } else {
+        (f64::NAN, f64::NAN)
+    };
+    (mui, rp, dev_i, rd)
+}
+
+/// Negative Binomial (NB2, log link) working weight, Pearson residual, unit deviance, and deviance
+/// residual (`CB-1590`), matching `poisson_row_stats` at the Poisson limit (`theta == +Inf`).
+pub(crate) fn negbin_row_stats(yi: f64, mui: f64, theta: f64) -> (f64, f64, f64, f64) {
+    if theta.is_infinite() && theta.is_sign_positive() {
+        return poisson_row_stats(yi, mui);
+    }
+    if !mui.is_finite() || mui <= 0.0 || !yi.is_finite() || !theta.is_finite() || theta <= 0.0 {
+        return (0.0, f64::NAN, f64::NAN, f64::NAN);
+    }
+    let var_y = mui * (1.0 + mui / theta);
+    let w = (theta * mui) / (theta + mui);
+    let rp = if var_y.is_finite() && var_y > 0.0 { (yi - mui) / var_y.sqrt() } else { f64::NAN };
+    let dev_sq = if yi > 0.0 {
+        2.0 * (yi * (yi / mui).ln() - (yi + theta) * ((yi - mui) / (mui + theta)).ln_1p())
+    } else {
+        2.0 * theta * (mui / theta).ln_1p()
+    };
+    let (dev_i, rd) = if dev_sq.is_finite() {
+        let d = dev_sq.max(0.0);
+        let mag = d.sqrt();
+        (d, if yi >= mui { mag } else { -mag })
+    } else {
+        (f64::NAN, f64::NAN)
+    };
+    (if w.is_finite() && w > 0.0 { w } else { 0.0 }, rp, dev_i, rd)
 }
 
 /// Compute Negative Binomial (NB2, log link) row-level influence diagnostics (leverage, Pearson
@@ -296,22 +336,7 @@ pub fn compute_negbin_diagnostics(
     if !theta.is_finite() || theta <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "negbin_theta", value: theta });
     }
-    let th = theta;
-    compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, |yi, mui| {
-        let mu = mui.max(1e-12);
-        let var_y = mu + (mu * mu) / th;
-        let w = (th * mu) / (th + mu);
-        let rp = (yi - mu) / var_y.sqrt();
-        let dev_i = if yi > 0.0 {
-            let term1 = yi * (yi / mu).ln();
-            let term2 = (yi + th) * ((yi - mu) / (mu + th)).ln_1p();
-            (2.0 * (term1 - term2)).max(0.0)
-        } else {
-            (2.0 * th * (mu / th).ln_1p()).max(0.0)
-        };
-        let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
-        (w.max(1e-12), rp, dev_i, rd)
-    })
+    compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, |yi, mui| negbin_row_stats(yi, mui, theta))
 }
 
 /// Partition fitted logistic probabilities into Hosmer–Lemeshow quantile bins for observed-vs-expected
@@ -395,6 +420,64 @@ pub fn compute_hosmer_lemeshow_bins(y: &[f64], probs: &[f64], g_groups: usize) -
     out
 }
 
+/// Observation variance weighting rule for out-of-sample Linear GLM prediction intervals.
+///
+/// Under weighted least squares (`Var(Y_i) = sigma^2 / w_i`), the prediction variance for a new
+/// observation with weight `w_new` is `MSE / w_new + x_new^T Cov(beta) x_new` (Weisberg 2014).
+#[derive(Debug, Clone, Copy)]
+pub enum OosPredictionWeight<'a> {
+    /// Unweighted OLS (`w_new = 1`).
+    Unit,
+    /// Explicit per-row positive weights supplied for each out-of-sample row (`None` omits the PI).
+    Explicit(&'a [Option<f64>]),
+    /// Analytical variance weighting scheme implied by the fitted mean or first continuous predictor.
+    Scheme {
+        /// Configured GLM analytical weighting scheme.
+        scheme: curvebook_doc::WeightingScheme,
+        /// First continuous predictor values per out-of-sample row (required for `InverseX` / `InverseX2`).
+        x_first: Option<&'a [f64]>,
+    },
+}
+
+fn resolve_oos_new_weight(rule: OosPredictionWeight<'_>, row: usize, fit: f64) -> Option<f64> {
+    match rule {
+        OosPredictionWeight::Unit => Some(1.0),
+        OosPredictionWeight::Explicit(ws) => ws.get(row).copied().flatten().filter(|w| w.is_finite() && *w > 0.0),
+        OosPredictionWeight::Scheme { scheme, x_first } => match scheme {
+            curvebook_doc::WeightingScheme::None => Some(1.0),
+            curvebook_doc::WeightingScheme::RelativeSquare => {
+                (fit.is_finite() && fit != 0.0).then(|| 1.0 / (fit * fit)).filter(|w| w.is_finite() && *w > 0.0)
+            }
+            curvebook_doc::WeightingScheme::Relative => {
+                (fit.is_finite() && fit != 0.0).then(|| 1.0 / fit.abs()).filter(|w| w.is_finite() && *w > 0.0)
+            }
+            curvebook_doc::WeightingScheme::GeneralPowerY(k) => {
+                if !k.is_finite() {
+                    None
+                } else if k == 0.0 {
+                    Some(1.0)
+                } else if fit.is_finite() && fit != 0.0 {
+                    let w = fit.abs().powf(-k);
+                    (w.is_finite() && w > 0.0).then_some(w)
+                } else {
+                    None
+                }
+            }
+            curvebook_doc::WeightingScheme::InverseX => x_first
+                .and_then(|xs| xs.get(row).copied())
+                .filter(|x| x.is_finite() && *x != 0.0)
+                .map(|x| 1.0 / x.abs())
+                .filter(|w| w.is_finite() && *w > 0.0),
+            curvebook_doc::WeightingScheme::InverseX2 => x_first
+                .and_then(|xs| xs.get(row).copied())
+                .filter(|x| x.is_finite() && *x != 0.0)
+                .map(|x| 1.0 / (x * x))
+                .filter(|w| w.is_finite() && *w > 0.0),
+            curvebook_doc::WeightingScheme::ObservedSd => None,
+        },
+    }
+}
+
 /// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and
 /// prediction intervals (for a new observation at unit weight).
 ///
@@ -407,6 +490,23 @@ pub fn predict_linear_oos(
     mse: f64,
     df_resid: f64,
     confidence: ConfidenceLevel,
+) -> Result<Vec<LinearOosPrediction>, StatsError> {
+    predict_linear_oos_weighted(x_new, beta, cov_beta, mse, df_resid, confidence, OosPredictionWeight::Unit)
+}
+
+/// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and
+/// prediction intervals accounting for WLS observation weighting (`Var(Y_new) = MSE / w_new`).
+///
+/// Rows whose new-observation weight is unknown or non-positive retain valid `fit`, `se_fit`, and
+/// `ci` while leaving `pi` as `(NaN, NaN)` rather than silently assuming unit weight (CB-1581).
+pub fn predict_linear_oos_weighted(
+    x_new: &DenseMatrix,
+    beta: &[f64],
+    cov_beta: &[Vec<f64>],
+    mse: f64,
+    df_resid: f64,
+    confidence: ConfidenceLevel,
+    weight_rule: OosPredictionWeight<'_>,
 ) -> Result<Vec<LinearOosPrediction>, StatsError> {
     let p = x_new.ncols();
     if beta.len() != p {
@@ -459,13 +559,18 @@ pub fn predict_linear_oos(
         }
         let vf = var_fit.max(0.0);
         let se_fit = vf.sqrt();
-        let se_pred = (mse.max(0.0) + vf).sqrt();
-        out.push(LinearOosPrediction {
-            fit,
-            se_fit,
-            ci: (fit - t_crit * se_fit, fit + t_crit * se_fit),
-            pi: (fit - t_crit * se_pred, fit + t_crit * se_pred),
-        });
+        let pi = if let Some(w_new) = resolve_oos_new_weight(weight_rule, r, fit) {
+            let var_new = mse.max(0.0) / w_new;
+            if var_new.is_finite() {
+                let se_pred = (var_new + vf).sqrt();
+                (fit - t_crit * se_pred, fit + t_crit * se_pred)
+            } else {
+                (f64::NAN, f64::NAN)
+            }
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        out.push(LinearOosPrediction { fit, se_fit, ci: (fit - t_crit * se_fit, fit + t_crit * se_fit), pi });
     }
     Ok(out)
 }

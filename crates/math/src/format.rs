@@ -286,6 +286,20 @@ pub fn format_checklist_p_value(p: f64) -> String {
     }
 }
 
+/// Format a *P*-value clause from a pre-formatted string (`"P = 0.0423"`, `"P < 0.0001"`, or
+/// `"P > 0.9999"`), omitting `=` whenever `formatted_p` starts with `<` or `>` (`CB-1546`).
+#[must_use]
+pub fn format_p_clause_from_str(label: &str, formatted_p: &str) -> String {
+    if formatted_p.starts_with('<') || formatted_p.starts_with('>') { format!("{label} {formatted_p}") } else { format!("{label} = {formatted_p}") }
+}
+
+/// Format a checklist *P*-value clause (`"P = 0.0423"`, `"P < 0.0001"`, or `"P > 0.9999"`),
+/// omitting `=` whenever [`format_checklist_p_value`] returns a `< ...` or `> ...` bound (`CB-1546`).
+#[must_use]
+pub fn format_checklist_p_clause(label: &str, p: f64) -> String {
+    format_p_clause_from_str(label, &format_checklist_p_value(p))
+}
+
 /// Format a diagnostic or summary scalar adaptively to `sig_figs` significant digits (`1..=15`)
 /// for checklist and methods-report prose (Taylor 1997; Cole 2015).
 ///
@@ -423,6 +437,9 @@ mod tests {
         assert_eq!(format_checklist_p_value(1e-4), "0.0001");
         assert_eq!(format_checklist_p_value(0.04234), "0.0423");
         assert_eq!(format_checklist_p_value(1.0), "1.0000");
+        assert_eq!(super::format_checklist_p_clause("P", 0.04234), "P = 0.0423");
+        assert_eq!(super::format_checklist_p_clause("P", 1e-6), "P < 0.0001");
+        assert_eq!(super::format_p_clause_from_str("P", "> 0.9999"), "P > 0.9999");
 
         assert_eq!(format_adaptive_scalar(f64::NAN, 3), "unavailable");
         assert_eq!(format_adaptive_scalar(f64::INFINITY, 3), "unavailable");

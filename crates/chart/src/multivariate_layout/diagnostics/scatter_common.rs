@@ -26,10 +26,9 @@ pub(in crate::multivariate_layout) fn proportional_axis_pad(spec: &GraphSpec, mi
     }
 }
 
-/// Format a diagnostic badge P-value using `curvebook_math::format::format_checklist_p_value`.
+/// Format a diagnostic badge P-value using [`curvebook_math::format_checklist_p_clause`].
 pub(super) fn format_diag_p_eq(p: f64) -> String {
-    let formatted = curvebook_math::format::format_checklist_p_value(p);
-    if formatted.starts_with('<') || formatted.starts_with('>') { format!("P {formatted}") } else { format!("P = {formatted}") }
+    curvebook_math::format_checklist_p_clause("P", p)
 }
 
 /// Format a diagnostic readout (Bland–Altman bias/LoA, Forest plot CI) compactly: preserves `:.2`

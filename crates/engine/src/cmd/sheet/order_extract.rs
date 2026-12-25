@@ -23,6 +23,7 @@ use crate::cmd::helpers::{
 };
 use crate::cmd::params::NonEmptyStrSchema;
 use crate::cmd::project::RecalcSummary;
+use crate::cmd::table::convert::remap_dependents_of_unfrozen_result;
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -100,6 +101,7 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
         .with_remediation("Target a data sheet or result sheet with `sheet.freeze` or `sheet.unfreeze`.")
         .with_details(json!({ "sheet_id": id.as_str(), "section": format!("{section:?}") })));
     }
+    let mut frozen_table: Option<DataSheet> = None;
     match section {
         SheetSection::Data => {
             let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
@@ -131,6 +133,9 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
                 )
                 .with_remediation("Recalculate the result sheet until it is up to date before freezing it."));
             }
+            if rs.frozen && !frozen {
+                frozen_table = rs.analyzable_data.clone();
+            }
             rs.frozen = frozen;
             if !frozen {
                 ctx.session.recalc_fingerprints.remove(&id);
@@ -146,16 +151,28 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
         (RecalcSummary::default(), Vec::new())
     } else {
         let session = &mut *ctx.session;
-        let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_force_seed_links(
-            &mut session.doc,
-            std::slice::from_ref(&id),
-            &id,
-            None,
-            Some(ctx.cancelled),
-            true,
-            &mut session.recalc_fingerprints,
-        )?;
-        let warnings = report.warning_messages();
+        let cancelled = ctx.cancelled;
+        let recalculate = |session: &mut crate::Session| {
+            crate::dag::recalculate_dirty_with_links_report_force_seed_links(
+                &mut session.doc,
+                std::slice::from_ref(&id),
+                &id,
+                None,
+                Some(cancelled),
+                true,
+                &mut session.recalc_fingerprints,
+            )
+        };
+        let (mut report, refreshed_links) = recalculate(session)?;
+        let mut warnings = report.warning_messages();
+        if let Some(before) = frozen_table {
+            let (moved, remap_warnings) = remap_dependents_of_unfrozen_result(&mut session.doc, &id, &before);
+            warnings.extend(remap_warnings);
+            if moved {
+                session.recalc_fingerprints.remove(&id);
+                report = recalculate(session)?.0;
+            }
+        }
         let failed = crate::dag::collect_failed_result_sheets_for_ids(&ctx.session.doc, &report.failed_result_sheets);
         (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)
     };

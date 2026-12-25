@@ -23,6 +23,7 @@ pub use equation_library::{
     USER_EQUATION_LIBRARY_SCHEMA_VERSION, UserEquationEntry, UserEquationLibrary, UserEquationStoreFile, ValidatedUserEquation,
     clone_builtin_equation_template, normalize_user_equation_id, validate_user_equation_dsl, validate_user_equation_id,
 };
+pub(crate) use export::pending_result_sheet_warning;
 pub use export::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, DEFAULT_EXPORT_DPI, DEFAULT_PREVIEW_DPI, DocumentExportFormat,
     DocxExportRequest, EmfSheetKind, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, ExportedArtifact,
@@ -51,6 +52,6 @@ pub use inspect::{
     MAX_INFO_PREVIEW_CONSTANTS, MAX_INFO_PREVIEW_NOTES_BYTES, MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_COLS, MAX_RESULT_PREVIEW_FOOTNOTES,
     MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS, MAX_RESULT_PREVIEW_TABS, MAX_RESULT_PREVIEW_TOTAL_CELLS, ProjectInspectSummary,
     ProjectInventoryEntry, ProjectInventorySummary, ResultSheetSummary, SheetFocusSummary, build_csv_preview, build_csv_preview_with_limit,
-    inspect_document_control_json, inspect_project_inventory, inspect_project_summary, inspect_sheet_detail, slice_preview_vec,
-    slice_result_tabs_preview, slice_result_tabs_preview_with_opts, truncate_csv_preview_records,
+    inspect_delimited_import_warnings, inspect_document_control_json, inspect_project_inventory, inspect_project_summary, inspect_sheet_detail,
+    slice_preview_vec, slice_result_tabs_preview, slice_result_tabs_preview_with_opts, truncate_csv_preview_records,
 };

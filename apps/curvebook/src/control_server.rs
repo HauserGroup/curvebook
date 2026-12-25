@@ -2,14 +2,13 @@
 
 //! Loopback control socket lifecycle, bearer token file management, and preference-persistence hooks.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufReader, Read};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use curvebook::desktop_host::{DesktopPrefFingerprint, DesktopWindowSession, LiveControlFrameOutput, capture_desktop_pref_fingerprint};
+use curvebook::desktop_host::{DesktopWindowSession, LiveControlFrameOutput};
 use curvebook::gui_window::{LiveControlChannel, LiveControlPostHook};
 use curvebook::live_control::{
     LiveControlBridge, LiveControlServerGuard, serve_live_control_io, spawn_live_control_accept_loop_with_reject, write_busy_control_error,
@@ -18,7 +17,7 @@ use curvebook_ui_egui::control_io::CONTROL_CLIENT_IDLE_TIMEOUT;
 use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, UiApp, bind_control_tcp_listener, validate_loopback_addr};
 
 use crate::cli::LaunchConfig;
-use crate::paths_and_prefs::{AppPaths, persist_window_preferences_best_effort_for_window};
+use crate::paths_and_prefs::{AppPaths, persist_window_preferences_best_effort_for_window, window_preferences_differ_from_baseline};
 
 #[cfg(test)]
 pub(crate) use curvebook_platform::private_fs::MAX_CONTROL_TOKEN_FILE_BYTES;
@@ -61,24 +60,12 @@ pub(crate) fn write_control_token_file(path: &Path, auth: &ControlAuth) -> Resul
     curvebook_platform::private_fs::write_private_secret_file(path, auth.as_str().as_bytes()).map_err(|err| err.to_string())
 }
 
-fn maybe_persist_changed_control_prefs(
-    baseline_id: u64,
-    app: &UiApp,
-    ctx: &ControlPostRequestContext<'_>,
-    prev_prefs: &mut BTreeMap<u64, DesktopPrefFingerprint>,
-    app_paths: &AppPaths,
-    no_prefs: bool,
-) {
+fn maybe_persist_changed_control_prefs(baseline_id: u64, app: &UiApp, ctx: &ControlPostRequestContext<'_>, app_paths: &AppPaths, no_prefs: bool) {
     if no_prefs {
         return;
     }
-    let baseline = prev_prefs.entry(baseline_id).or_insert_with(|| capture_desktop_pref_fingerprint(app));
-    if ctx.request_ok && !ctx.rolled_back {
-        let current = capture_desktop_pref_fingerprint(app);
-        if *baseline != current {
-            *baseline = current;
-            persist_window_preferences_best_effort_for_window(baseline_id, app, app_paths, false);
-        }
+    if ctx.request_ok && !ctx.rolled_back && window_preferences_differ_from_baseline(baseline_id, app, app_paths) {
+        persist_window_preferences_best_effort_for_window(baseline_id, app, app_paths, false);
     }
 }
 
@@ -87,9 +74,8 @@ fn make_control_pref_persist_hook(app_paths: &AppPaths, no_prefs: bool) -> Optio
         return None;
     }
     let paths = app_paths.clone();
-    let mut prev_prefs: BTreeMap<u64, DesktopPrefFingerprint> = BTreeMap::new();
     Some(Box::new(move |baseline_id: u64, app: &UiApp, ctx: &ControlPostRequestContext<'_>| {
-        maybe_persist_changed_control_prefs(baseline_id, app, ctx, &mut prev_prefs, &paths, false);
+        maybe_persist_changed_control_prefs(baseline_id, app, ctx, &paths, false);
         Ok(())
     }))
 }
@@ -105,14 +91,13 @@ where
     F: FnMut(&mut UiApp, &mut dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>) -> std::io::Result<()>,
 {
     let baseline_id = win.preference_baseline_id();
-    let mut prev_prefs: BTreeMap<u64, DesktopPrefFingerprint> = BTreeMap::new();
+    let mut post_hook = make_control_pref_persist_hook(app_paths, no_prefs);
     win.with_control_journal_hook(|app, on_post_request| {
-        if !no_prefs {
-            prev_prefs.entry(baseline_id).or_insert_with(|| capture_desktop_pref_fingerprint(app));
-        }
         let mut persist_after_control = |app: &UiApp, ctx: &ControlPostRequestContext<'_>| -> Result<(), String> {
             on_post_request(app, ctx)?;
-            maybe_persist_changed_control_prefs(baseline_id, app, ctx, &mut prev_prefs, app_paths, no_prefs);
+            if let Some(ref mut hook) = post_hook {
+                hook(baseline_id, app, ctx)?;
+            }
             Ok(())
         };
         runner(app, &mut persist_after_control)
@@ -371,6 +356,53 @@ mod tests {
             let _owner = ControlTokenFileGuard { path: token_path.clone(), expected_token: new_auth.as_str().to_owned() };
         }
         assert!(!token_path.exists(), "matching owner guard must unlink its own token file on drop");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn cb_1561_first_control_command_pref_change_persists_immediately() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{ControlPostRequestContext, LaunchConfig, make_control_pref_persist_hook};
+        use crate::paths_and_prefs::{configure_window_preferences_for_window, resolve_app_paths};
+        use curvebook::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
+        use curvebook_format::versioned::load_preferences_file;
+        use curvebook_ui_egui::{UiThemeMode, ViewportMetrics};
+
+        let dir = std::env::temp_dir().join(format!(
+            "cb-ctrl-first-pref-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let app_paths = resolve_app_paths(None, Some(&dir))?;
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
+        let win_id = rt.open_window(None, vp)?;
+        let baseline_id = {
+            let win = rt.window_mut(win_id)?;
+            let bid = win.preference_baseline_id();
+            configure_window_preferences_for_window(bid, win.app_mut(), &app_paths, &LaunchConfig::default(), false);
+            bid
+        };
+
+        let mut hook = make_control_pref_persist_hook(&app_paths, false).ok_or("expected production hook")?;
+        let win = rt.window_mut(win_id)?;
+        win.app_mut().set_theme_mode(UiThemeMode::Dark);
+        let ctx = ControlPostRequestContext {
+            method: "ui.theme.set",
+            steps: &[],
+            prev_undo_depth: 0,
+            prev_redo_depth: 0,
+            prev_dirty: false,
+            prev_mutation_seq: win.app().mutation_seq(),
+            rolled_back: false,
+            request_ok: true,
+        };
+        // Very first hook invocation on this window must persist immediately without a prior warmup command.
+        hook(baseline_id, win.app(), &ctx)?;
+
+        let saved = load_preferences_file(&app_paths.preferences_file)?;
+        assert_eq!(saved.theme.as_deref(), Some("dark"));
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

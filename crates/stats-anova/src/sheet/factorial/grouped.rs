@@ -384,31 +384,15 @@ pub(super) fn active_grouped_rows(grouped: &curvebook_doc::GroupedTable, selecte
 }
 
 fn collect_dropped_row_tp_labels(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<String> {
-    let first_active = active_rows.first().copied().unwrap_or(0);
-    let last_active = active_rows.last().copied().unwrap_or(0);
-    let row_count = grouped.row_count();
-    let mut is_active = vec![false; row_count];
+    let mut is_active = vec![false; grouped.row_count()];
     for &r in active_rows {
         if let Some(slot) = is_active.get_mut(r) {
             *slot = true;
         }
     }
-    (0..row_count)
-        .filter(|&r| {
-            if is_active[r] {
-                return false;
-            }
-            let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
-            let has_entry = selected_cols.iter().any(|&c| {
-                grouped
-                    .data_sets
-                    .get(c)
-                    .and_then(|ds| ds.cells.get(r))
-                    .is_some_and(|subs| subs.iter().any(|cell| cell.excluded || !cell.value.is_empty()))
-            });
-            let is_interior = r > first_active && r < last_active;
-            has_title || has_entry || is_interior
-        })
+    super::reml::declared_grouped_rows(grouped, selected_cols, active_rows)
+        .into_iter()
+        .filter(|&r| !is_active.get(r).copied().unwrap_or(false))
         .map(|r| grouped.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
         .collect()
 }
@@ -618,6 +602,13 @@ pub(crate) fn run_grouped_factorial(
                 && active_rows.len() >= 2
                 && active_subs.len() >= 2;
             if use_classical_balanced_rm {
+                // CB-1615: Classical balanced three-way RM ANOVA always fits the full three-way model.
+                // Reject explicit selective formulas and clearly disclose when max_interaction_order < 3.
+                if fac_spec.formula.is_some() {
+                    return Err(StatsError::IncompatibleAnalysisSpec {
+                        expected: "full factorial model (formula = None) for classical balanced three-way RM ANOVA",
+                    });
+                }
                 let grouping = grouped.three_way_grouping.as_ref();
                 let f1_name = grouping.map_or_else(|| String::from("Factor A"), |g| g.factor_1_name.clone());
                 let f2_name = grouping.map_or_else(|| String::from("Factor B"), |g| g.factor_2_name.clone());
@@ -660,6 +651,21 @@ pub(crate) fn run_grouped_factorial(
                     RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt corrected",
                 };
                 let estimator_desc = format!("Classical balanced three-way RM ANOVA ({corr_lbl})");
+                let mut est_note = format!("Estimator: {estimator_desc}.");
+                if fac_spec.max_interaction_order < 3 {
+                    let order_msg = format!(
+                        "Classical balanced three-way RM ANOVA fits the full three-way factorial model including the three-way interaction (requested max_interaction_order = {} was overridden; enable mixed-effects REML to fit a reduced interaction order).",
+                        fac_spec.max_interaction_order
+                    );
+                    est_note.push(' ');
+                    est_note.push_str(&order_msg);
+                    out.checklist.push(checklist_item(
+                        "Three-way RM interaction order",
+                        ChecklistStatus::Warn,
+                        Some(format!("requested order = {}, fitted = 3 (full model)", fac_spec.max_interaction_order)),
+                        order_msg,
+                    ));
+                }
                 out.checklist.push(checklist_item(
                     "Repeated-measures estimator",
                     ChecklistStatus::Info,
@@ -683,7 +689,7 @@ pub(crate) fn run_grouped_factorial(
                     observations: data,
                     post_hoc: FactorialPostHocContext::RmThreeWay(rm3_post_hoc),
                     aux_tabs: sph_tab.into_iter().collect(),
-                    estimator_note: Some(format!("Estimator: {estimator_desc}.")),
+                    estimator_note: Some(est_note),
                     factor_source_indices: vec![Some(vec![0, 1]), Some(vec![0, 1]), Some(active_rows)],
                     source_factor_radices: super::cells::grouped_cell_radices(grouped, true),
                     accounting,

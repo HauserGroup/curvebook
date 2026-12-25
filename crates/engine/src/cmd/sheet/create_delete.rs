@@ -1043,7 +1043,7 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
         .cloned()
         .collect();
     let session = &mut *ctx.session;
-    let deleted_ids = prune_deleted_sheets(&mut session.doc, &to_delete);
+    let (deleted_ids, prune_warnings) = prune_deleted_sheets_with_warnings(&mut session.doc, &to_delete);
     let recalc_result = if deleted_any_info || matches!(section, SheetSection::Data | SheetSection::Analyses) {
         Some(recalculate_dirty_with_links_and_warnings(
             &mut session.doc,
@@ -1064,15 +1064,22 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
             "deleted_ids": deleted_ids,
         }),
     );
+    outcome.warnings.extend(prune_warnings);
     if let Some((recalc, link_warnings)) = recalc_result {
         recalc.attach_to_outcome(&mut outcome, link_warnings);
     }
     Ok(outcome)
 }
 
+#[cfg(test)]
 pub(super) fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> Vec<String> {
+    prune_deleted_sheets_with_warnings(doc, to_delete).0
+}
+
+pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> (Vec<String>, Vec<String>) {
     let mut deleted_ids: Vec<String> = to_delete.iter().map(|sid| sid.as_str().to_owned()).collect();
     deleted_ids.sort();
+    let mut warnings = Vec::new();
 
     doc.data_sheets.retain(|ds| !to_delete.contains(&ds.id));
     doc.info_sheets.retain(|info| !to_delete.contains(&info.id));
@@ -1100,9 +1107,41 @@ pub(super) fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSe
                 if mc.downstream_result_sheet_id.as_ref().is_some_and(|down| to_delete.contains(down)) {
                     mc.downstream_result_sheet_id = None;
                 }
-                for scalar in &mut mc.tracked_scalars {
-                    if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
-                        scalar.result_sheet_id = None;
+                if mc.downstream_result_sheet_id.is_some() {
+                    let mut index_map: Vec<Option<usize>> = Vec::with_capacity(mc.tracked_scalars.len());
+                    let mut kept = Vec::with_capacity(mc.tracked_scalars.len());
+                    let mut dropped_labels = Vec::new();
+                    for scalar in std::mem::take(&mut mc.tracked_scalars) {
+                        if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
+                            index_map.push(None);
+                            dropped_labels.push(scalar.label);
+                        } else {
+                            index_map.push(Some(kept.len()));
+                            kept.push(scalar);
+                        }
+                    }
+                    mc.tracked_scalars = kept;
+                    if !dropped_labels.is_empty() {
+                        let rules_before = mc.hit_rules.len();
+                        mc.hit_rules.retain_mut(|rule| match index_map.get(rule.scalar_index).copied().flatten() {
+                            Some(new_idx) => {
+                                rule.scalar_index = new_idx;
+                                true
+                            }
+                            None => false,
+                        });
+                        let dropped_rules = rules_before.saturating_sub(mc.hit_rules.len());
+                        warnings.push(format!(
+                            "removed tracked scalar(s) [{}] and {dropped_rules} hit rule(s) from simulation `{}` because their target analysis was deleted",
+                            dropped_labels.join(", "),
+                            rs.id.as_str()
+                        ));
+                    }
+                } else {
+                    for scalar in &mut mc.tracked_scalars {
+                        if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
+                            scalar.result_sheet_id = None;
+                        }
                     }
                 }
             }
@@ -1155,5 +1194,5 @@ pub(super) fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSe
     if doc.family_anchor_sheet_id.as_ref().is_some_and(|sid| to_delete.contains(sid)) {
         doc.family_anchor_sheet_id = None;
     }
-    deleted_ids
+    (deleted_ids, warnings)
 }

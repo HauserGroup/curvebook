@@ -1,6 +1,6 @@
 //! Simulate XY / curve data modal body, draft sync, and parameter parser.
 
-use curvebook_doc::{AnalysisKind, MAX_ROWS, MAX_SUBCOLUMNS, SimulationNoise, TransformAnalysisSpec};
+use curvebook_doc::{AnalysisKind, MAX_ROWS, MAX_SUBCOLUMNS, SimulationMode, SimulationNoise, TransformAnalysisSpec};
 
 use crate::UiApp;
 use crate::grid_view::parse_localized_number_input;
@@ -8,7 +8,7 @@ use crate::grid_view::parse_localized_number_input;
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::{PendingUiIntents, UiIntent};
 use super::helpers::{TransformModalCtx, modal_text_field};
-use super::state::TransformModalsEguiState;
+use super::state::{SimulateDraft, TransformModalsEguiState};
 
 pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpec, intents: &mut PendingUiIntents) {
     if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
@@ -22,6 +22,44 @@ pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpe
         spec.kind = AnalysisKind::Transform(tr_spec);
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
     }
+}
+
+/// Return model-appropriate default parameter text/placeholder for `equation_id` (`CB-1551`),
+/// formatted with `preset.decimal_separator` so comma-decimal locales parse cleanly.
+pub(super) fn default_params_for_equation(equation_id: &str, preset: &crate::i18n::LocalePreset) -> String {
+    let norm = equation_id.trim().to_ascii_lowercase();
+    let en = match norm.as_str() {
+        "hill_3pl" | "3pl" | "3pl sigmoidal" => "Bottom=0, Top=100, LogEC50=-6",
+        "linear" => "Slope=1, Intercept=0",
+        "quadratic" => "A=1, B=0, C=0",
+        "one_phase_decay" | "1-phase decay" => "Y0=100, Plateau=0, K=0.5",
+        "michaelis_menten" | "michaelis-menten" | "michaelis\u{2013}menten" => "Vmax=100, Km=5",
+        "gaussian" => "Amplitude=100, Mean=0, SD=1",
+        "sine" => "Amplitude=1, Frequency=1, Phase=0, Baseline=0",
+        _ => "Bottom=0, Top=100, LogEC50=-6, HillSlope=1",
+    };
+    if preset.decimal_separator == '.' { en.to_owned() } else { en.replace('.', &preset.decimal_separator.to_string()) }
+}
+
+/// Default `(X min, X max)` text for `equation_id`: log concentrations, except where X itself is a
+/// concentration and cannot be negative.
+const fn default_x_range_for_equation(equation_id: &str) -> (&'static str, &'static str) {
+    if equation_id.eq_ignore_ascii_case("michaelis_menten") { ("0", "50") } else { ("-9", "-3") }
+}
+
+/// Switch to preset `equation_id`, replacing parameters and X range only while they are untouched defaults.
+pub(super) fn choose_simulate_preset(draft: &mut SimulateDraft, equation_id: &str, preset: &crate::i18n::LocalePreset) {
+    let previous = draft.equation_id_draft.trim().to_owned();
+    let cur_params = draft.params_draft.trim();
+    if cur_params.is_empty() || cur_params == default_params_for_equation(&previous, preset) {
+        draft.params_draft = default_params_for_equation(equation_id, preset);
+    }
+    if (draft.x_min_draft.trim(), draft.x_max_draft.trim()) == default_x_range_for_equation(&previous) {
+        let (x_min, x_max) = default_x_range_for_equation(equation_id);
+        draft.x_min_draft = x_min.to_owned();
+        draft.x_max_draft = x_max.to_owned();
+    }
+    draft.equation_id_draft = equation_id.to_owned();
 }
 
 pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
@@ -46,7 +84,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     form.section_title("Equation Preset & Curve Expression");
     let eq_items = SIMULATE_PRESETS.map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id));
     if let Some(eq_id) = form.radio_grid(eq_items, |eq| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq)) {
-        state.simulate.equation_id_draft = eq_id.to_owned();
+        choose_simulate_preset(&mut state.simulate, eq_id, &app.locale_preset);
         changed = true;
     }
 
@@ -88,6 +126,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
         }
     });
 
+    let params_hint = default_params_for_equation(&state.simulate.equation_id_draft, &app.locale_preset);
     form.ui.add_space(4.0);
     form.horizontal_wrapped(|row| {
         row.ui.label("Parameters (name=val, ...):");
@@ -96,7 +135,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
             "edit.transform.simulate.params",
             "Parameters",
             &mut state.simulate.params_draft,
-            Some("Bottom=0, Top=100, LogEC50=-6, HillSlope=1"),
+            Some(params_hint.as_str()),
             280.0,
         )
         .changed();
@@ -139,8 +178,9 @@ pub(super) fn validate_and_build_simulate_spec(
     state: &TransformModalsEguiState,
     preset: &crate::i18n::LocalePreset,
 ) -> Result<TransformAnalysisSpec, String> {
+    let is_non_xy_mode = matches!(state.simulate.simulation_mode, Some(SimulationMode::Column { .. } | SimulationMode::Contingency2x2 { .. }));
     let eq = state.simulate.equation_id_draft.trim();
-    if eq.is_empty() {
+    if !is_non_xy_mode && eq.is_empty() {
         return Err(String::from("Choose a model preset or enter a custom equation."));
     }
     let seed = state.simulate.seed_draft.trim().parse::<u64>().map_err(|_| String::from("Simulation seed must be a non-negative integer."))?;
@@ -166,11 +206,13 @@ pub(super) fn validate_and_build_simulate_spec(
     let x_max = parse_localized_number_input(state.simulate.x_max_draft.trim(), preset)
         .filter(|v| v.is_finite())
         .ok_or_else(|| String::from("X max must be a finite number."))?;
-    if row_count > 1 && x_min >= x_max {
-        return Err(String::from("X min must be strictly less than X max when rows > 1."));
-    }
-    if x_min > x_max {
-        return Err(String::from("X min must not exceed X max."));
+    if !is_non_xy_mode {
+        if row_count > 1 && x_min >= x_max {
+            return Err(String::from("X min must be strictly less than X max when rows > 1."));
+        }
+        if x_min > x_max {
+            return Err(String::from("X min must not exceed X max."));
+        }
     }
     let parameters = parse_simulate_parameters(&state.simulate.params_draft, preset)?;
     let noise = match state.simulate.noise_kind {
@@ -198,7 +240,7 @@ pub(super) fn validate_and_build_simulate_spec(
         equation_id: eq.to_owned(),
         parameters,
         noise,
-        simulation_mode: None,
+        simulation_mode: state.simulate.simulation_mode.clone(),
     })
 }
 
@@ -259,4 +301,31 @@ fn parse_simulate_parameters(raw: &str, preset: &crate::i18n::LocalePreset) -> R
         out.push((key.to_owned(), val));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{default_params_for_equation, parse_simulate_parameters};
+    use crate::i18n::LocalePreset;
+
+    #[test]
+    fn cb_1551_default_params_match_equation_schema() {
+        let en = LocalePreset::for_locale("en");
+        let hill_3pl = default_params_for_equation("hill_3pl", &en);
+        assert!(hill_3pl.contains("Bottom=") && hill_3pl.contains("Top=") && hill_3pl.contains("LogEC50="));
+        assert!(!hill_3pl.contains("HillSlope"), "3PL default must omit HillSlope: {hill_3pl}");
+
+        let hill_4pl = default_params_for_equation("hill_4pl", &en);
+        assert!(hill_4pl.contains("HillSlope="));
+
+        let presets = ["hill_4pl", "hill_3pl", "one_phase_decay", "one_phase_assoc", "michaelis_menten", "linear", "quadratic", "gaussian"];
+        for locale in ["en", "de"] {
+            let preset = LocalePreset::for_locale(locale);
+            for eq_id in presets {
+                let raw = default_params_for_equation(eq_id, &preset);
+                let parsed = parse_simulate_parameters(&raw, &preset).unwrap_or_else(|e| panic!("{eq_id} ({locale}): {e}"));
+                assert!(!parsed.is_empty(), "expected non-empty default params for {eq_id}");
+            }
+        }
+    }
 }

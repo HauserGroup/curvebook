@@ -169,7 +169,7 @@ fn render_two_group_design_and_methods_card(
     let doc = app.document();
     let m = tokens.metrics;
     let assume_en = r2_assume_gaussian_allowed(doc, spec.source_sheet_id.as_ref());
-    let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), doc, spec.source_sheet_id.as_ref());
+    let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets);
     let lognormal_en = r2_two_group_lognormal_allowed(doc, spec.source_sheet_id.as_ref());
     let unpaired_nonparam_en = assume_en.clone();
     let paired_nonparam_en = if !assume_en.enabled { assume_en.clone() } else { paired_en.clone() };
@@ -888,10 +888,11 @@ fn render_tost_equivalence_fields(
         reason_changed = resp.changed();
     });
     if reason_changed {
-        let trimmed = reason_draft.trim().to_owned();
+        // Preserve in-progress spaces while typing (`CB-1905`); commit trims leading/trailing whitespace.
+        let next_reason = (!reason_draft.trim().is_empty()).then_some(reason_draft);
         edit_two_group(spec, intents, |tg| {
             if let Some(ref mut e) = tg.equivalence {
-                e.reason = (!trimmed.is_empty()).then_some(trimmed);
+                e.reason = next_reason;
             }
         });
     }

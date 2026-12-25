@@ -137,7 +137,7 @@ pub(super) fn render_legends_tab(
             };
             matched.then_some(*lbl)
         })
-        .unwrap_or_else(|| tr(locale, "axes.auto"));
+        .unwrap_or_else(|| if legend.position_pt.is_some() { tr(locale, "inspector.legend.pos.custom") } else { tr(locale, "axes.auto") });
     let pos_opts: Vec<StudioDropdownOption<'_, Option<(f64, f64)>>> = presets
         .into_iter()
         .map(|(wid, lbl, pos_opt)| {
@@ -503,27 +503,40 @@ fn render_bracket_label_mode_controls(
         tr(locale, "inspector.graph.bracket_label.tooltip"),
     );
     let custom_lbl_id = Id::unique(("inspector_bracket_custom_label", gs.id.as_str()));
-    let sync_key = (gs.id.clone(), app.mutation_seq());
-    let existing_custom = gs.spec.comparisons.iter().find_map(|b| match &b.label_mode {
+    let all_stars = bracket_count > 0 && gs.spec.comparisons.iter().all(|b| matches!(b.label_mode, BracketLabelMode::SummaryStars));
+    let all_numeric = bracket_count > 0 && gs.spec.comparisons.iter().all(|b| matches!(b.label_mode, BracketLabelMode::NumericPOrQ));
+    let first_custom = gs.spec.comparisons.iter().find_map(|b| match &b.label_mode {
         BracketLabelMode::Custom(s) => Some(s.as_str()),
         _ => None,
     });
-    if state.graph_inspector.bracket_label_synced_key.as_ref() != Some(&sync_key) && !ui.ctx().memory(|m| m.has_focus(custom_lbl_id)) {
-        state.graph_inspector.bracket_label_synced_key = Some(sync_key);
-        if let Some(s) = existing_custom {
-            state.graph_inspector.bracket_custom_label_draft = s.to_owned();
-            state.graph_inspector.bracket_custom_label_mode = true;
-        } else if bracket_count == 0 {
-            state.graph_inspector.bracket_custom_label_mode = false;
+    let all_same_custom = first_custom
+        .filter(|first| bracket_count > 0 && gs.spec.comparisons.iter().all(|b| matches!(&b.label_mode, BracketLabelMode::Custom(s) if s == first)));
+    let is_mixed = bracket_count > 0 && !all_stars && !all_numeric && all_same_custom.is_none();
+
+    let entry = state.graph_inspector.bracket_custom_labels.entry(gs.id.clone()).or_default();
+    if entry.synced_seq != Some(app.mutation_seq()) && !ui.ctx().memory(|m| m.has_focus(custom_lbl_id)) {
+        entry.synced_seq = Some(app.mutation_seq());
+        entry.dirty = false;
+        if let Some(s) = all_same_custom {
+            entry.draft = s.to_owned();
+            entry.custom_mode = true;
+        } else if first_custom.is_some() {
+            // Mixed bracket labels (multiple custom strings or custom + auto): keep the custom
+            // input visible with an empty draft so visiting it does not overwrite all brackets.
+            entry.draft.clear();
+            entry.custom_mode = true;
+        } else {
+            entry.draft.clear();
+            entry.custom_mode = false;
         }
     }
     let active_label_kind: Option<u8> = if bracket_count == 0 {
         None
-    } else if state.graph_inspector.bracket_custom_label_mode || existing_custom.is_some() {
+    } else if all_same_custom.is_some() || (entry.custom_mode && !is_mixed) {
         Some(2)
-    } else if gs.spec.comparisons.iter().all(|b| matches!(b.label_mode, BracketLabelMode::SummaryStars)) {
+    } else if all_stars {
         Some(0)
-    } else if gs.spec.comparisons.iter().all(|b| matches!(b.label_mode, BracketLabelMode::NumericPOrQ)) {
+    } else if all_numeric {
         Some(1)
     } else {
         None
@@ -550,43 +563,55 @@ fn render_bracket_label_mode_controls(
         ctx_in.enabled && bracket_count > 0,
         |picked| match picked {
             0 => {
-                state.graph_inspector.bracket_custom_label_mode = false;
+                entry.custom_mode = false;
+                entry.dirty = false;
                 emit_all_brackets(BracketLabelMode::SummaryStars, intents);
             }
             1 => {
-                state.graph_inspector.bracket_custom_label_mode = false;
+                entry.custom_mode = false;
+                entry.dirty = false;
                 emit_all_brackets(BracketLabelMode::NumericPOrQ, intents);
             }
             _ => {
-                state.graph_inspector.bracket_custom_label_mode = true;
-                let trimmed = state.graph_inspector.bracket_custom_label_draft.trim();
-                if !trimmed.is_empty() {
+                entry.custom_mode = true;
+                let trimmed = entry.draft.trim();
+                if entry.dirty && !trimmed.is_empty() {
+                    entry.dirty = false;
                     emit_all_brackets(BracketLabelMode::Custom(trimmed.to_owned()), intents);
                 }
             }
         },
     );
-    if bracket_count > 0 && (state.graph_inspector.bracket_custom_label_mode || existing_custom.is_some()) {
+    if bracket_count > 0 && (entry.custom_mode || first_custom.is_some()) {
         ui.add_space(gap);
         let w = ui.available_width().max(80.0);
+        let hint = if is_mixed && entry.draft.is_empty() {
+            tr(locale, "inspector.bracket.custom_text_mixed_hint")
+        } else {
+            tr(locale, "inspector.graph.bracket_label.custom_hint")
+        };
         let resp = studio_text_input(
             ui,
             tokens,
             meta,
-            &mut state.graph_inspector.bracket_custom_label_draft,
+            &mut entry.draft,
             &StudioTextInputSpec {
                 id: custom_lbl_id,
                 widget_id: "inspector.graph.bracket_label.custom_text",
                 label: tr(locale, "inspector.graph.bracket_label.custom"),
-                hint: tr(locale, "inspector.graph.bracket_label.custom_hint"),
+                hint,
                 width: w,
                 enabled: ctx_in.enabled,
             },
             None,
         );
+        if resp.changed() {
+            entry.dirty = true;
+        }
         let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
-        if ctx_in.enabled && (resp.lost_focus() || (enter_pressed && resp.has_focus())) {
-            let trimmed = state.graph_inspector.bracket_custom_label_draft.trim();
+        if ctx_in.enabled && entry.dirty && (resp.lost_focus() || (enter_pressed && resp.has_focus())) {
+            entry.dirty = false;
+            let trimmed = entry.draft.trim();
             if !trimmed.is_empty() {
                 let target_mode = BracketLabelMode::Custom(trimmed.to_owned());
                 if gs.spec.comparisons.iter().any(|c| c.label_mode != target_mode) {
@@ -797,4 +822,129 @@ fn render_graph_canvas_media_controls(
         meta,
         intents,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_bracket_label_mode_controls;
+    use crate::UiApp;
+    use crate::egui_shell::trailing_studio::{TrailingStudioContext, TrailingStudioEguiState};
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use curvebook_doc::{
+        BracketLabelMode, BracketStyle, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, PairwiseBracketSpec, ProjectDocument, SheetId,
+        TableArchetype,
+    };
+    use curvebook_engine::Session;
+
+    fn mk_bracket(a: usize, b: usize, mode: BracketLabelMode) -> PairwiseBracketSpec {
+        PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("res-1"),
+            group_a: a,
+            group_b: b,
+            style: BracketStyle::Square,
+            label_mode: mode,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 9.0,
+            bracket_step_pt: None,
+        }
+    }
+
+    #[test]
+    fn cb_1519_bracket_custom_draft_isolated_per_graph_and_non_destructive_on_blur() {
+        let mut doc = ProjectDocument::new("Brackets").unwrap();
+        let ds =
+            DataSheet::new("ds-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap())).unwrap();
+        let mut g1 = GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
+        g1.initialized = true;
+        g1.spec.comparisons = vec![
+            mk_bracket(0, 1, BracketLabelMode::Custom(String::from("p < 0.01"))),
+            mk_bracket(1, 2, BracketLabelMode::Custom(String::from("p < 0.05"))),
+        ];
+        let mut g2 = GraphSheet::new_uninitialized_for_data("g-2", &ds).unwrap();
+        g2.initialized = true;
+        g2.spec.comparisons = vec![mk_bracket(0, 1, BracketLabelMode::Custom(String::from("ns")))];
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_graph_sheet(g1.clone()).unwrap();
+        doc.add_graph_sheet(g2.clone()).unwrap();
+
+        let app = UiApp::from_session(Session::from_document(doc));
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = TrailingStudioEguiState::default();
+
+        let run_frame = |gs: &GraphSheet, state: &mut TrailingStudioEguiState, events: Vec<egui::Event>| -> (FrameInspectMeta, PendingUiIntents) {
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let ctx_in = TrailingStudioContext {
+                tokens: &tokens,
+                layout: tokens.metrics.solve_shell_layout(curvebook_ui_kit::ShellLayoutInput {
+                    viewport_w_pt: 1280.0,
+                    viewport_h_pt: 800.0,
+                    empty_workspace: false,
+                    navigator_open: true,
+                    inspector_open: true,
+                    family_open: false,
+                    leading_user_collapsed: false,
+                    trailing_user_collapsed: false,
+                    leading_width_override_pt: None,
+                    trailing_width_override_pt: None,
+                    host_draws_menu_bar: false,
+                    is_rtl: false,
+                }),
+                enabled: true,
+                focused: true,
+                selected_panel_index: None,
+                selected_graph_annotation: None,
+            };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(360.0, 240.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    render_bracket_label_mode_controls(ui, &app, gs, state, ctx_in, &mut meta, &mut intents);
+                },
+            );
+            out.textures_delta.clear();
+            (meta, intents)
+        };
+
+        // 1. Mixed custom labels on g-1 start with an empty draft and emit no overwrite intent.
+        let (meta1, intents1) = run_frame(&g1, &mut state, Vec::new());
+        assert!(intents1.is_empty());
+        assert_eq!(state.graph_inspector.bracket_custom_labels.get(&g1.id).map(|e| e.draft.as_str()), Some(""));
+        let rect = meta1.find_by_widget_id("inspector.graph.bracket_label.custom_text").expect("custom input on g1").clipped_rect;
+
+        // 2. Focus and blur g-1's custom input without typing: must NOT overwrite existing brackets.
+        let center = rect.center();
+        let (_, intents_focus) = run_frame(
+            &g1,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert!(intents_focus.is_empty());
+        let outside = egui::pos2(340.0, 220.0);
+        let (_, intents_blur) = run_frame(
+            &g1,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert!(intents_blur.is_empty(), "unedited focus/blur on mixed bracket input must not emit graph.setSpec");
+
+        // 3. Switching to g-2 loads g-2's own custom draft ("ns") without touching g-1's entry.
+        let (_, intents_g2) = run_frame(&g2, &mut state, Vec::new());
+        assert!(intents_g2.is_empty());
+        assert_eq!(state.graph_inspector.bracket_custom_labels.get(&g2.id).map(|e| e.draft.as_str()), Some("ns"));
+        assert_eq!(state.graph_inspector.bracket_custom_labels.get(&g1.id).map(|e| e.draft.as_str()), Some(""));
+    }
 }

@@ -1122,3 +1122,268 @@ fn data_grid_copy_respects_customized_and_unbound_edit_copy_shortcut() {
         "unbound edit.copy must not trigger GridCopySelection"
     );
 }
+
+#[test]
+fn paste_anchor_targets_top_left_of_multicell_selection_cb1819() {
+    let mut app = build_column_app(4, 5);
+    let sid = SheetId::new("col-1");
+    let ds = app.document().data_sheet(&sid).expect("ds").clone();
+    // Anchor at (1, 1), extend to (3, 2) so active cell is bottom-right (3, 2).
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(1, 1, 0));
+    app.grid.extend_shift_range(&ds, GridCellCoord::new(3, 2, 0));
+    assert_eq!(app.grid.paste_anchor_for_sheet(&sid), Some(GridCellCoord::new(1, 1, 0)));
+
+    // Reverse drag: anchor at (3, 2), extend to (1, 1) -> top-left is still (1, 1).
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(3, 2, 0));
+    app.grid.extend_shift_range(&ds, GridCellCoord::new(1, 1, 0));
+    assert_eq!(app.grid.paste_anchor_for_sheet(&sid), Some(GridCellCoord::new(1, 1, 0)));
+
+    // Executing GridPasteFromClipboard without an explicit anchor must paste at (1, 1), not (3, 2).
+    let clip = std::sync::Arc::new(crate::StubPlatformClipboardAdapter::default());
+    let _ = crate::PlatformClipboardAdapter::write_text(clip.as_ref(), "99\t88\n77\t66");
+    app.set_clipboard_adapter(clip);
+    let mut intents = PendingUiIntents::new();
+    intents.push(crate::egui_shell::UiIntent::GridPasteFromClipboard { start_coord: None });
+    let _ = intents.commit_all_if_settled(&mut app, false);
+    let ds_after = app.document().data_sheet(&sid).expect("ds after");
+    assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(1, 1, 0)).and_then(|c| c.active_number()), Some(99.0));
+    assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(1, 2, 0)).and_then(|c| c.active_number()), Some(88.0));
+    assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(2, 1, 0)).and_then(|c| c.active_number()), Some(77.0));
+    assert_eq!(ds_after.cell(curvebook_doc::CellCoord::new(2, 2, 0)).and_then(|c| c.active_number()), Some(66.0));
+}
+
+#[test]
+fn excluded_text_cell_inline_edit_omits_asterisk_and_preserves_exclusion_cb1824() {
+    let mut app = UiApp::new();
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(1, 2).expect("mv");
+    mv.variables[0].lock_role(curvebook_doc::VariableRole::Categorical);
+    mv.variables[0].cells[0] = Cell::excluded_text("Control");
+    let ds = DataSheet::new("mv-ex", "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+
+    let initial = super::shared::initial_edit_text_for_cell(ds.cell(curvebook_doc::CellCoord::new(0, 0, 0)), &app.locale_preset);
+    assert_eq!(initial, "Control", "excluded text cell initial draft must not append `*`");
+
+    // Committing unchanged draft emits zero intents and leaves cell excluded.
+    let mut intents = PendingUiIntents::new();
+    super::commit_standard_inline_edit(&app, &ds, GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)), initial, &mut intents);
+    assert!(intents.is_empty(), "unchanged draft on excluded text cell must not emit setCell");
+
+    // Editing to a new non-empty text value in LiteralText preserves excluded status.
+    super::commit_standard_inline_edit(&app, &ds, GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)), String::from("Vehicle"), &mut intents);
+    assert_eq!(intents.len(), 1);
+    match &intents.intents()[0] {
+        crate::egui_shell::UiIntent::EngineCommand { command_id, params } => {
+            assert_eq!(command_id, "table.setCell");
+            assert_eq!(params["value"], serde_json::json!("Vehicle"));
+            assert_eq!(params["excluded"], serde_json::json!(true));
+        }
+        other => panic!("unexpected intent: {other:?}"),
+    }
+    let _ = &mut app;
+}
+
+#[test]
+fn scrolled_out_inline_edit_commits_and_closes_cleanly_cb1825() {
+    let mut app = build_column_app(2, 80);
+    let sid = SheetId::new("col-1");
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut grid_state = ColumnGridEguiState::default();
+    let size = egui::vec2(600.0, 240.0);
+    let _ = settle_grid_raw_frames(&ctx, &mut app, &mut grid_state, &tokens, size, 0.0);
+
+    // Open inline editor on row 0 with a modified draft, then scroll far below row 0.
+    grid_state.inline_edit = Some(GridInlineEditBuffer {
+        target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
+        draft: String::from("123.5"),
+        focused_once: true,
+    });
+    grid_state.scroll_offset_pt.y = 1200.0;
+    let (_, _, _, emitted) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, Vec::new(), 1.0, false);
+    assert!(grid_state.inline_edit.is_none(), "scrolled-out inline editor must close cleanly");
+    assert!(
+        emitted.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::EngineCommand { command_id, params } if command_id == "table.setCell" && params["row"] == 0 && params["value"] == 123.5)),
+        "scrolled-out inline edit must commit its draft; got {emitted:?}"
+    );
+    let _ = sid;
+}
+
+/// Type `keys` one frame at a time (with idle frames between) into a grid scrolled far away from the active cell.
+fn type_keys_after_scrolling_away(app: &mut UiApp, keys: &[&str]) -> ColumnGridEguiState {
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut grid_state = ColumnGridEguiState::default();
+    let size = egui::vec2(600.0, 240.0);
+    let _ = settle_grid_raw_frames(&ctx, app, &mut grid_state, &tokens, size, 0.0);
+    grid_state.scroll_offset_pt.y = 1200.0;
+    let mut t = 1.0;
+    let mut frame = |app: &mut UiApp, state: &mut ColumnGridEguiState, events: Vec<egui::Event>| {
+        t += 0.05;
+        let _ = run_grid_raw_frame(&ctx, app, state, &tokens, size, events, t, true);
+    };
+    frame(app, &mut grid_state, Vec::new());
+    for key in keys {
+        frame(app, &mut grid_state, vec![egui::Event::Text((*key).to_owned())]);
+        frame(app, &mut grid_state, Vec::new());
+        frame(app, &mut grid_state, Vec::new());
+    }
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, &mut grid_state, vec![enter]);
+    frame(app, &mut grid_state, Vec::new());
+    grid_state
+}
+
+#[test]
+fn typing_into_active_cell_scrolled_out_of_view_keeps_every_key() {
+    let mut app = build_column_app(2, 80);
+    let sid = SheetId::new("col-1");
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+    let state = type_keys_after_scrolling_away(&mut app, &["1", "2", ".", "5"]);
+    let cell = app.document().data_sheet(&sid).and_then(|ds| ds.cell(curvebook_doc::CellCoord::new(0, 0, 0))).and_then(Cell::active_number);
+    assert_eq!(cell, Some(12.5));
+    assert!(state.scroll_offset_pt.y < 24.0, "starting an edit must scroll its cell into view: {:?}", state.scroll_offset_pt);
+}
+
+#[test]
+fn typing_into_active_x_cell_scrolled_out_of_view_keeps_every_key() {
+    let mut app = build_xy_app(80);
+    let sid = SheetId::new("xy-1");
+    app.grid.select_x_cell_for_sheet(&sid, 0, 0);
+    let state = type_keys_after_scrolling_away(&mut app, &["1", "2", ".", "5"]);
+    let cell = app.document().data_sheet(&sid).and_then(|ds| ds.x_or_time_cell(0, 0)).and_then(Cell::active_number);
+    assert_eq!(cell, Some(12.5));
+    assert!(state.scroll_offset_pt.y < 24.0, "starting an X edit must scroll its cell into view: {:?}", state.scroll_offset_pt);
+}
+
+#[test]
+fn stale_selection_past_shortened_table_never_clears_or_excludes_last_row_cb1826() {
+    let mut app = build_column_app(2, 3);
+    let sid = SheetId::new("col-1");
+    let ds = app.document().data_sheet(&sid).expect("ds").clone();
+    // Simulate selection left at row 5 after undo shrank table to 3 rows (indices 0..=2).
+    let stale = GridCellCoord::new(5, 0, 0);
+    app.grid.select_single_for_sheet(&sid, stale);
+    assert!(super::selected_visual_subranges(&ds, stale, stale).is_empty(), "out-of-bounds selection must not clamp onto last row");
+
+    let excluded_count = app.grid.emit_toggle_exclude_intents(&ds, true);
+    assert_eq!(excluded_count, 0, "out-of-bounds selection must not toggle exclude on last row");
+}
+
+#[test]
+fn large_selection_cmd_click_preserves_all_rows_without_4096_cap_cb1829() {
+    let mut app = build_column_app(3, 10_000);
+    let sid = SheetId::new("col-1");
+    let ds = app.document().data_sheet(&sid).expect("ds").clone();
+    let count_ranges = |a: &UiApp| -> usize {
+        match super::resolve_grid_selection(a, &ds).expect("selection") {
+            super::ResolvedGridSelection::Ranges(rs) => {
+                rs.iter().map(|r| (r.end.row - r.start.row + 1) * (r.end.col - r.start.col + 1) * (r.end.subcol - r.start.subcol + 1)).sum()
+            }
+            super::ResolvedGridSelection::Discontiguous(cs) => cs.len(),
+        }
+    };
+    // Select all 10,000 rows in column 0.
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+    app.grid.extend_shift_range(&ds, GridCellCoord::new(9_999, 0, 0));
+    assert_eq!(count_ranges(&app), 10_000);
+
+    // Cmd/Ctrl-click cell (0, 2) to add it -> must have 10,001 selected cells, NOT 4,096!
+    app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(0, 2, 0));
+    assert_eq!(count_ranges(&app), 10_001);
+    assert!(app.grid.is_cell_selected(&ds, GridCellCoord::new(9_999, 0, 0)));
+    assert!(app.grid.is_cell_selected(&ds, GridCellCoord::new(0, 2, 0)));
+    assert_eq!(app.grid.paste_anchor_for_sheet(&sid), Some(GridCellCoord::new(0, 0, 0)));
+
+    // Cmd/Ctrl-click cell (5_000, 0) to punch it out -> 10,000 selected cells remain.
+    app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(5_000, 0, 0));
+    assert_eq!(count_ranges(&app), 10_000);
+    assert!(!app.grid.is_cell_selected(&ds, GridCellCoord::new(5_000, 0, 0)));
+    assert!(app.grid.is_cell_selected(&ds, GridCellCoord::new(4_999, 0, 0)));
+    assert!(app.grid.is_cell_selected(&ds, GridCellCoord::new(5_001, 0, 0)));
+}
+
+#[test]
+fn cmd_arrow_jumps_to_data_boundary_and_gutter_right_click_keeps_multiblock_cb1827_cb1828_cb1837() {
+    let mut app = build_column_app(4, 6);
+    let sid = SheetId::new("col-1");
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut grid_state = ColumnGridEguiState::default();
+    let size = egui::vec2(800.0, 500.0);
+    let _ = settle_grid_raw_frames(&ctx, &mut app, &mut grid_state, &tokens, size, 0.0);
+
+    // Cmd+ArrowDown should jump straight from row 0 to row 5 (data boundary), not row 1 (`CB-1837`).
+    let ev =
+        vec![egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }];
+    let (_, _, _, emitted) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, ev, 1.0, false);
+    assert!(
+        emitted.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::SelectGridCell { coord, .. } if coord.row == 5 && coord.col == 0)),
+        "Cmd+ArrowDown must jump to row 5; got {emitted:?}"
+    );
+
+    // Gutter right-click selects unselected row title (`CB-1827`) and preserves multi-row selection (`CB-1828`).
+    let ds = app.document().data_sheet(&sid).expect("ds").clone();
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+    let (_, meta0, _, _) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, Vec::new(), 2.0, false);
+    let rt4_pos = meta0.find_by_widget_id("grid.row_title.4").expect("grid.row_title.4").clipped_rect.center();
+    let rclick_ev = |pos: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]
+    };
+    let (_, _, _, emitted_rt4) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, rclick_ev(rt4_pos), 2.1, false);
+    assert!(
+        emitted_rt4.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::SelectGridCell { coord, .. } if coord.row == 4 && coord.col == 0)),
+        "right-clicking unselected row title 4 must select row 4 (CB-1827); got {emitted_rt4:?}"
+    );
+
+    // Shift-select multi-row block rows 1..=3, then right-click row number 2 and row title 2 inside block.
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(1, 0, 0));
+    app.grid.extend_shift_range(&ds, GridCellCoord::new(3, 1, 0));
+    let (_, meta1, _, _) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, Vec::new(), 2.2, false);
+    for wid in ["grid.row_num.2", "grid.row_title.2"] {
+        let pos = meta1.find_by_widget_id(wid).expect(wid).clipped_rect.center();
+        let (_, _, _, emitted_in) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, rclick_ev(pos), 2.3, false);
+        assert!(
+            !emitted_in.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::SelectGridCell { .. })),
+            "right-clicking {wid} inside rows 1..=3 must keep multi-row block intact (CB-1828); got {emitted_in:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_clipboard_write_during_x_cut_does_not_clear_x_values_cb1839() {
+    #[derive(Debug)]
+    struct FailingClipboard;
+    impl crate::PlatformClipboardAdapter for FailingClipboard {
+        fn write_text(&self, _text: &str) -> Result<crate::OsAdapterStatus, curvebook_ui_os::UiOsError> {
+            Err(curvebook_ui_os::UiOsError::Clipboard(String::from("clipboard locked")))
+        }
+        fn write_bundle(&self, _bundle: &crate::ClipboardBundle) -> Result<crate::OsAdapterStatus, curvebook_ui_os::UiOsError> {
+            Err(curvebook_ui_os::UiOsError::Clipboard(String::from("clipboard locked")))
+        }
+    }
+
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "xy-cut", "kind": "xy", "cols": 1, "rows": 2 })).expect("xy");
+    app.execute_command("table.setXCells", serde_json::json!({ "sheet_id": "xy-cut", "row": 0, "subcol": 0, "value": 10.0 })).expect("set x0");
+    app.execute_command("table.setXCells", serde_json::json!({ "sheet_id": "xy-cut", "row": 1, "subcol": 0, "value": 20.0 })).expect("set x1");
+    app.set_clipboard_adapter(std::sync::Arc::new(FailingClipboard));
+    let ds = app.document().data_sheet(&SheetId::new("xy-cut")).expect("ds").clone();
+    let ctx = egui::Context::default();
+    let mut copy_res = Ok(());
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        copy_res = super::shortcuts::copy_x_range_to_clipboard(ui, &app, &ds, 0, 1, 0, 0);
+    });
+    out.textures_delta.clear();
+    assert!(copy_res.is_err(), "failing clipboard writer must return Err so X cut aborts before clearing");
+}

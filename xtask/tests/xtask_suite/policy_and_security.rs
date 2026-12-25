@@ -52,12 +52,12 @@ fn fa_sec22_14_licenses_html_atomic_output_succeeds_offline() -> Result<(), Stri
     let out = run_xtask(&["licenses", "--html", out_str], &[("CI", Some("false")), ("CARGO_NET_OFFLINE", Some("true"))])?;
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let html = fs::read_to_string(&out_html).map_err(|e| format!("read {}: {e}", out_html.display()))?;
-    assert!(
-        html.contains("Resolved Shipped Third-Party Crates") && html.contains("curvebook-platform") || html.contains("<!DOCTYPE html>"),
-        "{html}"
-    );
+    assert!(html.contains("<!DOCTYPE html>"), "missing HTML5 doctype");
     assert!(html.contains("CurveBook — Third-Party Software Licenses"));
     assert!(html.contains("License overview"));
+    assert!(html.contains("<section class=\"license-block\""));
+    assert!(html.contains("<pre class=\"license-text\">"));
+    assert!(html.contains("serde "), "expected third-party crate list in generated license HTML");
     assert!(html.contains("Permission is hereby granted, free of charge"));
     Ok(())
 }
@@ -565,7 +565,7 @@ fn r2_s13_08_09_10_11_xtask_cli_gates_and_ci_falsiness() {
     let control_proto = fs::read_to_string(root.join("docs/control-protocol.md")).unwrap();
     let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
     assert!(control_proto.contains("--window"), "R2-S11-09 missing --window in control-protocol.md");
-    assert!(control_proto.contains("all synced `UI_COMMANDS`") || control_proto.contains("`45` synced `UI_COMMANDS`"));
+    assert!(control_proto.contains("all synced `UI_COMMANDS`"));
     assert!(!control_proto.contains("`32` synced `UI_COMMANDS`"));
     assert!(
         agents.contains("`cmd::registry()`")
@@ -928,6 +928,118 @@ fn release_publish_draft_gate_fails_closed_on_api_errors_and_handles_paginated_d
     let (ok, err) = run_gate(&sha_a, &duplicate, "", "0")?;
     assert!(!ok, "duplicate matching releases must fail closed");
     assert!(err.contains("expected at most 1 GitHub Release"), "got: {err}");
+
+    Ok(())
+}
+
+#[test]
+fn cb_1946_1949_1950_1951_ci_mutants_flatpak_and_worktree_cleanup_contracts() -> Result<(), String> {
+    let root = workspace_root()?;
+
+    // CB-1946: CI must never cancel runs on `main` pushes.
+    let ci_yml = fs::read_to_string(root.join(".github/workflows/ci.yml")).map_err(|e| e.to_string())?;
+    assert!(
+        ci_yml.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"),
+        "ci.yml must only cancel in-progress runs on pull_request events"
+    );
+    assert!(
+        ci_yml.contains("group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"),
+        "ci.yml must give each main push its own concurrency group"
+    );
+
+    // CB-1949: Weekly mutation test must accept timeout exit code 3 and upload report with `if: always()`.
+    let mutants_yml = fs::read_to_string(root.join(".github/workflows/mutants.yml")).map_err(|e| e.to_string())?;
+    assert!(mutants_yml.contains("[ \"$status\" -ne 3 ]"), "mutants.yml must accept timeout exit code 3");
+    assert!(mutants_yml.contains("if: always() && steps.diff.outputs.has_diff == 'true'"), "mutants.yml must upload report with if: always()");
+
+    // CB-1950: Flatpak manifest and workflow must generate, install, check, and stage THIRD-PARTY-LICENSES.html.
+    let flatpak_yml = fs::read_to_string(root.join(".github/workflows/flatpak.yml")).map_err(|e| e.to_string())?;
+    let flatpak_manifest = fs::read_to_string(root.join("packaging/linux/flatpak/org.curvebook.CurveBook.yml")).map_err(|e| e.to_string())?;
+    assert!(flatpak_yml.contains("cargo about generate --locked about.hbs -o licenses/THIRD-PARTY-LICENSES.html"));
+    assert!(flatpak_yml.contains("/app/share/licenses/org.curvebook.CurveBook/THIRD-PARTY-LICENSES.html"));
+    assert!(flatpak_yml.contains("THIRD-PARTY-LICENSES.html"));
+    assert!(
+        flatpak_manifest
+            .contains("install -Dm644 licenses/THIRD-PARTY-LICENSES.html /app/share/licenses/org.curvebook.CurveBook/THIRD-PARTY-LICENSES.html")
+    );
+    assert!(flatpak_manifest.contains("install -Dm644 licenses/THIRD-PARTY-LICENSES.html /app/share/doc/curvebook/THIRD-PARTY-LICENSES.html"));
+
+    // CB-1998: Oracle workflow must run test_oracle_drift.py unit tests before check_oracle_drift.py.
+    let oracles_yml = fs::read_to_string(root.join(".github/workflows/oracles.yml")).map_err(|e| e.to_string())?;
+    let test_idx = oracles_yml
+        .find("python3 -m unittest discover -s crates/testkit/reference -p \"test_*.py\" -v")
+        .ok_or("oracles.yml missing test_oracle_drift.py unittest step")?;
+    let check_idx = oracles_yml.find("python3 crates/testkit/reference/check_oracle_drift.py").ok_or("oracles.yml missing check_oracle_drift.py")?;
+    assert!(test_idx < check_idx, "oracles.yml must run oracle drift unit tests before check_oracle_drift.py");
+
+    // CB-1951: clean-worktrees.sh must pass bash -n and protect newly created worktrees without commits.
+    #[cfg(unix)]
+    {
+        let script = root.join("scripts/clean-worktrees.sh");
+        let syntax = Command::new("bash").arg("-n").arg(&script).output().map_err(|e| e.to_string())?;
+        assert!(syntax.status.success(), "bash -n clean-worktrees.sh failed: {}", String::from_utf8_lossy(&syntax.stderr));
+
+        let fx = TempDirGuard::new("clean-worktrees-cb1951")?;
+        let repo = fx.path.join("repo");
+        fs::create_dir_all(&repo).map_err(|e| e.to_string())?;
+        let run_git = |cwd: &Path, args: &[&str]| -> Result<String, String> {
+            let out = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "CurveBook Test")
+                .env("GIT_AUTHOR_EMAIL", "test@curvebook.invalid")
+                .env("GIT_COMMITTER_NAME", "CurveBook Test")
+                .env("GIT_COMMITTER_EMAIL", "test@curvebook.invalid")
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(format!("git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr)));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        };
+
+        run_git(&repo, &["init", "-b", "main"])?;
+        fs::write(repo.join("f.txt"), "base\n").map_err(|e| e.to_string())?;
+        run_git(&repo, &["add", "f.txt"])?;
+        run_git(&repo, &["commit", "-m", "base"])?;
+
+        // 1. Fresh worktree created before main moves ahead (zero commits of its own).
+        let wt_before = repo.join(".cb-worktrees/wt-before-main-advances");
+        run_git(&repo, &["worktree", "add", "-b", "feat/before", wt_before.to_str().ok_or("utf8")?, "main"])?;
+
+        // 2. Real feature branch with its own commit, then merged into main.
+        let wt_merged = repo.join(".cb-worktrees/wt-merged");
+        run_git(&repo, &["worktree", "add", "-b", "feat/merged", wt_merged.to_str().ok_or("utf8")?, "main"])?;
+        fs::write(wt_merged.join("feature.txt"), "done\n").map_err(|e| e.to_string())?;
+        run_git(&wt_merged, &["add", "feature.txt"])?;
+        run_git(&wt_merged, &["commit", "-m", "feat work"])?;
+        run_git(&repo, &["merge", "--no-ff", "feat/merged", "-m", "merge feat/merged"])?;
+
+        // 3. Brand-new worktree right at current main HEAD.
+        let wt_fresh = repo.join(".cb-worktrees/wt-fresh");
+        run_git(&repo, &["worktree", "add", "-b", "feat/fresh", wt_fresh.to_str().ok_or("utf8")?, "main"])?;
+
+        // Default minimum age keeps even the merged worktree while it is brand new.
+        let out_recent = Command::new("bash").arg(&script).arg("--apply").current_dir(&repo).output().map_err(|e| e.to_string())?;
+        assert!(out_recent.status.success(), "{}", String::from_utf8_lossy(&out_recent.stderr));
+        assert!(wt_fresh.is_dir(), "fresh worktree at main must be kept");
+        assert!(wt_before.is_dir(), "fresh worktree created before main advanced must be kept");
+        assert!(wt_merged.is_dir(), "recent merged worktree must be kept under default min age");
+
+        // With MIN_AGE_SECS=0, merged worktree is removed while BOTH zero-commit fresh worktrees stay intact.
+        let out_age0 = Command::new("bash")
+            .arg(&script)
+            .arg("--apply")
+            .current_dir(&repo)
+            .env("CURVEBOOK_WORKTREE_MIN_AGE_SECS", "0")
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(out_age0.status.success(), "{}", String::from_utf8_lossy(&out_age0.stderr));
+        let stdout = String::from_utf8_lossy(&out_age0.stdout);
+        assert!(wt_fresh.is_dir(), "zero-commit fresh worktree at main must survive cleanup: {stdout}");
+        assert!(wt_before.is_dir(), "zero-commit worktree before main advance must survive cleanup: {stdout}");
+        assert!(!wt_merged.exists(), "genuinely merged worktree should be removed once past min age: {stdout}");
+    }
 
     Ok(())
 }

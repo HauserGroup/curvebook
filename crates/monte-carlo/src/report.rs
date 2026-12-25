@@ -1,8 +1,17 @@
 //! Monte Carlo summary statistics, result-tab builders, and analyzable output table assembly.
+//!
+//! # References
+//! - Hyndman, R. J., & Fan, Y. (1996). Sample quantiles in statistical packages. *The American
+//!   Statistician*, 50(4), 361–365. <https://doi.org/10.1080/00031305.1996.10473566>
+//! - Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference.
+//!   *Journal of the American Statistical Association*, 22(158), 209–212.
+//!   <https://doi.org/10.1080/01621459.1927.10502953>
+//! - Robert, C. P., & Casella, G. (2004). *Monte Carlo Statistical Methods* (2nd ed.). Springer.
+//!   <https://doi.org/10.1007/978-1-4757-4145-2>
 
 use curvebook_doc::{
-    Cell, ChecklistItem, ChecklistStatus, CiBound, DataSheet, MonteCarloSpec, MultipleVariablesTable, ResultCell, ResultScalarEntry, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, TableArchetype, VariableColumn, VariableRole,
+    Cell, ChecklistItem, ChecklistStatus, CiBound, DataSheet, ErrorCode, MonteCarloSpec, MultipleVariablesTable, ResultCell, ResultScalarEntry,
+    ResultSheet, ResultStatus, ResultTab, ResultTabKind, TableArchetype, VariableColumn, VariableRole,
 };
 use curvebook_math::{quantile_type6_sorted, sorted_finite};
 use curvebook_transform::wilson_score_ci;
@@ -57,6 +66,7 @@ pub(super) struct MonteCarloSummaryInput<'a> {
     pub(super) tracked: &'a [ResolvedTrackedScalar],
     pub(super) exclude_flagged: bool,
     pub(super) counts: &'a MonteCarloCounts,
+    pub(super) first_failure_message: Option<&'a str>,
     pub(super) all_samples: &'a [Vec<f64>],
     pub(super) hit_samples: &'a [Vec<f64>],
     pub(super) not_hit_samples: &'a [Vec<f64>],
@@ -75,6 +85,7 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
         tracked,
         exclude_flagged,
         counts,
+        first_failure_message,
         all_samples,
         hit_samples,
         not_hit_samples,
@@ -85,8 +96,8 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
     } = input;
     let mut result = ResultSheet::new(existing.analysis.clone()).map_err(|e| MonteCarloExecError::Domain(e.to_string()))?;
 
-    let hit_rate = if counts.retained > 0 { (counts.hits as f64) / (counts.retained as f64) } else { 0.0 };
-    let hit_rate_pct = hit_rate * 100.0;
+    let hit_rate = (counts.retained > 0).then(|| (counts.hits as f64) / (counts.retained as f64));
+    let hit_rate_pct = hit_rate.map(|r| r * 100.0);
     let alpha = existing.analysis.confidence_level.alpha();
     let hit_ci = if counts.retained > 0 { wilson_score_ci(counts.hits as f64, counts.retained as f64, alpha) } else { None };
 
@@ -99,6 +110,11 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
     if exclude_flagged {
         overview_footnotes
             .push(String::from("Flagged, ambiguous, and non-converged nonlinear fits were excluded from All, Hits, and Not Hits summaries."));
+    } else if counts.retained_flagged > 0 {
+        overview_footnotes.push(format!(
+            "{} retained iteration(s) had flagged, ambiguous, or non-converged nonlinear fits (flagged-fit exclusion was off).",
+            counts.retained_flagged
+        ));
     }
     let ci_cell = match hit_ci {
         Some((lo, hi)) if lo.is_finite() && hi.is_finite() => {
@@ -117,6 +133,7 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
             String::from("Iterations requested"),
             String::from("Iterations simulated"),
             String::from("Retained iterations (All)"),
+            String::from("Retained flagged iterations (Flagged/Ambiguous/Unconverged)"),
             String::from("Excluded iterations (Flagged/Ambiguous/Unconverged)"),
             String::from("Failed iterations"),
             String::from("Missing-scalar iterations"),
@@ -131,13 +148,14 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
             vec![num_cell(counts.requested as f64)],
             vec![num_cell(counts.completed as f64)],
             vec![num_cell(counts.retained as f64)],
+            vec![num_cell(counts.retained_flagged as f64)],
             vec![num_cell(counts.excluded_flagged as f64)],
             vec![num_cell(counts.failed as f64)],
             vec![num_cell(counts.missing_scalar as f64)],
             vec![num_cell(counts.hits as f64)],
             vec![num_cell(counts.not_hits as f64)],
-            vec![num_cell(hit_rate)],
-            vec![num_cell(hit_rate_pct)],
+            vec![opt_num_cell(hit_rate)],
+            vec![opt_num_cell(hit_rate_pct)],
             vec![ci_cell],
         ],
         footnotes: overview_footnotes,
@@ -161,13 +179,18 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
     result.scalars.extend([
         scalar_entry("Iterations", counts.requested as f64, None),
         scalar_entry("RetainedIterations", counts.retained as f64, None),
+        scalar_entry("RetainedFlaggedIterations", counts.retained_flagged as f64, None),
         scalar_entry("ExcludedIterations", counts.excluded_flagged as f64, None),
         scalar_entry("FailedIterations", counts.failed as f64, None),
         scalar_entry("Hits", counts.hits as f64, None),
         scalar_entry("NotHits", counts.not_hits as f64, None),
-        scalar_entry("HitRate", hit_rate, None),
-        scalar_entry("HitRatePercent", hit_rate_pct, Some("%")),
     ]);
+    if let Some(rate) = hit_rate {
+        result.scalars.push(scalar_entry("HitRate", rate, None));
+    }
+    if let Some(pct) = hit_rate_pct {
+        result.scalars.push(scalar_entry("HitRatePercent", pct, Some("%")));
+    }
     let mut push_finite_scalar = |key: String, value: f64| {
         if value.is_finite() {
             result.scalars.push(scalar_entry(&key, value, None));
@@ -217,15 +240,32 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
             remediation: None,
         });
     }
+    if counts.retained_flagged > 0 {
+        result.checklist.push(ChecklistItem {
+            assumption: String::from("Retained flagged fits"),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(format!("retained_flagged = {} / {}", counts.retained_flagged, counts.retained)),
+            explanation: format!(
+                "{} of {} retained iteration(s) had flagged, ambiguous, or non-converged nonlinear fits and were included in the summary statistics. Inspect `All — Iterations` or enable flagged-fit exclusion to assess sensitivity.",
+                counts.retained_flagged, counts.retained
+            ),
+            remediation: None,
+        });
+    }
     if counts.failed > 0 || counts.missing_scalar > 0 {
+        let mut explanation = format!(
+            "{} iteration(s) failed downstream execution and {} lacked a finite tracked scalar. Verify tracked scalar keys and simulation parameter ranges.",
+            counts.failed, counts.missing_scalar
+        );
+        if let Some(first_err) = first_failure_message {
+            explanation.push_str(" First error: ");
+            explanation.push_str(first_err);
+        }
         result.checklist.push(ChecklistItem {
             assumption: String::from("Iteration completion rate"),
             status: ChecklistStatus::Warn,
             diagnostic_metric: Some(format!("failed = {}, missing_scalar = {}", counts.failed, counts.missing_scalar)),
-            explanation: format!(
-                "{} iteration(s) failed downstream execution and {} lacked a finite tracked scalar. Verify tracked scalar keys and simulation parameter ranges.",
-                counts.failed, counts.missing_scalar
-            ),
+            explanation,
             remediation: None,
         });
     }
@@ -235,7 +275,19 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
         result.analyzable_data = Some(ad);
     }
 
-    result.status = ResultStatus::UpToDate;
+    if counts.retained == 0 {
+        let mut message = format!(
+            "Monte Carlo simulation retained 0 of {} iteration(s) (failed = {}, missing_scalar = {}, excluded_flagged = {}).",
+            counts.requested, counts.failed, counts.missing_scalar, counts.excluded_flagged
+        );
+        if let Some(first_err) = first_failure_message {
+            message.push_str(" First error: ");
+            message.push_str(first_err);
+        }
+        result.status = ResultStatus::Failed { code: ErrorCode::SolverFailed, message };
+    } else {
+        result.status = ResultStatus::UpToDate;
+    }
     Ok(result)
 }
 

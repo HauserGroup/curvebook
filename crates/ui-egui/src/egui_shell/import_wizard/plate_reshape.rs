@@ -132,12 +132,21 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 let next_sub_blank = !sub_blank;
                 let is_384 = ir.mode == ImportReshapeMode::Plate384;
                 let expected = if is_384 { 384 } else { 96 };
-                let ensure_blank_roles =
-                    next_sub_blank && (ir.plate_roles.len() != expected || !ir.plate_roles.iter().any(|r| r.as_str() == Some("Blank")));
                 update_import_reshape(ir, intents, |n| {
                     n.subtract_blank_mean = next_sub_blank;
-                    if ensure_blank_roles {
-                        n.plate_roles = default_plate_roles(is_384, true);
+                    if n.plate_roles.len() != expected {
+                        n.plate_roles = default_plate_roles(is_384, false);
+                    }
+                    // Keep hand-assigned plate roles intact; warn when blank subtraction is enabled
+                    // without any Blank wells marked (`CB-1833`).
+                    let has_blank = n.plate_roles.iter().any(|r| r.as_str() == Some("Blank"));
+                    if next_sub_blank && !has_blank {
+                        n.plate_status_message = Some((
+                            crate::import_state::PlateStatusKind::Error,
+                            String::from("No Blank wells are assigned — mark blank wells on the Layout tab before importing."),
+                        ));
+                    } else if !next_sub_blank {
+                        n.plate_status_message = None;
                     }
                 });
             }

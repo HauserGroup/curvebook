@@ -51,8 +51,9 @@ pub use clamp::SafeClamp;
 pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 pub use error::MathError;
 pub use format::{
-    format_adaptive_p_value, format_adaptive_scalar, format_checklist_p_value, format_estimate_with_se, format_exact_float, format_sig_figs_tex,
-    format_sig_figs_trimmed, format_significant_digits, format_with_decimal_places, se_decimal_places, trim_decimal_trailing_zeros,
+    format_adaptive_p_value, format_adaptive_scalar, format_checklist_p_clause, format_checklist_p_value, format_estimate_with_se,
+    format_exact_float, format_p_clause_from_str, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits,
+    format_with_decimal_places, se_decimal_places, trim_decimal_trailing_zeros,
 };
 pub use linalg::{
     Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, PivotedQrWorkspace, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,

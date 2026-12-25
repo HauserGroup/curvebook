@@ -64,7 +64,7 @@ fn parse_markup_handles_sqrt_roman_operators_math_symbols_and_nested_braces() {
     assert_eq!(parse_markup(r"\sqrt").plain_text(), "√");
 
     let ops = parse_markup(r"<i>\log x + \ln y + \exp z + \sin\theta + \cos\phi + \tan\psi + \max(a) + \min(b)</i>");
-    assert_eq!(ops.plain_text(), "log x + ln y + exp z + sinθ + cosφ + tanψ + max(a) + min(b)");
+    assert_eq!(ops.plain_text(), "log x + ln y + exp z + sinθ + cos\u{03D5} + tanψ + max(a) + min(b)");
     for op in ["log", "ln", "exp", "sin", "cos", "tan", "max", "min"] {
         assert!(ops.spans.iter().any(|s| s.text.contains(op) && s.slope == SpanSlope::Upright), "missing upright op {op}");
     }
@@ -442,4 +442,91 @@ fn textbox_directives_and_style_patch_cap_nesting_and_sanitize_font_family() {
     assert!(fam_val.len() <= 64 && !fam_val.is_empty());
     let (cleared, _) = apply_text_box_style_patch(&replaced, 12.0, &TextBoxStylePatch { font_family: Some(String::new()), ..Default::default() });
     assert_eq!(cleared, "Label", "truncated font tag must strip cleanly on subsequent patch");
+}
+
+#[test]
+fn significance_and_footnote_stars_before_punctuation_do_not_open_italics() {
+    for sample in ["Drug A*, Drug B*", "IC50*, EC50*", "Control**, Treated**", "Group A*), Group B*"] {
+        let rich = parse_markup(sample);
+        assert_eq!(rich.plain_text(), sample, "stars must be preserved literally in `{sample}`");
+        assert!(
+            rich.spans.iter().all(|s| s.slope == SpanSlope::Upright && s.weight == SpanWeight::Regular),
+            "unexpected emphasis in `{sample}`: {rich:?}"
+        );
+    }
+    // Real emphasis starting at string start, after whitespace, or after punctuation still works.
+    let emph = parse_markup("*p* < 0.05, *(n = 5)*, (*italic*)");
+    assert_eq!(emph.plain_text(), "p < 0.05, (n = 5), (italic)");
+    let italic_texts: Vec<&str> = emph.spans.iter().filter(|s| s.slope == SpanSlope::Italic).map(|s| s.text.as_str()).collect();
+    assert_eq!(italic_texts, vec!["p", "(n = 5)", "italic"]);
+}
+
+#[test]
+fn unbraced_numeric_script_tokens_include_decimal_fractional_part() {
+    let half_log = parse_markup("10^-6.5 M");
+    assert_eq!(half_log.spans.len(), 3, "got {:?}", half_log.spans);
+    assert_eq!(half_log.spans[0].text, "10");
+    assert_eq!(half_log.spans[0].script, SpanScript::Baseline);
+    assert_eq!(half_log.spans[1].text, "-6.5");
+    assert_eq!(half_log.spans[1].script, SpanScript::Superscript);
+    assert_eq!(half_log.spans[2].text, " M");
+    assert_eq!(half_log.spans[2].script, SpanScript::Baseline);
+
+    let unicode_minus = parse_markup("10^\u{2212}6.5 M");
+    assert_eq!(unicode_minus.spans[1].text, "\u{2212}6.5");
+    assert_eq!(unicode_minus.spans[1].script, SpanScript::Superscript);
+
+    // Trailing sentence period not followed by a digit remains baseline.
+    let sentence = parse_markup("R^2. Next");
+    assert_eq!(sentence.spans.len(), 3, "got {:?}", sentence.spans);
+    assert_eq!(sentence.spans[1].text, "2");
+    assert_eq!(sentence.spans[1].script, SpanScript::Superscript);
+    assert_eq!(sentence.spans[2].text, ". Next");
+    assert_eq!(sentence.spans[2].script, SpanScript::Baseline);
+
+    // At most one decimal point per numeric token.
+    let multi_dot = parse_markup("10^1.2.3");
+    assert_eq!(multi_dot.spans[1].text, "1.2");
+    assert_eq!(multi_dot.spans[2].text, ".3");
+}
+
+#[test]
+fn inline_fractions_parenthesize_adjacent_tokens_and_compound_denominators() {
+    assert_eq!(parse_markup(r"3\frac{1}{2}").plain_text(), "3(1/2)");
+    assert_eq!(parse_markup(r"\frac{1}{2}x").plain_text(), "(1/2)x");
+    assert_eq!(parse_markup(r"\frac{1}{2x}").plain_text(), "1/(2x)");
+    assert_eq!(parse_markup(r"\frac{1}{2\pi}").plain_text(), "1/(2\u{03C0})");
+    assert_eq!(parse_markup(r"\frac{1}{2}\pi").plain_text(), "(1/2)\u{03C0}");
+    assert_eq!(parse_markup(r"\frac{1}{2}").plain_text(), "1/2");
+    assert_eq!(parse_markup(r"\frac{V}{K_m}").plain_text(), "V/Km");
+}
+
+#[test]
+fn tex_varepsilon_varphi_follow_tex_forms_while_html_entities_stay_unchanged() {
+    assert_eq!(parse_markup(r"\varepsilon").plain_text(), "\u{03B5}");
+    assert_eq!(parse_markup(r"\epsilon").plain_text(), "\u{03F5}");
+    assert_eq!(parse_markup(r"\varphi").plain_text(), "\u{03C6}");
+    assert_eq!(parse_markup(r"\phi").plain_text(), "\u{03D5}");
+    assert_eq!(parse_markup("&epsilon;").plain_text(), "\u{03B5}");
+    assert_eq!(parse_markup("&phi;").plain_text(), "\u{03C6}");
+}
+
+#[test]
+fn currency_pairs_with_unbalanced_parentheses_preserve_dollar_signs() {
+    assert_eq!(parse_markup("Cost ($/kg) and Price ($/L)").plain_text(), "Cost ($/kg) and Price ($/L)");
+    assert_eq!(parse_markup("($10/hr) vs ($20/hr)").plain_text(), "($10/hr) vs ($20/hr)");
+    // Balanced math expressions still enter math mode.
+    assert_eq!(parse_markup("$f(x) = a/b$").plain_text(), "f(x) = a/b");
+}
+
+#[test]
+fn font_family_attr_rule_is_shared_between_textbox_writer_and_markup_parser() {
+    use super::{TextBoxStylePatch, apply_text_box_style_patch};
+
+    for fam in ["Foo, Bar", "Georgia, serif", "游ゴシック", &"a".repeat(60)] {
+        let (patched, _) = apply_text_box_style_patch("Label", 12.0, &TextBoxStylePatch { font_family: Some(fam.to_owned()), ..Default::default() });
+        let parsed = parse_markup(&patched);
+        assert_eq!(parsed.plain_text(), "Label", "parser must accept writer output `{patched}` for font `{fam}`");
+        assert_eq!(parsed.spans.first().and_then(|s| s.font_family.as_deref()), Some(fam));
+    }
 }

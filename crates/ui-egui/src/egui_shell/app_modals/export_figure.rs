@@ -104,7 +104,13 @@ pub(crate) fn build_export_figure_commands(
             }
             vec![("export.pdf", params)]
         } else {
-            selected_renderables.iter().map(|sid| export_figure_command_and_params(app, doc.layout_sheet(sid).is_some(), sid)).collect()
+            selected_renderables
+                .iter()
+                .map(|sid| {
+                    let size_px = ef.batch_dimensions_px(doc, sheet_id, sid);
+                    export_figure_command_and_params_at_size(app, doc.layout_sheet(sid).is_some(), sid, size_px)
+                })
+                .collect()
         }
     } else {
         vec![export_figure_command_and_params(app, doc.layout_sheet(sheet_id).is_some(), sheet_id)]
@@ -182,7 +188,9 @@ pub(super) fn render_export_modal(
             let export_lbl = tr(locale, "btn.export");
             let restore_lbl = tr(locale, "export.figure.restore_defaults");
             let ef = &app.canvas_dialogs.export_figure;
-            let is_default = *ef == crate::dialogs_canvas::ExportFigureState::default() && app.saved_export_figure_default().is_none();
+            let mut expected_default = crate::dialogs_canvas::ExportFigureState::default();
+            expected_default.seed_from_sheet(app.document(), &sheet_id);
+            let is_default = *ef == expected_default && app.saved_export_figure_default().is_none();
             let is_vector = ef.format.is_vector();
             let raster_dims_valid = is_vector || (ef.width_px > 0 && ef.height_px > 0 && ef.dpi > 0);
             let can_export = target_valid && raster_dims_valid;
@@ -291,6 +299,16 @@ pub(super) fn render_export_modal(
 
 pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, sheet_id: &SheetId) -> (&'static str, serde_json::Value) {
     let ef = &app.canvas_dialogs.export_figure;
+    export_figure_command_and_params_at_size(app, is_layout, sheet_id, (ef.width_px, ef.height_px))
+}
+
+fn export_figure_command_and_params_at_size(
+    app: &UiApp,
+    is_layout: bool,
+    sheet_id: &SheetId,
+    (width_px, height_px): (u32, u32),
+) -> (&'static str, serde_json::Value) {
+    let ef = &app.canvas_dialogs.export_figure;
     match ef.format {
         ExportFigureFormat::Emf => {
             let cmd = if is_layout { "layout.exportEmf" } else { "graph.exportEmf" };
@@ -321,8 +339,8 @@ pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, she
             let cmd = if is_layout { "export.png" } else { "graph.exportPng" };
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
-                "width_px": ef.width_px,
-                "height_px": ef.height_px,
+                "width_px": width_px,
+                "height_px": height_px,
                 "dpi": ef.dpi,
             });
             if let Some(obj) = params.as_object_mut() {
@@ -343,8 +361,8 @@ pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, she
             };
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
-                "width_px": ef.width_px,
-                "height_px": ef.height_px,
+                "width_px": width_px,
+                "height_px": height_px,
                 "dpi": ef.dpi,
                 "compression": comp,
             });
@@ -361,8 +379,8 @@ pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, she
         ExportFigureFormat::Jpg => {
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
-                "width_px": ef.width_px,
-                "height_px": ef.height_px,
+                "width_px": width_px,
+                "height_px": height_px,
                 "dpi": ef.dpi,
             });
             if ef.color_space.eq_ignore_ascii_case("grayscale")
@@ -394,9 +412,12 @@ fn render_export_body(
     render_export_preflight_section(ui, &ctx, is_vector, state, meta);
 }
 
+/// A sheet to export and its raster size in pixels.
+type SheetPixelSize = (SheetId, (u32, u32));
+
 #[derive(Clone)]
 struct CachedExportPreflight {
-    key: (u64, Vec<SheetId>, bool, u32, u32, u16),
+    key: (u64, Vec<SheetPixelSize>, bool, u16),
     warnings: Vec<(String, String)>,
 }
 
@@ -404,20 +425,18 @@ struct CachedExportPreflight {
 pub(crate) fn collect_export_preflight_issues(
     ctx: &Context,
     app: &UiApp,
-    targets: &[SheetId],
+    targets: &[SheetPixelSize],
     is_vector: bool,
-    width_px: u32,
-    height_px: u32,
     dpi: u16,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let typography = ExportTypography::global_default();
-    for sid in targets {
+    for (sid, (width_px, height_px)) in targets {
         let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, sid, "canvas") else {
             continue;
         };
         let issues: Vec<PreflightIssue> =
-            if is_vector { preflight_check_scene(&scene) } else { preflight_check_scene_for_raster(&scene, typography, width_px, height_px, dpi) };
+            if is_vector { preflight_check_scene(&scene) } else { preflight_check_scene_for_raster(&scene, typography, *width_px, *height_px, dpi) };
         for issue in issues {
             if issue.severity.eq_ignore_ascii_case("info") {
                 continue;
@@ -441,16 +460,26 @@ fn render_export_preflight_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, is_vect
     }
     let ef = &ctx.app.canvas_dialogs.export_figure;
     let selected_renderables = gallery_selected_renderable_ids(ctx.app);
-    let targets: Vec<SheetId> =
-        if state.export_selected_gallery_scope && !selected_renderables.is_empty() { selected_renderables } else { vec![ctx.sheet_id.clone()] };
-    let key = (ctx.app.mutation_seq(), targets.clone(), is_vector, ef.width_px, ef.height_px, ef.dpi);
+    let targets: Vec<(SheetId, (u32, u32))> = if state.export_selected_gallery_scope && !selected_renderables.is_empty() {
+        let doc = ctx.app.document();
+        selected_renderables
+            .into_iter()
+            .map(|sid| {
+                let size_px = ef.batch_dimensions_px(doc, ctx.sheet_id, &sid);
+                (sid, size_px)
+            })
+            .collect()
+    } else {
+        vec![(ctx.sheet_id.clone(), (ef.width_px, ef.height_px))]
+    };
+    let key = (ctx.app.mutation_seq(), targets.clone(), is_vector, ef.dpi);
     let cache_id = egui::Id::unique("egui_shell.export_modal.preflight_cache");
     let warnings = if let Some(cached) = ui.ctx().data(|d| d.get_temp::<CachedExportPreflight>(cache_id))
         && cached.key == key
     {
         cached.warnings
     } else {
-        let computed = collect_export_preflight_issues(ui.ctx(), ctx.app, &targets, is_vector, ef.width_px, ef.height_px, ef.dpi);
+        let computed = collect_export_preflight_issues(ui.ctx(), ctx.app, &targets, is_vector, ef.dpi);
         ui.ctx().data_mut(|d| {
             d.insert_temp(cache_id, CachedExportPreflight { key, warnings: computed.clone() });
         });
@@ -1065,7 +1094,85 @@ mod tests {
         app.execute_command("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "ds-1", "title": "G1" })).expect("create graph");
         let gs_id = app.document().graph_sheets.first().expect("created graph").id.clone();
         let ctx = Context::default();
-        let issues = collect_export_preflight_issues(&ctx, &app, &[gs_id], false, 120, 80, 600);
+        let issues = collect_export_preflight_issues(&ctx, &app, &[(gs_id, (120, 80))], false, 600);
         assert!(!issues.is_empty(), "expected preflight warnings for tiny high-DPI raster export");
+    }
+
+    #[test]
+    fn cb_1865_batch_export_computes_per_sheet_pixel_dimensions() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
+            .expect("create data");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-wide", "data_sheet_id": "ds-1", "title": "Wide" })).expect("wide");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-sq", "data_sheet_id": "ds-1", "title": "Square" })).expect("sq");
+        app.execute_command("graph.setSpec", json!({ "sheet_id": "g-wide", "spec": { "canvas_size_pt": { "width": 432.0, "height": 288.0 } } }))
+            .expect("6x4 in");
+        app.execute_command("graph.setSpec", json!({ "sheet_id": "g-sq", "spec": { "canvas_size_pt": { "width": 288.0, "height": 288.0 } } }))
+            .expect("4x4 in");
+        let wide_id = SheetId::new("g-wide");
+        let sq_id = SheetId::new("g-sq");
+        app.canvas_dialogs.export_figure.format = ExportFigureFormat::Png;
+        app.canvas_dialogs.export_figure.dpi = 300;
+        app.canvas_dialogs.export_figure.width_px = 1800;
+        app.canvas_dialogs.export_figure.height_px = 1200;
+
+        let cmds = build_export_figure_commands(&app, &wide_id, true, &[wide_id.clone(), sq_id.clone()]);
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(
+            (cmds[0].1["sheet_id"].as_str(), cmds[0].1["width_px"].as_u64(), cmds[0].1["height_px"].as_u64()),
+            (Some("g-wide"), Some(1800), Some(1200))
+        );
+        assert_eq!(
+            (cmds[1].1["sheet_id"].as_str(), cmds[1].1["width_px"].as_u64(), cmds[1].1["height_px"].as_u64()),
+            (Some("g-sq"), Some(1200), Some(1200))
+        );
+    }
+
+    fn two_graph_export_app(second_size_pt: (f64, f64)) -> (UiApp, [SheetId; 2]) {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
+            .expect("create data");
+        for (id, (w, h)) in [("g-a", (432.0, 288.0)), ("g-b", second_size_pt)] {
+            app.execute_command("graph.create", json!({ "sheet_id": id, "data_sheet_id": "ds-1", "title": id })).expect("graph");
+            app.execute_command("graph.setSpec", json!({ "sheet_id": id, "spec": { "canvas_size_pt": { "width": w, "height": h } } })).expect("size");
+        }
+        let ids = [SheetId::new("g-a"), SheetId::new("g-b")];
+        let doc = app.document().clone();
+        app.canvas_dialogs.export_figure.format = ExportFigureFormat::Png;
+        app.canvas_dialogs.open_export_figure_for_doc(&doc, &ids[0]);
+        (app, ids)
+    }
+
+    fn batch_sizes(app: &UiApp, ids: &[SheetId; 2]) -> Vec<(u64, u64)> {
+        build_export_figure_commands(app, &ids[0], true, ids)
+            .iter()
+            .map(|(_, p)| (p["width_px"].as_u64().expect("width"), p["height_px"].as_u64().expect("height")))
+            .collect()
+    }
+
+    #[test]
+    fn batch_raster_export_honours_chosen_width_and_keeps_each_aspect() {
+        let (mut app, ids) = two_graph_export_app((288.0, 288.0));
+        // 85 mm at 300 DPI.
+        app.canvas_dialogs.export_figure.set_width_preserving_aspect(1004, 1.5);
+        assert_eq!(batch_sizes(&app, &ids), vec![(1004, 669), (1004, 1004)]);
+
+        app.canvas_dialogs.export_figure.lock_aspect_ratio = false;
+        app.canvas_dialogs.export_figure.set_height_preserving_aspect(700, 1.5);
+        assert_eq!(batch_sizes(&app, &ids), vec![(1004, 700), (1004, 700)]);
+    }
+
+    #[test]
+    fn batch_raster_export_applies_a_chosen_width_equal_to_the_active_sheet_width() {
+        let (mut app, ids) = two_graph_export_app((288.0, 288.0));
+        app.canvas_dialogs.export_figure.set_width_preserving_aspect(1800, 1.5);
+        assert_eq!(batch_sizes(&app, &ids), vec![(1800, 1200), (1800, 1800)]);
+    }
+
+    #[test]
+    fn batch_raster_export_keeps_aspect_when_a_tall_sheet_hits_the_pixel_limit() {
+        let (mut app, ids) = two_graph_export_app((100.0, 1000.0));
+        app.canvas_dialogs.export_figure.set_width_preserving_aspect(1800, 1.5);
+        assert_eq!(batch_sizes(&app, &ids), vec![(1800, 1200), (960, 9600)]);
     }
 }

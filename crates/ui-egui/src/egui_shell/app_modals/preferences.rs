@@ -235,8 +235,10 @@ fn render_prefs_general(
                         ),
                     ] {
                         let selected = app.nav.nesting_mode == mode;
-                        if {
-                            let _btn = AppBtn {
+                        if super::helpers::app_button_with_tooltip(
+                            ui,
+                            meta,
+                            AppBtn {
                                 widget_id: wid,
                                 label: lbl,
                                 command_id: None,
@@ -244,11 +246,10 @@ fn render_prefs_general(
                                 enabled: true,
                                 disabled_reason: None,
                                 role: AppBtnRole::Toggle,
-                            };
-                            let (_lbl, _en) = (_btn.label, _btn.enabled);
-                            let _resp = app_button(ui, meta, _btn, tokens);
-                            FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, tip_key))
-                        }
+                            },
+                            tokens,
+                            tr(locale, tip_key),
+                        )
                         .clicked()
                             && !selected
                         {

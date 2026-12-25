@@ -105,6 +105,7 @@ pub(crate) fn import_external_analyses(
         };
 
         let attr = ctx.doc_index.sheet_attrs.get(analysis_uid);
+        let is_frozen = attr.is_some_and(|a| a.is_frozen) || sheet_obj.get("isFrozen").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let (sheet_markup, sheet_plain) = sheet_obj.get("title").map(parse_rich_text_value).unwrap_or_default();
         let raw_title = resolve_sheet_title(attr.and_then(|a| a.title.as_deref()), Some(&sheet_markup), Some(&sheet_plain))
             .unwrap_or_else(|| format!("Analysis {}", idx + 1));
@@ -144,11 +145,29 @@ pub(crate) fn import_external_analyses(
         let sid = ctx.warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(analysis_uid), "result", idx + 1, ctx.used_ids, buf));
         let clamped_title = ctx.warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
-        let can_run_live =
-            translation.as_ref().is_some_and(|tr| tr.verification == AnalysisVerificationStatus::CorpusVerified && tr.blocking_options.is_empty())
-                && source_sheet_id.as_ref().is_some_and(|src_id| {
-                    doc.data_sheet(src_id).is_some_and(|ds| translation.as_ref().is_some_and(|tr| tr.kind.is_compatible_with(ds.archetype.kind())))
-                });
+        let mut can_run_live = !is_frozen
+            && translation.as_ref().is_some_and(|tr| tr.verification == AnalysisVerificationStatus::CorpusVerified && tr.blocking_options.is_empty())
+            && source_sheet_id.as_ref().is_some_and(|src_id| {
+                doc.data_sheet(src_id).is_some_and(|ds| translation.as_ref().is_some_and(|tr| tr.kind.is_compatible_with(ds.archetype.kind())))
+            });
+
+        // CB-1764: If the live translation omits post-tests (`MultiplicityMethod::None`) but cached
+        // `results.json` contains stored pairwise comparisons, keep the analysis as a read-only
+        // snapshot rather than silently dropping the stored comparisons.
+        let mut cached_results_val: Option<serde_json::Value> = None;
+        if can_run_live
+            && let Some(tr) = translation.as_mut()
+            && analysis_kind_has_no_posttests(&tr.kind)
+        {
+            cached_results_val = load_analysis_json(zip_index, ctx.id_index, analysis_uid, "results.json", ctx.warnings)?;
+            if cached_results_val
+                .as_ref()
+                .is_some_and(|rv| !extract_cached_analysis_reference_with_params(analysis_class, params_val.as_ref(), rv).pairwise.is_empty())
+            {
+                tr.blocking_options.push(String::from("stored pairwise comparisons have no translated live post-test counterpart"));
+                can_run_live = false;
+            }
+        }
 
         let mut result_sheet = if can_run_live
             && let Some(ref tr) = translation
@@ -174,7 +193,8 @@ pub(crate) fn import_external_analyses(
             ctx.promoted_analyses.push(promoted);
             rs
         } else {
-            let reason = build_snapshot_reason(analysis_class, translation.as_ref());
+            let reason =
+                if is_frozen { String::from("frozen in the source file") } else { build_snapshot_reason(analysis_class, translation.as_ref()) };
             let clamped_kind = ctx
                 .warnings
                 .with_scratch(|buf| clamp_title(if analysis_class.is_empty() { "External analysis" } else { analysis_class }, sid.as_str(), buf));
@@ -186,8 +206,13 @@ pub(crate) fn import_external_analyses(
             // Strip leading extension dot so canonical provenance matches `imported:<format_id>`.
             let canonical_format = ".prism".trim_start_matches('.');
             let mut rs = ResultSheet::new_imported(spec, canonical_format, clamped_kind, clamped_reason)?;
+            rs.frozen = is_frozen;
             rs.tabs = import_result_tabs_3hop(zip_index, ctx.id_index, analysis_uid, sheet_obj, ctx.warnings)?.into();
-            if let Some(results_val) = load_analysis_json(zip_index, ctx.id_index, analysis_uid, "results.json", ctx.warnings)? {
+            let results_opt = match cached_results_val {
+                Some(v) => Some(v),
+                None => load_analysis_json(zip_index, ctx.id_index, analysis_uid, "results.json", ctx.warnings)?,
+            };
+            if let Some(results_val) = results_opt {
                 rs.scalars = extract_cached_scalars(&results_val);
             }
             ctx.warnings.push_with(|| {
@@ -206,6 +231,15 @@ pub(crate) fn import_external_analyses(
         doc.add_result_sheet(result_sheet)?;
     }
     Ok(())
+}
+
+fn analysis_kind_has_no_posttests(kind: &AnalysisKind) -> bool {
+    use curvebook_doc::MultiplicityMethod;
+    match kind {
+        AnalysisKind::OneWayAnova(spec) => spec.multiplicity.method == MultiplicityMethod::None,
+        AnalysisKind::FactorialAnova(spec) => spec.multiplicity.method == MultiplicityMethod::None,
+        _ => false,
+    }
 }
 
 fn build_snapshot_reason(analysis_class: &str, translation: Option<&TranslatedAnalysis>) -> String {
@@ -388,6 +422,16 @@ fn import_result_tabs_3hop(
         }
     }
 
+    let total_tabs = ordered_rs.len();
+    if total_tabs > MAX_TABS_PER_ANALYSIS {
+        warnings.push_with(|| {
+            ImportWarning::new(
+                ImportWarningKind::TruncatedMetadata,
+                format!("analyses/{analysis_uid}"),
+                format!("analysis `{analysis_uid}` has {total_tabs} result tabs; imported first {MAX_TABS_PER_ANALYSIS} of {total_tabs} tabs"),
+            )
+        });
+    }
     let mut tabs = Vec::new();
     for (tab_idx, (rs_uid, fallback_title)) in ordered_rs.into_iter().take(MAX_TABS_PER_ANALYSIS).enumerate() {
         let Some(tab) = load_single_result_tab(zip_index, id_index, analysis_uid, &rs_uid, fallback_title.as_deref(), tab_idx, warnings)? else {
@@ -666,22 +710,30 @@ fn load_single_result_tab(
         .unwrap_or_else(|| format!("Tab {}", tab_idx + 1));
 
     let has_row_titles = view_sheet.table.row_titles_data_set.is_some();
-    let mut headers = resolve_view_column_headers(zip_index, id_index, &view_sheet)?;
+    let ResolvedViewColumns { mut headers, series_x, total_declared_cols } = resolve_view_column_headers(zip_index, id_index, &view_sheet)?;
     let max_csv_cols = records.iter().map(Vec::len).max().unwrap_or(0);
     let data_col_start = usize::from(has_row_titles);
-    let inferred_data_cols = max_csv_cols.saturating_sub(data_col_start);
-    let col_count = headers.len().max(inferred_data_cols).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
+    let series_col_offset = usize::from(series_x.is_some());
+    let inferred_data_cols = max_csv_cols.saturating_sub(data_col_start).saturating_add(series_col_offset);
+    let raw_col_count = total_declared_cols.max(headers.len()).max(inferred_data_cols);
+    let col_count = raw_col_count.clamp_or_lo(1, MAX_RESULT_TAB_COLS);
     while headers.len() < col_count {
         headers.push(default_column_label(headers.len()));
     }
     headers.truncate(col_count);
 
+    let total_rows = records.len();
     let mut row_labels = Vec::new();
     let mut rows = Vec::new();
-    for rec in records.iter().take(MAX_RESULT_TAB_ROWS) {
+    for (r_idx, rec) in records.iter().take(MAX_RESULT_TAB_ROWS).enumerate() {
         let label = if has_row_titles { rec.first().map(|s| s.trim().to_owned()).unwrap_or_default() } else { String::new() };
         let mut cells = Vec::with_capacity(col_count);
-        for c in 0..col_count {
+        if let Some((start, step)) = series_x {
+            let x_val = start + (r_idx as f64) * step;
+            cells.push(if x_val.is_finite() { ResultCell::Number { value: x_val, prefix: None, units: None } } else { ResultCell::Empty });
+        }
+        let csv_cols_to_read = col_count.saturating_sub(series_col_offset);
+        for c in 0..csv_cols_to_read {
             let token = rec.get(data_col_start + c).map(String::as_str).unwrap_or("").trim();
             cells.push(parse_result_cell_token(token));
         }
@@ -691,6 +743,29 @@ fn load_single_result_tab(
 
     let tab_id = format!("imported-tab-{}", tab_idx + 1);
     let clamped_title = warnings.with_scratch(|buf| clamp_title(&tab_title, &tab_id, buf));
+    let mut footnotes = vec![String::from("Imported read-only cached result table from external `.prism` archive.")];
+    if total_rows > MAX_RESULT_TAB_ROWS {
+        let note = format!("Showing first {MAX_RESULT_TAB_ROWS} of {total_rows} rows (truncated at import limit).");
+        footnotes.push(note.clone());
+        warnings.push_with(|| {
+            ImportWarning::new(
+                ImportWarningKind::TruncatedMetadata,
+                format!("analyses/{analysis_uid}/result_sheets/{rs_uid}"),
+                format!("result tab `{clamped_title}`: {note}"),
+            )
+        });
+    }
+    if raw_col_count > MAX_RESULT_TAB_COLS {
+        let note = format!("Showing first {MAX_RESULT_TAB_COLS} of {raw_col_count} columns (truncated at import limit).");
+        footnotes.push(note.clone());
+        warnings.push_with(|| {
+            ImportWarning::new(
+                ImportWarningKind::TruncatedMetadata,
+                format!("analyses/{analysis_uid}/result_sheets/{rs_uid}"),
+                format!("result tab `{clamped_title}`: {note}"),
+            )
+        });
+    }
     Ok(Some(ResultTab {
         id: tab_id,
         title: clamped_title,
@@ -698,7 +773,7 @@ fn load_single_result_tab(
         column_headers: headers,
         row_labels,
         rows,
-        footnotes: vec![String::from("Imported read-only cached result table from external `.prism` archive.")],
+        footnotes,
     }))
 }
 
@@ -739,16 +814,33 @@ pub(super) fn resolve_data_format_width(data_format: Option<&str>, replicates_co
     }
 }
 
+struct ResolvedViewColumns {
+    headers: Vec<String>,
+    series_x: Option<(f64, f64)>,
+    total_declared_cols: usize,
+}
+
 fn resolve_view_column_headers(
     zip_index: &mut ZipIndex<'_>,
     id_index: &ArchiveIdIndex,
     view_sheet: &ExternalDataSheetJson,
-) -> Result<Vec<String>, FormatError> {
+) -> Result<ResolvedViewColumns, FormatError> {
     let mut headers = Vec::new();
+    let mut series_x: Option<(f64, f64)> = None;
+    let mut total_cols = 0_usize;
     if let Some(x_uid) = view_sheet.table.x_data_set.as_deref() {
         let x_meta = read_dataset_meta(zip_index, id_index, x_uid)?;
         let x_width = resolve_view_x_width(view_sheet.table.x_data_set_format.as_deref(), x_meta.as_ref());
-        if x_width > 0 {
+        if x_width == 0
+            && let Some(ref ds) = x_meta
+            && let Some(rep) = ds.replicates.first()
+            && let (Some(start), Some(step)) = (rep.start_value, rep.interval)
+        {
+            series_x = Some((start, step));
+            total_cols = total_cols.saturating_add(1);
+            headers.push(ds.title_plain.clone().unwrap_or_else(|| String::from("X")));
+        } else if x_width > 0 {
+            total_cols = total_cols.saturating_add(x_width);
             let x_title = x_meta.and_then(|ds| ds.title_plain).unwrap_or_else(|| String::from("X"));
             headers.push(x_title.clone());
             if x_width == 2 && headers.len() < MAX_RESULT_TAB_COLS {
@@ -757,17 +849,19 @@ fn resolve_view_column_headers(
         }
     }
     let data_fmt_width = resolve_data_format_width(view_sheet.table.data_format.as_deref(), view_sheet.table.replicates_count);
-    for (idx, ds_uid) in view_sheet.table.data_sets.iter().take(MAX_RESULT_TAB_COLS).enumerate() {
-        if headers.len() >= MAX_RESULT_TAB_COLS {
-            break;
-        }
+    for (idx, ds_uid) in view_sheet.table.data_sets.iter().enumerate() {
         let ds_meta = read_dataset_meta(zip_index, id_index, ds_uid)?;
-        let width = ds_meta.as_ref().map(|ds| ds.replicates.len()).filter(|&n| n > 0).unwrap_or(data_fmt_width).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
+        let width = ds_meta.as_ref().map(|ds| ds.replicates.len()).filter(|&n| n > 0).unwrap_or(data_fmt_width).max(1);
+        total_cols = total_cols.saturating_add(width);
+        if headers.len() >= MAX_RESULT_TAB_COLS {
+            continue;
+        }
+        let capped_w = width.min(MAX_RESULT_TAB_COLS);
         let title = ds_meta.and_then(|ds| ds.title_plain).unwrap_or_else(|| default_column_label(idx));
-        if width <= 1 {
+        if capped_w <= 1 {
             headers.push(title);
         } else {
-            for s in 0..width {
+            for s in 0..capped_w {
                 if headers.len() >= MAX_RESULT_TAB_COLS {
                     break;
                 }
@@ -775,7 +869,7 @@ fn resolve_view_column_headers(
             }
         }
     }
-    Ok(headers)
+    Ok(ResolvedViewColumns { headers, series_x, total_declared_cols: total_cols })
 }
 
 fn parse_result_cell_token(token: &str) -> ResultCell {

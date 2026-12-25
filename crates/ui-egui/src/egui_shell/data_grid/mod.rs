@@ -28,7 +28,7 @@ use crate::UiApp;
 use super::{FrameInspectMeta, LayoutMetrics, PendingUiIntents, Tokens};
 
 pub use headers::column_design_hint_tag;
-pub use inline_edit::commit_standard_inline_edit;
+pub use inline_edit::{commit_standard_inline_edit, take_active_grid_inline_edit_intents};
 pub use multi_archetype::build_duplicate_column_intent_for_col;
 pub(in crate::egui_shell) use shared::{
     LinkedRegionIssue, ScrollCellTarget, effective_column_display_decimals, format_cell_into_with_decimals, is_linked_region_broken,
@@ -89,6 +89,9 @@ pub struct ColumnGridEguiState {
     pub scroll_offset_pt: Vec2,
     pub row_titles_collapsed: bool,
     pub inline_edit: Option<GridInlineEditBuffer>,
+    /// Draft of the most recently committed inline edit, exactly as typed. A host that blocks the
+    /// commit (a background run is active) reopens the editor with it.
+    pub last_committed_edit: Option<GridInlineEditBuffer>,
     pub(crate) factor_title_edit: Option<headers::FactorTitleEditBuffer>,
     pub active_link_popover: Option<LinkedRegionPopover>,
     pub(super) context_menu: Option<shared::ContextMenuState>,
@@ -113,6 +116,7 @@ impl Default for ColumnGridEguiState {
             scroll_offset_pt: Vec2::ZERO,
             row_titles_collapsed: false,
             inline_edit: None,
+            last_committed_edit: None,
             factor_title_edit: None,
             active_link_popover: None,
             context_menu: None,
@@ -154,11 +158,40 @@ impl ColumnGridEguiState {
     /// [`multi_archetype`] `aux_edit` / X-selection state stale for reset.
     pub(crate) fn clear_ephemeral_state(&mut self) {
         self.inline_edit = None;
+        self.last_committed_edit = None;
         self.factor_title_edit = None;
         self.active_link_popover = None;
         self.context_menu = None;
         self.aux_reset_epoch = self.aux_reset_epoch.wrapping_add(1);
     }
+}
+
+/// Resolve the active X/Time selection bounds `(r0, r1, s0, s1)` for `ds` from cached grid aux
+/// state or `app.grid.active_x_cell_for_sheet`, clamped to valid sheet dimensions (`CB-1830`).
+#[must_use]
+pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(
+    ctx: &egui::Context,
+    app: &UiApp,
+    ds: &curvebook_doc::DataSheet,
+) -> Option<(usize, usize, usize, usize)> {
+    let max_row = ds.archetype.row_count().checked_sub(1)?;
+    let x_subs = match &ds.archetype {
+        TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
+        TableArchetype::Survival(_) => 1,
+        _ => return None,
+    };
+    let max_sub = x_subs.saturating_sub(1);
+    for pane_salt in ["primary", "secondary"] {
+        let aux_id = egui::Id::unique(("r15_4_multi_grid_aux", pane_salt, ds.id.as_str()));
+        if let Some((r0, r1, s0, s1)) = ctx.data(|d| d.get_temp::<shared::MultiGridAuxState>(aux_id).and_then(|a| a.selected_x_bounds()))
+            && r0 <= max_row
+            && s0 <= max_sub
+        {
+            return Some((r0, r1.min(max_row), s0, s1.min(max_sub)));
+        }
+    }
+    let (xr, xs) = app.grid.active_x_cell_for_sheet(&ds.id)?;
+    (xr <= max_row && xs <= max_sub).then_some((xr, xr, xs, xs))
 }
 
 #[cfg(test)]

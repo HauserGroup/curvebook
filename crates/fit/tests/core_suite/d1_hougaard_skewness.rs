@@ -196,3 +196,52 @@ fn single_param_ode_profile_ci_respects_sweep_order_and_cancellation() {
         .unwrap_err();
     assert!(matches!(err, FitError::Cancelled));
 }
+
+#[test]
+fn hougaard_g1_stays_accurate_when_location_parameter_is_near_zero() {
+    use curvebook_doc::{ChecklistStatus, NonlinearFitSpec};
+
+    // CB-1548 probe: 3PL sigmoid with Top = 100, LogEC50 = 0, 21 points, sigma ~ 3.
+    // Varying Bottom from 2.0 down to 1e-6 must not corrupt Hougaard skewness across parameters
+    // or trigger a false "Strong parameter nonlinearity" warning.
+    let model = get_builtin_model("log_agonist_vs_response_3pl").unwrap();
+    let xs: Vec<f64> = (0..21).map(|i| -3.0 + 0.3 * f64::from(i)).collect();
+    // Deterministic zero-mean noise with sample SD ~ 3.0.
+    let noise: [f64; 21] = [-2.4, 3.1, -1.8, 2.7, -3.3, 1.5, -0.9, 3.8, -2.6, 0.7, 2.2, -3.5, 1.9, -1.4, 2.9, -2.1, 3.0, -0.6, -2.8, 1.7, -1.0];
+    let cfg = SolverConfig {
+        method: FitMethod::LeastSquares,
+        weighting: WeightingScheme::None,
+        convergence_strictness: ConvergenceStrictness::Strict,
+        compute_hougaard: true,
+        compute_profile_ci: false,
+        compute_bands: false,
+        compute_runs_test: false,
+        ..SolverConfig::default()
+    };
+
+    let make_ys =
+        |bottom: f64| -> Vec<f64> { xs.iter().zip(noise).map(|(&x, e)| bottom + (100.0 - bottom) / (1.0 + 10.0_f64.powf(-x)) + e).collect() };
+
+    let fit_base = fit_with(model.as_ref(), &[series_xy(0, "Base", &xs, &make_ys(2.0))], &cfg);
+    let fit_near_zero = fit_with(model.as_ref(), &[series_xy(0, "NearZero", &xs, &make_ys(1e-6))], &cfg);
+    assert_eq!(fit_base.status, FitStatus::Converged);
+    assert_eq!(fit_near_zero.status, FitStatus::Converged);
+
+    for name in ["Bottom", "Top", "LogEC50"] {
+        let g_base = find_param(&fit_base, name).hougaard_g1;
+        let g_near = find_param(&fit_near_zero, name).hougaard_g1;
+        assert!(g_near.is_finite() && g_near.abs() < 0.25, "{name}: near-zero g1={g_near} (baseline={g_base})");
+        assert!((g_near - g_base).abs() < 0.05, "{name}: near-zero g1={g_near} diverged from baseline g1={g_base}");
+    }
+
+    // End-to-end result sheet must not emit a false "Strong parameter nonlinearity" warning.
+    let sheet = crate::common::xy_sheet_single("xy-hnear", "NearZeroBottom", "A", &xs, &make_ys(1e-6));
+    let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_3pl");
+    nl.profile_likelihood_ci = false;
+    let res = crate::common::exec_nl(&sheet, nl);
+    assert!(
+        !res.checklist.iter().any(|c| c.status != ChecklistStatus::Pass && c.assumption.contains("nonlinearity")),
+        "unexpected nonlinearity warning: {:?}",
+        res.checklist
+    );
+}

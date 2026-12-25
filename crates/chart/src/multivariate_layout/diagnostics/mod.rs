@@ -33,6 +33,37 @@ pub(super) use residuals_qq::{compile_lognormal_qq_plot, compile_normal_qq_plot,
 pub(super) use roc_forest::{compile_forest_plot, compile_roc_curve};
 pub(super) use volcano_ba::{compile_bland_altman, compile_volcano};
 
+pub(super) fn volcano_thresholds(spec: &curvebook_doc::GraphSpec, is_difference_units: bool) -> (Option<(f64, f64)>, f64) {
+    let volc = &spec.volcano;
+    let cuts = match (volc.fc_lower, volc.fc_upper) {
+        (Some(lo), Some(hi)) if lo.abs() <= 1e-12 && hi.abs() <= 1e-12 => None,
+        (Some(lo), Some(hi)) => Some((lo, hi)),
+        (Some(lo), None) if lo.abs() <= 1e-12 => None,
+        (Some(lo), None) => Some((-lo.abs(), lo.abs())),
+        (None, Some(hi)) if hi.abs() <= 1e-12 => None,
+        (None, Some(hi)) => Some((-hi.abs(), hi.abs())),
+        (None, None) => {
+            let mut fc_cuts: Vec<f64> = spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
+            fc_cuts.sort_by(f64::total_cmp);
+            match fc_cuts.as_slice() {
+                [neg, pos, ..] => Some((*neg, *pos)),
+                [one] => Some((-one.abs(), one.abs())),
+                [] => (!is_difference_units).then_some((-1.0, 1.0)),
+            }
+        }
+    };
+    let p_cut = spec.y_axis.thresholds.first().map_or_else(|| -(0.05_f64.log10()), |t| t.value);
+    (cuts, p_cut)
+}
+
+/// Resolve the active volcano-plot fold-change cutoffs `(lower, upper)` matching the exact
+/// rendering logic (including `(Some(0.0), Some(0.0))` meaning explicit no cutoff; `CB-1808`).
+#[must_use]
+pub fn resolve_volcano_fc_cutoffs(graph: &GraphSheet, doc: &ProjectDocument) -> Option<(f64, f64)> {
+    let is_diff = volcano_ba::volcano_is_difference_units(graph, doc);
+    volcano_thresholds(&graph.spec, is_diff).0
+}
+
 use crate::scene::{ChartWarning, SourceCellId};
 
 // ============================================================================
@@ -176,7 +207,14 @@ fn ols_residuals(pairs: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let my = pairs.iter().map(|p| p.1).sum::<f64>() / nf;
     let sxx = pairs.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum::<f64>();
     let sxy = pairs.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>();
-    let slope = if sxx > 1e-12 { sxy / sxx } else { 0.0 };
+    let x_scale_sq = pairs.iter().map(|p| p.0 * p.0).fold(0.0_f64, f64::max);
+    let sxx_tol = x_scale_sq * f64::EPSILON * f64::EPSILON;
+    let slope = if sxx.is_finite() && sxx > sxx_tol {
+        let s = sxy / sxx;
+        if s.is_finite() { s } else { 0.0 }
+    } else {
+        0.0
+    };
     let intercept = my - slope * mx;
     pairs
         .iter()
@@ -335,23 +373,42 @@ fn resolve_analysis_source_data_sheet<'a>(res: &ResultSheet, graph: &GraphSheet,
         .or_else(|| crate::resolve_data_sheet_or_upstream(doc, &graph.spec.primary_source_sheet_id))
 }
 
+fn is_subcolumn_series_label(label: &str, base_title: &str) -> bool {
+    !base_title.is_empty()
+        && label
+            .strip_prefix(base_title)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn resolve_selected_dataset_from_seen(res: &ResultSheet, graph: &GraphSheet, doc: &ProjectDocument, seen: &[String]) -> Option<String> {
     let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let mut fallback_offset = 0usize;
     if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
         let desired_title = match &ds.archetype {
             TableArchetype::Column(col) => col.data_sets.get(ds_idx).map(|d| d.title.as_str()),
             TableArchetype::Grouped(g) => g.data_sets.get(ds_idx).map(|d| d.title.as_str()),
-            TableArchetype::Xy(xy) => xy.data_sets.get(ds_idx).map(|d| d.title.as_str()),
+            TableArchetype::Xy(xy) => {
+                if matches!(&res.analysis.kind, AnalysisKind::DescriptiveStats(desc) if desc.include_x_column) {
+                    let x_title = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
+                    fallback_offset = seen.iter().take_while(|s| s.as_str() == x_title || is_subcolumn_series_label(s, x_title)).count();
+                }
+                xy.data_sets.get(ds_idx).map(|d| d.title.as_str())
+            }
             TableArchetype::MultipleVariables(mv) => mv.variables.get(ds_idx).map(|v| v.title.as_str()),
             _ => None,
         };
-        if let Some(title) = desired_title
-            && seen.iter().any(|s| s == title)
-        {
-            return Some(title.to_owned());
+        if let Some(title) = desired_title {
+            if let Some(exact) = seen.iter().find(|s| s.as_str() == title) {
+                return Some(exact.clone());
+            }
+            if let Some(subcol) = seen.iter().find(|s| is_subcolumn_series_label(s, title)) {
+                return Some(subcol.clone());
+            }
         }
     }
-    seen.get(ds_idx).or_else(|| seen.first()).cloned()
+    let fallback_slice = seen.get(fallback_offset..).filter(|s| !s.is_empty()).unwrap_or(seen);
+    fallback_slice.get(ds_idx).or_else(|| fallback_slice.first()).cloned()
 }
 
 fn selected_dataset_label_in_tab(

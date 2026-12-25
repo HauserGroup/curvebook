@@ -1,8 +1,8 @@
 use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GroupedTable, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
 
 use super::gallery::{
-    clone_override_replicates_capability, dispatch_sample_by_index, dispatch_sample_creation, dispatch_sample_creation_from,
-    ensure_clone_source_default, format_clone_pipeline_summary, sync_clone_replicates_for_source,
+    dispatch_sample_by_index, dispatch_sample_creation, dispatch_sample_creation_from, ensure_clone_source_default, format_clone_pipeline_summary,
+    info_override_capability, sync_clone_replicates_for_source,
 };
 use super::hero_recent::dispatch_welcome_primary_action;
 use super::*;
@@ -254,8 +254,20 @@ fn clone_override_replicates_capabilities_sync_summary_and_dispatch() {
 
     state.schema.clone_override_replicates = true;
     state.schema.clone_override_replicates_count = 6;
-    let summary = format_clone_pipeline_summary(app.document(), &state.schema, "en");
+    let xy_info = super::gallery::CloneExternalDonorInfo::from_data_sheet(app.document().data_sheet(&SheetId::new("xy-4")).unwrap());
+    let summary = format_clone_pipeline_summary(Some(&xy_info), &state.schema, "en");
     assert!(summary.contains("Replicates: 6"), "summary={summary}");
+
+    // CB-1526: external donor summary uses the external donor info even when the ID is absent from the active document.
+    let ext_donor = super::gallery::CloneExternalDonorInfo {
+        sheet_id: SheetId::new("ext-xy-99"),
+        title: String::from("External XY"),
+        kind: TableKind::Xy,
+        subcolumn_mode: Some(SubcolumnMode::RawReplicates(3)),
+        nested_units: None,
+    };
+    let ext_summary = format_clone_pipeline_summary(Some(&ext_donor), &state.schema, "en");
+    assert!(ext_summary.contains("Replicates: 6"), "ext_summary={ext_summary}");
 
     let mut intents = PendingUiIntents::new();
     dispatch_welcome_primary_action(&app, &mut state, 1, &mut intents);
@@ -269,24 +281,38 @@ fn clone_override_replicates_capabilities_sync_summary_and_dispatch() {
         .expect("clonePipeline intent");
     assert_eq!(cp["override_replicates"], json!(6));
 
-    // Column table rejects override and forces clone_override_replicates = false.
+    // CB-1529: test production `info_override_capability` across Column, Grouped, and Nested donors.
     let col_ds = app.document().data_sheet(&SheetId::new("col-1")).unwrap();
+    let col_info = super::gallery::CloneExternalDonorInfo::from_data_sheet(col_ds);
     state.schema.clone_source_sheet_id = Some(col_ds.id.clone());
     sync_clone_replicates_for_source(&mut state.schema, col_ds);
     assert!(!state.schema.clone_override_replicates);
-    assert!(clone_override_replicates_capability(col_ds, true).is_err());
+    assert!(info_override_capability(&col_info, false).is_err());
+    assert_eq!(info_override_capability(&col_info, true), Ok(1..=3));
 
     // Pre-summarized Grouped table requires clear_y_values == true.
     let grp_ds = app.document().data_sheet(&SheetId::new("grp-sum")).unwrap();
-    assert!(clone_override_replicates_capability(grp_ds, false).is_err());
-    assert_eq!(clone_override_replicates_capability(grp_ds, true), Ok(1..=256));
+    let grp_info = super::gallery::CloneExternalDonorInfo::from_data_sheet(grp_ds);
+    assert!(info_override_capability(&grp_info, false).is_err());
+    assert_eq!(info_override_capability(&grp_info, true), Ok(1..=256));
 
     // Nested table initializes from biological unit count and clamps to 2..=64.
     let nest_ds = app.document().data_sheet(&SheetId::new("nest-5")).unwrap();
+    let nest_info = super::gallery::CloneExternalDonorInfo::from_data_sheet(nest_ds);
     state.schema.clone_source_sheet_id = Some(nest_ds.id.clone());
     sync_clone_replicates_for_source(&mut state.schema, nest_ds);
     assert_eq!(state.schema.clone_override_replicates_count, 5);
-    assert_eq!(clone_override_replicates_capability(nest_ds, false), Ok(2..=64));
+    assert_eq!(info_override_capability(&nest_info, false), Ok(2..=64));
+
+    // CB-1523: editing the external donor path without loading blocks clone dispatch.
+    state.clone_donor.external = true;
+    state.clone_donor.path = Some(String::from("/tmp/loaded.curvebook"));
+    state.clone_donor.path_draft = String::from("/tmp/unloaded.curvebook");
+    state.clone_donor.donors = vec![ext_donor.clone()];
+    state.schema.clone_source_sheet_id = Some(ext_donor.sheet_id.clone());
+    assert!(super::gallery::build_clone_pipeline_params(&app, &mut state).is_none());
+    state.clone_donor.path_draft = String::from("/tmp/loaded.curvebook");
+    assert!(super::gallery::build_clone_pipeline_params(&app, &mut state).is_some());
 }
 
 #[test]

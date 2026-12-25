@@ -55,9 +55,9 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     let branch = git_stdout(root, &["symbolic-ref", "--short", "HEAD"]).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| String::from("main"));
     let out_path = root.join(OUT_REL);
-    let fallback_date = std::fs::read_to_string(&out_path)
+    let previous = std::fs::read_to_string(&out_path).unwrap_or_default();
+    let fallback_date = serde_json::from_str::<serde_json::Value>(&previous)
         .ok()
-        .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
         .and_then(|v| v.get("head_date").and_then(serde_json::Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| String::from("1970-01-01T00:00:00Z"));
 
@@ -70,7 +70,7 @@ pub fn run(root: &Path) -> Result<(), String> {
             }
             let log = git_stdout(root, &["log", "--format=%an%x1f%ae%x1f%(trailers:key=Co-authored-by,valueonly=true,separator=%x1f)"])
                 .map_err(|e| format!("contributors: failed to read git log (refusing to overwrite {OUT_REL}): {e}"))?;
-            let (total, unattr, entries) = summarize_log(&log, &overrides);
+            let (total, unattr, entries) = summarize_log(&log, &overrides, &listed_logins(&previous));
             (sha, date, total, unattr, entries)
         }
         Ok(_) => return Err(format!("contributors: `git rev-parse --verify HEAD` returned empty SHA (refusing to overwrite {OUT_REL})")),
@@ -148,17 +148,49 @@ pub fn parse_people_toml(text: &str) -> BTreeMap<String, PersonOverride> {
     map
 }
 
+/// Logins credited in an earlier `contributors.json`, in lower case.
+fn listed_logins(json: &str) -> BTreeSet<String> {
+    let parsed = serde_json::from_str::<serde_json::Value>(json).unwrap_or_default();
+    let entries = parsed.get("contributors").and_then(serde_json::Value::as_array);
+    entries.into_iter().flatten().filter_map(|c| c.get("login")?.as_str().map(str::to_ascii_lowercase)).collect()
+}
+
+/// Split one log line into the author and co-authors as `(name, email)`.
+fn log_line_people(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut fields = line.split('\x1f');
+    let author = (fields.next().map_or("", str::trim), fields.next().map_or("", str::trim));
+    std::iter::once(author).chain(fields.filter(|s| !s.trim().is_empty()).map(parse_coauthor))
+}
+
+/// Map each lower-case name whose GitHub login is certain to that login: names used with a GitHub
+/// noreply address, those logins themselves, and logins in `people.toml` or the earlier roster.
+/// A name used by two accounts maps to `None`.
+fn known_authors(log: &str, overrides: &BTreeMap<String, PersonOverride>, listed: &BTreeSet<String>) -> BTreeMap<String, Option<String>> {
+    let mut known: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut logins: BTreeSet<String> = overrides.keys().chain(listed).cloned().collect();
+    for (name, email) in log.lines().flat_map(log_line_people) {
+        if let Some(login) = noreply_login(email) {
+            let slot = known.entry(name.to_ascii_lowercase()).or_insert_with(|| Some(login.clone()));
+            if slot.as_ref().is_some_and(|prev| *prev != login) {
+                *slot = None;
+            }
+            logins.insert(login);
+        }
+    }
+    known.extend(logins.into_iter().map(|login| (login.clone(), Some(login))));
+    known
+}
+
 #[must_use]
-pub fn summarize_log(log: &str, overrides: &BTreeMap<String, PersonOverride>) -> (usize, usize, Vec<ContributorEntry>) {
+pub fn summarize_log(log: &str, overrides: &BTreeMap<String, PersonOverride>, listed: &BTreeSet<String>) -> (usize, usize, Vec<ContributorEntry>) {
+    let known = known_authors(log, overrides, listed);
     let (mut counts, mut total, mut unattributed): (BTreeMap<String, (String, usize)>, usize, usize) = (BTreeMap::new(), 0, 0);
     for line in log.lines().filter(|l| !l.trim().is_empty()) {
         total += 1;
-        let mut fields = line.split('\x1f');
-        let name = fields.next().map_or("", str::trim);
-        let email = fields.next().map_or("", str::trim);
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        for (n, e) in std::iter::once((name, email)).chain(fields.filter(|s| !s.trim().is_empty()).map(parse_coauthor)) {
-            if let Some(login) = resolve_github_login(n, e, overrides)
+        for (name, email) in log_line_people(line) {
+            // CB-1996: a one-word author name is not credited as a GitHub account unless it is known to be one.
+            if let Some(login) = noreply_login(email).or_else(|| known.get(&name.to_ascii_lowercase()).cloned().flatten())
                 && seen.insert(login.to_ascii_lowercase())
             {
                 counts.entry(login.to_ascii_lowercase()).or_insert_with(|| (login, 0)).1 += 1;
@@ -194,17 +226,17 @@ fn parse_coauthor(raw: &str) -> (&str, &str) {
     (s, "")
 }
 
-fn resolve_github_login(name: &str, email: &str, overrides: &BTreeMap<String, PersonOverride>) -> Option<String> {
-    let is_handle = |s: &str| {
-        !s.is_empty() && s.len() <= 39 && !s.starts_with('-') && !s.ends_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    };
-    if let Some(local) = email.to_ascii_lowercase().strip_suffix("@users.noreply.github.com") {
-        let login = local.rsplit('+').next().unwrap_or(local);
-        if is_handle(login) {
-            return Some(login.to_owned());
-        }
-    }
-    (is_handle(name) || overrides.contains_key(&name.to_ascii_lowercase())).then(|| name.to_owned())
+/// GitHub login encoded in a `users.noreply.github.com` address, in lower case.
+fn noreply_login(email: &str) -> Option<String> {
+    let lower = email.to_ascii_lowercase();
+    let local = lower.strip_suffix("@users.noreply.github.com")?;
+    let login = local.rsplit('+').next().unwrap_or(local);
+    let is_handle = !login.is_empty()
+        && login.len() <= 39
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    is_handle.then(|| login.to_owned())
 }
 
 #[must_use]
@@ -248,6 +280,8 @@ pub fn render_contributors_json(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{ContributorEntry, parse_cargo_repo_slug, parse_people_toml, render_contributors_json, run, summarize_log};
     use crate::scan_util::test_support::TestDir;
 
@@ -255,17 +289,17 @@ mod tests {
     fn overrides_repo_slug_log_summary_and_fail_closed_git_guards() {
         let overrides =
             parse_people_toml("[people.ada-lovelace]\nreal_name = \"Ada Lovelace\"\ndisplay_name = \"Ada\"\n\n[people.quiet-dev]\nunlisted = true\n");
-        let log = "Ada Lovelace\x1f12345+ada-lovelace@users.noreply.github.com\x1fAda Lovelace <12345+ada-lovelace@users.noreply.github.com>\x1fGrace Hopper <42+grace-hopper@users.noreply.github.com>\nAda Lovelace\x1fada-lovelace@users.noreply.github.com\nQuiet\x1f999+quiet-dev@users.noreply.github.com\nLocal User\x1flocal@example.org\n";
-        let (total, unattributed, entries) = summarize_log(log, &overrides);
+        let log = "Ada Lovelace\x1f12345+ada-lovelace@users.noreply.github.com\x1fAda Lovelace <12345+ada-lovelace@users.noreply.github.com>\x1fGrace Hopper <42+grace-hopper@users.noreply.github.com>\nAda Lovelace\x1fada-lovelace@users.noreply.github.com\nQuiet\x1f999+quiet-dev@users.noreply.github.com\nLocal User\x1flocal@example.org\nAnna\x1fanna@example.org\nada-lovelace\x1fada@example.org\n";
+        let (total, unattributed, entries) = summarize_log(log, &overrides, &BTreeSet::new());
         assert_eq!(
             (total, unattributed, &entries),
             (
-                4,
-                1,
+                6,
+                2,
                 &vec![
                     ContributorEntry {
                         login: "ada-lovelace".into(),
-                        commits: 2,
+                        commits: 3,
                         display_name: Some("Ada".into()),
                         real_name: Some("Ada Lovelace".into())
                     },
@@ -317,5 +351,15 @@ mod tests {
         let unborn = TestDir::git_repo("contributors-unborn");
         run(unborn.path()).unwrap();
         assert!(std::fs::read_to_string(unborn.join("contributors/contributors.json")).unwrap().contains("\"commits\": 0"));
+    }
+
+    #[test]
+    fn known_authors_keep_their_credit_on_commits_with_an_ordinary_email() {
+        let log = "ada-l\x1f1+ada-l@users.noreply.github.com\nada-l\x1fa@example.org\nAda Lovelace\x1f1+ada-l@users.noreply.github.com\nada lovelace\x1fa@example.org\ngrace-h\x1fg@example.org\nAnna\x1fanna@example.org\nSam\x1f2+sam-a@users.noreply.github.com\nSam\x1f3+sam-b@users.noreply.github.com\nSam\x1fs@example.org\n";
+        let listed = ["grace-h".to_owned()].into();
+        let (total, unattributed, entries) = summarize_log(log, &parse_people_toml(""), &listed);
+        let counts: Vec<(&str, usize)> = entries.iter().map(|e| (e.login.as_str(), e.commits)).collect();
+        // `Anna` is an unknown one-word name; `Sam` belongs to two accounts. Neither is guessed.
+        assert_eq!((total, unattributed, counts), (9, 2, vec![("ada-l", 4), ("grace-h", 1), ("sam-a", 1), ("sam-b", 1)]));
     }
 }

@@ -22,8 +22,7 @@ use crate::egui_shell::manage_vars_modal::render_manage_vars_modal;
 use crate::egui_shell::power_studio::render_power_studio_modal;
 use crate::egui_shell::stat_anova_modal::render_one_way_anova_modal;
 use crate::egui_shell::stats_modals::{
-    render_analyze_sheet_modal, render_change_data_analyzed_modal, render_dialogs_r9_modal, render_duplicate_analysis_modal,
-    render_result_viewer_modal, render_stat_params_modal,
+    render_analyze_sheet_modal, render_change_data_analyzed_modal, render_dialogs_r9_modal, render_duplicate_analysis_modal, render_stat_params_modal,
 };
 use crate::egui_shell::status_footer::{StatusFooterContext, render_status_footer};
 use crate::egui_shell::top_chrome::{TopChromeContext, TopChromeLiveViews, render_top_chrome};
@@ -391,7 +390,6 @@ pub fn render_egui_shell_frame_with_host(
                 ActiveDialog::RandomizeGroups | ActiveDialog::RandomSampleRows { .. } | ActiveDialog::SimulateDistributions => {
                     record_modal!(render_dialogs_r9_modal(&ctx, app, &mut views.stats_modals, &tokens, meta, intents))
                 }
-                ActiveDialog::ResultViewer { .. } => record_modal!(render_result_viewer_modal(&ctx, app, &tokens, meta, intents)),
                 _ => record_modal!(render_stat_params_modal(&ctx, app, &mut views.stats_modals, &tokens, meta, intents)),
             };
             if !st_rep.resolved_test_banner.is_empty() {
@@ -576,7 +574,6 @@ fn handle_shell_global_shortcuts(
                 | "project.open"
                 | "file.open"
                 | "file.save"
-                | "file.saveAs"
                 | "file.save_as"
                 | "window.new"
                 | "window.close"
@@ -636,13 +633,13 @@ fn handle_shell_global_shortcuts(
             "ui.palette.open" => intents.push(UiIntent::SetPaletteOpen { open: true }),
             "sheet.createData" => intents.push(UiIntent::SetLauncherOpen { open: true }),
             "edit.redo" => {
-                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                let has_pending = views.has_pending_edit(app.document());
                 if !has_pending && app.session().redo_depth() > 0 {
                     intents.push_engine("edit.redo", json!({}));
                 }
             }
             "edit.undo" => {
-                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                let has_pending = views.has_pending_edit(app.document());
                 if app.session().undo_depth() > 0 || has_pending {
                     intents.push_engine("edit.undo", json!({}));
                 }
@@ -675,11 +672,27 @@ fn handle_shell_global_shortcuts(
             "ui.split.toggle" => intents.push_ui("ui.split.toggle", json!({})),
             "ui.pane.cycle" => intents.push_ui("ui.pane.cycle", m.params),
             other => {
-                let resolved_params = if m.params.is_null() { contextual_command_params(app, other) } else { m.params };
-                if UI_COMMANDS.iter().any(|spec| spec.id == other) || other.starts_with("ui.") || other.starts_with("app.") {
-                    intents.push_ui(other, resolved_params);
-                } else if cmd::registry().get(other).is_some() {
-                    intents.push_engine(other, resolved_params);
+                let is_ui = UI_COMMANDS.iter().any(|spec| spec.id == other) || other.starts_with("ui.") || other.starts_with("app.");
+                let empty_params = m.params.is_null() || m.params.as_object().is_some_and(serde_json::Map::is_empty);
+                if empty_params && let Some(route) = crate::egui_shell::command_palette::resolve_shell_command_route(app, other, is_ui) {
+                    match route {
+                        crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params } => {
+                            intents.push_ui(command_id, params);
+                        }
+                        crate::egui_shell::command_palette::PaletteCommandRoute::EngineCommand { command_id, params } => {
+                            intents.push_engine(command_id, params);
+                        }
+                        crate::egui_shell::command_palette::PaletteCommandRoute::DirectIntent(intent) => {
+                            intents.push(intent);
+                        }
+                    }
+                } else {
+                    let resolved_params = if empty_params { contextual_command_params(app, other) } else { m.params };
+                    if is_ui {
+                        intents.push_ui(other, resolved_params);
+                    } else if cmd::registry().get(other).is_some() {
+                        intents.push_engine(other, resolved_params);
+                    }
                 }
             }
         }
@@ -692,7 +705,7 @@ fn handle_shell_global_shortcuts(
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::CTRL);
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, redo_y_allowed, Modifiers::CTRL, Key::Y)
-        && !views.trailing_studio.has_effective_pending_edit(app.document())
+        && !views.has_pending_edit(app.document())
         && app.session().redo_depth() > 0
     {
         intents.push_engine("edit.redo", json!({}));
@@ -867,4 +880,46 @@ pub fn check_accesskit_scrollbar_non_overlap(update: &egui::accesskit::TreeUpdat
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod shortcut_routing_tests {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_engine::Session;
+
+    use super::handle_shell_global_shortcuts;
+    use crate::UiApp;
+    use crate::egui_shell::{EguiShellViewState, PendingUiIntents, UiIntent};
+
+    #[test]
+    fn custom_shortcut_supplies_active_sheet_via_shell_route_cb1893() {
+        let mut doc = ProjectDocument::default();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+        doc.add_data_sheet(DataSheet::new("d1", "Data", TableArchetype::Column(col)).expect("ds")).expect("add");
+        doc.select_in_navigator(&SheetId::new("d1")).expect("select");
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.shortcuts.set_shortcut("sheet.duplicate", "Cmd+Alt+F8").expect("bind custom shortcut");
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::F8,
+            physical_key: Some(egui::Key::F8),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers { command: true, alt: true, ..egui::Modifiers::NONE },
+        });
+        let views = EguiShellViewState::default();
+        let decision = super::HybridCoexistenceArbiter::evaluate(&app, false);
+        let mut intents = PendingUiIntents::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            handle_shell_global_shortcuts(ui.ctx(), &app, &views, &decision, &mut intents);
+        });
+        out.textures_delta.clear();
+        assert!(
+            intents.intents().iter().any(|it| matches!(it, UiIntent::EngineCommand { command_id, params } if command_id == "sheet.duplicate" && params["sheet_id"] == serde_json::json!("d1"))),
+            "custom shortcut must supply current sheet_id; got {:?}",
+            intents.intents()
+        );
+    }
 }

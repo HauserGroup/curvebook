@@ -447,7 +447,9 @@ fn render_table_display_decimals_section(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     studio_section_header(ui, tokens, tr(locale, "inspector.table.display_decimals"), None, true);
-    let shown_decimals = active_sheet_display_decimals(app, ds, state.table_decimals);
+    let shown_decimals = active_sheet_display_decimals(app, ds, None);
+    state.table_decimals = shown_decimals;
+    super::set_studio_table_decimals(ui.ctx(), None);
     let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
     let dec_enabled = ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none());
     let dec_disabled_reason = (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note"));
@@ -508,7 +510,7 @@ fn render_table_display_decimals_section(
 
     if let Some(opt) = next_opt {
         state.table_decimals = opt;
-        super::set_studio_table_decimals(ui.ctx(), opt);
+        super::set_studio_table_decimals(ui.ctx(), None);
         if let Some(cmd_id) = decimals_cmd_id {
             for payload in build_set_display_decimals_payloads(app, ds, opt) {
                 intents.push_engine(cmd_id, payload);

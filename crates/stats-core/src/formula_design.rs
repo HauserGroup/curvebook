@@ -23,6 +23,10 @@ use curvebook_math::linalg::{DenseMatrix, svd};
 
 use crate::error::StatsError;
 
+mod plan;
+
+use plan::{TermCoding, plan_formula_terms};
+
 /// Maximum number of expanded design-matrix columns allowed by [`compile_formula_design`].
 pub const MAX_FORMULA_DESIGN_COLS: usize = 4_096;
 
@@ -143,6 +147,57 @@ fn projected_single_column_count(pred: &FormulaPredictorColumn<'_>, full_indicat
     }
 }
 
+fn formula_has_main(formula: &ModelFormulaSpec, col: usize) -> bool {
+    formula.terms.contains(&FormulaTerm::Main(col))
+}
+
+fn formula_has_int2(formula: &ModelFormulaSpec, a: usize, b: usize) -> bool {
+    formula.terms.iter().any(|t| matches!(*t, FormulaTerm::Interaction2(u, v) if (u == a && v == b) || (u == b && v == a)))
+}
+
+fn is_categorical_pred(pred: &FormulaPredictorColumn<'_>) -> bool {
+    matches!(pred, FormulaPredictorColumn::Categorical { .. })
+}
+
+fn has_fewer_than_two_levels(pred: &FormulaPredictorColumn<'_>) -> bool {
+    matches!(pred, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() < 2)
+}
+
+fn reduce_cell_indicators_to_contrasts(full_cells: Vec<(String, Vec<f64>)>, coding: CategoricalCoding) -> Vec<(String, Vec<f64>)> {
+    let m = full_cells.len();
+    if m < 2 {
+        return Vec::new();
+    }
+    match coding {
+        CategoricalCoding::SumToZero => {
+            let last_vals = &full_cells[m - 1].1;
+            full_cells
+                .iter()
+                .take(m - 1)
+                .map(|(name, vals)| (name.clone(), vals.iter().zip(last_vals.iter()).map(|(&a, &b)| a - b).collect()))
+                .collect()
+        }
+        CategoricalCoding::ReferenceFirst | CategoricalCoding::ReferenceFirstNoInterceptFull => {
+            let ref_name = full_cells[0].0.clone();
+            full_cells.into_iter().skip(1).map(|(name, vals)| (format!("{name} vs {ref_name}"), vals)).collect()
+        }
+    }
+}
+
+fn checked_mul_budget(a: usize, b: usize) -> Result<usize, StatsError> {
+    if a > MAX_FORMULA_DESIGN_COLS {
+        return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: a as f64 });
+    }
+    if b > MAX_FORMULA_DESIGN_COLS {
+        return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: b as f64 });
+    }
+    let prod = a.checked_mul(b).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
+    if prod > MAX_FORMULA_DESIGN_COLS {
+        return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: prod as f64 });
+    }
+    Ok(prod)
+}
+
 fn validate_formula_design_budget(
     predictors: &[FormulaPredictorColumn<'_>],
     formula: &ModelFormulaSpec,
@@ -152,70 +207,31 @@ fn validate_formula_design_budget(
     let get_pred =
         |idx: usize| -> Result<&FormulaPredictorColumn<'_>, StatsError> { predictors.get(idx).ok_or(StatsError::MissingColumn { index: idx }) };
     let mut projected_cols = usize::from(formula.include_intercept);
-    let mut expanded_first_cat_full = false;
+    let plans = plan_formula_terms(predictors, formula, coding)?;
 
-    for &term in &formula.terms {
+    for (&term, plan) in formula.terms.iter().zip(&plans) {
         let term_cols = match term {
-            FormulaTerm::Main(c) => {
-                let p = get_pred(c)?;
-                let use_full = !formula.include_intercept
-                    && coding == CategoricalCoding::ReferenceFirstNoInterceptFull
-                    && !expanded_first_cat_full
-                    && matches!(p, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() >= 2);
-                if use_full {
-                    expanded_first_cat_full = true;
+            FormulaTerm::Main(_) | FormulaTerm::Interaction2(..) | FormulaTerm::Interaction3(..) => match plan {
+                Some(TermCoding::Blocks(blocks)) => {
+                    let mut total = 0_usize;
+                    for block in blocks {
+                        let mut count = 1_usize;
+                        for &(c, full) in block {
+                            count = checked_mul_budget(count, projected_single_column_count(get_pred(c)?, full))?;
+                        }
+                        total = total.saturating_add(count);
+                    }
+                    total
                 }
-                projected_single_column_count(p, use_full)
-            }
-            FormulaTerm::Interaction2(a, b) => {
-                if a == b {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
+                Some(TermCoding::CellContrasts { factors, .. }) => {
+                    let mut cells = 1_usize;
+                    for &c in factors {
+                        cells = checked_mul_budget(cells, projected_single_column_count(get_pred(c)?, true))?;
+                    }
+                    cells.saturating_sub(1)
                 }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                let ca = projected_single_column_count(pa, false);
-                if ca > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: ca as f64 });
-                }
-                let cb = projected_single_column_count(pb, false);
-                if cb > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cb as f64 });
-                }
-                let prod = ca.checked_mul(cb).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
-                if prod > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: prod as f64 });
-                }
-                prod
-            }
-            FormulaTerm::Interaction3(a, b, c) => {
-                if a == b || a == c || b == c {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
-                }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                let pc = get_pred(c)?;
-                let ca = projected_single_column_count(pa, false);
-                if ca > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: ca as f64 });
-                }
-                let cb = projected_single_column_count(pb, false);
-                if cb > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cb as f64 });
-                }
-                let cc = projected_single_column_count(pc, false);
-                if cc > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cc as f64 });
-                }
-                let cab = ca.checked_mul(cb).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
-                if cab > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cab as f64 });
-                }
-                let cabc = cab.checked_mul(cc).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
-                if cabc > MAX_FORMULA_DESIGN_COLS {
-                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cabc as f64 });
-                }
-                cabc
-            }
+                None => 0,
+            },
             FormulaTerm::Power { column, degree } => {
                 if degree < 2 {
                     return Err(StatsError::InvalidParameter { name: "power_degree", value: f64::from(degree) });
@@ -347,6 +363,56 @@ fn kronecker_columns(left: &[(String, Vec<f64>)], right: &[(String, Vec<f64>)]) 
     Ok(out)
 }
 
+/// Crossed columns of the listed predictors (`true` = full level indicators), or none when any factor
+/// contributes no column. Checking first avoids building a large intermediate product for nothing.
+fn cross_columns(
+    predictors: &[FormulaPredictorColumn<'_>],
+    parts: &[(usize, bool)],
+    coding: CategoricalCoding,
+) -> Result<Vec<(String, Vec<f64>)>, StatsError> {
+    let mut encoded = Vec::with_capacity(parts.len());
+    for &(c, full) in parts {
+        let part = encode_single_column(predictors.get(c).ok_or(StatsError::MissingColumn { index: c })?, coding, full)?;
+        if part.is_empty() {
+            return Ok(Vec::new());
+        }
+        encoded.push(part);
+    }
+    let mut parts = encoded.into_iter();
+    let Some(mut product) = parts.next() else { return Ok(Vec::new()) };
+    for part in parts {
+        product = kronecker_columns(&product, &part)?;
+    }
+    Ok(product)
+}
+
+/// Build the design columns a planned term contributes.
+fn expand_term(
+    predictors: &[FormulaPredictorColumn<'_>],
+    plan: Option<&TermCoding>,
+    coding: CategoricalCoding,
+) -> Result<Vec<(String, Vec<f64>)>, StatsError> {
+    match plan {
+        None => Ok(Vec::new()),
+        Some(TermCoding::Blocks(blocks)) => {
+            let mut out = Vec::new();
+            for block in blocks {
+                out.extend(cross_columns(predictors, block, coding)?);
+            }
+            Ok(out)
+        }
+        Some(TermCoding::CellContrasts { factors, continuous }) => {
+            let cells: Vec<(usize, bool)> = factors.iter().map(|&c| (c, true)).collect();
+            let contrasts = reduce_cell_indicators_to_contrasts(cross_columns(predictors, &cells, coding)?, coding);
+            if continuous.is_empty() || contrasts.is_empty() {
+                return Ok(contrasts);
+            }
+            let slopes: Vec<(usize, bool)> = continuous.iter().map(|&c| (c, false)).collect();
+            kronecker_columns(&contrasts, &cross_columns(predictors, &slopes, coding)?)
+        }
+    }
+}
+
 type CompiledFormulaTerm = (String, Vec<(String, Vec<f64>)>);
 
 fn compile_positive_log_term(
@@ -404,50 +470,19 @@ pub fn compile_formula_design(
 
     let get_pred =
         |idx: usize| -> Result<&FormulaPredictorColumn<'_>, StatsError> { predictors.get(idx).ok_or(StatsError::MissingColumn { index: idx }) };
-    let mut expanded_first_cat_full = false;
+    let plans = plan_formula_terms(predictors, formula, coding)?;
 
-    for &term in &formula.terms {
+    for (&term, plan) in formula.terms.iter().zip(&plans) {
         let col_start = cols.len();
         let (term_name, expanded) = match term {
-            FormulaTerm::Main(c) => {
-                let p = get_pred(c)?;
-                let use_full = !formula.include_intercept
-                    && coding == CategoricalCoding::ReferenceFirstNoInterceptFull
-                    && !expanded_first_cat_full
-                    && matches!(p, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() >= 2);
-                if use_full {
-                    expanded_first_cat_full = true;
-                }
-                (p.name().to_owned(), encode_single_column(p, coding, use_full)?)
-            }
+            FormulaTerm::Main(c) => (get_pred(c)?.name().to_owned(), expand_term(predictors, plan.as_ref(), coding)?),
             FormulaTerm::Interaction2(a, b) => {
-                if a == b {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
-                }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                let ea = encode_single_column(pa, coding, false)?;
-                let eb = encode_single_column(pb, coding, false)?;
-                (format!("{} × {}", pa.name(), pb.name()), kronecker_columns(&ea, &eb)?)
+                (format!("{} × {}", get_pred(a)?.name(), get_pred(b)?.name()), expand_term(predictors, plan.as_ref(), coding)?)
             }
-            FormulaTerm::Interaction3(a, b, c) => {
-                if a == b || a == c || b == c {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
-                }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                let pc = get_pred(c)?;
-                let ea = encode_single_column(pa, coding, false)?;
-                let eb = encode_single_column(pb, coding, false)?;
-                let ec = encode_single_column(pc, coding, false)?;
-                let expanded_i3 = if ea.is_empty() || eb.is_empty() || ec.is_empty() {
-                    Vec::new()
-                } else {
-                    let eab = kronecker_columns(&ea, &eb)?;
-                    kronecker_columns(&eab, &ec)?
-                };
-                (format!("{} × {} × {}", pa.name(), pb.name(), pc.name()), expanded_i3)
-            }
+            FormulaTerm::Interaction3(a, b, c) => (
+                format!("{} × {} × {}", get_pred(a)?.name(), get_pred(b)?.name(), get_pred(c)?.name()),
+                expand_term(predictors, plan.as_ref(), coding)?,
+            ),
             FormulaTerm::Power { column, degree } => {
                 if degree < 2 {
                     return Err(StatsError::InvalidParameter { name: "power_degree", value: f64::from(degree) });
@@ -952,108 +987,5 @@ pub fn assemble_mv_owned_predictors<R>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compiled_design_matrix_numerical_rank_distinguishes_full_rank_and_collinear() {
-        let x1 = [1.0, 2.0, 3.0, 4.0, 5.0];
-        let x2 = [1.0, 4.0, 9.0, 16.0, 25.0];
-        let x_collinear = [5.0, 7.0, 9.0, 11.0, 13.0]; // 2 * x1 + 3
-        let zeros = [0.0; 5];
-
-        let full_preds =
-            [FormulaPredictorColumn::Continuous { name: "x1", values: &x1 }, FormulaPredictorColumn::Continuous { name: "x2", values: &x2 }];
-        let full_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] };
-        // oracle: exact linear-algebraic rank of full-rank, collinear, intercept-only, and zero design matrices
-        let full = compile_formula_design(&full_preds, &full_formula, CategoricalCoding::ReferenceFirst).expect("full rank compile");
-        assert_eq!(full.matrix.ncols(), 3);
-        assert_eq!(full.numerical_rank().expect("full rank svd"), 3);
-
-        let collinear_preds = [
-            FormulaPredictorColumn::Continuous { name: "x1", values: &x1 },
-            FormulaPredictorColumn::Continuous { name: "x_lin", values: &x_collinear },
-        ];
-        let collinear = compile_formula_design(&collinear_preds, &full_formula, CategoricalCoding::ReferenceFirst).expect("collinear compile");
-        assert_eq!(collinear.matrix.ncols(), 3);
-        assert_eq!(collinear.numerical_rank().expect("collinear svd"), 2);
-
-        let intercept_only = ModelFormulaSpec { include_intercept: true, terms: Vec::new() };
-        let intercept_dm = compile_formula_design(&full_preds, &intercept_only, CategoricalCoding::ReferenceFirst).expect("intercept compile");
-        assert_eq!(intercept_dm.numerical_rank().expect("intercept svd"), 1);
-
-        let zero_preds = [FormulaPredictorColumn::Continuous { name: "z", values: &zeros }];
-        let zero_formula = ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0)] };
-        let zero_dm = compile_formula_design(&zero_preds, &zero_formula, CategoricalCoding::ReferenceFirst).expect("zero compile");
-        assert_eq!(zero_dm.numerical_rank().expect("zero svd"), 0);
-    }
-
-    #[test]
-    fn projected_single_column_count_handles_continuous_and_categorical_levels() {
-        let vals = [1.0, 2.0, 3.0];
-        let cont = FormulaPredictorColumn::Continuous { name: "x", values: &vals };
-        assert_eq!(projected_single_column_count(&cont, false), 1);
-        assert_eq!(projected_single_column_count(&cont, true), 1);
-
-        let levels4: Vec<String> = ["A", "B", "C", "D"].iter().map(|s| (*s).to_owned()).collect();
-        let idx = [0, 1, 2, 3];
-        let cat4 = FormulaPredictorColumn::Categorical { name: "g", levels: &levels4, level_indices: &idx };
-        assert_eq!(projected_single_column_count(&cat4, false), 3);
-        assert_eq!(projected_single_column_count(&cat4, true), 4);
-
-        let empty_levels: Vec<String> = Vec::new();
-        let cat0 = FormulaPredictorColumn::Categorical { name: "empty", levels: &empty_levels, level_indices: &[] };
-        assert_eq!(projected_single_column_count(&cat0, false), 0);
-        assert_eq!(projected_single_column_count(&cat0, true), 0);
-
-        let one_level = vec![String::from("only")];
-        let cat1 = FormulaPredictorColumn::Categorical { name: "single", levels: &one_level, level_indices: &[0] };
-        assert_eq!(projected_single_column_count(&cat1, false), 0);
-        assert_eq!(projected_single_column_count(&cat1, true), 1);
-    }
-
-    #[test]
-    fn validate_formula_design_budget_enforces_exact_cap_and_rejects_overflow() {
-        let vals = [1.0, 2.0, 3.0, 4.0];
-        let levels4: Vec<String> = ["A", "B", "C", "D"].iter().map(|s| (*s).to_owned()).collect();
-        let idx4 = [0, 1, 2, 3];
-        let preds = [
-            FormulaPredictorColumn::Categorical { name: "g", levels: &levels4, level_indices: &idx4 },
-            FormulaPredictorColumn::Continuous { name: "x", values: &vals },
-        ];
-        // Intercept (1) + g (3) + x (1) + g:x (3*1) = 8 columns.
-        let formula =
-            ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Interaction2(0, 1)] };
-        assert_eq!(validate_formula_design_budget(&preds, &formula, CategoricalCoding::ReferenceFirst, 4).expect("valid budget"), 8);
-
-        // Exact cap: MAX_FORMULA_DESIGN_COLS + 1 levels -> MAX_FORMULA_DESIGN_COLS reference columns.
-        let cap_levels: Vec<String> = (0..=MAX_FORMULA_DESIGN_COLS).map(|i| format!("L{i}")).collect();
-        let cap_pred = [FormulaPredictorColumn::Categorical { name: "big", levels: &cap_levels, level_indices: &[0] }];
-        let at_cap = ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0)] };
-        assert_eq!(
-            validate_formula_design_budget(&cap_pred, &at_cap, CategoricalCoding::ReferenceFirst, 1).expect("exact cap accepted"),
-            MAX_FORMULA_DESIGN_COLS
-        );
-
-        // One column over cap (adding intercept) must fail with formula_design_columns.
-        let over_cap = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0)] };
-        let err = validate_formula_design_budget(&cap_pred, &over_cap, CategoricalCoding::ReferenceFirst, 1)
-            .expect_err("over-cap formula must be rejected");
-        assert!(matches!(err, StatsError::InvalidParameter { name: "formula_design_columns", .. }));
-
-        // Matrix element budget exceeded must fail with matrix_elements.
-        let elem_err = validate_formula_design_budget(&cap_pred, &at_cap, CategoricalCoding::ReferenceFirst, MAX_MATRIX_ELEMENTS)
-            .expect_err("excess matrix elements must be rejected");
-        assert!(matches!(elem_err, StatsError::InvalidParameter { name: "matrix_elements", .. }));
-
-        // Empty formula (0 columns) must fail with EmptyInput.
-        let empty = ModelFormulaSpec { include_intercept: false, terms: Vec::new() };
-        assert!(matches!(validate_formula_design_budget(&preds, &empty, CategoricalCoding::ReferenceFirst, 4), Err(StatsError::EmptyInput)));
-
-        // Duplicate interaction column must fail with interaction_duplicate_column.
-        let dup_inter = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Interaction2(0, 0)] };
-        let dup_err =
-            validate_formula_design_budget(&preds, &dup_inter, CategoricalCoding::ReferenceFirst, 4).expect_err("duplicate interaction must fail");
-        assert!(matches!(dup_err, StatsError::InvalidParameter { name: "interaction_duplicate_column", .. }));
-    }
-}
+#[path = "formula_design_tests.rs"]
+mod tests;

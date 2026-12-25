@@ -820,3 +820,93 @@ fn subject_matched_mv_pivots_account_for_omitted_excluded_observations() {
     assert_eq!(grp_out.dropped_cells, 2);
     assert!(grp_out.warnings.iter().any(|w| w.contains("omitted 2 excluded")), "{:?}", grp_out.warnings);
 }
+
+#[test]
+fn grouped_duplicate_titles_tidy_x_warning_unstacked_row_titles_category_order_and_plate_collision() {
+    use crate::common::assert_approx;
+    use curvebook_doc::{GroupedTable, LevelOrderKind, LevelOrderSpec, PlateGeometry, PlateWellRole, SubcolumnMode, TableArchetype};
+    use curvebook_transform::{
+        MvPivotOptions, MvPivotPlan, PlateMapTemplate, TargetArchetypeKind, TidyColumnMapping, convert_datasheet_archetype, execute_mv_pivot,
+        map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet_with_warnings,
+    };
+
+    // 1. CB-1674: Grouped->MV warns and sets lossy=true when two populated columns share a title.
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 1).unwrap();
+    g.data_sets[0].title = String::from("Drug");
+    g.data_sets[1].title = String::from("Drug");
+    g.data_sets[0].cells[0][0] = num(1.0);
+    g.data_sets[1].cells[0][0] = num(9.0);
+    let g_sheet = DataSheet::new("cb1674", "Dup", TableArchetype::Grouped(g)).unwrap();
+    assert!(convert_datasheet_archetype(&g_sheet, TargetArchetypeKind::MultipleVariables, false).is_err());
+    let (_, g_prev) = convert_datasheet_archetype(&g_sheet, TargetArchetypeKind::MultipleVariables, true).unwrap();
+    assert!(g_prev.lossy);
+    assert!(g_prev.warnings.iter().any(|w| w.contains("Drug")), "warnings={:?}", g_prev.warnings);
+
+    // 2. CB-1678: Tidy long->Column warns when x_col has multiple distinct X values per group.
+    let headers = str_vec(&["Dose", "Group", "Value"]);
+    let rows = vec![str_vec(&["1", "A", "10"]), str_vec(&["100", "A", "90"])];
+    let mapping = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: None, value_col: 2, excluded_col: None };
+    let (tidy_sheet, tidy_warnings) =
+        pivot_tidy_long_to_datasheet_with_warnings("TidyCol", &headers, &rows, &mapping, TargetArchetypeKind::Column, '.').unwrap();
+    assert!(tidy_warnings.iter().any(|w| w.contains("Dose") && w.contains("pooled")), "warnings={tidy_warnings:?}");
+    assert!(!tidy_sheet.floating_notes.is_empty());
+
+    // 3. CB-1679: Unstacked column pivot omits conflicting row titles across groups and warns.
+    let mv_rt = mv_sheet_roles(
+        "cb1679",
+        &[
+            ("Name", VariableRole::Label, &[txt("Alice"), txt("Bob"), txt("Carl"), txt("Dan")]),
+            ("Group", VariableRole::Categorical, &[txt("A"), txt("A"), txt("B"), txt("B")]),
+            ("Val", VariableRole::Continuous, &[num(1.0), num(2.0), num(3.0), num(4.0)]),
+        ],
+    );
+    let col_piv = execute_mv_pivot(
+        as_mv(&mv_rt),
+        MvPivotPlan::Column { group_col: 1, response_col: 2, subject_col: None, row_title_col: Some(0) },
+        &MvPivotOptions::default(),
+    )
+    .unwrap();
+    let TableArchetype::Column(col_tbl) = &col_piv.archetype else { panic!("expected Column") };
+    assert!(col_tbl.row_titles.iter().all(String::is_empty), "row_titles={:?}", col_tbl.row_titles);
+    assert!(col_piv.warnings.iter().any(|w| w.contains("differing row titles")), "warnings={:?}", col_piv.warnings);
+
+    // 4. CB-1680: MV->Grouped one-factor & summary conversions honor custom categorical level order.
+    let mut mv_ord = mv_sheet_roles(
+        "cb1680",
+        &[
+            ("Dose", VariableRole::Categorical, &[txt("High"), txt("Low"), txt("Vehicle")]),
+            ("Y", VariableRole::Continuous, &[num(30.0), num(20.0), num(10.0)]),
+        ],
+    );
+    if let TableArchetype::MultipleVariables(t) = &mut mv_ord.archetype {
+        t.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::Explicit(str_vec(&["Vehicle", "Low", "High"])), reversed: false };
+    }
+    let (grp_ord, _) = convert_datasheet_archetype(&mv_ord, TargetArchetypeKind::Grouped, false).unwrap();
+    let TableArchetype::Grouped(gt) = &grp_ord.archetype else { panic!("expected Grouped") };
+    assert_eq!(gt.row_titles, str_vec(&["Vehicle", "Low", "High"]));
+    assert_approx(gt.data_sets[0].cells[0][0].active_number().unwrap(), 10.0, 1e-12);
+    assert_approx(gt.data_sets[0].cells[2][0].active_number().unwrap(), 30.0, 1e-12);
+
+    // 5. CB-1682: Plate group "Drug" at dilutions 1 & 2 does not merge with separate group named "Drug (1)".
+    let mut wells = vec![PlateWellRole::Excluded; 96];
+    wells[0] = PlateWellRole::Treatment { group_name: String::from("Drug"), dilution_x: 1.0, replicate: 1 };
+    wells[1] = PlateWellRole::Treatment { group_name: String::from("Drug"), dilution_x: 2.0, replicate: 1 };
+    wells[2] = PlateWellRole::Treatment { group_name: String::from("Drug (1)"), dilution_x: 1.0, replicate: 1 };
+    let tpl = PlateMapTemplate { name: String::from("Plate"), geometry: PlateGeometry::Wells96, x_title: String::from("Conc"), wells };
+    let mut readings = vec![None; 96];
+    readings[0] = Some(10.0);
+    readings[1] = Some(20.0);
+    readings[2] = Some(99.0);
+    let plate_out =
+        map_plate_to_datasheet_with_origins("Plate", PlateGeometry::Wells96, &readings, &tpl, TargetArchetypeKind::Column, false).unwrap();
+    let TableArchetype::Column(pcol) = &plate_out.sheet.archetype else { panic!("expected Column") };
+    assert_eq!(
+        pcol.data_sets.len(),
+        3,
+        "Drug (1), Drug (2), and separate Drug (1) must stay 3 distinct columns: {:?}",
+        pcol.data_sets.iter().map(|d| &d.title).collect::<Vec<_>>()
+    );
+    let mut vals: Vec<f64> = pcol.data_sets.iter().map(|d| d.cells[0][0].active_number().unwrap()).collect();
+    vals.sort_by(f64::total_cmp);
+    assert_eq!(vals, vec![10.0, 20.0, 99.0]);
+}

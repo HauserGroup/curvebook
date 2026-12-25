@@ -44,10 +44,8 @@ impl EmfWriter {
                 let under_color = self.effective_under_color(path_box);
                 blend_over_bg(fill_paint.color, under_color)
             };
-            if let Some(b) = path_box
-                && self.filled_layers.len() < 512
-            {
-                self.filled_layers.push((b, color));
+            if let Some(b) = path_box {
+                self.record_filled_layer(b, color);
             }
             let (h, cached) = self.acquire_solid_brush(color)?;
             self.select_brush(h)?;

@@ -534,6 +534,16 @@ fn table_multiple_variables_and_simulate_xy_commands() {
     let log_val = cell_num(&session, "mv-1", 2, 2, 0).expect("computed log10(100)");
     assert!((log_val - 2.0).abs() < 1e-9);
 
+    let err_unknown_lvl = session
+        .execute("table.setCategoricalOrder", json!({ "sheet_id": "mv-1", "col": 0, "order": "explicit", "levels": ["Vehicle", "Missing"] }))
+        .unwrap_err();
+    assert_eq!(err_unknown_lvl.code, ErrorCode::BadInput);
+    assert!(err_unknown_lvl.message().contains("Missing"), "got: {}", err_unknown_lvl.message());
+    let err_unknown_ref =
+        session.execute("table.setCategoricalOrder", json!({ "sheet_id": "mv-1", "col": 0, "reference_level": "Missing" })).unwrap_err();
+    assert_eq!(err_unknown_ref.code, ErrorCode::BadInput);
+    assert!(err_unknown_ref.message().contains("Missing"), "got: {}", err_unknown_ref.message());
+
     let clean = ok_cmd(
         &mut session,
         "table.simulateXy",

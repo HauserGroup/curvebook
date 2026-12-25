@@ -396,13 +396,11 @@ impl DesktopHostRuntime {
         }
         let win_locale = self.window(window_id).map(|w| w.app().locale.clone()).unwrap_or_else(|_| String::from("en"));
         let outcome = match command_id {
-            "project.open" | "file.open" | "project.merge" | "file.open_unpacked_dir" | "file.openUnpackedDir" => {
+            "project.open" | "file.open" | "project.merge" | "file.open_unpacked_dir" => {
                 self.dispatch_native_open_or_merge_dialog(window_id, command_id, params, &win_locale, adapter.as_ref())?
             }
             "project.save" | "file.save" => self.execute_native_save_with_adapter(window_id, command_id, false, adapter.as_ref())?,
-            "project.saveAs" | "file.save_as" | "file.saveAs" => {
-                self.execute_native_save_with_adapter(window_id, command_id, true, adapter.as_ref())?
-            }
+            "project.saveAs" | "file.save_as" => self.execute_native_save_with_adapter(window_id, command_id, true, adapter.as_ref())?,
             "project.saveTemplate" => self.dispatch_native_save_template_dialog(window_id, &win_locale, adapter.as_ref())?,
             "ui.export.pzfx.open" => self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
             "project.exportPzfx" => self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
@@ -692,14 +690,9 @@ impl DesktopHostRuntime {
         } else {
             None
         };
-        let default_file_name = if spec.command == "result.generateReport" {
-            match params.get("format").and_then(Value::as_str).map(str::trim) {
-                Some("latex" | "tex") => String::from("methods-report.tex"),
-                Some("plain" | "text" | "txt") => String::from("methods-report.txt"),
-                _ => spec.default_name.to_owned(),
-            }
-        } else {
-            spec.default_name.to_owned()
+        let default_file_name = {
+            let win = self.window(window_id)?;
+            super::file_names::suggest_export_file_name(win.app().document(), spec, target_sheet_id.as_ref(), params)
         };
         let req = file_dialog_req(spec.command, NativeFileDialogKind::SaveFile, spec.filter_label, spec.extensions, Some(default_file_name));
         match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
@@ -812,17 +805,15 @@ impl DesktopHostRuntime {
         force_dialog: bool,
         adapter: &dyn NativeFileDialogAdapter,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let existing_path = self.window(window_id).ok().and_then(|win| win.app().session().file_path().map(Path::to_path_buf));
+        let (existing_path, doc_title) = self
+            .window(window_id)
+            .ok()
+            .map_or((None, String::new()), |win| (win.app().session().file_path().map(Path::to_path_buf), win.app().document().title.clone()));
         let target_path = if !force_dialog && let Some(path) = existing_path {
             path
         } else {
-            let req = file_dialog_req(
-                command_id,
-                NativeFileDialogKind::SaveFile,
-                "CurveBook Project",
-                &["curvebook"],
-                Some(String::from("untitled.curvebook")),
-            );
+            let suggested = super::file_names::suggest_save_as_file_name(existing_path.as_deref(), &doc_title);
+            let req = file_dialog_req(command_id, NativeFileDialogKind::SaveFile, "CurveBook Project", &["curvebook"], Some(suggested));
             match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                 Some(path) => path,
                 None => return Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
@@ -848,51 +839,50 @@ impl DesktopHostRuntime {
                 unpacked: Some(is_unpacked),
                 overwrite: if allow_overwrite { Some(true) } else { None },
             }));
-        if let Err(err) = save_res {
-            if err.code == curvebook_doc::ErrorCode::Conflict {
-                let conflict_kind = err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str);
-                let prompt_kind = match conflict_kind {
-                    Some("external_modification") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ExternalModification),
-                    Some("read_only_target") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ReadOnlyTarget),
-                    _ => None,
-                };
-                if let (Some(kind), Some(kind_slug)) = (prompt_kind, conflict_kind) {
-                    win.app_mut().egui_views.app_modals.open_write_conflict(curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt {
-                        kind,
-                        path: path_str.clone(),
-                        message: err.message().to_owned(),
-                    });
-                    return Ok(DesktopEventOutcome::command(
-                        window_id,
-                        format!("native_file_dialog.write_conflict:{kind_slug}"),
-                        command_id,
-                        Some(json!({
-                            "conflict_kind": kind_slug,
-                            "path": path_str,
-                            "message": err.message(),
-                        })),
-                    ));
+        let mut save_warnings = match save_res {
+            Ok(outcome) => outcome.warnings,
+            Err(err) => {
+                if err.code == curvebook_doc::ErrorCode::Conflict {
+                    let conflict_kind = err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str);
+                    let prompt_kind = match conflict_kind {
+                        Some("external_modification") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ExternalModification),
+                        Some("read_only_target") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ReadOnlyTarget),
+                        _ => None,
+                    };
+                    if let (Some(kind), Some(kind_slug)) = (prompt_kind, conflict_kind) {
+                        win.app_mut().egui_views.app_modals.open_write_conflict(curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt {
+                            kind,
+                            path: path_str.clone(),
+                            message: err.message().to_owned(),
+                        });
+                        return Ok(DesktopEventOutcome::command(
+                            window_id,
+                            format!("native_file_dialog.write_conflict:{kind_slug}"),
+                            command_id,
+                            Some(json!({ "conflict_kind": kind_slug, "path": path_str, "message": err.message() })),
+                        ));
+                    }
                 }
+                return Err(err.into());
             }
-            return Err(err.into());
-        }
+        };
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
         // Clean post-save sessions already hold `file_path` + `file_fingerprint` and WAL checkpoint.
         let already_checkpointed = !win.app().session().is_dirty();
         if !(win.app().session().file_path() == Some(final_path.as_path()) && already_checkpointed) {
-            win.app_mut().session_mut().set_file_path(Some(final_path), true);
+            win.app_mut().session_mut().set_file_path(Some(final_path.clone()), true);
         }
         win.refresh_cached_file_identity();
         win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
         win.recovered_unsaved_checkpoint = false;
-        if !already_checkpointed {
-            let _ = win.checkpoint_recovery_journal()?;
+        if !already_checkpointed && let Err(err) = win.checkpoint_recovery_journal() {
+            save_warnings.push(win.record_post_save_recovery_warning(&final_path, &err));
         }
         self.record_local_lease_update(window_id, false);
         self.notify_preferences_changed(window_id);
-        Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))
+        Ok(Self::completed_file_dialog_outcome_with_warnings(window_id, command_id, &target_path, &save_warnings))
     }
 
     pub(super) fn completed_file_dialog_outcome(window_id: DesktopWindowId, command_id: &str, path: &Path) -> DesktopEventOutcome {

@@ -78,6 +78,11 @@ jobs:
           path: corpus/nist-strd
           key: nist-strd-${{ hashFiles('crates/testkit/src/nist_strd/corpus.rs') }}
 
+      - name: Run oracle drift checker unit tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s crates/testkit/reference -p "test_*.py" -v
+
       - name: Regenerate oracles and check numerical drift
         run: |
           set -euo pipefail

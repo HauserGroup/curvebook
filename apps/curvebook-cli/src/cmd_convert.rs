@@ -182,10 +182,24 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
 
         let xlsx_options = parsed.build_xlsx_options();
         let (mut loaded, _input_bytes) = load_project_from_path_with_xlsx_options(in_path, true, xlsx_options.as_ref())?;
+        if xlsx_options.is_some() && loaded.format_tag != "xlsx" {
+            return Err(CliError::Usage(format!("`--xlsx-*` options are only supported for `.xlsx` inputs (got `{}`)", loaded.format_tag)));
+        }
         let format = match parsed.format {
             Some(fmt) => fmt,
             None => detect_export_format_from_path(out_path)?,
         };
+        if parsed.sheet.is_some()
+            && matches!(
+                format,
+                ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive
+            )
+        {
+            return Err(CliError::Usage(format!(
+                "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
+                format.as_str()
+            )));
+        }
 
         let all_dirty_ids: Vec<SheetId> =
             loaded.doc.result_sheets.iter().filter(|res| matches!(res.status, ResultStatus::Dirty)).map(|res| res.id.clone()).collect();
@@ -504,6 +518,30 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
     run_guarded_cli("cli.export_from_document", || {
         if let Some(dpi) = req.dpi {
             let _ = services::validate_dpi(dpi).map_err(|err| CliError::Usage(err.message().to_owned()))?;
+        }
+
+        if matches!(
+            req.format,
+            ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive
+        ) {
+            if req.sheet.is_some() {
+                return Err(CliError::Usage(format!(
+                    "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
+                    req.format.as_str()
+                )));
+            }
+            if req.advanced.transparent_bg {
+                return Err(CliError::Usage(format!(
+                    "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
+                    req.format.as_str()
+                )));
+            }
+            if req.advanced.grayscale {
+                return Err(CliError::Usage(format!(
+                    "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
+                    req.format.as_str()
+                )));
+            }
         }
 
         if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {

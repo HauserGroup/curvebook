@@ -401,18 +401,7 @@ fn render_multi_gutter_body(
                         && !blocked
                         && let Some(pos) = resp.interact_pointer_pos()
                     {
-                        let row_already_selected =
-                            app.grid.selection_belongs_to(&ds.id) && app.grid.selected_coords_for_sheet(&ds.id).iter().any(|c| c.row == row);
-                        if !row_already_selected && geom.col_count > 0 {
-                            fstate.aux.clear_x_selection();
-                            fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(row, 0, 0) });
-                            fstate.intents.push(UiIntent::ExtendGridSelection {
-                                sheet_id: Some(ds.id.clone()),
-                                coord: GridCellCoord::new(row, last_col, last_sub),
-                            });
-                            set_grid_focus_active(gui, true);
-                            gui.ctx().request_repaint();
-                        }
+                        select_row_for_gutter_context_menu(gui, mctx, fstate, row, sel);
                         fstate.state.context_menu = Some(ContextMenuState { pos, kind: GridContextMenuKind::RowCell { row, cell: None } });
                     }
                 }
@@ -512,12 +501,12 @@ fn render_multi_gutter_body(
                                 },
                             );
                             if resp.clicked() && rt_editable {
-                                fstate.aux.aux_edit = None;
-                                begin_inline_edit(gui, fstate.state, GridInlineEditTarget::RowTitle { row }, row_title);
+                                begin_inline_edit(gui, mctx, fstate, GridInlineEditTarget::RowTitle { row }, row_title);
                             } else if resp.secondary_clicked()
                                 && !blocked
                                 && let Some(pos) = resp.interact_pointer_pos()
                             {
+                                select_row_for_gutter_context_menu(gui, mctx, fstate, row, sel);
                                 fstate.state.context_menu = Some(ContextMenuState { pos, kind: GridContextMenuKind::RowCell { row, cell: None } });
                             }
                         }
@@ -529,4 +518,23 @@ fn render_multi_gutter_body(
         gui.painter().line_segment([pos2(x_mid, g_rect.min.y), pos2(x_mid, g_rect.max.y)], Stroke::new(1.0, tokens.divider));
         gui.painter().line_segment([pos2(x1, g_rect.min.y), pos2(x1, g_rect.max.y)], Stroke::new(1.5, tokens.border));
     });
+}
+
+fn select_row_for_gutter_context_menu(
+    gui: &Ui,
+    mctx: &MultiGridCtx<'_>,
+    fstate: &mut MultiGridFrameState<'_>,
+    row: usize,
+    sel: &SelectionFastLookup<'_>,
+) {
+    let row_already_selected = sel.contains_row(row) || fstate.aux.selected_x_bounds().is_some_and(|(xr0, xr1, _, _)| (xr0..=xr1).contains(&row));
+    if !row_already_selected && mctx.geom.col_count > 0 {
+        let last_col = mctx.geom.col_count.saturating_sub(1);
+        let last_sub = mctx.geom.col_span_flat(last_col).1.saturating_sub(1);
+        fstate.aux.clear_x_selection();
+        fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(mctx.ds.id.clone()), coord: GridCellCoord::new(row, 0, 0) });
+        fstate.intents.push(UiIntent::ExtendGridSelection { sheet_id: Some(mctx.ds.id.clone()), coord: GridCellCoord::new(row, last_col, last_sub) });
+        set_grid_focus_active(gui, true);
+        gui.ctx().request_repaint();
+    }
 }

@@ -9,7 +9,7 @@ use curvebook_math::normalize_zero;
 use crate::error::TransformError;
 use crate::sheet_helpers::{is_occupied, mv_cell_level_token, mv_row_count, set_dataset_cell, set_mv_cell};
 
-pub(super) type SlottedBucketMap<T> = BTreeMap<(usize, usize), Vec<(usize, usize, T)>>;
+pub(super) type SlottedBucketMap<T> = BTreeMap<(String, usize), Vec<(usize, usize, T)>>;
 
 pub(super) struct ConversionAcc<'a> {
     pub(super) tracked: &'a HashSet<CellCoord>,
@@ -169,33 +169,6 @@ impl<'a, 't> DataSetSubcolumnUnpacker<'a, 't> {
                 self.acc.record_preserved(cell);
             }
         }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct LevelInterner {
-    pub(super) levels: Vec<String>,
-    pub(super) index: BTreeMap<String, usize>,
-}
-
-impl LevelInterner {
-    pub(super) fn intern(&mut self, token: String) -> usize {
-        if let Some(&idx) = self.index.get(&token) {
-            idx
-        } else {
-            let idx = self.levels.len();
-            self.index.insert(token.clone(), idx);
-            self.levels.push(token);
-            idx
-        }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.levels.is_empty()
-    }
-
-    pub(super) fn into_levels(self) -> Vec<String> {
-        self.levels
     }
 }
 

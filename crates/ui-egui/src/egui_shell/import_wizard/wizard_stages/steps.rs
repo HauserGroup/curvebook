@@ -15,7 +15,6 @@ use super::super::{
     ImportModalCtx, ImportWizardPipelineDraft, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, attach_modal_disabled_tooltip,
     attach_modal_tooltip, choice_pill,
 };
-use super::commit::parse_opt_window;
 use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table};
 
 pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>) {
@@ -177,7 +176,9 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             true,
         );
         if r0.changed() || r1.changed() {
-            wiz.to_mut().filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
+            if let Ok(win) = super::commit::validate_opt_window("Row range", &state.row_start_draft, &state.row_end_draft) {
+                wiz.to_mut().filter.row_window = win;
+            }
             dirty = true;
         }
 
@@ -235,7 +236,9 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             },
         );
         if col_range_enabled && (c0.changed() || c1.changed()) {
-            wiz.to_mut().filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
+            if let Ok(win) = super::commit::validate_opt_window("Column range", &state.col_start_draft, &state.col_end_draft) {
+                wiz.to_mut().filter.col_window = win;
+            }
             dirty = true;
         }
     });
@@ -257,7 +260,9 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             true,
         );
         if dr.changed() {
-            wiz.to_mut().filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
+            if let Ok(k) = super::commit::validate_decimate_draft(&state.decimate_draft) {
+                wiz.to_mut().filter.decimate_every_k = k;
+            }
             dirty = true;
         }
         FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
@@ -371,10 +376,11 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
+    let filter_validation_err = validate_wizard_filter_drafts(&cx.wiz, state).err();
     let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
-    state.parse_error.clone_from(&prepared.parse_error);
+    state.parse_error = filter_validation_err.or_else(|| prepared.parse_error.clone());
     state.unstack_error.clone_from(&prepared.unstack_error);
-    if let Some(err) = &prepared.parse_error {
+    if let Some(err) = &state.parse_error {
         let er = ui.label(RichText::new(err).color(tokens.error).small());
         FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
     }
@@ -557,10 +563,11 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
+    let filter_validation_err = validate_wizard_filter_drafts(&cx.wiz, state).err();
     let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
-    state.parse_error.clone_from(&prepared.parse_error);
+    state.parse_error = filter_validation_err.or_else(|| prepared.parse_error.clone());
     state.unstack_error.clone_from(&prepared.unstack_error);
-    if let Some(err) = &prepared.parse_error {
+    if let Some(err) = &state.parse_error {
         let er = ui.label(RichText::new(err).color(tokens.error).small());
         FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
     }
@@ -687,7 +694,7 @@ fn save_wizard_preset(state: &mut ImportWizardPipelineDraft, wiz: &ImportState) 
     state.saved_preset = Some(ImportWizardSavedPreset {
         delimiter: wiz.delimiter,
         decimal_separator: wiz.decimal_separator,
-        propagate_title_header: wiz.placement.propagate_title_header,
+        propagate_title_header: wiz.has_header_row(),
         parse_asterisk_exclusions: wiz.filter.parse_asterisk_exclusions,
         encoding_name: encoding_display_label(&wiz.encoding).to_owned(),
         missing_tokens_draft: state.missing_tokens_draft.clone(),
@@ -736,28 +743,55 @@ fn reset_wizard_defaults(state: &mut ImportWizardPipelineDraft, wiz: &mut Import
     state.split_filter_col_draft = String::from("0");
     state.row_match_equals_draft.clear();
     state.row_match_drop_column = true;
-    *wiz = ImportState {
+    let prev_file_kind = wiz.file_kind;
+    let prev_raw_text = std::mem::take(&mut wiz.raw_text);
+    let prev_raw_bytes = std::sync::Arc::clone(&wiz.raw_bytes_cache);
+    let prev_active_sheet = wiz.active_preview_sheet_index;
+    let mut next = ImportState {
         open: true,
         stage: state.active_step.sync_backend_stage(),
         revision: wiz.revision.wrapping_add(1),
         origin_kind: wiz.origin_kind,
-        file_kind: wiz.file_kind,
+        file_kind: prev_file_kind,
         file_path: std::mem::take(&mut wiz.file_path),
         file_name: std::mem::take(&mut wiz.file_name),
-        raw_text: std::mem::take(&mut wiz.raw_text),
-        raw_bytes_cache: std::sync::Arc::clone(&wiz.raw_bytes_cache),
+        raw_text: prev_raw_text,
+        raw_bytes_cache: prev_raw_bytes,
         xlsx_loaded_from_path: wiz.xlsx_loaded_from_path,
         path_policy: wiz.path_policy.clone(),
         source_sheet_id: wiz.source_sheet_id.take(),
         source_tab_id: wiz.source_tab_id.take(),
         source_range: wiz.source_range,
         detected_header_rows: wiz.detected_header_rows,
+        header_rows: wiz.detected_header_rows,
         xlsx_sheets: std::mem::take(&mut wiz.xlsx_sheets),
-        active_preview_sheet_index: wiz.active_preview_sheet_index,
+        xlsx_tables: std::mem::take(&mut wiz.xlsx_tables),
+        xlsx_defined_names: std::mem::take(&mut wiz.xlsx_defined_names),
+        active_preview_sheet_index: prev_active_sheet,
         target_sheet_id: wiz.target_sheet_id.take(),
         project_has_content: wiz.project_has_content,
         ..ImportState::default()
     };
+    // `CB-1566`: Re-run the same format detection as initial file load so resetting defaults on
+    // a loaded CSV/TSV/decimal-comma source restores its detected delimiter, decimal separator,
+    // and header row count instead of falling back to tab + dot.
+    if next.file_kind != crate::import_state::SpreadsheetFileKind::Xlsx && !next.raw_text.is_empty() {
+        let detected = if next.file_kind == crate::import_state::SpreadsheetFileKind::Tsv {
+            curvebook_format::CsvOptions::detect_tsv(&next.raw_text)
+        } else {
+            curvebook_format::CsvOptions::detect(&next.raw_text)
+        };
+        next.delimiter = detected.delimiter;
+        next.decimal_separator = detected.decimal_separator;
+        let detected_hdr = crate::import_state::detect_delimited_header_rows(&next.raw_text, &detected);
+        next.set_header_rows(detected_hdr);
+        next.detected_header_rows = detected_hdr;
+    } else {
+        let detected_hdr = next.detected_header_rows;
+        next.set_header_rows(detected_hdr);
+    }
+    next.filter.missing_sentinels = parse_missing_sentinels(&state.missing_tokens_draft);
+    *wiz = next;
 }
 
 pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) {
@@ -780,18 +814,33 @@ pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &
     }
 }
 
-pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) {
-    wiz.filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
+pub(super) fn validate_wizard_filter_drafts(wiz: &ImportState, state: &ImportWizardPipelineDraft) -> Result<(), String> {
+    let _ = super::commit::validate_opt_window("Row range", &state.row_start_draft, &state.row_end_draft)?;
     if wiz.filter.unstack_group_column.is_none() {
-        wiz.filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
+        let _ = super::commit::validate_opt_window("Column range", &state.col_start_draft, &state.col_end_draft)?;
     }
-    wiz.filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
+    let _ = super::commit::validate_decimate_draft(&state.decimate_draft)?;
+    Ok(())
+}
+
+pub(in crate::egui_shell::import_wizard) fn parse_missing_sentinels(draft: &str) -> Vec<String> {
+    draft.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+}
+
+pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) -> Result<(), String> {
+    wiz.filter.row_window = super::commit::validate_opt_window("Row range", &state.row_start_draft, &state.row_end_draft)?;
+    if wiz.filter.unstack_group_column.is_none() {
+        wiz.filter.col_window = super::commit::validate_opt_window("Column range", &state.col_start_draft, &state.col_end_draft)?;
+    }
+    wiz.filter.decimate_every_k = super::commit::validate_decimate_draft(&state.decimate_draft)?;
+    wiz.filter.missing_sentinels = parse_missing_sentinels(&state.missing_tokens_draft);
     wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
     wiz.extract_preamble_info = state.extract_info_metadata;
     sync_column_split_from_drafts(wiz, state);
     if !state.raw_source_draft.is_empty() {
         wiz.raw_text = state.raw_source_draft.clone();
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -862,6 +911,38 @@ mod tests {
         assert_eq!(wiz.skip_rows, 0);
         assert!(wiz.provenance_note.is_empty());
         assert_eq!(draft.block_reshape, WizardBlockReshape::None);
+
+        // `CB-1566`: Resetting defaults on a loaded CSV or decimal-comma source must re-detect
+        // delimiter, decimal separator, and header rows instead of collapsing to tab + dot.
+        let mut csv_wiz = ImportState {
+            open: true,
+            origin_kind: ImportOriginKind::ExternalDelimitedFile,
+            file_kind: SpreadsheetFileKind::Csv,
+            file_name: String::from("assay.csv"),
+            raw_text: String::from("A,B\n1,2\n3,4\n"),
+            delimiter: '\t',
+            decimal_separator: ',',
+            ..ImportState::default()
+        };
+        reset_wizard_defaults(&mut draft, &mut csv_wiz);
+        assert_eq!(csv_wiz.delimiter, ',');
+        assert_eq!(csv_wiz.decimal_separator, '.');
+        assert_eq!(csv_wiz.header_rows, 1);
+
+        let mut semi_wiz = ImportState {
+            open: true,
+            origin_kind: ImportOriginKind::ExternalDelimitedFile,
+            file_kind: SpreadsheetFileKind::Csv,
+            file_name: String::from("de.csv"),
+            raw_text: String::from("X;Y\n1,5;2,5\n3,0;4,25\n"),
+            delimiter: '\t',
+            decimal_separator: '.',
+            ..ImportState::default()
+        };
+        reset_wizard_defaults(&mut draft, &mut semi_wiz);
+        assert_eq!(semi_wiz.delimiter, ';');
+        assert_eq!(semi_wiz.decimal_separator, ',');
+        assert_eq!(semi_wiz.header_rows, 1);
     }
 
     #[test]
@@ -901,6 +982,180 @@ mod tests {
             let has_rows = meta.entries.iter().any(|e| e.widget_id == "import_paste.input.plate_rows_per_dataset");
             assert_eq!(has_vals, expect_inputs, "mode={mode:?} plate_values_per_row visibility");
             assert_eq!(has_rows, expect_inputs, "mode={mode:?} plate_rows_per_dataset visibility");
+        }
+    }
+
+    #[test]
+    fn row_filters_preserve_header_and_invalid_windows_return_err_cb1821_cb1836() {
+        let app = UiApp::new();
+        let mut wiz = ImportState {
+            open: true,
+            origin_kind: ImportOriginKind::Clipboard,
+            delimiter: ',',
+            header_rows: 1,
+            raw_text: String::from("Group,Val\nA,10\nB,20\nA,30\nB,40\n"),
+            ..ImportState::default()
+        };
+        let mut draft = ImportWizardPipelineDraft { filter_predicate_draft: String::from("A"), ..ImportWizardPipelineDraft::default() };
+        let prep_text = super::super::preview::prepare_wizard_import_data(&app, &wiz, &draft, false);
+        assert_eq!(prep_text.grid.len(), 3, "header + 2 matching rows");
+        assert_eq!(prep_text.grid[0][0], curvebook_doc::Cell::text("Group"), "text filter must preserve header row");
+
+        // Row window & decimate must also preserve header row (`CB-1821`).
+        draft.filter_predicate_draft.clear();
+        wiz.filter.row_window = Some((1, 2));
+        wiz.filter.decimate_every_k = Some(2);
+        let prep_win = super::super::preview::prepare_wizard_import_data(&app, &wiz, &draft, false);
+        assert_eq!(prep_win.grid.len(), 2, "header + decimated data row");
+        assert_eq!(prep_win.grid[0][0], curvebook_doc::Cell::text("Group"), "row_window + decimate must preserve header row");
+        assert_eq!(prep_win.grid[1][0], curvebook_doc::Cell::text("B"));
+
+        // Invalid ranges (`20..10`, `abc`, decimate `0`) must error instead of importing everything (`CB-1836`).
+        assert!(super::super::commit::validate_opt_window("Row range", "20", "10").is_err());
+        assert!(super::super::commit::validate_opt_window("Row range", "abc", "").is_err());
+        assert!(super::super::commit::validate_opt_window("Column range", "", "xyz").is_err());
+        assert!(super::super::commit::validate_decimate_draft("0").is_err());
+        assert!(super::super::commit::validate_decimate_draft("bad").is_err());
+        assert_eq!(super::super::commit::validate_opt_window("Row range", "2", "5").expect("valid"), Some((2, 5)));
+    }
+
+    #[test]
+    fn split_import_preserves_all_data_rows_for_1_2_and_3_header_rows_cb1923() {
+        let cases = [
+            (1_usize, "Dose,Resp,Grp\n1,10,a\n2,20,a\n3,30,b\n4,40,b\n"),
+            (2_usize, "Dose,Resp,Grp\nLow,High,Tag\n1,10,a\n2,20,a\n3,30,b\n4,40,b\n"),
+            (3_usize, "Exp,Exp,Meta\nDose,Resp,Grp\nLow,High,Tag\n1,10,a\n2,20,a\n3,30,b\n4,40,b\n"),
+        ];
+        for (hdr_n, csv) in cases {
+            let mut app = UiApp::new();
+            let mut wiz = ImportState {
+                open: true,
+                origin_kind: ImportOriginKind::Clipboard,
+                delimiter: ',',
+                raw_text: String::from(csv),
+                split_by_column: Some(2),
+                ..ImportState::default()
+            };
+            wiz.set_header_rows(hdr_n);
+            let mut state = ImportWizardEguiState::default();
+            state.wizard.split_filter_mode = WizardColumnSplitMode::SplitByColumn;
+            state.wizard.split_filter_col_draft = String::from("2");
+            let tokens = Tokens::default();
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::new();
+            let mut cx = ImportModalCtx {
+                app: &app,
+                state: &mut state,
+                wiz: Cow::Owned(wiz),
+                wiz_dirty: false,
+                tokens: &tokens,
+                meta: &mut meta,
+                intents: &mut intents,
+            };
+            super::super::commit::commit_wizard_import(&mut cx);
+            let commit_state = state.wizard.pending_commit.as_ref().and_then(|p| p.commit_state.as_deref()).expect("pending commit state");
+            assert_eq!(commit_state.header_rows, 1, "merged grid must clamp header_rows to 1 for hdr_n={hdr_n}");
+            app.grid.import = commit_state.clone();
+            crate::import_state::commit_import(&mut app, crate::import_state::ImportCommitMode::Wizard).expect("commit split import");
+            let sheet_a = app
+                .document()
+                .data_sheets
+                .iter()
+                .find(|s| s.title.ends_with("— a") || s.title.contains("(a)") || s.title == "a" || s.title.contains("a"))
+                .expect("split sheet a");
+            assert_eq!(
+                sheet_a.archetype.row_count(),
+                2,
+                "hdr_n={hdr_n}: group `a` must keep both data rows (got {} sheets: {:?})",
+                app.document().data_sheets.len(),
+                app.document().data_sheets.iter().map(|s| &s.title).collect::<Vec<_>>()
+            );
+            let title0 = sheet_a.archetype.column_title(0).unwrap_or("");
+            assert!(!title0.contains('1'), "hdr_n={hdr_n}: first data row must not leak into column title `{title0}`");
+            assert_eq!(sheet_a.x_or_time_cell(0, 0).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(1.0)));
+            assert_eq!(sheet_a.x_or_time_cell(1, 0).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(2.0)));
+            assert_eq!(sheet_a.cell(curvebook_doc::CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(10.0)));
+            assert_eq!(sheet_a.cell(curvebook_doc::CellCoord::new(1, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(20.0)));
+        }
+    }
+
+    #[test]
+    fn default_import_state_propagates_header_and_syncs_missing_sentinels_cb1924_cb1925() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", serde_json::json!({ "title": "Target", "kind": "column", "cols": 2, "rows": 4 }))
+            .expect("create target");
+        let target_id = app.document().data_sheets[0].id.clone();
+
+        // CB-1924: Default ImportState shows 1 header row and must paste header as column titles, not row 0 data.
+        let mut wiz = ImportState {
+            open: true,
+            origin_kind: ImportOriginKind::Clipboard,
+            delimiter: ',',
+            raw_text: String::from("A,B\n1,2\n3,4\n"),
+            target_existing_sheet: true,
+            target_sheet_id: Some(target_id.clone()),
+            ..ImportState::default()
+        };
+        assert!(wiz.has_header_row());
+        assert!(wiz.placement.propagate_title_header);
+        let intent = wiz.build_command_intent(&target_id, Some(app.document()));
+        assert_eq!(intent.params["propagate_title_header"], serde_json::json!(true));
+        app.grid.import = wiz.clone();
+        crate::import_state::commit_import_paste_dialog(&mut app).expect("paste with default header");
+        let ds = app.document().data_sheet(&target_id).expect("target");
+        assert_eq!(ds.archetype.column_title(0), Some("A"));
+        assert_eq!(ds.archetype.column_title(1), Some("B"));
+        assert_eq!(ds.cell(curvebook_doc::CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(1.0)));
+
+        // CB-1925: Missing sentinels typed in wizard draft must populate `filter.missing_sentinels`
+        // and execute end-to-end through `table.pasteLink` via both `build_command_intent` and
+        // `commit_import_paste_dialog` (live external CSV with `-99` -> `CellValue::Empty`).
+        let tmp = curvebook_testkit::TempDirGuard::new("cb1925_live_link").expect("temp dir");
+        let csv_path = tmp.path().join("sentinels.csv");
+        std::fs::write(&csv_path, "A,B\n-99,2\n3,4\n").expect("write csv");
+        let csv_path_str = csv_path.to_string_lossy().into_owned();
+        app.session.set_path_policy(curvebook_engine::ExternalPathPolicy::unconstrained());
+
+        wiz.origin_kind = ImportOriginKind::ExternalDelimitedFile;
+        wiz.file_path = csv_path_str.clone();
+        wiz.raw_text = String::from("A,B\n-99,2\n3,4\n");
+        wiz.is_live_link = true;
+        wiz.link_id = String::from("link-intent");
+        let draft = ImportWizardPipelineDraft { missing_tokens_draft: String::from("-99, N/A, ."), ..ImportWizardPipelineDraft::default() };
+        sync_wizard_filter_from_drafts(&mut wiz, &draft).expect("sync filter drafts");
+        let spec = wiz.to_link_spec(Some(app.document()));
+        assert_eq!(spec.filter.missing_sentinels, vec![String::from("-99"), String::from("N/A"), String::from(".")]);
+
+        // Path 1: wizard `build_command_intent` -> `table.pasteLink`.
+        app.execute_command("sheet.createData", serde_json::json!({ "title": "LinkIntent", "kind": "column", "cols": 2, "rows": 4 }))
+            .expect("create intent target");
+        let intent_target = app.document().data_sheets[1].id.clone();
+        let link_intent = wiz.build_command_intent(&intent_target, Some(app.document()));
+        assert_eq!(link_intent.command_id, "table.pasteLink");
+        app.execute_command(&link_intent.command_id, link_intent.params).expect("execute wizard pasteLink");
+        let ds_intent = app.document().data_sheet(&intent_target).expect("intent target");
+        assert_eq!(ds_intent.archetype.column_title(0), Some("A"));
+        assert_eq!(ds_intent.cell(curvebook_doc::CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Empty));
+        assert_eq!(ds_intent.cell(curvebook_doc::CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(2.0)));
+
+        // Path 2: `commit_import_paste_dialog` live-link (both populated `raw_text` and empty `raw_text` -> `commit_external_csv_live`).
+        for (idx, raw_text) in [String::from("A,B\n-99,2\n3,4\n"), String::new()].into_iter().enumerate() {
+            app.execute_command(
+                "sheet.createData",
+                serde_json::json!({ "title": format!("LinkCommit{idx}"), "kind": "column", "cols": 2, "rows": 4 }),
+            )
+            .expect("create commit target");
+            let commit_target = app.document().data_sheets.last().expect("commit target").id.clone();
+            let mut commit_wiz = wiz.clone();
+            commit_wiz.raw_text = raw_text;
+            commit_wiz.target_sheet_id = Some(commit_target.clone());
+            commit_wiz.link_id = format!("link-commit-{idx}");
+            app.grid.import = commit_wiz;
+            crate::import_state::commit_import_paste_dialog(&mut app).expect("commit live link with custom missing_sentinels");
+            let ds_commit = app.document().data_sheet(&commit_target).expect("commit target");
+            assert_eq!(ds_commit.archetype.column_title(0), Some("A"));
+            assert_eq!(ds_commit.cell(curvebook_doc::CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Empty));
+            assert_eq!(ds_commit.cell(curvebook_doc::CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(2.0)));
         }
     }
 }

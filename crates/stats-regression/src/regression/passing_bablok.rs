@@ -301,20 +301,45 @@ pub fn passing_bablok_regression_cancellable(
     }
     let intercept = median_unsorted(&mut tmp);
 
-    let (slope_ci, intercept_ci) = if raw_lo.is_finite() && raw_hi.is_finite() && raw_lo <= slope && slope <= raw_hi {
-        tmp.clear();
+    let b_lo = if raw_lo.is_finite() && raw_lo <= slope { raw_lo } else { f64::NEG_INFINITY };
+    let b_hi = if raw_hi.is_finite() && raw_hi >= slope { raw_hi } else { f64::INFINITY };
+    let slope_ci = (b_lo, b_hi);
+    let intercept_for = |b: f64, buf: &mut Vec<f64>| -> f64 {
+        buf.clear();
         for (&xi, &yi) in x.iter().zip(y.iter()) {
-            tmp.push(yi - raw_hi * xi);
+            buf.push(yi - b * xi);
         }
-        let a1 = median_unsorted(&mut tmp);
-        tmp.clear();
-        for (&xi, &yi) in x.iter().zip(y.iter()) {
-            tmp.push(yi - raw_lo * xi);
+        median_unsorted(buf)
+    };
+    let all_x_nonneg = x.iter().all(|&xi| xi >= 0.0) && x.iter().any(|&xi| xi > 0.0);
+    let all_x_nonpos = x.iter().all(|&xi| xi <= 0.0) && x.iter().any(|&xi| xi < 0.0);
+    let intercept_ci = match (b_lo.is_finite(), b_hi.is_finite()) {
+        (true, true) => {
+            let a1 = intercept_for(b_hi, &mut tmp);
+            let a2 = intercept_for(b_lo, &mut tmp);
+            (a1.min(a2), a1.max(a2))
         }
-        let a2 = median_unsorted(&mut tmp);
-        ((raw_lo, raw_hi), (a1.min(a2), a1.max(a2)))
-    } else {
-        ((-f64::INFINITY, f64::INFINITY), (-f64::INFINITY, f64::INFINITY))
+        (true, false) => {
+            let a_lo = intercept_for(b_lo, &mut tmp);
+            if all_x_nonneg {
+                (f64::NEG_INFINITY, a_lo)
+            } else if all_x_nonpos {
+                (a_lo, f64::INFINITY)
+            } else {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            }
+        }
+        (false, true) => {
+            let a_hi = intercept_for(b_hi, &mut tmp);
+            if all_x_nonneg {
+                (a_hi, f64::INFINITY)
+            } else if all_x_nonpos {
+                (f64::NEG_INFINITY, a_hi)
+            } else {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            }
+        }
+        (false, false) => (f64::NEG_INFINITY, f64::INFINITY),
     };
 
     let residuals: Vec<f64> = x.iter().zip(y.iter()).map(|(&xi, &yi)| yi - (intercept + slope * xi)).collect();
@@ -597,34 +622,60 @@ pub fn run_passing_bablok_analysis_cancellable(
     push_scalar(&mut out, "Valid slopes", None, res.valid_slopes as f64);
     push_scalar(&mut out, "K offset", None, res.k_offset as f64);
 
-    let prop_ok = res.slope_ci.0.is_finite() && res.slope_ci.1.is_finite() && (res.slope_ci.0..=res.slope_ci.1).contains(&1.0);
-    let sys_ok = res.intercept_ci.0.is_finite() && res.intercept_ci.1.is_finite() && (res.intercept_ci.0..=res.intercept_ci.1).contains(&0.0);
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum IdentityCheck {
+        Includes,
+        Excludes,
+        Unbounded,
+    }
+    let check_identity = |(lo, hi): (f64, f64), target: f64| -> IdentityCheck {
+        if lo.is_nan() || hi.is_nan() || (!lo.is_finite() && !hi.is_finite()) {
+            IdentityCheck::Unbounded
+        } else if lo <= target && target <= hi {
+            IdentityCheck::Includes
+        } else {
+            IdentityCheck::Excludes
+        }
+    };
+    let prop_check = check_identity(res.slope_ci, 1.0);
+    let sys_check = check_identity(res.intercept_ci, 0.0);
 
-    out.tabs.push(
-        TabBuilder::new(
-            "pb-parameters",
-            format!("Passing-Bablok regression ({y_label} vs {x_label})"),
-            ResultTabKind::ParametersAndConfidenceIntervals,
-        )
-        .headers([String::from("Estimate"), format!("{}% CI", conf.percent()), String::from("Identity check")])
-        .row(
-            "Slope (b)",
-            [
-                num_cell(res.slope),
-                ci_cell(res.slope_ci.0, res.slope_ci.1),
-                text_cell(if prop_ok { "CI includes 1 (no proportional bias)" } else { "CI excludes 1 (proportional bias)" }),
-            ],
-        )
-        .row(
-            "Intercept (a)",
-            [
-                num_cell(res.intercept),
-                ci_cell(res.intercept_ci.0, res.intercept_ci.1),
-                text_cell(if sys_ok { "CI includes 0 (no systematic bias)" } else { "CI excludes 0 (systematic bias)" }),
-            ],
-        )
-        .build(),
+    let mut params_tab = TabBuilder::new(
+        "pb-parameters",
+        format!("Passing-Bablok regression ({y_label} vs {x_label})"),
+        ResultTabKind::ParametersAndConfidenceIntervals,
+    )
+    .headers([String::from("Estimate"), format!("{}% CI", conf.percent()), String::from("Identity check")])
+    .row(
+        "Slope (b)",
+        [
+            num_cell(res.slope),
+            ci_cell(res.slope_ci.0, res.slope_ci.1),
+            text_cell(match prop_check {
+                IdentityCheck::Includes => "CI includes 1 (no proportional bias)",
+                IdentityCheck::Excludes => "CI excludes 1 (proportional bias)",
+                IdentityCheck::Unbounded => "CI unbounded; no conclusion",
+            }),
+        ],
+    )
+    .row(
+        "Intercept (a)",
+        [
+            num_cell(res.intercept),
+            ci_cell(res.intercept_ci.0, res.intercept_ci.1),
+            text_cell(match sys_check {
+                IdentityCheck::Includes => "CI includes 0 (no systematic bias)",
+                IdentityCheck::Excludes => "CI excludes 0 (systematic bias)",
+                IdentityCheck::Unbounded => "CI unbounded; no conclusion",
+            }),
+        ],
     );
+    if [res.slope_ci.0, res.slope_ci.1, res.intercept_ci.0, res.intercept_ci.1].iter().all(|v| v.is_finite()) {
+        params_tab.push_footnote(
+            "The band around the fitted line spans every line whose slope and intercept both lie in their confidence intervals. It is conservative: wider than an exact band, most of all near the middle of the data.",
+        );
+    }
+    out.tabs.push(params_tab.build());
 
     out.tabs.push(
         KvTabBuilder::new("pb-summary", "Passing-Bablok linearity & slope counts", ResultTabKind::MainSummary, "Value")
@@ -657,16 +708,17 @@ pub fn run_passing_bablok_analysis_cancellable(
             let t = (i as f64) / ((n_pts - 1) as f64);
             let xv = x_min + t * (x_max - x_min);
             let yv = res.intercept + res.slope * xv;
-            let (ci_lo, ci_hi) =
-                if res.slope_ci.0.is_finite() && res.slope_ci.1.is_finite() && res.intercept_ci.0.is_finite() && res.intercept_ci.1.is_finite() {
-                    let y1 = res.intercept_ci.0 + res.slope_ci.0 * xv;
-                    let y2 = res.intercept_ci.0 + res.slope_ci.1 * xv;
-                    let y3 = res.intercept_ci.1 + res.slope_ci.0 * xv;
-                    let y4 = res.intercept_ci.1 + res.slope_ci.1 * xv;
-                    (Some(y1.min(y2).min(y3).min(y4)), Some(y1.max(y2).max(y3).max(y4)))
-                } else {
-                    (None, None)
-                };
+            // Every line whose slope and intercept both lie in their intervals. Pairing each slope with
+            // its own median intercept looks tighter, but those lines all pass near the centre of the
+            // data, so that band ignores the uncertainty in level and misses the true line there.
+            let limits = [res.slope_ci.0, res.slope_ci.1, res.intercept_ci.0, res.intercept_ci.1];
+            let (ci_lo, ci_hi) = if limits.iter().all(|v| v.is_finite()) {
+                let corners = [res.intercept_ci.0, res.intercept_ci.1].map(|a| [res.slope_ci.0, res.slope_ci.1].map(|b| a + b * xv));
+                let lines = || corners.iter().flatten().copied().chain([yv]);
+                (Some(lines().fold(f64::INFINITY, f64::min)), Some(lines().fold(f64::NEG_INFINITY, f64::max)))
+            } else {
+                (None, None)
+            };
             pts.push(CurveSamplePoint { x: xv, y: yv, ci_lower: ci_lo, ci_upper: ci_hi, pred_lower: None, pred_upper: None });
         }
         out.fitted_curves.push(FittedCurveOverlay {
@@ -701,10 +753,12 @@ pub fn run_passing_bablok_analysis_cancellable(
             curvebook_math::format_adaptive_scalar(res.slope, 4),
             curvebook_math::format_adaptive_scalar(res.intercept, 4)
         )),
-        if prop_ok && sys_ok {
-            "Slope CI includes 1 and intercept CI includes 0, indicating no evidence of proportional or constant systematic bias."
-        } else {
+        if prop_check == IdentityCheck::Excludes || sys_check == IdentityCheck::Excludes {
             "At least one confidence interval excludes the identity line (slope != 1 or intercept != 0), indicating method bias."
+        } else if prop_check == IdentityCheck::Unbounded || sys_check == IdentityCheck::Unbounded {
+            "At least one confidence interval is unbounded; no conclusion on proportional or constant systematic bias."
+        } else {
+            "Slope CI includes 1 and intercept CI includes 0, indicating no evidence of proportional or constant systematic bias."
         },
     ));
     if res.slope_ci_clamped {

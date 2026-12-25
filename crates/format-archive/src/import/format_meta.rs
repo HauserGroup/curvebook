@@ -10,7 +10,7 @@ use curvebook_format_core::csv::CsvOptions;
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_pzfx::clamp_title;
 
-use crate::schema::{ExternalDataSetJson, ExternalDataSheetJson, ExternalReplicate, RowIndexSet};
+use crate::schema::{ExternalDataSetJson, ExternalDataSheetJson, ExternalReplicate, RowIndexSet, parse_elapsed_hms_to_unit};
 use crate::schema_meta::{RawSheetAlignTarget, RawSheetAlignment};
 
 use super::MAX_PROJECT_CELLS;
@@ -355,13 +355,23 @@ pub(super) fn estimate_csv_dataset_stride(sheet_meta: &ExternalDataSheetJson) ->
     }
 }
 
-/// Return `true` when `trimmed` is a numeric-looking token with a redundant leading zero
-/// (for example `"02"`, `"00"`, `"-02"`, `"00.5"`), which should stay text rather than coercing.
-#[must_use]
-pub(super) fn has_redundant_leading_zero(trimmed: &str) -> bool {
-    let body = trimmed.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(trimmed);
-    let bytes = body.as_bytes();
-    bytes.first() == Some(&b'0') && bytes.get(1).is_some_and(u8::is_ascii_digit)
+/// `hh:mm:ss` values are complete without a unit, so when the file names none they are read in hours
+/// and the column says so. A unit that is named but unknown is left alone.
+pub(super) fn label_unitless_clock_times(
+    x_mode: &mut XColumnMode,
+    sheet_meta: &ExternalDataSheetJson,
+    x_set: Option<&ExternalDataSetJson>,
+    records: &[Vec<String>],
+    x_cols: std::ops::Range<usize>,
+) {
+    const HOURS: &str = "Hours";
+    let is_clock = |raw: &String| parse_elapsed_hms_to_unit(raw, HOURS).is_some();
+    if let XColumnMode::DateOrElapsedTime { unit_label } = x_mode
+        && x_set.and_then(|s| s.date_time_units.as_ref()).or(sheet_meta.date_time_units.as_ref()).is_none()
+        && records.iter().any(|rec| rec.get(x_cols.clone()).unwrap_or_default().iter().any(is_clock))
+    {
+        *unit_label = String::from(HOURS);
+    }
 }
 
 /// Resolve how many leading CSV columns hold *X* and how to read them.

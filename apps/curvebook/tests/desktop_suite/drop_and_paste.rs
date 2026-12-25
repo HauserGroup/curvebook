@@ -755,8 +755,14 @@ fn clipboard_reads_os_first_blocks_bundle_into_table_and_surfaces_os_status() ->
         (copy_err.action.as_str(), copy_err.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error"))),
         ("clipboard.copied_tsv_os_failed", Some(&json!("pbcopy exited 1")))
     );
+    // CB-1967: When a system clipboard exists (`available == true`) but reading fails, refuse to
+    // substitute an older in-process CurveBook copy and surface the OS clipboard error.
     let paste_fb = rt.dispatch(DesktopHostEvent::ClipboardPaste { window_id: wid, text_override: None })?;
-    assert!(paste_fb.handled && paste_fb.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error")) == Some(&json!("pbpaste exited 1")));
+    assert!(
+        !paste_fb.handled
+            && paste_fb.action == "clipboard.paste_os_failed"
+            && paste_fb.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error")) == Some(&json!("pbpaste exited 1"))
+    );
 
     let mut fresh_rt = DesktopHostRuntime::new(DesktopHostConfig::default());
     let fresh_wid = fresh_rt.open_window(None, vp)?;
@@ -874,5 +880,42 @@ fn paste_intent_executes_cleanly_via_session() -> Result<(), Box<dyn std::error:
     session.execute(&intent.command_id, intent.params)?;
     let ds = session.document().data_sheet(&SheetId::new("ds-paste")).ok_or("missing ds-paste")?;
     assert_eq!((ds.cell(CellCoord::new(0, 0, 0)), ds.cell(CellCoord::new(0, 1, 0))), (Some(&Cell::number(1.5)), Some(&Cell::excluded_number(2.5))));
+    Ok(())
+}
+
+#[test]
+fn desktop_paste_uses_top_left_of_multicell_selection_and_save_flushes_grid_edit_cb1819_cb1831() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let win_id = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+    {
+        let win = rt.window_mut(win_id)?;
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-p", "kind": "column", "cols": 3, "rows": 4, "auto_graph": false }))?;
+        win.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-p" }))?;
+        let ds = win.app().document().data_sheet(&SheetId::new("ds-p")).ok_or("missing ds")?.clone();
+        win.app_mut().grid.select_single_for_sheet(&SheetId::new("ds-p"), CellCoord::new(1, 1, 0).into());
+        win.app_mut().grid.extend_shift_range(&ds, CellCoord::new(3, 2, 0).into());
+    }
+    let _ = rt.dispatch(DesktopHostEvent::ClipboardPaste { window_id: win_id, text_override: Some(String::from("55\t66")) })?;
+    let ds = rt.window(win_id)?.app().document().data_sheet(&SheetId::new("ds-p")).ok_or("missing ds")?;
+    assert_eq!(ds.cell(CellCoord::new(1, 1, 0)).and_then(|c| c.active_number()), Some(55.0));
+    assert_eq!(ds.cell(CellCoord::new(1, 2, 0)).and_then(|c| c.active_number()), Some(66.0));
+    assert_eq!(ds.cell(CellCoord::new(3, 2, 0)).and_then(|c| c.active_number()), None);
+
+    // Open an uncommitted data-grid inline edit and trigger `project.save` -> must flush edit first (`CB-1831`).
+    let mut native = CurveBookNativeApp::new(rt, win_id, None);
+    {
+        let win = native.runtime_mut().window_mut(win_id)?;
+        win.app_mut().egui_views.column_grid.inline_edit = Some(curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer {
+            target: curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget::Cell(CellCoord::new(0, 0, 0).into()),
+            draft: String::from("777"),
+            focused_once: true,
+        });
+    }
+    let mut h = NativeHarness::new(native);
+    h.settle(1);
+    let _ = h.key_down(egui::Key::S, egui::Modifiers { command: true, ..Default::default() });
+    let ds_after = h.ui_app(win_id)?.document().data_sheet(&SheetId::new("ds-p")).ok_or("missing ds")?;
+    assert_eq!(ds_after.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(777.0));
+    assert!(h.ui_app(win_id)?.egui_views.column_grid.inline_edit.is_none());
     Ok(())
 }

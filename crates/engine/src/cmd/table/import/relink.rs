@@ -101,16 +101,31 @@ pub struct RelinkSourceParams {
     pub record_source_constants: Option<bool>,
 }
 
-fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams) -> Result<Option<XlsxLinkTarget>, EngineError> {
+fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams, existing_target: Option<&XlsxLinkTarget>) -> Result<Option<XlsxLinkTarget>, EngineError> {
+    let has_ws_shorthand = p.xlsx_sheet.is_some() || p.xlsx_cell_range.is_some();
+    let has_any_shorthand = p.xlsx_table_name.is_some()
+        || p.xlsx_defined_name.is_some()
+        || has_ws_shorthand
+        || p.xlsx_defined_name_scope.is_some()
+        || p.xlsx_include_totals_row.is_some();
+    if p.xlsx_target.is_some() && has_any_shorthand {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "cannot combine `xlsx_target` with shorthand `xlsx_*` target parameters"));
+    }
     if let Some(ref target) = p.xlsx_target {
         return Ok(Some(target.clone().into_doc()));
     }
-    let count = usize::from(p.xlsx_table_name.is_some()) + usize::from(p.xlsx_defined_name.is_some()) + usize::from(p.xlsx_sheet.is_some());
+    let count = usize::from(p.xlsx_table_name.is_some()) + usize::from(p.xlsx_defined_name.is_some()) + usize::from(has_ws_shorthand);
     if count > 1 {
         return Err(EngineError::with_code(
             ErrorCode::BadInput,
-            "specify at most one of `xlsx_target`, `xlsx_table_name`, `xlsx_defined_name`, or `xlsx_sheet`",
+            "specify at most one of `xlsx_target`, `xlsx_table_name`, `xlsx_defined_name`, or `xlsx_sheet`/`xlsx_cell_range`",
         ));
+    }
+    if p.xlsx_defined_name_scope.is_some() && p.xlsx_defined_name.is_none() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`xlsx_defined_name_scope` requires `xlsx_defined_name`"));
+    }
+    if p.xlsx_include_totals_row.is_some() && p.xlsx_table_name.is_none() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`xlsx_include_totals_row` requires `xlsx_table_name`"));
     }
     if let Some(ref table_name) = p.xlsx_table_name {
         return Ok(Some(XlsxLinkTarget::Table {
@@ -126,6 +141,17 @@ fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams) -> Result<Option<XlsxLi
             sheet_name: sheet_name.trim().to_owned(),
             cell_range: p.xlsx_cell_range.as_ref().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
         }));
+    }
+    if let Some(ref raw_range) = p.xlsx_cell_range {
+        let trimmed = raw_range.trim();
+        let cell_range = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        if let Some(XlsxLinkTarget::WorksheetRange { sheet_name, .. }) = existing_target {
+            return Ok(Some(XlsxLinkTarget::WorksheetRange { sheet_name: sheet_name.clone(), cell_range }));
+        }
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "`xlsx_cell_range` requires `xlsx_sheet` unless the existing link already targets a worksheet range",
+        ));
     }
     Ok(None)
 }
@@ -165,7 +191,11 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
     let before_active = snapshot_active_series_lengths(doc, &sheet_id);
 
     let mut new_spec = old_region.spec.clone();
-    let replacement_target = resolve_shorthand_xlsx_target(&p)?;
+    let existing_xlsx_target = match &old_region.spec.source {
+        LinkSource::ExternalXlsx { target, .. } => Some(target),
+        _ => None,
+    };
+    let replacement_target = resolve_shorthand_xlsx_target(&p, existing_xlsx_target)?;
     match &mut new_spec.source {
         LinkSource::ExternalXlsx { path, target, .. } => {
             if let Some(ref next_path) = p.path {
@@ -212,6 +242,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         }
     }
 
+    let is_legacy_unverified = doc.legacy_unverified_links.iter().any(|l| l.sheet_id == sheet_id && l.region_id == old_region.id);
     let mut source_warnings: Vec<String> = Vec::new();
     let (resolved_range, source_digest, provenance_summary, pipe_report, staged_ds) = {
         let target_ds = doc.data_sheets.get(ds_idx).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "missing target sheet"))?;
@@ -270,6 +301,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         };
 
         staged.linked_regions = saved_regions;
+        source_warnings.extend(pipe_report.warnings.iter().cloned());
         if pipe_report.rows_placed > 0
             && pipe_report.cols_placed > 0
             && let Some(conflict_msg) = dag::find_link_expansion_conflict_for_relink(
@@ -288,6 +320,12 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
             return Err(EngineError::with_code(ErrorCode::Conflict, conflict_detail)
                 .with_remediation("Adjust calculated variable formulas or disable header propagation before relinking."));
         }
+        if is_legacy_unverified
+            && old_region.owned_cells.is_none()
+            && let Some(warn) = dag::preserve_unwritten_legacy_cells_for_relink(target_ds, &old_region, &pipe_report, &mut staged)
+        {
+            source_warnings.push(warn);
+        }
         staged.prune_stale_exclusion_notes();
         staged.prune_stale_cell_metadata();
         let prov = pipe_report.provenance_summary.clone();
@@ -304,15 +342,13 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         (resolved_range, source_digest, prov, pipe_report, staged)
     };
 
-    let prev_ds = doc.data_sheets.get(ds_idx).cloned();
+    // `Session::execute` rolls back the full document on any error (`CB-1648`).
     if let Some(slot) = doc.data_sheets.get_mut(ds_idx) {
         *slot = staged_ds;
     }
-    if let Err(err) = validate_project_cell_budget(doc) {
-        if let (Some(slot), Some(prev)) = (doc.data_sheets.get_mut(ds_idx), prev_ds) {
-            *slot = prev;
-        }
-        return Err(err);
+    validate_project_cell_budget(doc)?;
+    if is_legacy_unverified {
+        doc.legacy_unverified_links.retain(|l| !(l.sheet_id == sheet_id && l.region_id == old_region.id));
     }
 
     let record_constants = p.record_source_constants.unwrap_or(old_region.record_source_constants);

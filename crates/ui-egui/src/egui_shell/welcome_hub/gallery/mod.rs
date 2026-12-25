@@ -35,7 +35,7 @@ pub(super) use builders::{dispatch_sample_creation, dispatch_sample_creation_fro
 pub use clone_pipeline::{CloneExternalDonorInfo, CloneExternalDonorState};
 pub(super) use clone_pipeline::{build_clone_pipeline_params, ensure_clone_source_default, render_clone_options_submodal};
 #[cfg(test)]
-pub(super) use clone_pipeline::{clone_override_replicates_capability, format_clone_pipeline_summary, sync_clone_replicates_for_source};
+pub(super) use clone_pipeline::{format_clone_pipeline_summary, info_override_capability, sync_clone_replicates_for_source};
 
 fn render_usize_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, usize>) -> usize {
     let start = i64::try_from(*spec.range.start()).unwrap_or(0);
@@ -599,12 +599,9 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
             render_dimension_steppers(ui, cx, "Columns", "Rows", 2..=32);
         }
         WelcomeArchetypeChoice::Survival => {
-            let t_opts = [
-                (0, "welcome.survival.time_elapsed", tr(locale, "welcome.x_mode.elapsed")),
-                (1, "welcome.survival.time_date", tr(locale, "welcome.x_mode.dates")),
-            ];
-            if let Some(idx) = render_radio_list(ui, content_w, tokens, cx.meta, &t_opts, cx.state.schema.survival_time_kind, (enabled, z_layer, 2.0))
-            {
+            let t_opts = [(0, "welcome.survival.time_elapsed", tr(locale, "welcome.x_mode.elapsed"))];
+            cx.state.schema.survival_time_kind = 0;
+            if let Some(idx) = render_radio_list(ui, content_w, tokens, cx.meta, &t_opts, 0, (enabled, z_layer, 2.0)) {
                 cx.state.schema.survival_time_kind = idx;
             }
             ui.add_space(4.0);

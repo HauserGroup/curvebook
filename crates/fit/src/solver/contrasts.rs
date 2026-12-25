@@ -43,8 +43,8 @@ use crate::diagnostics::ProfileStep;
 use crate::solver::datasets::fit_single_or_shared;
 use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, build_observations_with_source, check_fit_abort, is_cancelled, obs_replicate_count,
-    obs_ss_within, project_theta, uses_replicate_summary_moments,
+    ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, build_observations_with_source, check_fit_abort, find_param_index, is_cancelled,
+    obs_replicate_count, obs_ss_within, project_theta, uses_replicate_summary_moments,
 };
 use crate::solver::lm::{compute_jacobian_subset_ordered, eval_residuals, mat_get, mat_set};
 use crate::solver::profile::{ReducedLmSpec, ReducedLmState, run_reduced_poisson_irls, run_reduced_trust_region_lm};
@@ -574,7 +574,7 @@ fn resolve_contrasted_param_indices(
     let candidate_indices: Vec<usize> = if let Some(targets) = target_parameters {
         let mut out = Vec::new();
         for req in targets {
-            let Some(idx) = param_names.iter().position(|p| p.eq_ignore_ascii_case(req)) else {
+            let Some(idx) = find_param_index(param_names, req) else {
                 return Err(FitError::InvalidParameter {
                     name: "parameter_contrasts",
                     reason: format!("Parameter `{req}` is not defined on equation `{}`", model.id()),

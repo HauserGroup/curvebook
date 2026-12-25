@@ -202,3 +202,116 @@ fn retrodesign_round_trips_through_request_doc_spec_and_result() {
     assert!(!range_summary.range_points.is_empty());
     assert!(!range_summary.curve_sweep.is_empty());
 }
+
+#[test]
+fn cb_1899_1900_1901_1902_power_wizard_family_effect_survival_and_one_sided_less() {
+    // CB-1899 & CB-1900: Switching from t-test (MeansAndSd, d = 0.80) to Correlation resets
+    // effect_mode to Standardized and standardized_effect to Correlation default r = 0.30.
+    let mut pw = PowerWizardState { effect_mode: PowerEffectInputMode::MeansAndSd, standardized_effect: 0.80, ..PowerWizardState::default() };
+    assert!(!PowerWizardState::supports_pilot_input_mode(PowerTestFamily::Correlation));
+    assert!(!PowerWizardState::supports_pilot_input_mode(PowerTestFamily::ChiSquare));
+    pw.set_family(PowerTestFamily::Correlation);
+    assert_eq!(pw.effect_mode, PowerEffectInputMode::Standardized);
+    assert!((pw.standardized_effect - 0.30).abs() < 1e-12);
+    assert!(pw.recalculate().is_ok());
+
+    // CB-1901: Events-only LogRankSurvival spec with event_prob_group1 = None preserves None on round-trip.
+    let events_only_spec = curvebook_doc::PowerAnalysisSpec {
+        family: PowerTestFamily::LogRankSurvival,
+        solve_target: PowerSolveTarget::SampleSize,
+        tail_mode: TailMode::TwoSided,
+        alpha: 0.05,
+        target_power: Some(0.80),
+        sample_size: None,
+        sample_size_group2: None,
+        allocation_ratio: 1.0,
+        effect: PowerEffectSpec::HazardRatio { hazard_ratio: 0.65, event_prob_group1: None, event_prob_group2: None },
+        num_groups: None,
+        chi_square_df: 1.0,
+        two_proportions_mode: TwoProportionsMethod::PooledNullUnpooledAlt,
+        continuity_correction: false,
+        correlation_method: CorrelationPowerMethod::FisherZ,
+        info_sheet_id: None,
+        survival_method: SurvivalPowerMethod::Schoenfeld,
+        target_events: None,
+        event_prob_group1: None,
+        event_prob_group2: None,
+        assumed_true_effect: None,
+        assumed_true_effect_range: None,
+        assumed_effect_source: None,
+    };
+    pw.sync_from_doc_spec(&events_only_spec);
+    assert!(!pw.survival_event_prob_set);
+    let rt = pw.to_doc_spec(None);
+    assert_eq!(rt.event_prob_group1, None);
+    assert!(matches!(rt.effect, PowerEffectSpec::HazardRatio { event_prob_group1: None, .. }));
+
+    // CB-1902: One-sided H1 < 0 (Less) aligns sign so solve succeeds instead of failing with InvalidParameter.
+    let mut pw_less = PowerWizardState { two_tailed: false, one_sided_greater: false, ..PowerWizardState::default() };
+    pw_less.align_effect_direction_for_tail();
+    assert!(pw_less.standardized_effect < 0.0);
+    assert!(pw_less.recalculate().is_ok(), "one-sided Less should solve cleanly: {:?}", pw_less.validation_error);
+}
+
+fn log_rank_wizard(hazard_ratio: f64) -> PowerWizardState {
+    let mut wizard = PowerWizardState::default();
+    wizard.set_family(PowerTestFamily::LogRankSurvival);
+    wizard.survival_hazard_ratio = hazard_ratio;
+    wizard.sync_survival_proportions();
+    wizard
+}
+
+fn set_tail(wizard: &mut PowerWizardState, two_tailed: bool, greater: bool) {
+    wizard.two_tailed = two_tailed;
+    wizard.one_sided_greater = greater;
+    wizard.align_effect_direction_for_tail();
+}
+
+#[test]
+fn inverting_the_hazard_ratio_for_a_one_sided_test_recomputes_the_group_two_event_probability() {
+    let mut wizard = log_rank_wizard(0.65);
+    set_tail(&mut wizard, false, true);
+    assert!((wizard.survival_hazard_ratio - 1.0 / 0.65).abs() < 1e-12);
+
+    // Same plan entered directly with the inverted ratio.
+    let mut direct = log_rank_wizard(1.0 / 0.65);
+    direct.two_tailed = false;
+    direct.one_sided_greater = true;
+    assert_eq!(wizard.survival_event_prob_group2, direct.survival_event_prob_group2);
+    let (got, want) = (wizard.recalculate().expect("inverted"), direct.recalculate().expect("direct"));
+    assert_eq!(got.total_n, want.total_n);
+}
+
+#[test]
+fn returning_to_two_sided_restores_the_original_hazard_ratio_even_after_clamping() {
+    // 1 / 0.15 exceeds the wizard's upper limit of 5, so the inversion alone cannot be reversed.
+    for hazard_ratio in [0.65, 0.15] {
+        let mut wizard = log_rank_wizard(hazard_ratio);
+        let before = (wizard.survival_hazard_ratio, wizard.survival_event_prob_group2, wizard.recalculate().expect("before").total_n);
+        set_tail(&mut wizard, false, true);
+        assert!(wizard.survival_hazard_ratio > 1.0 && wizard.survival_hazard_ratio <= 5.0);
+        set_tail(&mut wizard, true, true);
+        let after = (wizard.survival_hazard_ratio, wizard.survival_event_prob_group2, wizard.recalculate().expect("after").total_n);
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn a_hazard_ratio_edited_while_one_sided_is_kept_when_returning_to_two_sided() {
+    let mut wizard = log_rank_wizard(0.65);
+    set_tail(&mut wizard, false, true);
+    wizard.survival_hazard_ratio = 2.0;
+    wizard.sync_survival_proportions();
+    set_tail(&mut wizard, true, true);
+    assert!((wizard.survival_hazard_ratio - 2.0).abs() < 1e-12);
+}
+
+#[test]
+fn inverting_the_hazard_ratio_leaves_an_events_only_plan_without_event_probabilities() {
+    let mut wizard = log_rank_wizard(0.65);
+    wizard.survival_event_prob_set = false;
+    wizard.survival_event_prob_group2 = None;
+    set_tail(&mut wizard, false, true);
+    assert!(!wizard.survival_event_prob_set);
+    assert_eq!(wizard.survival_event_prob_group2, None);
+}

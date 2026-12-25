@@ -2,7 +2,7 @@ use curvebook_doc::{Cell, CellValue, SubcolumnMode, TableKind, XColumnMode};
 use curvebook_format_core::error::{ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::XmlElement;
 
-use crate::richtext::{pzfx_element_to_markup, pzfx_element_to_plain_text};
+use crate::richtext::{pzfx_element_has_nonempty_script, pzfx_element_to_markup, pzfx_element_to_plain_text};
 
 use super::sheet_id::{clamp_title, is_truthy_attr};
 use super::summary_format::{extract_element_title, table_attr_or_x_prop};
@@ -65,7 +65,8 @@ fn strip_asterisk_for_ev(trimmed: &str, ev_role: EvFormatRole, attr_excluded: bo
                 return (core.trim(), true);
             }
         }
-        EvFormatRole::Unspecified | EvFormatRole::SubcolumnModeFallback | EvFormatRole::NonNumericOrBlank => {
+        EvFormatRole::NonNumericOrBlank => {}
+        EvFormatRole::Unspecified | EvFormatRole::SubcolumnModeFallback => {
             if attr_excluded && let Some(core) = trimmed.strip_suffix('*').or_else(|| trimmed.strip_prefix('*')) {
                 return (core.trim(), true);
             }
@@ -74,12 +75,22 @@ fn strip_asterisk_for_ev(trimmed: &str, ev_role: EvFormatRole, attr_excluded: bo
     (trimmed, false)
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+/// Decimal-separator evidence of one table, collected once and reused while its columns are parsed.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TableDecimalEvidence {
+    pub(super) table_ev: DecimalEvidence,
+    pub(super) x_ev: Option<DecimalEvidence>,
+    pub(super) x_adv_ev: Option<DecimalEvidence>,
+    pub(super) y_evs: Vec<DecimalEvidence>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub(super) struct DocImportContext {
     /// See [`crate::export::is_legacy_curvebook_created_label`].
     pub(super) legacy_curvebook_layout: bool,
     pub(super) root_decimal_comma: Option<bool>,
     pub(super) doc_evidence: DecimalEvidence,
+    pub(super) table_evidences: Vec<TableDecimalEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -151,6 +162,7 @@ pub(super) struct ColumnParseContext {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct SubcolumnNumericStats {
     numeric_looking_kept_as_text: usize,
+    script_numeric_kept_as_text: usize,
     ambiguous_via_decimals_attr: usize,
     ambiguous_zero_context_thousands: usize,
 }
@@ -158,6 +170,7 @@ pub(super) struct SubcolumnNumericStats {
 impl SubcolumnNumericStats {
     fn merge(&mut self, other: Self) {
         self.numeric_looking_kept_as_text = self.numeric_looking_kept_as_text.saturating_add(other.numeric_looking_kept_as_text);
+        self.script_numeric_kept_as_text = self.script_numeric_kept_as_text.saturating_add(other.script_numeric_kept_as_text);
         self.ambiguous_via_decimals_attr = self.ambiguous_via_decimals_attr.saturating_add(other.ambiguous_via_decimals_attr);
         self.ambiguous_zero_context_thousands = self.ambiguous_zero_context_thousands.saturating_add(other.ambiguous_zero_context_thousands);
     }
@@ -403,11 +416,17 @@ pub(super) fn collect_column_decimal_evidence(col_el: &XmlElement) -> DecimalEvi
     let mut ev = DecimalEvidence::default();
     for sub_el in col_el.children_named("Subcolumn") {
         for d_el in sub_el.children_named("d") {
+            if pzfx_element_has_nonempty_script(d_el) {
+                continue;
+            }
             let text = pzfx_element_to_plain_text(d_el);
             ev.record(classify_pzfx_numeric_token(text.trim().trim_matches('*')));
         }
     }
     for d_el in col_el.children_named("d") {
+        if pzfx_element_has_nonempty_script(d_el) {
+            continue;
+        }
         let text = pzfx_element_to_plain_text(d_el);
         ev.record(classify_pzfx_numeric_token(text.trim().trim_matches('*')));
     }
@@ -417,6 +436,9 @@ pub(super) fn collect_column_decimal_evidence(col_el: &XmlElement) -> DecimalEvi
 pub(super) fn collect_info_decimal_evidence(info_el: &XmlElement) -> DecimalEvidence {
     let mut ev = DecimalEvidence::default();
     for c_el in info_el.children_named("Constant") {
+        if c_el.first_child("Value").is_some_and(pzfx_element_has_nonempty_script) {
+            continue;
+        }
         if let Some(val_raw) = c_el.first_child("Value").map(pzfx_element_to_plain_text).or_else(|| c_el.attr("Value").map(str::to_owned)) {
             ev.record(classify_pzfx_numeric_token(&val_raw));
         }
@@ -440,28 +462,35 @@ fn table_x_is_numeric_source(table_el: &XmlElement, kind: TableKind) -> bool {
         || x_fmt.eq_ignore_ascii_case("sequence"))
 }
 
-pub(super) fn collect_table_decimal_evidence(table_el: &XmlElement, kind: TableKind) -> DecimalEvidence {
-    let mut ev = DecimalEvidence::default();
+pub(super) fn collect_table_decimal_evidence_plan(table_el: &XmlElement, kind: TableKind) -> TableDecimalEvidence {
+    let mut table_ev = DecimalEvidence::default();
     let x_fmt = table_el.attr("XFormat").unwrap_or("").trim();
     if x_fmt.eq_ignore_ascii_case("series") || x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
         let x_el = table_el.first_child("XColumn");
         let mut attr_ev = DecimalEvidence::default();
         for names in [&["StartAt", "X0", "Start"][..], &["Interval", "DeltaX", "Step"][..]] {
-            if let Some(val) = table_attr_or_x_prop(table_el, x_el, names) {
+            if let Some((_, val)) = table_attr_or_x_prop(table_el, x_el, names) {
                 attr_ev.record(classify_pzfx_numeric_token(&val));
             }
         }
-        ev.merge(DecimalEvidence { dot: 0, comma: attr_ev.comma, attr_dot: attr_ev.dot });
+        table_ev.merge(DecimalEvidence { dot: 0, comma: attr_ev.comma, attr_dot: attr_ev.dot });
     }
+    let x_el = table_el.first_child("XColumn");
+    let x_adv_el = table_el.first_child("XAdvancedColumn");
+    let x_ev = x_el.map(collect_column_decimal_evidence);
+    let x_adv_ev = x_adv_el.map(collect_column_decimal_evidence);
     if table_x_is_numeric_source(table_el, kind)
-        && let Some(x_el) = table_el.first_child("XColumn").or_else(|| table_el.first_child("XAdvancedColumn"))
+        && let Some(primary_ev) = x_ev.or(x_adv_ev)
     {
-        ev.merge(collect_column_decimal_evidence(x_el));
+        table_ev.merge(primary_ev);
     }
+    let mut y_evs = Vec::new();
     for y_el in table_el.children_named("YColumn").chain(table_el.children_named("Column")).chain(table_el.children_named("VariableColumn")) {
-        ev.merge(collect_column_decimal_evidence(y_el));
+        let col_ev = collect_column_decimal_evidence(y_el);
+        table_ev.merge(col_ev);
+        y_evs.push(col_ev);
     }
-    ev
+    TableDecimalEvidence { table_ev, x_ev, x_adv_ev, y_evs }
 }
 
 fn peek_table_kind_quiet(table_type: Option<&str>, ext_table_type: Option<&str>) -> TableKind {
@@ -485,19 +514,27 @@ fn peek_table_kind_quiet(table_type: Option<&str>, ext_table_type: Option<&str>)
     }
 }
 
-pub(super) fn collect_document_decimal_evidence(root: &XmlElement, ordered_tables: &[OrderedTableEntry<'_>]) -> DecimalEvidence {
-    let mut ev = DecimalEvidence::default();
+pub(super) fn collect_document_import_context(
+    root: &XmlElement,
+    ordered_tables: &[OrderedTableEntry<'_>],
+    root_decimal_comma: Option<bool>,
+    legacy_curvebook_layout: bool,
+) -> DocImportContext {
+    let mut doc_evidence = DecimalEvidence::default();
     for info_el in root.children_named("InfoSequence").flat_map(|s| s.children_named("Info")).chain(root.children_named("Info")) {
-        ev.merge(collect_info_decimal_evidence(info_el));
+        doc_evidence.merge(collect_info_decimal_evidence(info_el));
     }
+    let mut table_evidences = Vec::with_capacity(ordered_tables.len());
     for entry in ordered_tables {
         for info_el in entry.el.children_named("Info") {
-            ev.merge(collect_info_decimal_evidence(info_el));
+            doc_evidence.merge(collect_info_decimal_evidence(info_el));
         }
         let kind = peek_table_kind_quiet(entry.el.attr("TableType"), entry.el.attr("ExtTableType"));
-        ev.merge(collect_table_decimal_evidence(entry.el, kind));
+        let plan = collect_table_decimal_evidence_plan(entry.el, kind);
+        doc_evidence.merge(plan.table_ev);
+        table_evidences.push(plan);
     }
-    ev
+    DocImportContext { legacy_curvebook_layout, root_decimal_comma, doc_evidence, table_evidences }
 }
 
 fn parse_pzfx_cell_with_context(d_el: &XmlElement, opts: CellParseOptions, ctx: ColumnParseContext, stats: &mut SubcolumnNumericStats) -> Cell {
@@ -509,7 +546,14 @@ fn parse_pzfx_cell_with_context(d_el: &XmlElement, opts: CellParseOptions, ctx: 
     }
     let (candidate, asterisk_excluded) = strip_asterisk_for_ev(trimmed, opts.ev_role, attr_excluded);
     let excluded = attr_excluded || asterisk_excluded;
-    match classify_pzfx_numeric_token(candidate) {
+    let token_class = classify_pzfx_numeric_token(candidate);
+    if pzfx_element_has_nonempty_script(d_el) {
+        if !matches!(token_class, PzfxTokenClass::Empty | PzfxTokenClass::PlainText) {
+            stats.script_numeric_kept_as_text = stats.script_numeric_kept_as_text.saturating_add(1);
+        }
+        return Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: attr_excluded };
+    }
+    match token_class {
         PzfxTokenClass::Empty => {
             if !attr_excluded && asterisk_excluded {
                 Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: false }
@@ -563,9 +607,9 @@ pub(super) fn extract_raw_subcolumn_strings(col_el: &XmlElement) -> Vec<Vec<Stri
     if direct.is_empty() { Vec::new() } else { vec![direct] }
 }
 
-pub(super) fn build_column_parse_context(col_el: &XmlElement, scope: NumericParseScope) -> ColumnParseContext {
+pub(super) fn build_column_parse_context(col_el: &XmlElement, col_ev: DecimalEvidence, scope: NumericParseScope) -> ColumnParseContext {
     ColumnParseContext {
-        col_ev: collect_column_decimal_evidence(col_el),
+        col_ev,
         table_ev: scope.table_ev,
         doc_ev: scope.doc_ev,
         col_decimals: parse_decimals_attr(col_el),
@@ -575,12 +619,13 @@ pub(super) fn build_column_parse_context(col_el: &XmlElement, scope: NumericPars
 
 pub(super) fn extract_labeled_subcolumns(
     col_el: &XmlElement,
+    col_ev: DecimalEvidence,
     source_id: &str,
     warnings: &mut Vec<ImportWarning>,
     opts: CellParseOptions,
     scope: NumericParseScope,
 ) -> (Vec<Option<String>>, Vec<Vec<Cell>>, Vec<SubcolumnNumericStats>) {
-    let ctx = build_column_parse_context(col_el, scope);
+    let ctx = build_column_parse_context(col_el, col_ev, scope);
     let mut titles = Vec::new();
     let mut subcolumns = Vec::new();
     let mut sub_stats = Vec::new();
@@ -606,7 +651,7 @@ pub(super) fn extract_labeled_subcolumns(
 #[cfg(test)]
 pub(super) fn extract_column_subcolumns(col_el: &XmlElement) -> Vec<Vec<Cell>> {
     let opts = CellParseOptions { column_excluded: element_is_excluded(col_el), ..CellParseOptions::default() };
-    let ctx = build_column_parse_context(col_el, NumericParseScope::default());
+    let ctx = build_column_parse_context(col_el, collect_column_decimal_evidence(col_el), NumericParseScope::default());
     let subs: Vec<Vec<Cell>> = col_el.children_named("Subcolumn").map(|sub_el| extract_subcolumn_cells_with_stats(sub_el, opts, ctx).0).collect();
     if !subs.is_empty() {
         return subs;
@@ -648,6 +693,16 @@ pub(super) fn emit_table_numeric_cell_warnings(warnings: &mut Vec<ImportWarning>
         for stat in col.sub_stats.iter().take(retained_y_subs) {
             total.merge(*stat);
         }
+    }
+    if total.script_numeric_kept_as_text > 0 {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            table_id,
+            format!(
+                "table `{table_id}` (`{table_title}`) kept {} cell(s) with superscript/subscript formatting as text instead of parsing concatenated digits as a number",
+                total.script_numeric_kept_as_text
+            ),
+        ));
     }
     if total.numeric_looking_kept_as_text > 0 {
         warnings.push(ImportWarning::new(

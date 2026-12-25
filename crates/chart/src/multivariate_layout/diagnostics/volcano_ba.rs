@@ -4,9 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS,
-    MAX_VOLCANO_PINNED_LABELS, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode,
-    VolcanoLabelRank, VolcanoNsRenderMode,
+    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABELS,
+    ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::sample_sd;
@@ -262,7 +261,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     let volc = &graph.spec.volcano;
     let has_user_x_thresholds = !graph.spec.x_axis.thresholds.is_empty();
     let has_user_y_thresholds = !graph.spec.y_axis.thresholds.is_empty();
-    let (fc_cuts_opt, default_p_thresh) = volcano_thresholds(&graph.spec, is_difference_units);
+    let (fc_cuts_opt, default_p_thresh) = super::volcano_thresholds(&graph.spec, is_difference_units);
     let p_thresh = if let Some(p) = volc.p_threshold.filter(|p| p.is_finite() && *p > 0.0 && *p < 1.0) {
         -p.log10()
     } else if has_user_y_thresholds {
@@ -672,24 +671,18 @@ fn is_log2_fold_change_header(header: &str) -> bool {
     l.contains("log2") || l.contains("logfc") || l.contains("log fc") || (l.contains("log") && l.contains("fold"))
 }
 
-fn volcano_thresholds(spec: &GraphSpec, is_difference_units: bool) -> (Option<(f64, f64)>, f64) {
-    let volc = &spec.volcano;
-    let cuts = match (volc.fc_lower, volc.fc_upper) {
-        (Some(lo), Some(hi)) => Some((lo, hi)),
-        (Some(lo), None) => Some((-lo.abs(), lo.abs())),
-        (None, Some(hi)) => Some((-hi.abs(), hi.abs())),
-        (None, None) => {
-            let mut fc_cuts: Vec<f64> = spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
-            fc_cuts.sort_by(f64::total_cmp);
-            match fc_cuts.as_slice() {
-                [neg, pos, ..] => Some((*neg, *pos)),
-                [one] => Some((-one.abs(), one.abs())),
-                [] => (!is_difference_units).then_some((-1.0, 1.0)),
-            }
-        }
-    };
-    let p_cut = spec.y_axis.thresholds.first().map_or_else(|| -(0.05_f64.log10()), |t| t.value);
-    (cuts, p_cut)
+pub(super) fn volcano_is_difference_units(graph: &GraphSheet, doc: &ProjectDocument) -> bool {
+    let extracted = extract_volcano_points(graph, doc, &mut Vec::new());
+    if !extracted.points.is_empty() {
+        return extracted.is_difference_units;
+    }
+    if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)
+        && let AnalysisKind::MultipleRowTTests(mr) = &res.analysis.kind
+    {
+        return mr.lognormal_mode == LognormalRowTestMode::None;
+    }
+    let low = graph.spec.x_axis.title.to_ascii_lowercase();
+    low.contains("difference") && !low.contains("log2")
 }
 
 fn build_row_title_map(ds_opt: Option<&DataSheet>) -> HashMap<&str, usize> {

@@ -672,7 +672,7 @@ fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
     use curvebook_chart::{ChartScene, FillPaint, Path2D, RectPt, ScenePrimitive, StrokePaint};
     use curvebook_doc::SheetId;
     use curvebook_palette::{CanvasPreviewFilter, Rgba8};
-    use curvebook_render::render_scene_viewport;
+    use curvebook_render::render_viewport_words;
 
     use super::async_raster::{KeptViewportFrame, ViewportPanRenderReq, exposed_pan_strips, render_viewport_with_pan_reuse, whole_pixel_pan_delta};
 
@@ -743,8 +743,8 @@ fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
     .expect("panned viewport render");
     assert!(reused1, "whole-pixel pan with matching scene/scale must reuse pixels");
 
-    let reference = render_scene_viewport(&scene, 160, 120, aff1, CanvasPreviewFilter::Normal).expect("reference render");
-    assert_eq!(panned_img.as_rgba_bytes(), reference.rgba.as_slice(), "pure-pan reused frame must match direct viewport render");
+    let reference = render_viewport_words(&scene, 160, 120, aff1, CanvasPreviewFilter::Normal).expect("reference render");
+    assert_eq!(panned_img.as_rgba_bytes(), reference.as_rgba_bytes(), "pure-pan reused frame must match direct viewport render");
 
     // Changing mutation_seq must invalidate kept pixels and render whole (`reused == false`).
     let (_, reused2) = render_viewport_with_pan_reuse(
@@ -1207,4 +1207,251 @@ fn actual_print_size_zoom_uses_screen_ppi_over_72_and_dispatches_via_command() {
     assert!((zoom - 2.0).abs() < 1e-6, "expected 144 / 72 = 2.0 zoom, got {zoom}");
     assert!(!app.egui_views.canvas_view.fit_zoom_active);
     assert!((app.egui_views.canvas_view.manual_zoom - 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn cb_1512_keyboard_undo_flushes_pending_canvas_nudge_and_blocks_redo() {
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, DataSheet, GraphAnnotation, GraphSheet, ProjectDocument, RectPt as DocRectPt, TableArchetype,
+    };
+    use serde_json::json;
+
+    use super::nudge::{CanvasNudgeState, CanvasNudgeTarget};
+    use crate::egui_shell::inspect_bridge::render_egui_shell_frame;
+    use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, UiIntent};
+
+    let mut doc = ProjectDocument::new("NudgeUndo").unwrap();
+    let ds = DataSheet::new("ds-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap())).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
+    gs.initialized = true;
+    gs.spec.annotations.push(GraphAnnotation::TextBox {
+        bounds_pt: DocRectPt::new(40.0, 40.0, 100.0, 28.0),
+        markdown: String::from("Note"),
+        bordered: true,
+    });
+    let gs_id = gs.id.clone();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs).unwrap();
+    doc.active_sheet_id = Some(gs_id.clone());
+
+    // Fresh session so undo_depth == 0, then one undone rename so redo_depth == 1 while undo_depth == 0.
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.nav.welcome.open = false;
+    let _ = app.execute_command("sheet.rename", json!({ "sheet_id": gs_id.as_str(), "title": "Renamed" }));
+    let _ = app.execute_command("edit.undo", json!({}));
+    assert_eq!(app.session().undo_depth(), 0);
+    assert_eq!(app.session().redo_depth(), 1);
+
+    let mut views = EguiShellViewState::default();
+    views.canvas_view.active_viewport_sheet = Some(gs_id.clone());
+    views.canvas_view.selected_graph_annotation = Some(0);
+    views.canvas_view.active_nudge = Some(CanvasNudgeState {
+        target: CanvasNudgeTarget::GraphAnnotation { sheet_id: gs_id, ann_index: 0 },
+        initial_bounds_pt: DocRectPt::new(40.0, 40.0, 100.0, 28.0),
+        initial_line_pts: None,
+        accum_dx_pt: 5.0,
+        accum_dy_pt: 0.0,
+        last_key_time_sec: 0.0,
+    });
+    assert!(views.has_pending_edit(app.document()));
+
+    let ctx = egui::Context::default();
+    let run_shortcut = |views: &mut EguiShellViewState, modifiers: egui::Modifiers, key: egui::Key| -> Vec<String> {
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(0.05),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                events: vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }],
+                ..Default::default()
+            },
+            |ui| {
+                render_egui_shell_frame(ui, &app, views, &mut meta, &mut intents);
+            },
+        );
+        out.textures_delta.clear();
+        intents
+            .intents()
+            .iter()
+            .filter_map(|i| match i {
+                UiIntent::EngineCommand { command_id, .. } => Some(command_id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Redo must be blocked while a canvas nudge is pending (both Cmd+Shift+Z and Ctrl+Y).
+    let cmd_mod = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let redo_cmds = run_shortcut(&mut views, egui::Modifiers { shift: true, ..cmd_mod }, egui::Key::Z);
+    assert!(!redo_cmds.iter().any(|c| c == "edit.redo"), "CB-1512: Redo must be blocked during pending canvas nudge: {redo_cmds:?}");
+    assert!(views.has_pending_edit(app.document()), "pending nudge must still be active after blocked Redo");
+
+    // Undo must be allowed even when undo_depth == 0 because a canvas nudge is pending.
+    let undo_cmds = run_shortcut(&mut views, cmd_mod, egui::Key::Z);
+    assert!(undo_cmds.iter().any(|c| c == "edit.undo"), "CB-1512: Undo must fire with pending canvas nudge even when undo_depth==0: {undo_cmds:?}");
+}
+
+#[test]
+fn cb_1565_layout_reorder_panel_tracks_selected_panel_and_remaps_siblings() {
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, RectPt as DocRectPt,
+        TableArchetype,
+    };
+    use serde_json::json;
+
+    use crate::egui_shell::PendingUiIntents;
+    use crate::egui_shell::control_bridge::commit_settled_pending_intents;
+
+    let mut doc = ProjectDocument::new("Reorder").unwrap();
+    let ds = DataSheet::new("ds-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap())).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
+    gs.initialized = true;
+    let gs_id = gs.id.clone();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs).unwrap();
+    let mut spec = LayoutSpec::default();
+    for idx in 0..3 {
+        spec.items.push(LayoutItem::LiveGraph {
+            id: format!("panel-{idx}"),
+            graph_sheet_id: gs_id.clone(),
+            bounds_pt: DocRectPt::new(20.0 + f64::from(idx) * 160.0, 20.0, 140.0, 140.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        });
+    }
+    let ls = LayoutSheet::new("layout-1", "Figure 1", spec).unwrap();
+    let ls_id = ls.id.clone();
+    doc.add_layout_sheet(ls).unwrap();
+    doc.active_sheet_id = Some(ls_id.clone());
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.egui_views.canvas_view.active_viewport_sheet = Some(ls_id.clone());
+    app.egui_views.canvas_view.selected_panel_index = Some(0);
+
+    let mut views = std::mem::take(&mut app.egui_views);
+    let mut intents = PendingUiIntents::default();
+    intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls_id.as_str(), "panel_index": 0, "action": "bring_to_front" }));
+    let res = commit_settled_pending_intents(&mut app, &mut views, &mut intents, false);
+    assert!(res.is_ok(), "reorder failed: {res:?}");
+    assert_eq!(views.canvas_view.selected_panel_index, Some(2), "selected panel 0 moved to front (index 2)");
+
+    // Sibling index remapping in both directions.
+    views.canvas_view.selected_panel_index = Some(1);
+    views.canvas_view.on_layout_panel_reordered(&ls_id, 2, 0);
+    assert_eq!(views.canvas_view.selected_panel_index, Some(2));
+    views.canvas_view.selected_panel_index = Some(1);
+    views.canvas_view.on_layout_panel_reordered(&ls_id, 0, 2);
+    assert_eq!(views.canvas_view.selected_panel_index, Some(0));
+
+    // Undoing via `reset_ephemeral_project_state` clears index-based selection so another object is not selected (`CB-1846`).
+    app.egui_views = views;
+    app.egui_views.canvas_view.selected_panel_index = Some(1);
+    app.egui_views.canvas_view.selected_graph_annotation = Some(0);
+    app.reset_ephemeral_project_state();
+    assert_eq!(app.egui_views.canvas_view.selected_panel_index, None);
+    assert_eq!(app.egui_views.canvas_view.selected_graph_annotation, None);
+}
+
+#[test]
+fn single_pane_pan_stays_isolated_per_sheet_and_analysis_change_invalidates_rev_cb1840_cb1844() {
+    use curvebook_doc::SheetId;
+    use serde_json::json;
+
+    let mut app = UiApp::new();
+    app.split.enabled = false;
+    app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false })).expect("d1");
+    app.execute_command("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })).expect("c0");
+    app.execute_command("table.setCell", json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 12.0 })).expect("c1");
+    app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" })).expect("g1");
+    app.execute_command("graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d1", "title": "G2" })).expect("g2");
+
+    // CB-1840: adding or deleting a ResultSheet on the graph's data table must invalidate content rev.
+    let ctx = egui::Context::default();
+    let g1_id = SheetId::new("g1");
+    let rev_before = super::async_raster::resolve_sheet_content_rev(&ctx, &app, &g1_id);
+    let rs_out = app
+        .execute_command(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "d1",
+                "kind": { "DescriptiveStats": { "aggregation": "PerSubcolumn", "custom_upper_percentile": null, "run_normality_battery": false, "hypothetical_value": null } }
+            }),
+        )
+        .expect("analysis.run");
+    let rev_after_add = super::async_raster::resolve_sheet_content_rev(&ctx, &app, &g1_id);
+    assert_ne!(rev_before, rev_after_add, "adding ResultSheet on graph's data table must change content rev");
+    let rs_id = rs_out.payload["sheet_id"].as_str().expect("rs id").to_owned();
+    app.execute_command("sheet.delete", json!({ "sheet_id": rs_id })).expect("delete rs");
+    let rev_after_del = super::async_raster::resolve_sheet_content_rev(&ctx, &app, &g1_id);
+    assert_ne!(rev_after_add, rev_after_del, "deleting ResultSheet on graph's data table must change content rev");
+
+    // CB-1844: panning g1 in single-pane mode must not move g2 when switching sheets.
+    let g2_id = SheetId::new("g2");
+    app.egui_views.canvas_view.active_viewport_sheet = Some(g1_id.clone());
+    let mut batch = crate::egui_shell::PendingUiIntents::new();
+    batch.push(crate::egui_shell::UiIntent::CanvasPanDelta { secondary: false, delta_x: 75.0, delta_y: -30.0 });
+    let _ = batch.commit_all_if_settled(&mut app, false);
+    assert_eq!(app.egui_views.canvas_view.pan_pt, [75.0, -30.0]);
+    let mut st = std::mem::take(&mut app.egui_views.canvas_view);
+    super::sync_canvas_sheet_viewport_state(&mut st, app.document(), &app.canvas_dialogs, &g2_id);
+    assert_eq!(st.pan_pt, [0.0, 0.0], "switching to g2 must start unpanned, not inherit g1 pan");
+    let eff_g2 = super::resolve_canvas_pan(
+        &app,
+        &mut st,
+        false,
+        egui::vec2(400.0, 300.0),
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
+    );
+    assert_eq!(eff_g2, egui::vec2(0.0, 0.0), "g2 effective pan must remain zero even while canvas_dialogs mirrored g1");
+    super::sync_canvas_sheet_viewport_state(&mut st, app.document(), &app.canvas_dialogs, &g1_id);
+    assert_eq!(st.pan_pt, [75.0, -30.0], "returning to g1 must restore g1's pan");
+}
+
+#[test]
+fn textbox_resize_stores_dimensions_and_panel_duplicate_creates_unique_ids_cb1841_cb1847() {
+    use curvebook_doc::{GraphAnnotation, LayoutItem, RectPt as DocRectPt, SheetId};
+    use serde_json::json;
+
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", json!({ "sheet_id": "d-tb", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false })).expect("d");
+    app.execute_command("graph.create", json!({ "sheet_id": "g-tb", "data_sheet_id": "d-tb", "title": "G" })).expect("g");
+    app.execute_command(
+        "graph.setSpec",
+        json!({ "sheet_id": "g-tb", "spec": { "annotations": [
+            GraphAnnotation::TextBox { bounds_pt: DocRectPt::new(20.0, 20.0, 100.0, 30.0), markdown: "Hello".into(), bordered: true }
+        ] } }),
+    )
+    .expect("setSpec");
+    let gs = app.document().graph_sheet(&SheetId::new("g-tb")).expect("gs").clone();
+    let mut intents = crate::egui_shell::PendingUiIntents::new();
+    super::nudge::commit_graph_embedded_bounds(
+        &gs,
+        0,
+        super::embedded_objects::EmbeddedAnnKind::TextBox,
+        DocRectPt::new(20.0, 20.0, 210.0, 75.0),
+        true,
+        &mut intents,
+    );
+    let _ = intents.commit_all_if_settled(&mut app, false);
+    match &app.document().graph_sheet(&SheetId::new("g-tb")).expect("gs").spec.annotations[0] {
+        GraphAnnotation::TextBox { bounds_pt, .. } => {
+            assert_eq!((bounds_pt.width, bounds_pt.height), (210.0, 75.0), "resizing TextBox must persist width & height");
+        }
+        other => panic!("expected TextBox, got {other:?}"),
+    }
+
+    // CB-1847: Duplicating the same layout panel twice produces unique `-copy` and `-copy-2` IDs.
+    let item = LayoutItem::TextCallout {
+        id: String::from("p1"),
+        markdown: String::from("A"),
+        bounds_pt: DocRectPt::new(10.0, 10.0, 80.0, 40.0),
+        font_size_pt: 11.0,
+    };
+    let mut items = vec![item.clone()];
+    let c1 = super::nudge::clone_layout_item_at(&item, DocRectPt::new(22.0, 22.0, 80.0, 40.0), &items);
+    items.push(c1);
+    let c2 = super::nudge::clone_layout_item_at(&item, DocRectPt::new(34.0, 34.0, 80.0, 40.0), &items);
+    items.push(c2);
+    assert_eq!(items[1].id(), "p1-copy");
+    assert_eq!(items[2].id(), "p1-copy-2");
 }

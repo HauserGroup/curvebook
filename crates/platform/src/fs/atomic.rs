@@ -218,6 +218,43 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Outcome of a committed atomic write (`CB-1661`).
+///
+/// Once the atomic rename succeeds, post-rename directory sync or metadata inspection failures are
+/// downgraded into `durability_warning` rather than reporting a completed save as a retryable error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicWriteOutcome {
+    /// Post-write file fingerprint (falls back to content-only digest if post-rename metadata failed).
+    pub fingerprint: FileFingerprint,
+    /// Optional non-fatal durability/metadata warning recorded after the rename committed.
+    pub durability_warning: Option<String>,
+}
+
+pub(crate) fn finalize_after_rename_outcome<M, F>(
+    display_target: &Path,
+    bytes: &[u8],
+    dir_sync_result: Result<(), PlatformError>,
+    post_meta_result: Result<M, PlatformError>,
+    build_fingerprint: F,
+) -> AtomicWriteOutcome
+where
+    F: FnOnce(&M, &[u8]) -> FileFingerprint,
+{
+    let mut warnings = Vec::new();
+    if let Err(err) = dir_sync_result {
+        warnings.push(format!("saved `{}` to disk, but syncing its parent directory failed: {err}", display_target.display()));
+    }
+    let fingerprint = match post_meta_result {
+        Ok(meta) => build_fingerprint(&meta, bytes),
+        Err(err) => {
+            warnings.push(format!("saved `{}` to disk, but reading post-save file metadata failed: {err}", display_target.display()));
+            FileFingerprint::from_bytes_without_metadata(bytes)
+        }
+    };
+    let durability_warning = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
+    AtomicWriteOutcome { fingerprint, durability_warning }
+}
+
 /// Atomically write `bytes` to `path` while enforcing `guard` (read-only target refusal and
 /// optional expected [`FileFingerprint`] check), returning the new post-write [`FileFingerprint`].
 ///
@@ -227,7 +264,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
 /// is read-only, [`PlatformError::ModifiedExternally`] if `guard.expected_fingerprint` does not
 /// match the existing file on disk, or [`PlatformError::Io`] on I/O failure.
 pub fn write_atomic_guarded(path: &Path, bytes: &[u8], guard: &AtomicWriteGuard) -> Result<FileFingerprint, PlatformError> {
-    write_atomic_guarded_with_hook(path, bytes, guard, |_| Ok(()))
+    write_atomic_guarded_outcome(path, bytes, guard).map(|outcome| outcome.fingerprint)
+}
+
+/// Atomically write `bytes` to `path` while enforcing `guard`, returning both the post-write
+/// [`FileFingerprint`] and any post-rename durability warning (`CB-1661`).
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`], [`PlatformError::ReadOnlyTarget`],
+/// [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`] for pre-commit failures.
+pub fn write_atomic_guarded_outcome(path: &Path, bytes: &[u8], guard: &AtomicWriteGuard) -> Result<AtomicWriteOutcome, PlatformError> {
+    write_atomic_guarded_with_hook_outcome(path, bytes, guard, |_| Ok(()))
 }
 
 /// Atomically write `bytes` to `path`, invoking `before_rename(&temp_path)` after `sync_all()`
@@ -244,7 +291,7 @@ pub fn write_atomic_with_hook<F>(path: &Path, bytes: &[u8], before_rename: F) ->
 where
     F: FnOnce(&Path) -> Result<(), std::io::Error>,
 {
-    let _ = write_atomic_guarded_with_hook(path, bytes, &AtomicWriteGuard::default(), before_rename)?;
+    let _ = write_atomic_guarded_with_hook_outcome(path, bytes, &AtomicWriteGuard::default(), before_rename)?;
     Ok(())
 }
 
@@ -260,6 +307,25 @@ pub fn write_atomic_guarded_with_hook<F>(
     guard: &AtomicWriteGuard,
     before_rename: F,
 ) -> Result<FileFingerprint, PlatformError>
+where
+    F: FnOnce(&Path) -> Result<(), std::io::Error>,
+{
+    write_atomic_guarded_with_hook_outcome(path, bytes, guard, before_rename).map(|outcome| outcome.fingerprint)
+}
+
+/// Atomically write `bytes` to `path` while enforcing `guard` and invoking `before_rename` after
+/// `sync_all()` and before `rename`, returning [`AtomicWriteOutcome`] with any post-rename
+/// durability warning (`CB-1661`).
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`], [`PlatformError::ReadOnlyTarget`],
+/// [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`] for pre-commit failures.
+pub fn write_atomic_guarded_with_hook_outcome<F>(
+    path: &Path,
+    bytes: &[u8],
+    guard: &AtomicWriteGuard,
+    before_rename: F,
+) -> Result<AtomicWriteOutcome, PlatformError>
 where
     F: FnOnce(&Path) -> Result<(), std::io::Error>,
 {
@@ -304,7 +370,8 @@ where
                     source: &source,
                 },
                 write_and_sync_file,
-            );
+            )
+            .map(|fingerprint| AtomicWriteOutcome { fingerprint, durability_warning: None });
         }
         Err(StageError::Other(err)) => return Err(err),
     };
@@ -353,9 +420,9 @@ where
     #[cfg(not(windows))]
     staged.persist_to(&resolved_target)?;
 
-    sync_dir(parent)?;
-    let post_meta =
-        std::fs::metadata(&resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", resolved_target.display()), &err))?;
+    let dir_sync_result = sync_dir(parent);
+    let post_meta_result =
+        std::fs::metadata(&resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", resolved_target.display()), &err));
     drop(_write_lock);
 
     // Best-effort rate-limited cleanup of stale orphaned `.{stem}.tmp.{pid}.{seq}` siblings left
@@ -364,7 +431,7 @@ where
         let stem = sanitize_sibling_stem(&resolved_target);
         let _ = sweep_stale_temp_files_inner(parent, Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
     }
-    Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, bytes))
+    Ok(finalize_after_rename_outcome(&resolved_target, bytes, dir_sync_result, post_meta_result, FileFingerprint::from_metadata_and_bytes))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -400,7 +467,7 @@ fn parse_macos_ls_le_at_d(stdout: &str) -> (Vec<&str>, Vec<&str>) {
 }
 
 #[cfg(target_os = "macos")]
-fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
+pub(crate) fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
     let Some(src_raw) = src.to_str() else {
         return;
     };
@@ -475,7 +542,7 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn preserve_macos_metadata_best_effort(_src: &Path, _dst: &Path) {}
+pub(crate) fn preserve_macos_metadata_best_effort(_src: &Path, _dst: &Path) {}
 
 fn resolve_atomic_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>, Option<u64>), PlatformError> {
     let lmeta = match std::fs::symlink_metadata(path) {
@@ -953,5 +1020,26 @@ mod tests {
         assert!(!absent.exists(), "fingerprint-guarded write must never fall back to direct create_new");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_after_rename_downgrades_post_rename_sync_and_meta_errors_to_warnings() {
+        use std::path::Path;
+
+        use crate::{FileFingerprint, PlatformError};
+
+        // CB-1661: once the rename has committed, post-rename dir sync and metadata failures must
+        // succeed with a durability warning and a usable content fingerprint rather than failing.
+        let target = Path::new("saved.curvebook");
+        let bytes = b"committed-payload";
+        let sync_err = Err(PlatformError::Io { context: String::from("sync"), message: String::from("EIO") });
+        let meta_err: Result<(), PlatformError> = Err(PlatformError::Io { context: String::from("stat"), message: String::from("ENOENT") });
+
+        let outcome = super::finalize_after_rename_outcome(target, bytes, sync_err, meta_err, |_, b| FileFingerprint::from_bytes_without_metadata(b));
+        assert_eq!(outcome.fingerprint, FileFingerprint::from_bytes_without_metadata(bytes));
+        let warn = outcome.durability_warning.expect("durability warning must be populated");
+        assert!(warn.contains("syncing its parent directory failed"), "expected sync warning, got {warn}");
+        assert!(warn.contains("reading post-save file metadata failed"), "expected metadata warning, got {warn}");
+        assert!(outcome.fingerprint.matches_on_disk(&FileFingerprint::from_bytes_without_metadata(bytes)));
     }
 }

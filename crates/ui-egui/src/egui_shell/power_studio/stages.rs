@@ -146,10 +146,12 @@ pub(super) fn render_stage2_effect(
         tr(tokens.locale, "pw.sec.effect_pilot"),
         "Enter the expected effect size directly or estimate it from pilot means, standard deviations, or proportions.",
     );
-    if let Some(use_direct) = form.segmented_row([
-        SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
-        SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
-    ]) {
+    if PowerWizardState::supports_pilot_input_mode(pw.family)
+        && let Some(use_direct) = form.segmented_row([
+            SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
+            SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
+        ])
+    {
         edit_power_state(pw, intents, |next| {
             if use_direct {
                 next.effect_mode = PowerEffectInputMode::Standardized;
@@ -168,6 +170,7 @@ pub(super) fn render_stage2_effect(
                     sync_anova_group_means(next);
                 }
             }
+            next.align_effect_direction_for_tail();
         });
     }
 
@@ -219,21 +222,25 @@ pub(super) fn render_stage2_effect(
             } else if next.family == PowerTestFamily::SimpleLinearRegression {
                 next.r_squared = eff / (1.0 + eff);
             }
+            next.align_effect_direction_for_tail();
         });
     }
 
     form.ui.add_space(6.0);
     let preset = &app.locale_preset;
     let eff = pw.derived_standardized_effect().unwrap_or(pw.standardized_effect);
+    let one_sided_less = !pw.two_tailed && !pw.one_sided_greater && pw.family.supports_one_sided();
     if pw.effect_mode == PowerEffectInputMode::Standardized {
+        let hi = if pw.family == PowerTestFamily::Correlation { 0.95 } else { 5.0 };
         let eff_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.standardized_effect), preset);
         render_pilot_stepper(
             &mut form,
             pw,
             PilotStepperCfg { id_prefix: "power.pilot.std", label: pw.family.default_effect_label(), value_text: &eff_str, derive_eff: false },
             intents,
-            |next, d| {
-                next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp_or_lo(0.05, 5.0);
+            move |next, d| {
+                let raw = next.standardized_effect + f64::from(d) * 0.05;
+                next.standardized_effect = if one_sided_less { raw.clamp_or_lo(-hi, -0.05) } else { raw.clamp_or_lo(0.05, hi) };
             },
         );
     } else {
@@ -250,8 +257,9 @@ pub(super) fn render_stage2_effect(
                         derive_eff: true,
                     },
                     intents,
-                    |next, d| {
-                        next.mean_diff = (next.mean_diff + f64::from(d) * 0.5).max(0.05);
+                    move |next, d| {
+                        let raw = next.mean_diff + f64::from(d) * 0.5;
+                        next.mean_diff = if one_sided_less { raw.min(-0.05) } else { raw.max(0.05) };
                         next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
                     },
                 );
@@ -366,7 +374,10 @@ pub(super) fn render_stage3_alpha_power(
         ],
         |&v| pw.two_tailed == v,
     ) {
-        edit_power_state(pw, intents, |next| next.two_tailed = two_tailed);
+        edit_power_state(pw, intents, |next| {
+            next.two_tailed = two_tailed;
+            next.align_effect_direction_for_tail();
+        });
     }
 
     if !pw.two_tailed
@@ -376,7 +387,10 @@ pub(super) fn render_stage3_alpha_power(
             SegmentItem::new("power.tail.less", "H₁ < 0 (Less)", false, !pw.one_sided_greater),
         ])
     {
-        edit_power_state(pw, intents, |next| next.one_sided_greater = greater);
+        edit_power_state(pw, intents, |next| {
+            next.one_sided_greater = greater;
+            next.align_effect_direction_for_tail();
+        });
     }
 
     form.ui.add_space(6.0);

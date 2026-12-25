@@ -76,8 +76,16 @@ pub(super) fn finalize_bootstrap_interval_core(
             (half_alpha, 1.0 - half_alpha, None, None)
         }
         BootstrapCiMethod::Bca => {
+            // CB-1604: Reject genuinely constant bootstrap distributions (`min == max`), and apply
+            // the tie-symmetric mid-p proportion `(count(< est) + 0.5 * count(== est)) / B` so
+            // discrete statistics (medians, median differences, Cliff's delta) preserve sign-flip
+            // symmetry and remain defined when the sample statistic sits on a boundary tie.
+            if replicates[0] == replicates[b - 1] {
+                return Err(StatsError::ZeroVariance { context: "bootstrap BCa bias correction (degenerate bootstrap distribution)" });
+            }
             let count_less = replicates.iter().filter(|&&v| v < estimate).count();
-            let prop_less = (count_less as f64) / (b as f64);
+            let count_equal = replicates.iter().filter(|&&v| v == estimate).count();
+            let prop_less = ((count_less as f64) + 0.5 * (count_equal as f64)) / (b as f64);
             let accel = acceleration.ok_or(StatsError::InvalidParameter { name: "bca_acceleration", value: f64::NAN })?;
             let params = bca_adjusted_quantiles(prop_less, accel, confidence)?;
             (params.alpha1, params.alpha2, Some(params.z0), Some(params.acceleration))

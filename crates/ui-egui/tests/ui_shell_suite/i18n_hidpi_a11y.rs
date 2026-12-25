@@ -1891,18 +1891,12 @@ fn open_dialog_by_index(app: &mut UiApp, doc: &ProjectDocument, idx: usize) -> (
             ("ConstantHookPicker", ActiveDialog::ConstantHookPicker { target_sheet_id: xy })
         }
         22 => {
-            if let Some(rs) = doc.result_sheet(&res_rm) {
-                app.canvas_dialogs.result_view.sync_with_result(rs);
-            }
-            ("ResultViewer", ActiveDialog::ResultViewer { result_sheet_id: res_rm })
-        }
-        23 => {
             let policy = app.session().path_policy().clone();
             app.grid.import.open_empty(&policy, true);
             ("ImportDataPreview", ActiveDialog::ImportDataPreview)
         }
-        24 => ("Cite", ActiveDialog::Cite),
-        25 => {
+        23 => ("Cite", ActiveDialog::Cite),
+        24 => {
             let preflight = curvebook_format::preflight_pzfx_export(doc);
             app.open_pzfx_export_confirm_dialog(preflight);
             if let ActiveDialog::PzfxExportConfirm { preflight } = app.canvas_dialogs.active_dialog.clone() {
@@ -1966,7 +1960,7 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
     doc.add_result_sheet(curvebook_doc::ResultSheet::new(anova_spec).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
 
     let mut dlg_driver = make_shell_driver(app.clone(), metrics);
-    for idx in 0..27 {
+    for idx in 0..26 {
         dlg_driver.state_mut().app.canvas_dialogs.close_dialog();
         let (name, dialog) = open_dialog_by_index(&mut dlg_driver.state_mut().app, &doc, idx);
         dlg_driver.state_mut().app.canvas_dialogs.active_dialog = dialog;

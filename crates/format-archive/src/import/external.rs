@@ -9,7 +9,7 @@ use curvebook_doc::{
 };
 
 use super::format_meta::{
-    build_external_format_metadata, estimate_csv_dataset_stride, has_redundant_leading_zero, parse_external_table_csv, resolve_x_layout,
+    build_external_format_metadata, estimate_csv_dataset_stride, label_unitless_clock_times, parse_external_table_csv, resolve_x_layout,
 };
 use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson, IdLookup,
@@ -201,12 +201,13 @@ pub(super) fn import_external_data_sheet(
         },
         None => None,
     };
-    let Some((x_csv_cols, x_mode)) = warnings.with_scratch(|buf| resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, buf)) else {
+    let Some((x_csv_cols, mut x_mode)) = warnings.with_scratch(|buf| resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, buf)) else {
         return Ok(None);
     };
+    let rt_cols = usize::from(sheet_meta.table.row_titles_data_set.is_some());
+    label_unitless_clock_times(&mut x_mode, &sheet_meta, x_set.as_ref(), &records, rt_cols..rt_cols + x_csv_cols);
     let mut effective_data_sets = sheet_meta.table.data_sets.clone();
     if effective_data_sets.len() > MAX_DATA_SETS && effective_data_sets.len() <= crate::import::MAX_ARCHIVE_ZIP_ENTRIES {
-        let rt_cols = usize::from(sheet_meta.table.row_titles_data_set.is_some());
         let max_csv_width = records.iter().map(Vec::len).max().unwrap_or(0);
         let stride = estimate_csv_dataset_stride(&sheet_meta);
         let populated_y = max_csv_width.saturating_sub(rt_cols + x_csv_cols).div_ceil(stride).max(1);
@@ -1120,6 +1121,25 @@ pub(super) fn import_external_info_sheets(
     Ok(())
 }
 
+fn is_lossless_info_number_text(trimmed: &str, num: f64) -> bool {
+    if !num.is_finite() || trimmed.starts_with('+') {
+        return false;
+    }
+    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
+    let int_part = mantissa.split('.').next().unwrap_or(mantissa);
+    // Preserve leading-zero identifiers such as `"00451"` or `"-007"` as text (`CB-1768`).
+    if int_part.len() > 1 && int_part.starts_with('0') {
+        return false;
+    }
+    // Preserve long digit identifiers (> 15 significant digits) where `f64` rounds away digits.
+    let sig_digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|&b| b == b'0').count();
+    if sig_digits > 15 {
+        return false;
+    }
+    true
+}
+
 fn parse_info_string_value(raw: &str) -> ConstantValue {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1128,9 +1148,8 @@ fn parse_info_string_value(raw: &str) -> ConstantValue {
     if let Some(iso) = parse_strict_iso8601_date(trimmed) {
         return ConstantValue::Date(iso);
     }
-    if !has_redundant_leading_zero(trimmed)
-        && let Ok(num) = trimmed.parse::<f64>()
-        && num.is_finite()
+    if let Ok(num) = trimmed.parse::<f64>()
+        && is_lossless_info_number_text(trimmed, num)
     {
         return ConstantValue::Number(num);
     }

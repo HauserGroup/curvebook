@@ -247,8 +247,8 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
     if x_fmt.eq_ignore_ascii_case("series") || x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
         let start_raw = table_attr_or_x_prop(table_el, x_el, &["StartAt", "X0", "Start"]);
         let step_raw = table_attr_or_x_prop(table_el, x_el, &["Interval", "DeltaX", "Step"]);
-        let start = parse_sequence_param(start_raw.as_deref(), 0.0, "StartAt", scope, warnings, table_id);
-        let step = parse_sequence_param(step_raw.as_deref(), 1.0, "Interval", scope, warnings, table_id);
+        let start = parse_sequence_param(start_raw.as_ref(), 0.0, scope, warnings, table_id);
+        let step = parse_sequence_param(step_raw.as_ref(), 1.0, scope, warnings, table_id);
         return Ok(XModeResolution {
             mode: XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic },
             is_plus_minus: false,
@@ -492,20 +492,21 @@ fn resolve_unspecified_err_x_mode(
     }
 }
 
-pub(super) fn table_attr_or_x_prop(table_el: &XmlElement, x_el: Option<&XmlElement>, names: &[&str]) -> Option<String> {
-    for name in names {
+/// First non-empty property among `names`, with the name the file used.
+pub(super) fn table_attr_or_x_prop(table_el: &XmlElement, x_el: Option<&XmlElement>, names: &[&'static str]) -> Option<(&'static str, String)> {
+    for &name in names {
         if let Some(v) = table_el.attr(name).map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(v.to_owned());
+            return Some((name, v.to_owned()));
         }
         if let Some(el) = x_el {
             if let Some(v) = el.attr(name).map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(v.to_owned());
+                return Some((name, v.to_owned()));
             }
             if let Some(child) = el.first_child(name) {
                 let text = pzfx_element_to_plain_text(child);
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
-                    return Some(trimmed.to_owned());
+                    return Some((name, trimmed.to_owned()));
                 }
             }
         }
@@ -514,14 +515,13 @@ pub(super) fn table_attr_or_x_prop(table_el: &XmlElement, x_el: Option<&XmlEleme
 }
 
 fn parse_sequence_param(
-    raw: Option<&str>,
+    raw: Option<&(&'static str, String)>,
     default: f64,
-    label: &str,
     scope: NumericParseScope,
     warnings: &mut Vec<ImportWarning>,
     table_id: &str,
 ) -> f64 {
-    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some((label, text)) = raw else {
         return default;
     };
     match parse_pzfx_scalar_f64(text, scope, LoneCommaReading::Decimal) {
@@ -530,7 +530,9 @@ fn parse_sequence_param(
                 warnings.push(ImportWarning::new(
                     ImportWarningKind::CoercedValue,
                     table_id,
-                    format!("read ambiguous sequence attribute {label}=\"{text}\" in table `{table_id}` as the decimal-comma number {value}"),
+                    format!(
+                        "read ambiguous `ddd,ddd` sequence attribute {label}=\"{text}\" in table `{table_id}` as the decimal-comma number {value}"
+                    ),
                 ));
             }
             value

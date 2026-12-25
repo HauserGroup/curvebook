@@ -183,6 +183,117 @@ class FetchCorpusTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fetch_corpus.hash_and_classify(link, "pzfx")
 
+    def test_download_verifies_byte_count_and_checksum(self) -> None:
+        from unittest import mock
+
+        class _FakeResp:
+            def __init__(self, payload: bytes, content_length: int | None = None) -> None:
+                self._chunks = [payload]
+                self.headers = {"Content-Length": str(content_length)} if content_length is not None else {}
+
+            def read(self, _n: int = -1) -> bytes:
+                return self._chunks.pop(0) if self._chunks else b""
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = pathlib.Path(tmp) / "file.pzfx"
+            payload = b"<?xml version='1.0'?><Root/>"
+            good_md5 = f"md5:{hashlib.md5(payload).hexdigest()}"
+
+            with mock.patch("urllib.request.urlopen", return_value=_FakeResp(payload[:5], len(payload))):
+                with self.assertRaises(ValueError):
+                    fetch_corpus.download_file(
+                        "https://zenodo.org/api/records/1/files/a.pzfx/content",
+                        dest,
+                        expected_bytes=len(payload),
+                        expected_checksum=good_md5,
+                    )
+            self.assertFalse(dest.exists())
+            self.assertFalse(dest.with_name(dest.name + ".part").exists())
+
+            with mock.patch("urllib.request.urlopen", return_value=_FakeResp(payload, len(payload))):
+                with self.assertRaises(ValueError):
+                    fetch_corpus.download_file(
+                        "https://zenodo.org/api/records/1/files/a.pzfx/content",
+                        dest,
+                        expected_bytes=len(payload),
+                        expected_checksum="md5:00000000000000000000000000000000",
+                    )
+            self.assertFalse(dest.exists())
+
+            with mock.patch("urllib.request.urlopen", return_value=_FakeResp(payload, len(payload))):
+                fetch_corpus.download_file(
+                    "https://zenodo.org/api/records/1/files/a.pzfx/content",
+                    dest,
+                    expected_bytes=len(payload),
+                    expected_checksum=good_md5,
+                )
+            self.assertEqual(dest.read_bytes(), payload)
+
+    def test_build_provenance_refuses_silent_hash_change_and_partial_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original = b'<?xml version="1.0"?><A/>'
+            tampered = b'<?xml version="1.0"?><B/>'
+            rel = "zenodo/100/pzfx/Fig.pzfx"
+            fp = root / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_bytes(original)
+
+            manifest = root / "zenodo_manifest.tsv"
+            with manifest.open("w", encoding="utf-8", newline="") as f:
+                w = csv.writer(f, delimiter="\t", lineterminator="\n")
+                w.writerow(["record", "file", "ext", "licence", "bytes", "published", "doi", "url"])
+                w.writerow(["100", "Fig.pzfx", "pzfx", "cc-by-4.0", str(len(original)), "2024-01-01", "10.5281/zenodo.100", "https://zenodo.org/100"])
+
+            self.assertEqual(fetch_corpus.build_provenance(root, offline=True, verify_only=False, token=None), 0)
+            orig_prov = (root / "provenance.tsv").read_bytes()
+            orig_cls = (root / "classification.tsv").read_bytes()
+
+            # Same byte length, different SHA-256: must fail and leave TSVs untouched without allow_hash_update.
+            fp.write_bytes(tampered)
+            self.assertEqual(fetch_corpus.build_provenance(root, offline=True, verify_only=False, token=None), 1)
+            self.assertEqual((root / "provenance.tsv").read_bytes(), orig_prov)
+            self.assertEqual((root / "classification.tsv").read_bytes(), orig_cls)
+
+            # Explicit opt-in updates the recorded hash.
+            self.assertEqual(
+                fetch_corpus.build_provenance(root, offline=True, verify_only=False, token=None, allow_hash_update=True),
+                0,
+            )
+            self.assertIn(hashlib.sha256(tampered).hexdigest().encode("ascii"), (root / "provenance.tsv").read_bytes())
+
+    def test_auth_scoped_to_zenodo_and_redirect_handler_strips_auth_and_blocks_http(self) -> None:
+        import urllib.request
+
+        self.assertTrue(fetch_corpus.is_zenodo_auth_host("https://zenodo.org/api/records/1"))
+        self.assertFalse(fetch_corpus.is_zenodo_auth_host("https://files.example.org/data.pzfx"))
+
+        handler = fetch_corpus.SafeHttpsRedirectHandler()
+        orig_req = urllib.request.Request(
+            "https://zenodo.org/api/records/1/files/a.pzfx/content",
+            headers={"User-Agent": fetch_corpus.USER_AGENT, "Authorization": "Bearer secret-tok"},
+        )
+        # Cross-host HTTPS redirect strips Authorization header.
+        cross_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://cdn.example.org/object/1")
+        assert cross_req is not None
+        self.assertFalse(any(k.lower() == "authorization" for k in cross_req.headers))
+        self.assertFalse(any(k.lower() == "authorization" for k in cross_req.unredirected_hdrs))
+
+        # Same-host Zenodo HTTPS redirect preserves Authorization header.
+        same_req = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://zenodo.org/records/1/files/a.pzfx")
+        assert same_req is not None
+        self.assertTrue(any(k.lower() == "authorization" for k in same_req.headers))
+
+        # HTTP downgrade redirect is rejected.
+        with self.assertRaises(ValueError):
+            handler.redirect_request(orig_req, None, 302, "Found", {}, "http://zenodo.org/records/1/files/a.pzfx")
+
     def test_resolves_default_corpus_dir_from_workspace(self) -> None:
         repo_root = fetch_corpus.workspace_root_from_script()
         old_env = os.environ.pop(fetch_corpus.CORPUS_ENV_VAR, None)

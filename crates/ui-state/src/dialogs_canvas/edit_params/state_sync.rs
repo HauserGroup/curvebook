@@ -144,6 +144,7 @@ impl EditAnalysisParametersState {
                 }
                 if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
                     self.saved_one_way_param_posthoc = spec.multiplicity.method;
+                    self.saved_one_way_param_control_column = spec.multiplicity.effective_control_column();
                 }
             }
             AnalysisKind::TwoGroupComparison(spec) => self.two_group_memory.remember(spec.method),

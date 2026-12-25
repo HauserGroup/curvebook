@@ -343,3 +343,313 @@ fn unlinked_import_records_the_worksheet_it_read() {
     let info = link.session.document().info_sheet(&info_id).unwrap();
     assert_eq!(info.get_constant("Source Location").unwrap().value.display_text(), "Assay");
 }
+
+#[test]
+fn header_rows_zero_link_stays_stable_across_refresh() {
+    // CB-1533: explicit `header_rows: 0` with default `has_header` must not turn row 1 into a blank on refresh.
+    let mut link = Linked::new("hdr0", &Workbook { sheets: vec![("S", &[&["1"], &["2"], &["3"]])], ..Workbook::default() });
+    let id = link.import(json!({ "archetype": "Column", "header_rows": 0 }));
+    let before = link.column(&id, 0);
+    assert_eq!(before, vec![Some(1.0), Some(2.0), Some(3.0)]);
+    link.refresh();
+    assert_eq!(link.column(&id, 0), before, "refreshing unchanged header_rows: 0 link must not shift data");
+
+    // Explicit `has_header: true` + `header_rows: 0` must also agree between import and refresh.
+    let mut link2 = Linked::new("hdr0-true", &Workbook { sheets: vec![("S", &[&["H"], &["1"], &["2"], &["3"]])], ..Workbook::default() });
+    let id2 = link2.import(json!({ "archetype": "Column", "has_header": true, "header_rows": 0 }));
+    let before2 = link2.column(&id2, 0);
+    assert_eq!(before2, vec![Some(1.0), Some(2.0), Some(3.0)]);
+    link2.refresh();
+    assert_eq!(link2.column(&id2, 0), before2, "refreshing unchanged has_header: true + header_rows: 0 link must not shift data");
+}
+
+#[test]
+fn case_mismatched_sheet_and_scoped_defined_names_keep_stable_source_constants() {
+    // CB-1534: linking `sheets: ["assay"]` to worksheet `Assay` must not duplicate Source File pairs on refresh.
+    let mut link = Linked::new(
+        "case-prov",
+        &Workbook {
+            sheets: vec![("Assay", PLAIN), ("Assay 2", PLAIN)],
+            names: vec![("Data", Some(0), "Assay!$A$1:$B$2"), ("Data", Some(1), "'Assay 2'!$A$1:$B$2")],
+            ..Workbook::default()
+        },
+    );
+    let id = link.import(json!({ "archetype": "Column", "sheets": ["assay"], "record_source_constants": true }));
+    let info_id = link.session.document().paired_info_sheet_id(&id).unwrap().clone();
+    for _ in 0..3 {
+        link.refresh();
+    }
+    let source_file_count =
+        link.session.document().info_sheet(&info_id).unwrap().constants.iter().filter(|c| c.name.starts_with("Source File")).count();
+    assert_eq!(source_file_count, 1, "repeated refreshes of case-mismatched sheet name must keep 1 Source File pair");
+
+    // Two links to same defined name scoped to different sheets must keep distinct pairs.
+    let mut link2 = Linked::new(
+        "scoped-names",
+        &Workbook {
+            sheets: vec![("Assay", PLAIN), ("Assay 2", PLAIN)],
+            names: vec![("Data", Some(0), "Assay!$A$1:$B$2"), ("Data", Some(1), "'Assay 2'!$A$1:$B$2")],
+            ..Workbook::default()
+        },
+    );
+    let id2 = link2.import(json!({
+        "archetype": "Column",
+        "defined_name": "Data",
+        "defined_name_scope": "Assay",
+        "record_source_constants": true
+    }));
+    let info2 = link2.session.document().paired_info_sheet_id(&id2).unwrap().clone();
+    link2
+        .session
+        .execute(
+            "table.pasteLink",
+            json!({
+                "target_sheet_id": id2.as_str(),
+                "source_path": link2.path.display().to_string(),
+                "xlsx_defined_name": "Data",
+                "xlsx_defined_name_scope": "Assay 2",
+                "start_col": 4,
+                "record_source_constants": true
+            }),
+        )
+        .expect("second scoped defined_name link");
+    link2.refresh();
+    let info_sheet = link2.session.document().info_sheet(&info2).unwrap();
+    let loc1 = info_sheet.get_constant("Source Location").unwrap().value.display_text();
+    let loc2 = info_sheet.get_constant("Source Location 2").unwrap().value.display_text();
+    assert!(loc1.contains("Assay!Data"), "first pair should include scope Assay; got {loc1}");
+    assert!(loc2.contains("Assay 2!Data"), "second pair should include scope Assay 2; got {loc2}");
+}
+
+#[test]
+fn unreadable_external_link_warns_and_allows_other_links_to_refresh() {
+    // CB-1535: an unreadable or locked external file (`IoError`) must produce a warning instead of
+    // aborting refresh, while oversized files remain fail-closed (`ResourceLimit`, covered by
+    // `r1_x1_03_oversized_files_rejected_before_allocation`).
+    let ws = TempWorkspace::new("unreadable-ext-link");
+    let bad_csv = ws.workdir.join("bad.csv");
+    let good_csv = ws.workdir.join("good.csv");
+    fs::write(&bad_csv, "10\n20\n").unwrap();
+    fs::write(&good_csv, "1\n2\n").unwrap();
+
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "d-bad", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    s.execute("sheet.createData", json!({ "sheet_id": "d-good", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    s.execute("table.pasteLink", json!({ "target_sheet_id": "d-bad", "source_path": bad_csv.display().to_string() })).unwrap();
+    s.execute("table.pasteLink", json!({ "target_sheet_id": "d-good", "source_path": good_csv.display().to_string() })).unwrap();
+
+    // Update good_csv and make bad_csv unreadable (Unix mode 000) or exclusively locked (Windows).
+    fs::write(&good_csv, "77\n88\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bad_csv, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    #[cfg(windows)]
+    let _exclusive_lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&bad_csv).unwrap()
+    };
+
+    let recalc_out = s.execute("project.recalculate", json!({ "include_external_links": true })).expect("refresh must not abort on unreadable link");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&bad_csv, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(windows)]
+    drop(_exclusive_lock);
+
+    assert!(
+        recalc_out.warnings.iter().any(|w| w.contains("could not be read")),
+        "unreadable external link must emit warning; got {:?}",
+        recalc_out.warnings
+    );
+    let good_val = s.document().data_sheet(&SheetId::new("d-good")).unwrap().cell(CellCoord::new(0, 0, 0)).unwrap().active_number();
+    assert_eq!(good_val, Some(77.0), "healthy second external link must still refresh");
+}
+
+#[test]
+fn paste_link_rejects_mismatched_internal_source_kind() {
+    // CB-1647: explicit `source_kind` and `link_spec` kind must match the source sheet's section/kind.
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "src-data", "kind": "column", "cols": 1, "rows": 4 })).unwrap();
+    s.execute("sheet.createData", json!({ "sheet_id": "dst-data", "kind": "column", "cols": 1, "rows": 4 })).unwrap();
+    for r in 0..4 {
+        s.execute("table.setCell", json!({ "sheet_id": "src-data", "row": r, "col": 0, "value": (r + 1) as f64 })).unwrap();
+    }
+    s.execute("stats.run", json!({ "sheet_id": "res-desc", "source_sheet_id": "src-data", "kind": "descriptive" })).unwrap();
+
+    // Shorthand: `analyzable_result` pointing at a DataSheet must be rejected.
+    let err1 = s
+        .execute("table.pasteLink", json!({ "target_sheet_id": "dst-data", "source_sheet_id": "src-data", "source_kind": "analyzable_result" }))
+        .expect_err("DataSheet with analyzable_result source_kind must fail");
+    assert_eq!(err1.code, ErrorCode::BadInput);
+
+    // Direct `link_spec`: `AnalyzableResultSheet` pointing at a DataSheet must also be rejected.
+    let err2 = s
+        .execute(
+            "table.pasteLink",
+            json!({
+                "target_sheet_id": "dst-data",
+                "link_spec": {
+                    "source": {
+                        "InternalSheet": {
+                            "sheet_id": "src-data",
+                            "kind": "AnalyzableResultSheet",
+                            "tab_id": null,
+                            "range": { "start": { "row": 0, "col": 0, "subcol": 0 }, "end": { "row": 2, "col": 0, "subcol": 0 } }
+                        }
+                    },
+                    "filter": {},
+                    "placement": { "mode": "Overwrite", "anchor": { "row": 0, "col": 0, "subcol": 0 } }
+                }
+            }),
+        )
+        .expect_err("link_spec with mismatched InternalLinkKind must fail");
+    assert_eq!(err2.code, ErrorCode::BadInput);
+
+    // `data` pointing at a ResultSheet must be rejected.
+    let err3 = s
+        .execute("table.pasteLink", json!({ "target_sheet_id": "dst-data", "source_sheet_id": "res-desc", "source_kind": "data" }))
+        .expect_err("ResultSheet with data source_kind must fail");
+    assert_eq!(err3.code, ErrorCode::BadInput);
+}
+
+#[test]
+fn relative_save_keeps_external_link_relative_path_and_failed_save_preserves_doc() {
+    // CB-1662: saving to a relative path must absolutize before computing link relative paths, and
+    // a failed save must not alter in-memory link relative_path values.
+    let cwd = std::env::current_dir().unwrap();
+    let rel_dir_name = format!(
+        "target/tmp-cb1662-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+    );
+    let abs_dir = cwd.join(&rel_dir_name);
+    fs::create_dir_all(&abs_dir).unwrap();
+
+    let book = abs_dir.join("book.xlsx");
+    fs::write(&book, Workbook { sheets: vec![("S", &[&["X", "Y"], &["1", "10"], &["2", "20"]])], ..Default::default() }.bytes()).unwrap();
+
+    let mut s = Session::new();
+    s.execute("table.importXlsx", json!({ "path": book.display().to_string(), "link": true })).unwrap();
+
+    // 1) Save with absolute path -> relative_path is "book.xlsx".
+    let abs_proj = abs_dir.join("study.curvebook");
+    s.execute("project.save", json!({ "path": abs_proj.display().to_string() })).unwrap();
+    let rel_after_abs = s.document().data_sheets[0].linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
+    assert_eq!(rel_after_abs.as_deref(), Some("book.xlsx"));
+
+    // 2) Save again through a relative path -> relative_path must still be "book.xlsx".
+    let rel_proj = format!("{rel_dir_name}/study.curvebook");
+    s.execute("project.save", json!({ "path": rel_proj })).unwrap();
+    let rel_after_rel = s.document().data_sheets[0].linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
+    assert_eq!(rel_after_rel.as_deref(), Some("book.xlsx"));
+
+    // 3) A failed save to a read-only target elsewhere must leave in-memory relative_path intact.
+    let other_dir = abs_dir.join("a/b/c/d");
+    fs::create_dir_all(&other_dir).unwrap();
+    let ro_target = other_dir.join("locked.curvebook");
+    fs::write(&ro_target, b"locked").unwrap();
+    let mut perms = fs::metadata(&ro_target).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&ro_target, perms).unwrap();
+
+    let err = s.execute("project.save", json!({ "path": ro_target.display().to_string() })).expect_err("read-only target must fail");
+    assert_eq!(err.code, ErrorCode::Conflict);
+    let rel_after_fail = s.document().data_sheets[0].linked_regions[0].spec.source.external_relative_path().map(str::to_owned);
+    assert_eq!(rel_after_fail.as_deref(), Some("book.xlsx"), "failed save must not mutate in-memory relative_path");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&ro_target, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut rw = fs::metadata(&ro_target).unwrap().permissions();
+        rw.set_readonly(false);
+        let _ = fs::set_permissions(&ro_target, rw);
+    }
+    let _ = fs::remove_dir_all(&abs_dir);
+}
+
+#[test]
+fn multi_sheet_xlsx_source_constants_relink_range_and_header_rows_zero() {
+    // CB-1803, CB-1804, CB-1805.
+    let ws = TempWorkspace::new("xlsx-1803-1805");
+    let book = ws.workdir.join("multi.xlsx");
+    fs::write(
+        &book,
+        Workbook {
+            sheets: vec![("S", &[&["1", "10"], &["2", "20"], &["3", "30"]]), ("Second", &[&["A", "B"], &["4", "40"], &["5", "50"]])],
+            ..Default::default()
+        }
+        .bytes(),
+    )
+    .unwrap();
+
+    // CB-1804: importing multiple worksheets with record_source_constants records each sheet's own name.
+    let mut s = Session::new();
+    s.execute("table.importXlsx", json!({ "path": book.display().to_string(), "sheets": ["S", "Second"], "record_source_constants": true })).unwrap();
+    assert_eq!(s.document().data_sheets.len(), 2);
+    let loc0 = s
+        .document()
+        .paired_info_sheet_id(&s.document().data_sheets[0].id)
+        .and_then(|iid| s.document().info_sheet(iid))
+        .and_then(|info| info.constants.iter().find(|c| c.name == "Source Location"))
+        .and_then(|c| match &c.value {
+            ConstantValue::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+    let loc1 = s
+        .document()
+        .paired_info_sheet_id(&s.document().data_sheets[1].id)
+        .and_then(|iid| s.document().info_sheet(iid))
+        .and_then(|info| info.constants.iter().find(|c| c.name == "Source Location"))
+        .and_then(|c| match &c.value {
+            ConstantValue::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+    assert_eq!(loc0, Some("S"));
+    assert_eq!(loc1, Some("Second"));
+
+    // CB-1803: link=true + header_rows=0 (with default has_header) uses 0 header rows for import,
+    // stored link header_rows, and propagate_title_header so relinkSource keeps rows consistent.
+    let mut s2 = Session::new();
+    s2.execute("table.importXlsx", json!({ "path": book.display().to_string(), "sheets": ["S"], "link": true, "header_rows": 0 })).unwrap();
+    let sheet_id = s2.document().data_sheets[0].id.as_str().to_owned();
+    let region_id = s2.document().data_sheets[0].linked_regions[0].id.clone();
+    assert_eq!(s2.document().data_sheets[0].archetype.row_count(), 3);
+    assert!(!s2.document().data_sheets[0].linked_regions[0].spec.placement.propagate_title_header);
+
+    // CB-1805: relinkSource with only xlsx_cell_range keeps the current worksheet ("S") and narrows to 2 rows.
+    s2.execute("table.relinkSource", json!({ "sheet_id": sheet_id, "region_id": region_id, "xlsx_cell_range": "A1:B2" })).unwrap();
+    let ds2 = &s2.document().data_sheets[0];
+    assert_eq!(ds2.linked_regions[0].target_range.end.row, 1, "xlsx_cell_range alone must narrow target range to 2 rows");
+    assert!(ds2.cell(CellCoord::new(2, 0, 0)).unwrap().active_number().is_none(), "row 3 outside A1:B2 must be cleared");
+    assert!(
+        matches!(
+            &ds2.linked_regions[0].spec.source,
+            LinkSource::ExternalXlsx { target: XlsxLinkTarget::WorksheetRange { sheet_name, cell_range }, .. }
+                if sheet_name == "S" && cell_range.as_deref() == Some("A1:B2")
+        ),
+        "relinkSource must keep worksheet S and apply A1:B2"
+    );
+
+    // CB-1805: conflicting xlsx_target + shorthand xlsx_cell_range must be rejected.
+    let conflict = s2
+        .execute(
+            "table.relinkSource",
+            json!({
+                "sheet_id": sheet_id,
+                "region_id": region_id,
+                "xlsx_target": { "kind": "worksheet_range", "sheet_name": "S" },
+                "xlsx_cell_range": "A1:B2"
+            }),
+        )
+        .expect_err("conflicting xlsx_target + xlsx_cell_range must fail");
+    assert_eq!(conflict.code, ErrorCode::BadInput);
+}

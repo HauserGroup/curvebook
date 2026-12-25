@@ -442,20 +442,33 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
         AnalysisKind::TwoGroupComparison(spec) => {
             let has_two_tailed = opt_bool_checked(norm, "two_tailed")?;
             let has_one_tailed = opt_bool_checked(norm, "one_tailed")?;
-            if let Some(two_tailed) = has_two_tailed {
-                spec.two_tailed = two_tailed;
-            } else if let Some(one_tailed) = has_one_tailed {
-                spec.two_tailed = !one_tailed;
+            if let (Some(tt), Some(ot)) = (has_two_tailed, has_one_tailed)
+                && tt == ot
+            {
+                return Err(bad_input("`two_tailed` and `one_tailed` contradict each other")
+                    .with_remediation("Supply only one of `two_tailed`, `one_tailed`, or `alternative`."));
             }
-            if norm.get("alternative").is_some() {
+            let explicit_tailed = has_two_tailed.or_else(|| has_one_tailed.map(|ot| !ot));
+            if let Some(two_tailed) = explicit_tailed {
+                spec.two_tailed = two_tailed;
+            }
+            if let Some(alt_val) = norm.get("alternative") {
                 apply_opt_enum_field(norm, "alternative", &mut spec.alternative, "`alternative`")?;
-                if let Some(alt) = spec.alternative
-                    && has_two_tailed.is_none()
-                    && has_one_tailed.is_none()
-                {
-                    spec.two_tailed = matches!(alt, curvebook_doc::analysis::AlternativeHypothesis::TwoSided);
+                if let Some(alt) = spec.alternative {
+                    let alt_is_two_sided = matches!(alt, curvebook_doc::analysis::AlternativeHypothesis::TwoSided);
+                    if let Some(two_tailed) = explicit_tailed {
+                        if two_tailed != alt_is_two_sided {
+                            return Err(bad_input(format!("`two_tailed: {two_tailed}` conflicts with `alternative: {alt:?}`")).with_remediation(
+                                "Set `two_tailed` / `one_tailed` consistently with `alternative`, or omit the boolean tail flag.",
+                            ));
+                        }
+                    } else {
+                        spec.two_tailed = alt_is_two_sided;
+                    }
+                } else if alt_val.is_null() && explicit_tailed.is_none() {
+                    spec.two_tailed = true;
                 }
-            } else if has_two_tailed.is_some() || has_one_tailed.is_some() {
+            } else if explicit_tailed.is_some() {
                 spec.alternative = None;
             }
             if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
@@ -617,6 +630,10 @@ pub(super) fn apply_multiplicity_override(
     if let Some(m_val) = params.get("multiplicity")
         && !m_val.is_null()
     {
+        let prev_control = match mult.method {
+            MultiplicityMethod::Dunnett { control_column } => Some(control_column),
+            _ => mult.control_column,
+        };
         if m_val.is_object() {
             if m_val.as_object().is_some_and(|o| o.contains_key("method")) {
                 *mult = deserialize_strict(m_val, "/multiplicity")?;
@@ -629,26 +646,38 @@ pub(super) fn apply_multiplicity_override(
             if !allow_control_column {
                 return Err(bad_input("`Dunnett` is not supported for this analysis kind"));
             }
-            mult.method = MultiplicityMethod::Dunnett { control_column: 0 };
-            mult.control_column = None;
-            mult.selected_pairs = None;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "holm" | "holmbonferroni")) {
-            mult.method = MultiplicityMethod::HolmBonferroni;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hochberg" | "hochberg1988")) {
-            mult.method = MultiplicityMethod::Hochberg;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hommel" | "hommel1988")) {
-            mult.method = MultiplicityMethod::Hommel;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")) {
-            mult.method = MultiplicityMethod::Duncan;
+            mult.method = MultiplicityMethod::Dunnett { control_column: prev_control.unwrap_or(0) };
             mult.control_column = None;
             mult.selected_pairs = None;
         } else {
-            mult.method = parse_serde_enum(m_val, "`multiplicity`")?;
-            if !MultiplicitySpec::supports_control_column(mult.method) {
-                mult.control_column = None;
+            if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "holm" | "holmbonferroni")) {
+                mult.method = MultiplicityMethod::HolmBonferroni;
+            } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hochberg" | "hochberg1988")) {
+                mult.method = MultiplicityMethod::Hochberg;
+            } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hommel" | "hommel1988")) {
+                mult.method = MultiplicityMethod::Hommel;
+            } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")) {
+                mult.method = MultiplicityMethod::Duncan;
+            } else {
+                mult.method = parse_serde_enum(m_val, "`multiplicity`")?;
             }
-            if !MultiplicitySpec::supports_selected_pairs(mult.method) {
+            if let MultiplicityMethod::Dunnett { ref mut control_column } = mult.method {
+                if let Some(ctrl) = prev_control {
+                    *control_column = ctrl;
+                }
+                mult.control_column = None;
                 mult.selected_pairs = None;
+            } else {
+                if allow_control_column && MultiplicitySpec::supports_control_column(mult.method) {
+                    if mult.control_column.is_none() {
+                        mult.control_column = prev_control;
+                    }
+                } else {
+                    mult.control_column = None;
+                }
+                if !MultiplicitySpec::supports_selected_pairs(mult.method) {
+                    mult.selected_pairs = None;
+                }
             }
         }
     }

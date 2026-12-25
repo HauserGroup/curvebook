@@ -206,8 +206,7 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
 #[cfg(unix)]
 #[test]
 fn r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio() -> Result<(), String> {
-    let candidates =
-        [OsCommandCandidate { program: String::from("sh"), args: vec![String::from("-c"), String::from("cat >/dev/null; (sleep 5) &")] }];
+    let candidates = [OsCommandCandidate::new("sh", &["-c", "cat >/dev/null; (sleep 5) &"])];
     let start = std::time::Instant::now();
     let status = super::write_os_pasteboard_with(&candidates, "hello clipboard")?;
     let elapsed = start.elapsed();
@@ -547,6 +546,85 @@ fn xdg_print_portal_async_offloads_blocking_response_wait_and_cleans_stage_dir()
     Ok(())
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn cb_1559_xdg_print_portal_failure_invokes_viewer_fallback_while_pdf_staged() -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailingMockPortal {
+        response: Option<u32>,
+    }
+    impl super::XdgPrintPortalAdapter for FailingMockPortal {
+        fn sender_segment(&self) -> String {
+            String::from("1_999")
+        }
+        fn subscribe_response(&mut self, _predicted_path: &str) -> bool {
+            true
+        }
+        fn call_print(&mut self, _file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+            Some(format!("/org/freedesktop/portal/desktop/request/1_999/{handle_token}"))
+        }
+        fn await_response(&mut self, _actual_handle_path: &str, _predicted_path: &str) -> Option<u32> {
+            self.response
+        }
+    }
+
+    for (tag, response) in [("code2", Some(2)), ("lost_reply", None)] {
+        let root = std::env::temp_dir().join(format!("curvebook-cb1559-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+        let mut stage_dir = Some(super::StageDirGuard::create_in(&root, "print-dialog")?);
+        let stage_path = stage_dir.as_ref().expect("stage dir").path().to_path_buf();
+        let pdf_path = stage_path.join("Fallback.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+
+        let saw_existing_pdf = Arc::new(AtomicBool::new(false));
+        let saw_flag = Arc::clone(&saw_existing_pdf);
+        let launched = super::printing::launch_xdg_print_portal_async_with_fallback(
+            FailingMockPortal { response },
+            &mut stage_dir,
+            &pdf_path,
+            "Fallback",
+            move |guard, path, _title| {
+                saw_flag.store(path.is_file(), Ordering::Release);
+                if let Some(g) = guard.as_mut() {
+                    g.disarm();
+                }
+                Some(super::OsAdapterStatus::submitted("xdg-open", "fallback preview"))
+            },
+        )?;
+        let (_status, handle) = launched.expect("portal launch");
+        let worker_status = handle.join().map_err(|_| String::from("portal worker panicked"))?;
+        assert!(saw_existing_pdf.load(Ordering::Acquire), "staged PDF must exist when fallback runs ({tag})");
+        assert_eq!(worker_status.as_ref().map(|s| s.backend.as_str()), Some("xdg-open"));
+        assert!(pdf_path.is_file(), "disarmed stage dir must keep PDF alive for detached viewer ({tag})");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn cb_1560_linux_clipboard_binary_stops_on_timeout_and_shares_deadline() {
+    use std::time::Duration;
+
+    let candidates = vec![
+        super::OsCommandCandidate::new("wl-paste", &["--type", "image/png"]),
+        super::OsCommandCandidate::new("wl-paste", &["--type", "image/jpeg"]),
+        super::OsCommandCandidate::new("xclip", &["-o"]),
+    ];
+    let mut attempts = 0usize;
+    let res = super::clipboard::read_linux_clipboard_binary_with_runner(&candidates, 1024, Duration::from_secs(2), |_cand, bounds| {
+        attempts += 1;
+        assert!(bounds.wall_timeout <= Duration::from_secs(2));
+        assert!(bounds.idle_timeout <= Duration::from_secs(2));
+        Err(String::from("command timed out after 2000 ms"))
+    });
+    assert!(res.is_none());
+    assert_eq!(attempts, 1, "must abort immediately after a timeout instead of stacking timeouts across candidates");
+}
+
 #[test]
 fn print_preview_with_launch_false_stages_without_spawning_viewer() {
     let bad_spool = PrintSpoolOutput { pdf_bytes: b"bad".to_vec(), page_count: 1, page_sizes_pt: vec![(612.0, 792.0)], scale_percent: 100.0 };
@@ -651,4 +729,50 @@ fn windows_and_linux_clipboard_helpers_reject_oversized_and_unsafe_inputs() {
         .filter_map(|c| c.args.windows(2).find_map(|w| if w[0] == "--type" || w[0] == "-t" { Some(w[1].as_str()) } else { None }))
         .collect();
     assert_eq!(mimes, vec!["image/png", "image/png", "image/jpeg", "image/jpeg", "image/tiff", "image/tiff"]);
+}
+
+#[test]
+fn macos_pasteboard_candidates_enforce_utf8_locale_for_finder_launches() {
+    for candidates in [super::clipboard::macos_pasteboard_write_candidates(), super::clipboard::macos_pasteboard_read_candidates()] {
+        assert_eq!(candidates.len(), 2);
+        for candidate in &candidates {
+            assert!(
+                candidate.env.iter().any(|(k, v)| k == "LANG" && v == "en_US.UTF-8"),
+                "macOS pasteboard candidate `{}` must set LANG=en_US.UTF-8: {:?}",
+                candidate.program,
+                candidate.env
+            );
+            assert!(
+                candidate.env.iter().any(|(k, v)| k == "LC_CTYPE" && v == "UTF-8"),
+                "macOS pasteboard candidate `{}` must set LC_CTYPE=UTF-8: {:?}",
+                candidate.program,
+                candidate.env
+            );
+            assert!(
+                candidate.env_remove.iter().any(|k| k == "LC_ALL"),
+                "macOS pasteboard candidate `{}` must clear LC_ALL: {:?}",
+                candidate.program,
+                candidate.env_remove
+            );
+            assert!(
+                candidate.env_remove.iter().any(|k| k == "__CF_USER_TEXT_ENCODING"),
+                "macOS pasteboard candidate `{}` must clear __CF_USER_TEXT_ENCODING: {:?}",
+                candidate.program,
+                candidate.env_remove
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let probe = OsCommandCandidate::new("sh", &["-c", "printf '%s|%s|%s' \"$LANG\" \"$LC_CTYPE\" \"$__CF_USER_TEXT_ENCODING\""])
+            .without_env("__CF_USER_TEXT_ENCODING")
+            .with_env("LANG", "en_US.UTF-8")
+            .with_env("LC_CTYPE", "UTF-8");
+        let super::CandidateOutcome::Completed(out) = super::run_candidate(&probe, None, super::ProcessBounds::default()).expect("run env probe")
+        else {
+            panic!("expected sh probe to complete");
+        };
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "en_US.UTF-8|UTF-8|");
+    }
 }

@@ -50,6 +50,12 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             if r.clicked() {
                 let w = wiz.to_mut();
                 w.origin_kind = kind;
+                if matches!(kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
+                    w.set_header_rows(0);
+                    w.header_rows_chosen = false;
+                } else {
+                    w.redetect_header_rows();
+                }
                 if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
                 {
                     w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
@@ -309,7 +315,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 true,
             );
             if tr_edit.changed() {
-                wiz.to_mut().raw_text = state.raw_source_draft.clone();
+                let w = wiz.to_mut();
+                w.raw_text = state.raw_source_draft.clone();
+                w.redetect_header_rows();
                 dirty = true;
             }
         }
@@ -329,7 +337,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if dr.clicked() {
-                    wiz.to_mut().delimiter = delim;
+                    let w = wiz.to_mut();
+                    w.delimiter = delim;
+                    w.redetect_header_rows();
                     dirty = true;
                 }
             }
@@ -348,7 +358,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if r.clicked() {
-                    wiz.to_mut().decimal_separator = dec;
+                    let w = wiz.to_mut();
+                    w.decimal_separator = dec;
+                    w.redetect_header_rows();
                     dirty = true;
                 }
             }
@@ -356,7 +368,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
-            let hdr = wiz.placement.propagate_title_header;
+            let hdr = wiz.has_header_row();
             if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
                 "import_paste.opt.propagate_headers",
                 "First row contains column titles",
@@ -364,7 +376,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 &ControlEnablement::enabled(),
                 tr(tokens.locale, "tooltip.import.wizard.propagate_headers"),
             ) {
-                wiz.to_mut().placement.propagate_title_header = !hdr;
+                wiz.to_mut().choose_header_rows(usize::from(!hdr));
                 dirty = true;
             }
             if render_header_rows_selector(row, wiz, tokens, meta) {
@@ -406,7 +418,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 true,
             );
             if mr.changed() {
+                wiz.to_mut().filter.missing_sentinels = super::steps::parse_missing_sentinels(&state.missing_tokens_draft);
                 state.preset_saved_feedback = false;
+                dirty = true;
             }
         });
     }
@@ -440,9 +454,7 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tok
             true,
         );
         if hrn.clicked() {
-            let w = wiz.to_mut();
-            w.header_rows = n;
-            w.placement.propagate_title_header = n > 0;
+            wiz.to_mut().choose_header_rows(n);
             dirty = true;
         }
     }

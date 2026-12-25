@@ -164,6 +164,9 @@ pub struct ImportWizardSavedPreset {
 pub struct PendingImportWizardCommit {
     pub extracted_kv_json: Vec<(String, String)>,
     pub info_note_text: Option<String>,
+    /// Pre-serialized commit payload applied transiently during commit so a failed import never
+    /// overwrites the user's interactive wizard settings (`CB-1822`).
+    pub commit_state: Option<Box<ImportState>>,
 }
 
 /// Transient UI drafts for the 5-stage `Import & Paste Special` wizard.
@@ -192,6 +195,7 @@ pub struct ImportWizardPipelineDraft {
     pub saved_preset: Option<ImportWizardSavedPreset>,
     pub preset_saved_feedback: bool,
     pub initialized_for_open: bool,
+    pub initialized_open_seq: Option<u64>,
     pub unstack_value_column: Option<usize>,
     pub unstack_error: Option<String>,
     pub parse_error: Option<String>,
@@ -299,6 +303,7 @@ pub fn render_import_or_convert_modal(
     if !is_wizard {
         wizard_stages::clear_wizard_preview_cache(ctx);
         state.wizard.initialized_for_open = false;
+        state.wizard.initialized_open_seq = None;
         state.wizard.unstack_error = None;
         state.wizard.parse_error = None;
         state.wizard.pending_commit = None;
@@ -321,11 +326,17 @@ pub fn render_import_or_convert_modal(
         }
     }
 
+    let needs_open_sync = !state.wizard.initialized_for_open || state.wizard.initialized_open_seq != Some(app.grid.import.open_seq);
     let (wiz, wiz_dirty) = if !is_wizard {
         (Cow::Borrowed(&app.grid.import), false)
-    } else if !state.wizard.initialized_for_open {
+    } else if needs_open_sync {
         let (w, d) = sync_drafts_from_app(app, state);
-        state.wizard.initialized_for_open = true;
+        // Only lock initialization on a settled (non-discarded) pass so `UpdateImportWizard`
+        // (saved preset + `CB-1823` anchor) is not lost to egui's initial sizing pass.
+        if !ctx.will_discard() {
+            state.wizard.initialized_for_open = true;
+            state.wizard.initialized_open_seq = Some(app.grid.import.open_seq);
+        }
         (Cow::Owned(w), d)
     } else {
         (Cow::Borrowed(&app.grid.import), false)
@@ -421,6 +432,17 @@ pub(super) const LARGE_SOURCE_EDIT_THRESHOLD_BYTES: usize = 64 * 1024;
 fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportState, bool) {
     let mut wiz = app.grid.import.clone();
     let mut wiz_dirty = false;
+    // Seed placement anchor from the active grid selection when opening fresh (`CB-1823`).
+    if wiz.placement.anchor == curvebook_doc::CellCoord::new(0, 0, 0)
+        && let Some(target_sid) = wiz.target_sheet_id.as_ref().or(app.document().active_sheet_id.as_ref())
+        && let Some(sel_anchor) = app.grid.paste_anchor_for_sheet(target_sid)
+    {
+        let doc_anchor: curvebook_doc::CellCoord = sel_anchor.into();
+        if doc_anchor != wiz.placement.anchor {
+            wiz.placement.anchor = doc_anchor;
+            wiz_dirty = true;
+        }
+    }
     let w = &mut state.wizard;
     w.active_step = ImportWizardStep::from_backend_stage(wiz.stage);
     w.preset_saved_feedback = false;
@@ -454,7 +476,8 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         w.row_match_drop_column = preset.row_match_drop_column;
         wiz.delimiter = preset.delimiter;
         wiz.decimal_separator = preset.decimal_separator;
-        wiz.placement.propagate_title_header = preset.propagate_title_header;
+        wiz.choose_header_rows(usize::from(preset.propagate_title_header));
+        wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
         wiz.filter.parse_asterisk_exclusions = preset.parse_asterisk_exclusions;
         wiz.placement.mode = preset.placement_mode;
         wiz.placement.transpose = preset.transpose;
@@ -466,7 +489,13 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         wizard_stages::sync_column_split_from_drafts(&mut wiz, w);
         wiz_dirty = true;
     } else {
-        w.missing_tokens_draft = String::from("NA, NaN, .");
+        if wiz.filter.missing_sentinels.is_empty() {
+            w.missing_tokens_draft = String::from("NA, NaN, .");
+            wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
+            wiz_dirty = true;
+        } else {
+            w.missing_tokens_draft = wiz.filter.missing_sentinels.join(", ");
+        }
         wiz.encoding = canonical_encoding_id(&wiz.encoding).to_owned();
         w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         w.plate_values_per_row_draft = String::from("12");
@@ -511,7 +540,7 @@ fn sync_reshape_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) 
     t.tidy_csv_draft = ir.tidy_csv.clone();
 
     let p = &mut state.plate;
-    p.values_draft = ir.plate_values.iter().map(|v| v.map_or_else(|| String::from("NA"), |n| format!("{n}"))).collect::<Vec<_>>().join(", ");
+    p.values_draft = ir.format_plate_values_text(&app.locale_preset);
     p.subtab = PlateSubTab::Values;
     p.sel_anchor = Some((0, 0));
     p.sel_focus = Some((0, 0));

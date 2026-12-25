@@ -2742,7 +2742,7 @@ fn fa_sec16_02_to_06_constants_shortcuts_modals_rtl_and_fonts() -> TestRes {
         assert!(driver.state().views.leading_collapsed_rail);
         driver.press_egui_key(Key::B, Modifiers::CTRL);
         assert!(!driver.state().views.leading_collapsed_rail);
-        driver.hover_at(widget_center(&driver, "nav.sheet.ds-xy")?)?;
+        driver.click_widget_id("nav.sheet.ds-xy")?;
         driver.press_egui_key(Key::F2, Modifiers::NONE);
         assert!(driver.state().views.leading_dock.renaming_sheet_id.is_none());
         driver.press_egui_key(Key::R, Modifiers::CTRL);

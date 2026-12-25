@@ -792,6 +792,10 @@ fn r2_s06_04_unpacked_save_rejects_dir_conflicts_and_preserves_crc_consistency()
         let _ = fs::set_permissions(&sheets_dir, fs::Permissions::from_mode(0o755));
         if res.is_err() {
             assert_eq!(open_project_unpacked_dir(&proj_dir)?, doc_v1);
+        } else {
+            // Running with privileges that bypass 0o555 (e.g. root): save succeeded, so the
+            // reopened project must reflect the new doc_v2 rather than silently keeping doc_v1 (`CB-1959`).
+            assert_eq!(open_project_unpacked_dir(&proj_dir)?, doc_v2);
         }
     }
     Ok(())

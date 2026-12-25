@@ -745,18 +745,19 @@ impl ExternalDataSetJson {
     }
 }
 
-/// Convert an elapsed-time unit label (`"Milliseconds"`, `"Seconds"`, `"Minutes"`, `"Hours"`,
-/// `"Days"`, `"Weeks"`, plus common abbreviations) into seconds per unit.
+/// Convert a recognized elapsed-time unit label (`"Milliseconds"`, `"Seconds"`, `"Minutes"`,
+/// `"Hours"`, `"Days"`, `"Weeks"`, plus common abbreviations) into seconds per unit, returning
+/// `None` for unknown units so callers do not silently mislabel them as hours (`CB-1762`).
 #[must_use]
-pub fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
+pub fn elapsed_unit_seconds_factor(unit_label: &str) -> Option<f64> {
     match unit_label.trim().to_ascii_lowercase().as_str() {
-        "ms" | "msec" | "millisecond" | "milliseconds" => 0.001,
-        "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
-        "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
-        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600.0,
-        "d" | "day" | "days" => 86_400.0,
-        "wk" | "wks" | "week" | "weeks" => 604_800.0,
-        _ => 3_600.0,
+        "ms" | "msec" | "millisecond" | "milliseconds" => Some(0.001),
+        "s" | "sec" | "secs" | "second" | "seconds" => Some(1.0),
+        "m" | "min" | "mins" | "minute" | "minutes" => Some(60.0),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some(3_600.0),
+        "d" | "day" | "days" => Some(86_400.0),
+        "wk" | "wks" | "week" | "weeks" => Some(604_800.0),
+        _ => None,
     }
 }
 
@@ -785,7 +786,8 @@ pub fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
     #[allow(clippy::cast_precision_loss)]
     let total_secs = (hours as f64) * 3_600.0 + (mins as f64) * 60.0 + secs;
     let signed = if neg { -total_secs } else { total_secs };
-    let val = signed / elapsed_unit_seconds_factor(unit_label);
+    let factor = elapsed_unit_seconds_factor(unit_label)?;
+    let val = signed / factor;
     val.is_finite().then_some(val)
 }
 

@@ -13,7 +13,7 @@ use crate::inspect::ZLayer;
 use super::super::column_profile::{CachedSheetColumnProfiles, HEADER_PROFILE_CUE_SLOT_W_PT, HeaderProfileCueSpec, paint_header_profile_cue};
 use super::super::{FrameInspectEntryInput, UiIntent};
 use super::GridInlineEditTarget;
-use super::inline_edit::begin_inline_edit;
+use super::inline_edit::{begin_aux_inline_edit, begin_inline_edit};
 use super::mv_roles::render_mv_tier2_role_chip;
 use super::shared::{
     AuxInlineTarget, CellTextStyle, ColHeaderSortTarget, GridDragOutcome, MultiGridCtx, MultiGridFrameState, SelectionFastLookup,
@@ -544,8 +544,7 @@ fn render_multi_x_headers(
             );
             if !drag_outcome.suppress_click_this_frame && resp.clicked() {
                 if x_title_editable {
-                    fstate.state.inline_edit = None;
-                    fstate.aux.aux_edit = Some((AuxInlineTarget::XTitle { subcol: sx }, x_title, true));
+                    begin_aux_inline_edit(hdr_ui, mctx, fstate, AuxInlineTarget::XTitle { subcol: sx }, x_title);
                 } else if !drag_outcome.press_selected_x && !blocked && geom.row_count > 0 {
                     fstate.aux.selected_x_anchor = Some((0, sx));
                     fstate.aux.selected_x_cell = Some((geom.row_count - 1, sx));
@@ -826,8 +825,7 @@ fn render_data_col_tier1_title(
     }
     if !drag_outcome.suppress_click_this_frame && resp.clicked() {
         if col_editable {
-            fstate.aux.aux_edit = None;
-            begin_inline_edit(hdr_ui, fstate.state, GridInlineEditTarget::ColumnTitle { col }, col_title);
+            begin_inline_edit(hdr_ui, mctx, fstate, GridInlineEditTarget::ColumnTitle { col }, col_title);
         } else if !drag_outcome.press_selected_data && !blocked && geom.row_count > 0 {
             fstate.aux.clear_x_selection();
             fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: curvebook_tools::GridCellCoord::new(0, col, 0) });
@@ -964,8 +962,7 @@ fn render_subcolumn_tier2_cells(
         );
         if !drag_outcome.suppress_click_this_frame && sresp.clicked() {
             if sub_editable {
-                fstate.state.inline_edit = None;
-                fstate.aux.aux_edit = Some((AuxInlineTarget::SubcolumnTitle { col, subcol }, sub_lbl, true));
+                begin_aux_inline_edit(hdr_ui, mctx, fstate, AuxInlineTarget::SubcolumnTitle { col, subcol }, sub_lbl);
             } else if !drag_outcome.press_selected_data && !blocked && geom.row_count > 0 {
                 fstate.aux.clear_x_selection();
                 fstate

@@ -52,7 +52,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ClusterDistance, KMeansAlgorithm};
-use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::SummaryMoments;
@@ -439,8 +438,9 @@ pub fn kmeans_with_algorithm(
     kmeans_with_centers(rows, &init, algorithm, 100)
 }
 
-/// Variant of [`kmeans_with_algorithm`] reusing a precomputed `n x n` distance matrix and
-/// `n_distinct` count (avoids rebuilding the matrix on every `k` in a sweep).
+pub(super) const KMEANS_MULTISTART_STARTS: usize = 8;
+
+/// Multi-start variant of [`kmeans_with_algorithm`] reusing a precomputed `n x n` distance matrix.
 pub(super) fn kmeans_with_algorithm_from_dist(
     rows: &[Vec<f64>],
     k: usize,
@@ -450,12 +450,10 @@ pub(super) fn kmeans_with_algorithm_from_dist(
     dist_mat: &[Vec<f64>],
     n_distinct: usize,
 ) -> Result<KMeansResult, StatsError> {
-    if distance != ClusterDistance::Euclidean || algorithm == KMeansAlgorithm::Lloyd {
-        return super::clustering::kmeans_pp_from_dist_with_distinct(rows, k, distance, dist_mat, n_distinct, seed);
+    if k > n_distinct {
+        return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
     }
-    let _ = validate_kmeans_matrix(rows, k)?;
-    let init = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, seed);
-    kmeans_with_centers_from_dist(rows, &init, algorithm, 100, Some(dist_mat))
+    kmeans_multistart_core(rows, k, distance, algorithm, KMEANS_MULTISTART_STARTS, seed, Some(dist_mat))
 }
 
 fn kmeans_multistart_core(
@@ -854,7 +852,7 @@ fn compute_scatter_det_indices(p: usize, kf: f64, w_data: &[f64], t_data: &[f64]
             let tr: f64 = (0..p).map(|i| m.get(i, i).unwrap_or(0.0)).sum();
             finite_opt(tr)
         });
-        let marriot = finite_opt((2.0 * kf.ln() + log_det_w).exp());
+        let marriot = finite_opt((2.0 * kf.ln() + log_det_w).exp()).filter(|&v| v > 0.0);
         ScatterDetIndices { rubin, friedman, marriot }
     } else {
         ScatterDetIndices { rubin: None, friedman: None, marriot: None }
@@ -1144,10 +1142,7 @@ fn compute_gap_statistic_with_distance_and_fits_cancellable(
         return Err(StatsError::InvalidParameter { name: "gap_b_refs", value: b_refs as f64 }.into());
     }
     let b_count = b_refs.max(10);
-    // Account for both k-means sweep work (b_count * k_max * n) and O(n^2) k=1 dispersion work (CB-788).
-    let km_work = b_count.checked_mul(k_max).and_then(|v| v.checked_mul(n));
-    let disp_work = b_count.checked_mul(n).and_then(|v| v.checked_mul(n));
-    if km_work.is_none_or(|w| w > MAX_GAP_WORK) || disp_work.is_none_or(|w| w > MAX_GAP_WORK) {
+    if gap_work_exceeds_limit(n, k_max, b_count) {
         let est = (b_count as f64) * ((k_max as f64) * (n as f64)).max((n as f64) * (n as f64));
         return Err(StatsError::InvalidParameter { name: "gap_work", value: est }.into());
     }
@@ -1385,23 +1380,29 @@ fn vote_second_diff(pairs: &[(usize, Option<f64>)], name: &'static str, maximize
     }
 }
 
+fn gap_work_exceeds_limit(n: usize, k_max: usize, b_count: usize) -> bool {
+    let km_work = b_count.checked_mul(k_max).and_then(|v| v.checked_mul(n));
+    let disp_work = b_count.checked_mul(n).and_then(|v| v.checked_mul(n));
+    km_work.is_none_or(|w| w > MAX_GAP_WORK) || disp_work.is_none_or(|w| w > MAX_GAP_WORK)
+}
+
 fn build_k1_validity_indices(n: usize, ctx: &PrecomputedValidityContext, wcss_by_k: &[(usize, f64)]) -> KMeansValidityIndices {
     let m_pairs = n * (n - 1) / 2;
     let sw = ctx.dist_prefix.last().copied().unwrap_or(0.0);
     let mean_within_dist = if m_pairs > 0 { finite_opt(sw / (m_pairs as f64)) } else { None };
     let log_det_t = ctx.log_det_t;
     let w1 = ctx.tss;
-    let marriot = log_det_t.and_then(|ld| finite_opt(ld.exp()));
+    let marriot = log_det_t.and_then(|ld| finite_opt(ld.exp())).filter(|&v| v > 0.0);
     let rubin = log_det_t.map(|_| 1.0);
     let friedman = log_det_t.map(|_| 0.0);
     let hartigan = wcss_by_k.iter().find(|&&(kk, _)| kk == 2).and_then(|&(_, w2)| {
-        let valid = w2.is_finite() && w2 > 0.0 && w2.sqrt() > ctx.dist_floor && ctx.tss.sqrt() > ctx.dist_floor && w2 > 1e-12 * ctx.tss;
+        let valid = w2.is_finite() && w2 > 0.0 && w2.sqrt() > ctx.coord_floor && ctx.tss.sqrt() > ctx.coord_floor && w2 > 1e-12 * ctx.tss;
         if valid && n > 2 { finite_opt((w1 / w2 - 1.0) * ((n - 2) as f64)) } else { None }
     });
     KMeansValidityIndices {
         k: 1,
         mean_within_dist,
-        mean_between_dist: Some(0.0),
+        mean_between_dist: None,
         trace_w: finite_opt(w1),
         ball_hall: finite_opt(w1),
         calinski_harabasz: None,
@@ -1535,16 +1536,23 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
 
     let metrics_by_k: Vec<KMeansValidityIndices> = extended_metrics.iter().filter(|m| m.k >= eff_min && m.k <= eff_max).cloned().collect();
 
-    // Gap statistic (Tibshirani et al. 2001) with deterministic reference draws.
-    let (gap_curve, gap_k_raw) = compute_gap_statistic_with_distance_and_fits_cancellable(
-        rows,
-        GapStatisticOpts { k_max: eff_max, b_refs: 25, distance, algorithm, seed, precomputed_fits: Some(&fits), cancelled },
-    )?;
-    let gap_vote = if gap_k_raw >= eff_min && gap_k_raw <= eff_max {
-        ConsensusIndexVote { index_name: String::from("Gap"), voted_k: Some(gap_k_raw), skip_reason: None }
+    // Gap statistic (Tibshirani et al. 2001); skip gracefully if n exceeds MAX_GAP_WORK (CB-1631).
+    let (gap_curve, gap_vote) = if gap_work_exceeds_limit(n, eff_max, 25) {
+        (
+            Vec::new(),
+            ConsensusIndexVote {
+                index_name: String::from("Gap"),
+                voted_k: None,
+                skip_reason: Some(format!("SkipIndex: Gap skipped (n = {n} exceeds work budget {MAX_GAP_WORK})")),
+            },
+        )
     } else {
-        let chosen = gap_select_first_se_max(&gap_curve, eff_min - 1);
-        ConsensusIndexVote { index_name: String::from("Gap"), voted_k: Some(chosen), skip_reason: None }
+        let (curve, gap_k_raw) = compute_gap_statistic_with_distance_and_fits_cancellable(
+            rows,
+            GapStatisticOpts { k_max: eff_max, b_refs: 25, distance, algorithm, seed, precomputed_fits: Some(&fits), cancelled },
+        )?;
+        let chosen = if gap_k_raw >= eff_min && gap_k_raw <= eff_max { gap_k_raw } else { gap_select_first_se_max(&curve, eff_min - 1) };
+        (curve, ConsensusIndexVote { index_name: String::from("Gap"), voted_k: Some(chosen), skip_reason: None })
     };
 
     // Frey & van Groenewoud (1972) / Charrad et al. (2014, NbClust Table 2):
@@ -1574,6 +1582,9 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
         |f: fn(&KMeansValidityIndices) -> Option<f64>| -> Vec<(usize, Option<f64>)> { metrics_by_k.iter().map(|m| (m.k, f(m))).collect() };
     let extract_ext =
         |f: fn(&KMeansValidityIndices) -> Option<f64>| -> Vec<(usize, Option<f64>)> { extended_metrics.iter().map(|m| (m.k, f(m))).collect() };
+    // CB-1626: Vote Marriott on scale-invariant k^2 * det(W) / det(T) = k^2 / rubin to prevent underflow.
+    let marriot_rel: Vec<(usize, Option<f64>)> =
+        extended_metrics.iter().map(|m| (m.k, m.rubin.and_then(|r| (r > 0.0).then(|| (m.k as f64).powi(2) / r)).and_then(finite_opt))).collect();
     let index_votes = vec![
         vote_max_first_drop(&extract_ext(|m| m.ball_hall), "Ball-Hall", eff_min, eff_max),
         vote_argmax(&extract_cand(|m| m.calinski_harabasz), "Calinski-Harabasz"),
@@ -1585,7 +1596,7 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
         gap_vote,
         vote_max_first_drop(&extract_ext(|m| m.hartigan), "Hartigan", eff_min, eff_max),
         vote_argmax(&extract_cand(|m| m.krzanowski_lai), "Krzanowski-Lai"),
-        vote_second_diff(&extract_ext(|m| m.marriot), "Marriot", true, eff_min, eff_max),
+        vote_second_diff(&marriot_rel, "Marriot", true, eff_min, eff_max),
         vote_argmin(&extract_cand(|m| m.mcclain), "McClain"),
         vote_argmax(&extract_cand(|m| m.ptbiserial), "Ptbiserial"),
         vote_argmax(&extract_cand(|m| m.ratkowsky), "Ratkowsky"),
@@ -1612,119 +1623,7 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
     ))
 }
 
-/// Per-feature one-way ANOVA summary across *k*-means clusters.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct KMeansFeatureAnovaRow {
-    /// Feature variable label.
-    pub variable: String,
-    /// Between-cluster sum of squares.
-    pub ss_between: f64,
-    /// Between-cluster degrees of freedom `k - 1`.
-    pub df_between: f64,
-    /// Between-cluster mean square.
-    pub ms_between: f64,
-    /// Within-cluster residual sum of squares.
-    pub ss_within: f64,
-    /// Within-cluster degrees of freedom `n - k`.
-    pub df_within: f64,
-    /// Within-cluster mean square.
-    pub ms_within: f64,
-    /// One-way ANOVA *F* statistic `ms_between / ms_within`.
-    pub f_statistic: f64,
-    /// Upper-tail *F* *P* value.
-    pub p_value: f64,
-    /// Variance explained `R^2 = ss_between / (ss_between + ss_within)`.
-    pub r_squared: f64,
-}
-
-/// Compute a feature-by-feature one-way ANOVA summary table across *k*-means clusters.
-pub fn kmeans_feature_anova(
-    rows: &[Vec<f64>],
-    var_labels: &[String],
-    assignments: &[usize],
-    k: usize,
-) -> Result<Vec<KMeansFeatureAnovaRow>, StatsError> {
-    let n = rows.len();
-    let p = var_labels.len();
-    if k < 2 {
-        return Err(StatsError::InvalidParameter { name: "k", value: k as f64 });
-    }
-    if p == 0 {
-        return Err(StatsError::EmptyInput);
-    }
-    if assignments.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: assignments.len() });
-    }
-    if n <= k {
-        return Err(StatsError::InsufficientSampleSize { context: "k-means cluster ANOVA", required: k + 1, actual: n });
-    }
-    for row in rows {
-        if row.len() != p {
-            return Err(StatsError::DimensionMismatch { expected: p, actual: row.len() });
-        }
-        if let Some(&bad) = row.iter().find(|v| !v.is_finite()) {
-            return Err(StatsError::InvalidParameter { name: "kmeans_anova_value", value: bad });
-        }
-    }
-    let mut cluster_counts = vec![0_usize; k];
-    for &c in assignments {
-        if c >= k {
-            return Err(StatsError::InvalidParameter { name: "cluster_assignment", value: c as f64 });
-        }
-        cluster_counts[c] += 1;
-    }
-    let populated_clusters = cluster_counts.iter().filter(|&&cnt| cnt > 0).count();
-    if populated_clusters < k {
-        return Err(StatsError::InsufficientSampleSize {
-            context: "k-means cluster ANOVA (non-empty clusters)",
-            required: k,
-            actual: populated_clusters,
-        });
-    }
-    let df_b = (k - 1) as f64;
-    let df_w = (n - k) as f64;
-    let mut out = Vec::with_capacity(p);
-    for (j, label) in var_labels.iter().enumerate() {
-        let mut grand_sum = 0.0_f64;
-        let mut c_sums = vec![0.0_f64; k];
-        let mut c_counts = vec![0_usize; k];
-        for (i, row) in rows.iter().enumerate() {
-            let v = row[j];
-            let c = assignments[i];
-            grand_sum += v;
-            c_sums[c] += v;
-            c_counts[c] += 1;
-        }
-        let grand_mean = grand_sum / (n as f64);
-        let c_means: Vec<f64> = c_sums.iter().zip(c_counts.iter()).map(|(&s, &cnt)| if cnt > 0 { s / (cnt as f64) } else { grand_mean }).collect();
-        let ss_b: f64 = c_means.iter().zip(c_counts.iter()).map(|(&m, &cnt)| (cnt as f64) * (m - grand_mean).powi(2)).sum();
-        let ss_w: f64 = rows.iter().zip(assignments.iter()).map(|(row, &c)| (row[j] - c_means[c]).powi(2)).sum();
-        let ms_b = ss_b / df_b;
-        let ms_w = ss_w / df_w;
-        let (f_val, p_val) = if ms_w > 0.0 {
-            let f = ms_b / ms_w;
-            (f, f_sf(f, df_b, df_w)?)
-        } else if ms_b > 0.0 {
-            (f64::INFINITY, 0.0)
-        } else {
-            (0.0, 1.0)
-        };
-        let r2 = if ss_b + ss_w > 0.0 { ss_b / (ss_b + ss_w) } else { 0.0 };
-        out.push(KMeansFeatureAnovaRow {
-            variable: label.clone(),
-            ss_between: ss_b,
-            df_between: df_b,
-            ms_between: ms_b,
-            ss_within: ss_w,
-            df_within: df_w,
-            ms_within: ms_w,
-            f_statistic: f_val,
-            p_value: p_val,
-            r_squared: r2,
-        });
-    }
-    Ok(out)
-}
+pub use super::kmeans_anova::{KMeansFeatureAnovaRow, kmeans_feature_anova};
 
 #[cfg(test)]
 #[path = "kmeans_consensus_tests.rs"]

@@ -27,6 +27,7 @@ pub use delimited::{
     UnstackGroupOrder, UnstackedCellGrid, canonical_encoding_id, encoding_display_label, normalize_text_for_encoding,
     parse_delimited_records_bounded, resolve_unstack_value_col, slice_delimited_preview_prefix, unstack_cell_grid,
 };
+pub(crate) use preview_infer::detect_delimited_header_rows;
 pub use preview_infer::{datasheet_to_preview_table, table_kind_param_name};
 pub use reshape::{
     ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateStatusKind,
@@ -73,6 +74,8 @@ pub struct ImportState {
     pub open: bool,
     pub stage: ImportWizardStage,
     pub revision: u64,
+    #[serde(skip)]
+    pub open_seq: u64,
 
     // --- Source & File Payloads ---
     pub origin_kind: ImportOriginKind,
@@ -104,6 +107,9 @@ pub struct ImportState {
     pub header_rows: usize,
     #[serde(default = "default_header_rows")]
     pub detected_header_rows: usize,
+    /// Whether the user (or a saved preset) picked `header_rows`, so later detection leaves it alone.
+    #[serde(skip)]
+    pub header_rows_chosen: bool,
     pub has_row_titles: bool,
 
     // --- XLSX Workbook Options ---
@@ -160,6 +166,7 @@ impl Default for ImportState {
             open: false,
             stage: ImportWizardStage::Source,
             revision: 0,
+            open_seq: 0,
             origin_kind: ImportOriginKind::Clipboard,
             file_kind: SpreadsheetFileKind::Csv,
             file_path: String::new(),
@@ -177,6 +184,7 @@ impl Default for ImportState {
             decimal_separator: default_decimal_separator(),
             header_rows: default_header_rows(),
             detected_header_rows: default_header_rows(),
+            header_rows_chosen: false,
             has_row_titles: false,
             xlsx_sheets: Vec::new(),
             xlsx_tables: Vec::new(),
@@ -203,7 +211,7 @@ impl Default for ImportState {
             target_existing_sheet: false,
             destination: SpreadsheetImportDestination::AddToCurrentProject,
             project_has_content: false,
-            placement: ImportPlacementSpec::default(),
+            placement: ImportPlacementSpec { propagate_title_header: default_header_rows() > 0, ..ImportPlacementSpec::default() },
             is_live_link: false,
             link_id: default_link_id(),
             provenance_note: String::new(),
@@ -212,5 +220,26 @@ impl Default for ImportState {
             extract_preamble_info: false,
             more_options_expanded: false,
         }
+    }
+}
+
+impl ImportState {
+    /// Canonical header flag derived from [`Self::header_rows`] so header-row controls and
+    /// `table.paste` / `table.importCsv` / live-link parameters never disagree (`CB-1924`).
+    #[must_use]
+    pub const fn has_header_row(&self) -> bool {
+        self.header_rows > 0
+    }
+
+    /// Update [`Self::header_rows`] and keep [`ImportPlacementSpec::propagate_title_header`] in sync (`CB-1924`).
+    pub fn set_header_rows(&mut self, rows: usize) {
+        self.header_rows = rows;
+        self.placement.propagate_title_header = rows > 0;
+    }
+
+    /// Set a header row count picked by the user, which later detection must not replace.
+    pub fn choose_header_rows(&mut self, rows: usize) {
+        self.set_header_rows(rows);
+        self.header_rows_chosen = true;
     }
 }

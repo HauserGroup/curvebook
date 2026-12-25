@@ -324,3 +324,129 @@ pub(crate) fn resolve_hook_preview_with_file(
     }
     None
 }
+
+/// Validate strict 10-byte ASCII ISO date shape `YYYY-MM-DD` with per-month max days
+/// (`Feb <= 29`, `Apr/Jun/Sep/Nov <= 30`, others `<= 31`; no leap-year arithmetic per `AGENTS.md`).
+pub(crate) fn is_valid_iso_date(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes[0..4].iter().all(u8::is_ascii_digit) || !bytes[5..7].iter().all(u8::is_ascii_digit) || !bytes[8..10].iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let (Some(y_str), Some(m_str), Some(d_str)) = (raw.get(0..4), raw.get(5..7), raw.get(8..10)) else {
+        return false;
+    };
+    let Ok(year) = y_str.parse::<u16>() else { return false };
+    let Ok(month) = m_str.parse::<u8>() else { return false };
+    let Ok(day) = d_str.parse::<u8>() else { return false };
+    let max_day = match month {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    (1..=9999).contains(&year) && (1..=max_day).contains(&day)
+}
+
+pub(super) fn render_formatted_markdown_preview(ui: &mut egui::Ui, markdown: &str, tokens: &crate::egui_shell::Tokens) {
+    if markdown.trim().is_empty() {
+        ui.colored_label(tokens.text_muted, "(No experimental notes recorded yet)");
+        return;
+    }
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            ui.add_space(4.0);
+        } else if let Some(heading) = trimmed.strip_prefix("## ").or_else(|| trimmed.strip_prefix("# ")) {
+            ui.label(egui::RichText::new(heading).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
+        } else if let Some(bullet) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            ui.label(egui::RichText::new(format!("• {bullet}")).color(tokens.text_primary));
+        } else if let Some(code) = trimmed.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
+            ui.label(egui::RichText::new(code).monospace().color(tokens.text_primary));
+        } else {
+            ui.label(egui::RichText::new(trimmed).color(tokens.text_primary));
+        }
+    }
+}
+
+pub(super) fn render_file_and_linked_sources_summary(
+    ui: &mut egui::Ui,
+    app: &crate::UiApp,
+    doc: &ProjectDocument,
+    info: &InfoSheet,
+    tokens: &crate::egui_shell::Tokens,
+    enabled: bool,
+    meta: &mut crate::egui_shell::FrameInspectMeta,
+) {
+    let heading = crate::i18n::tr_or_fallback(tokens.locale, "info.file_sources.heading", "File & Linked Sources");
+    egui::CollapsingHeader::new(egui::RichText::new(heading).small().strong().color(tokens.text_strong))
+        .id_salt(("egui_shell.info.file_sources", info.id.as_str()))
+        .default_open(false)
+        .show(ui, |ui| {
+            let file_name = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or(crate::i18n::tr_or_fallback(
+                tokens.locale,
+                "info.file_sources.unsaved",
+                "Unsaved project",
+            ));
+            ui.horizontal_wrapped(|row| {
+                row.label(
+                    egui::RichText::new(crate::i18n::tr_or_fallback(tokens.locale, "info.file_sources.project_file", "Project file"))
+                        .small()
+                        .color(tokens.text_muted),
+                );
+                row.label(egui::RichText::new(file_name).small().strong().color(tokens.text_primary));
+                let copy_lbl = crate::i18n::tr_or_fallback(tokens.locale, "info.file_sources.copy_hook", "Copy {{file:name}}");
+                let copy_resp = row
+                    .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(row, copy_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false));
+                meta.record_response(
+                    row,
+                    &copy_resp,
+                    crate::egui_shell::FrameInspectEntryInput {
+                        widget_id: "info.file_sources.copy_name_hook",
+                        role: "button",
+                        label: copy_lbl,
+                        command_id: None,
+                        value: None,
+                        enabled,
+                        disabled_reason: (!enabled).then_some("modal dialog is active"),
+                        z_layer: crate::inspect::ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                if copy_resp.clicked() && enabled {
+                    row.ctx().copy_text(String::from("{{file:name}}"));
+                }
+            });
+
+            let mut linked_sources: Vec<(String, String)> = Vec::new();
+            for ds in &doc.data_sheets {
+                if ds.info_sheet_id.as_ref() != Some(&info.id) && !info.linked_data_sheets.contains(&ds.id) {
+                    continue;
+                }
+                for reg in &ds.linked_regions {
+                    if let Some(raw_path) = reg.spec.source.external_path() {
+                        let base = std::path::Path::new(raw_path).file_name().and_then(|n| n.to_str()).unwrap_or(raw_path);
+                        let loc = match &reg.spec.source {
+                            curvebook_doc::LinkSource::ExternalXlsx { target, .. } => format!("{base} · {}", target.display_label()),
+                            _ => base.to_owned(),
+                        };
+                        linked_sources.push((ds.title.clone(), loc));
+                    }
+                }
+            }
+            if !linked_sources.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(crate::i18n::tr_or_fallback(tokens.locale, "info.file_sources.linked_heading", "Linked external data"))
+                        .small()
+                        .color(tokens.text_muted),
+                );
+                for (ds_title, loc) in linked_sources {
+                    ui.label(egui::RichText::new(format!("• {ds_title}: {loc}")).small().color(tokens.text_primary));
+                }
+            }
+        });
+}

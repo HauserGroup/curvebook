@@ -27,8 +27,8 @@ pub use io::{
     SaveProjectParams, SaveTemplateParams,
 };
 pub(super) use io::{
-    collect_all_sheet_ids, extract_source_label, merge_imported_document, merge_imported_document_with_remap, next_collision_free_sheet_id,
-    resolve_optional_merged_at, stamp_document_origin,
+    collect_all_sheet_ids, collect_slice_referenced_sheet_ids, extract_source_label, merge_imported_document, merge_imported_document_with_remap,
+    next_collision_free_sheet_id, plan_external_donor_isolation_remap, resolve_optional_merged_at, stamp_document_origin,
 };
 pub(crate) use io::{
     exec_file_new, exec_project_inspect, exec_project_instantiate_template, exec_project_merge, exec_project_new, exec_project_open,

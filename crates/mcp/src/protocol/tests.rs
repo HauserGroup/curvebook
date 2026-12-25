@@ -1302,7 +1302,8 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         "newer synchronous mutation must remain intact after task conflict"
     );
 
-    // Cooperative `tasks/cancel` acknowledges with `{}` on a known task.
+    // Cooperative `tasks/cancel` deterministically cancels an active task held at worker start (`CB-1960`).
+    let (worker_entered_rx, worker_release_tx) = state.task_registry().arm_next_worker_start_gate();
     let create_cancel = super::dispatch_json_value(
         json!({
             "jsonrpc": "2.0",
@@ -1323,6 +1324,7 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
     )
     .expect("create cancel task");
     let cancel_id = create_cancel["result"]["taskId"].as_str().expect("cancel taskId").to_owned();
+    worker_entered_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("cancel task worker must enter before tasks/cancel");
     let cancel_ack = super::dispatch_json_value(
         json!({
             "jsonrpc": "2.0",
@@ -1333,10 +1335,8 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         &mut state,
     )
     .expect("cancel ack");
-    let cancel_accepted = cancel_ack.get("result") == Some(&json!({}));
-    if !cancel_accepted {
-        assert_eq!(cancel_ack["error"]["code"], json!(ERR_INVALID_PARAMS), "already-terminal task must reject tasks/cancel: {cancel_ack}");
-    }
+    assert_eq!(cancel_ack.get("result"), Some(&json!({})), "in-flight task must accept tasks/cancel: {cancel_ack}");
+    let _ = worker_release_tx.send(());
 
     let mut cancel_poll = Value::Null;
     for _ in 0..200 {
@@ -1356,11 +1356,11 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    if cancel_accepted {
-        assert_eq!(cancel_poll["result"]["status"], json!("cancelled"), "accepted cancel must never commit as completed: {cancel_poll}");
-    } else {
-        assert_eq!(cancel_poll["result"]["status"], json!("completed"), "rejected cancel must correspond to already-completed task: {cancel_poll}");
-    }
+    assert_eq!(cancel_poll["result"]["status"], json!("cancelled"), "accepted cancel must always finish cancelled: {cancel_poll}");
+    assert!(
+        state.session().document().result_sheet(&curvebook_doc::SheetId::new("cancel_t_0")).is_none(),
+        "cancelled task must not commit any result sheet into the live session"
+    );
 }
 
 #[test]
@@ -1581,9 +1581,8 @@ fn async_task_opt_in_on_file_writing_command_batch_runs_synchronously() {
 }
 
 #[test]
-fn saving_through_command_tools_invalidates_pending_session_replacement() {
+fn saving_through_command_tools_preserves_file_metadata_without_discarding_finished_tasks() {
     use std::time::{Duration, Instant};
-
     let temp = curvebook_testkit::harness::TempDirGuard::new("mcp-async-save").unwrap();
     for (tool, arguments) in [
         ("command_run", json!({ "command_id": "project.save", "params": { "path": "single.curvebook" } })),
@@ -1613,11 +1612,12 @@ fn saving_through_command_tools_invalidates_pending_session_replacement() {
         assert_eq!(save["result"]["isError"], false, "{save}");
         let saved_path = state.session().file_path().expect("saved path").to_path_buf();
         let saved_fingerprint = state.session().file_fingerprint().expect("saved fingerprint").clone();
+        // CB-1667: saving must keep finished tasks committable while preserving saved path/fingerprint.
         let polled = dispatch(&mut state, "tasks/get", json!({ "taskId": task_id }));
-        assert_eq!(polled["result"]["status"], "failed", "{polled}");
-        assert_eq!(polled["result"]["error"]["code"], "conflict");
+        assert_eq!(polled["result"]["status"], "completed", "{polled}");
+        assert!(state.session().document().data_sheets.iter().any(|s| s.id.as_str() == "task-sheet"));
         assert_eq!(state.session().file_path(), Some(saved_path.as_path()));
         assert_eq!(state.session().file_fingerprint(), Some(&saved_fingerprint));
-        assert!(!state.session().is_dirty());
+        assert!(state.session().is_dirty());
     }
 }

@@ -171,7 +171,7 @@ impl CompiledDslModel {
                     bound_locals.insert(lname.clone());
                 }
             }
-            if let Some((target, _)) = eq_items[branch.target_idx].target_expr_for_kind(kind) {
+            if let Some((target, _)) = eq_items[branch.target_idx].target_expr_for_kind(kind, &eq_items, &branch.local_indices) {
                 collect_free_idents(target, &bound_locals, &mut seen_params, &mut param_order);
             }
         }
@@ -210,7 +210,7 @@ impl CompiledDslModel {
         let mut program_by_ds = HashMap::new();
         let mut default_program_idx = None;
         for branch in body_stmts {
-            let Some((target, subtract_from_y)) = eq_items[branch.target_idx].target_expr_for_kind(kind) else {
+            let Some((target, subtract_from_y)) = eq_items[branch.target_idx].target_expr_for_kind(kind, &eq_items, &branch.local_indices) else {
                 continue;
             };
             let remaining = MAX_TOTAL_OPCODES.saturating_sub(total_opcodes);

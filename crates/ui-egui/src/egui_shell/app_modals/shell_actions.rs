@@ -1,7 +1,7 @@
 //! Shell action modals for sheet reorder, sheet rename, decimal/P-value format,
 //! categorical level recoding, row/column insertion, and the offline CurveBook User Manual.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{AnalysisKind, PValueFormat, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
 use curvebook_math::SafeClamp;
@@ -31,6 +31,7 @@ pub enum ShellActionModal {
         section: SheetSection,
         items: Vec<(SheetId, String)>,
         selected_idx: usize,
+        staged_orders: BTreeMap<&'static str, Vec<(SheetId, String)>>,
     },
     RenameSheet {
         sheet_id: SheetId,
@@ -149,7 +150,7 @@ pub fn build_reorder_sheets_modal(doc: &ProjectDocument) -> ShellActionModal {
         }
     }
     let selected_idx = doc.active_sheet_id.as_ref().and_then(|active| items.iter().position(|(id, _)| id == active)).unwrap_or(0);
-    ShellActionModal::ReorderSheets { section, items, selected_idx }
+    ShellActionModal::ReorderSheets { section, items, selected_idx, staged_orders: BTreeMap::new() }
 }
 
 /// Build [`ShellActionModal::RenameSheet`] for `sheet_id`.
@@ -397,8 +398,8 @@ pub(crate) fn render_shell_action_modal(
         |_, _, _| {},
         |ui, scroll_w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, enter_ref, intents)| {
             **can_commit_ref = match &mut **dialog_ref {
-                ShellActionModal::ReorderSheets { section, items, selected_idx } => {
-                    render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
+                ShellActionModal::ReorderSheets { section, items, selected_idx, staged_orders } => {
+                    render_reorder_body(ui, doc, tokens, meta, ReorderBodyView { section, items, selected_idx, staged_orders })
                 }
                 ShellActionModal::RenameSheet { title: edit_title, .. } => {
                     let (valid, submitted) = render_rename_body(ui, tokens, meta, edit_title);
@@ -513,7 +514,7 @@ pub(crate) fn render_shell_action_modal(
                     )
                     .clicked()
                     {
-                        emit_shell_action_commit(dlg_ref, intents);
+                        emit_shell_action_commit(dlg_ref, doc, intents);
                         **keep_ref = false;
                     }
                 },
@@ -526,7 +527,7 @@ pub(crate) fn render_shell_action_modal(
                     !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
                 };
                 if enter_pressed {
-                    emit_shell_action_commit(dialog_ref, intents);
+                    emit_shell_action_commit(dialog_ref, doc, intents);
                     **keep_ref = false;
                 }
             }
@@ -546,15 +547,15 @@ pub(crate) fn render_shell_action_modal(
     out.capture
 }
 
-fn render_reorder_body(
-    ui: &mut Ui,
-    doc: &ProjectDocument,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    section: &mut SheetSection,
-    items: &mut Vec<(SheetId, String)>,
-    selected_idx: &mut usize,
-) -> bool {
+struct ReorderBodyView<'a> {
+    section: &'a mut SheetSection,
+    items: &'a mut Vec<(SheetId, String)>,
+    selected_idx: &'a mut usize,
+    staged_orders: &'a mut BTreeMap<&'static str, Vec<(SheetId, String)>>,
+}
+
+fn render_reorder_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens, meta: &mut FrameInspectMeta, view: ReorderBodyView<'_>) -> bool {
+    let ReorderBodyView { section, items, selected_idx, staged_orders } = view;
     let mut fctx = FormCtx::modal(ui, tokens, meta);
     fctx.section_title("Section");
     let sec_items = [
@@ -567,15 +568,17 @@ fn render_reorder_body(
     if let Some(picked_sec) = fctx.radio_grid(sec_items, |s| s == section)
         && picked_sec != *section
     {
+        staged_orders.insert(section_api_name(*section), std::mem::take(items));
         *section = picked_sec;
-        *items = section_items_for_doc(doc, picked_sec);
+        *items = staged_orders.remove(section_api_name(picked_sec)).unwrap_or_else(|| section_items_for_doc(doc, picked_sec));
         *selected_idx = 0;
     }
     ui.add_space(6.0);
 
+    let has_staged_multi = staged_orders.values().any(|v| v.len() >= 2);
     if items.is_empty() {
         ui.label(egui::RichText::new("No sheets in this section.").color(tokens.text_muted));
-        return false;
+        return has_staged_multi;
     }
     if *selected_idx >= items.len() {
         *selected_idx = 0;
@@ -645,7 +648,7 @@ fn render_reorder_body(
             *selected_idx += 1;
         }
     });
-    items.len() >= 2
+    items.len() >= 2 || has_staged_multi
 }
 
 fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, title: &mut String) -> (bool, bool) {
@@ -986,19 +989,41 @@ fn render_insert_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta,
     }
 }
 
-fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {
+fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, intents: &mut PendingUiIntents) {
     match dialog {
-        ShellActionModal::ReorderSheets { section, items, .. } => {
-            let order: Vec<String> = items.iter().map(|(id, _)| id.as_str().to_owned()).collect();
-            intents.push_exec(curvebook_engine::EngineCommand::SheetReorder(curvebook_engine::cmd::sheet::ReorderSheetParams {
-                folder: None,
-                section: Some(section_api_name(*section).to_owned()),
-                from_index: None,
-                to_index: None,
-                sheet_id: None,
-                index: None,
-                order: Some(order),
-            }));
+        ShellActionModal::ReorderSheets { section, items, staged_orders, .. } => {
+            let mut changed_cmds: Vec<(String, Value)> = Vec::new();
+            for sec in ALL_SECTIONS {
+                let candidate = if sec == *section { Some(items.as_slice()) } else { staged_orders.get(section_api_name(sec)).map(Vec::as_slice) };
+                let Some(sec_items) = candidate else {
+                    continue;
+                };
+                if sec_items.len() < 2 {
+                    continue;
+                }
+                let doc_order = section_items_for_doc(doc, sec);
+                let changed = doc_order.len() != sec_items.len() || doc_order.iter().zip(sec_items.iter()).any(|((a, _), (b, _))| a != b);
+                if changed {
+                    let order: Vec<String> = sec_items.iter().map(|(id, _)| id.as_str().to_owned()).collect();
+                    changed_cmds.push((String::from("sheet.reorder"), json!({ "section": section_api_name(sec), "order": order })));
+                }
+            }
+            if changed_cmds.len() > 1 {
+                intents.push(UiIntent::EngineCommandGroup { commands: changed_cmds });
+            } else if let Some((_, params)) = changed_cmds.pop() {
+                intents.push_engine("sheet.reorder", params);
+            } else if items.len() >= 2 {
+                let order: Vec<String> = items.iter().map(|(id, _)| id.as_str().to_owned()).collect();
+                intents.push_exec(curvebook_engine::EngineCommand::SheetReorder(curvebook_engine::cmd::sheet::ReorderSheetParams {
+                    folder: None,
+                    section: Some(section_api_name(*section).to_owned()),
+                    from_index: None,
+                    to_index: None,
+                    sheet_id: None,
+                    index: None,
+                    order: Some(order),
+                }));
+            }
         }
         ShellActionModal::RenameSheet { sheet_id, title } => {
             let trimmed = title.trim();
@@ -1104,5 +1129,42 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
         ShellActionModal::AuthorizeExternalLinks(st) => emit_authorize_external_links_commit(st, intents),
         ShellActionModal::RelinkExternalSource(st) => emit_relink_external_source_commit(st, intents),
         ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}
+    }
+}
+
+#[cfg(test)]
+mod cb1873_tests {
+    use super::*;
+
+    #[test]
+    fn cb_1873_reorder_sheets_retains_staged_changes_across_multiple_sections() {
+        let mut app = UiApp::new();
+        for (id, title) in [("d1", "Data 1"), ("d2", "Data 2")] {
+            app.execute_command(
+                "sheet.createData",
+                json!({ "sheet_id": id, "title": title, "kind": "column", "rows": 2, "cols": 1, "auto_graph": false }),
+            )
+            .expect("ds");
+        }
+        for (id, title) in [("g1", "Graph 1"), ("g2", "Graph 2")] {
+            app.execute_command("graph.create", json!({ "sheet_id": id, "data_sheet_id": "d1", "title": title })).expect("gs");
+        }
+        let doc = app.document().clone();
+        let mut staged = BTreeMap::new();
+        // Stage reordered Data section [d2, d1], while active section is Graphs [g2, g1].
+        staged.insert("data", vec![(SheetId::new("d2"), String::from("Data 2")), (SheetId::new("d1"), String::from("Data 1"))]);
+        let dlg = ShellActionModal::ReorderSheets {
+            section: SheetSection::Graphs,
+            items: vec![(SheetId::new("g2"), String::from("Graph 2")), (SheetId::new("g1"), String::from("Graph 1"))],
+            selected_idx: 0,
+            staged_orders: staged,
+        };
+        let mut intents = PendingUiIntents::default();
+        emit_shell_action_commit(&dlg, &doc, &mut intents);
+        intents.commit_if_settled(&mut app, false).expect("commit multi-section reorder");
+        let d_ids: Vec<&str> = app.document().data_sheets.iter().map(|s| s.id.as_str()).collect();
+        let g_ids: Vec<&str> = app.document().graph_sheets.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(d_ids, vec!["d2", "d1"], "CB-1873: Data section reorder must not be dropped when switching to Graphs");
+        assert_eq!(g_ids, vec!["g2", "g1"], "CB-1873: Graphs section reorder must also commit");
     }
 }

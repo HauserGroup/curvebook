@@ -1,9 +1,11 @@
 //! Analytical preset evaluation and first-order derivatives for mathematical transforms.
 
-use curvebook_doc::MathTransformPreset;
+use curvebook_doc::{InfoSheet, MathTransformPreset};
 use curvebook_math::dist;
 
+use super::{MathTransformOp, RowTransformLoc};
 use crate::error::TransformError;
+use crate::formula::{Expr, FormulaContext, FormulaValue, ScalarEnv, eval_scalar_expr_with_rng, parse_formula};
 
 pub(super) fn check_finite(v: f64, label: &str) -> Result<(), TransformError> {
     if !v.is_finite() {
@@ -80,5 +82,505 @@ pub(super) fn eval_preset_derivative(preset: MathTransformPreset, v: f64) -> Opt
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
             (v > 0.0 && molar_unit_factor > 0.0).then(|| -1.0 / (v * std::f64::consts::LN_10))
         }
+    }
+}
+
+/// Image of a closed input interval `[a, b]` (`a <= b`) under a scalar transform.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum IntervalImage {
+    /// Continuous bounded image `[lo, hi]` covering the entire closed interval `[a, b]`.
+    Bounded { lo: f64, hi: f64, reversed: bool, crossed_turning_point: bool },
+    /// Discontinuity, pole, or domain gap inside `[a, b]`.
+    Discontinuous,
+}
+
+fn bounded_from_endpoints(f_a: Option<f64>, f_b: Option<f64>) -> IntervalImage {
+    match (f_a.filter(|v| v.is_finite()), f_b.filter(|v| v.is_finite())) {
+        (Some(fa), Some(fb)) => {
+            if fa > fb {
+                IntervalImage::Bounded { lo: fb, hi: fa, reversed: true, crossed_turning_point: false }
+            } else {
+                IntervalImage::Bounded { lo: fa, hi: fb, reversed: false, crossed_turning_point: false }
+            }
+        }
+        _ => IntervalImage::Discontinuous,
+    }
+}
+
+/// Exact analytical interval image for every built-in [`MathTransformPreset`] on `[a, b]` (`a <= b`).
+pub(super) fn eval_preset_interval(preset: MathTransformPreset, a: f64, b: f64) -> IntervalImage {
+    if !a.is_finite() || !b.is_finite() || a > b {
+        return IntervalImage::Discontinuous;
+    }
+    match preset {
+        MathTransformPreset::Reciprocal => {
+            if a <= 0.0 && b >= 0.0 {
+                IntervalImage::Discontinuous
+            } else {
+                bounded_from_endpoints(eval_preset(preset, a), eval_preset(preset, b))
+            }
+        }
+        MathTransformPreset::Square => {
+            let (Some(fa), Some(fb)) = (eval_preset(preset, a).filter(|v| v.is_finite()), eval_preset(preset, b).filter(|v| v.is_finite())) else {
+                return IntervalImage::Discontinuous;
+            };
+            if a < 0.0 && b > 0.0 {
+                IntervalImage::Bounded { lo: 0.0, hi: fa.max(fb), reversed: fa > fb, crossed_turning_point: true }
+            } else {
+                bounded_from_endpoints(Some(fa), Some(fb))
+            }
+        }
+        MathTransformPreset::Ln
+        | MathTransformPreset::Log10
+        | MathTransformPreset::Log2
+        | MathTransformPreset::ConcentrationToNegativeLogM { .. } => {
+            if a <= 0.0 {
+                IntervalImage::Discontinuous
+            } else {
+                bounded_from_endpoints(eval_preset(preset, a), eval_preset(preset, b))
+            }
+        }
+        MathTransformPreset::Sqrt => {
+            if a < 0.0 {
+                IntervalImage::Discontinuous
+            } else {
+                bounded_from_endpoints(eval_preset(preset, a), eval_preset(preset, b))
+            }
+        }
+        MathTransformPreset::Logit | MathTransformPreset::Probit => {
+            if a <= 0.0 || b >= 1.0 {
+                IntervalImage::Discontinuous
+            } else {
+                bounded_from_endpoints(eval_preset(preset, a), eval_preset(preset, b))
+            }
+        }
+        MathTransformPreset::ArcsinSqrt => {
+            if a < 0.0 || b > 1.0 {
+                IntervalImage::Discontinuous
+            } else {
+                bounded_from_endpoints(eval_preset(preset, a), eval_preset(preset, b))
+            }
+        }
+        MathTransformPreset::Exp | MathTransformPreset::Exp10 | MathTransformPreset::LinearScale { .. } => {
+            bounded_from_endpoints(eval_preset(preset, a), eval_preset(preset, b))
+        }
+    }
+}
+
+/// Sample and refine the image of `[a, b]` under an arbitrary user formula, detecting interior
+/// undefined points, poles/vertical asymptotes, and turning points.
+pub(super) fn eval_sampled_interval<F>(a: f64, b: f64, center: Option<f64>, mut f: F) -> IntervalImage
+where
+    F: FnMut(f64) -> Option<f64>,
+{
+    if !a.is_finite() || !b.is_finite() || a > b {
+        return IntervalImage::Discontinuous;
+    }
+    let (Some(fa), Some(fb)) = (f(a).filter(|v| v.is_finite()), f(b).filter(|v| v.is_finite())) else {
+        return IntervalImage::Discontinuous;
+    };
+    if a == b {
+        return IntervalImage::Bounded { lo: fa, hi: fb, reversed: false, crossed_turning_point: false };
+    }
+    const STEPS: usize = 32;
+    let mut xs = Vec::with_capacity(STEPS + 3);
+    for i in 0..=STEPS {
+        let t = (i as f64) / (STEPS as f64);
+        xs.push(a + (b - a) * t);
+    }
+    if a < 0.0 && b > 0.0 {
+        xs.push(0.0);
+    }
+    if let Some(c) = center
+        && c > a
+        && c < b
+    {
+        xs.push(c);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|u, v| (*u - *v).abs() <= 1e-15 * a.abs().max(b.abs()).max(1.0));
+
+    let mut samples: Vec<(f64, f64)> = Vec::with_capacity(xs.len());
+    for x in xs {
+        let Some(y) = f(x).filter(|v| v.is_finite()) else {
+            return IntervalImage::Discontinuous;
+        };
+        samples.push((x, y));
+    }
+
+    // Check adjacent samples for poles/asymptotes where sign flips with diverging midpoints.
+    for pair in samples.windows(2) {
+        let [(x0, y0), (x1, y1)] = *pair else { continue };
+        if (y0 > 0.0 && y1 < 0.0) || (y0 < 0.0 && y1 > 0.0) {
+            let mut lo_x = x0;
+            let mut hi_x = x1;
+            let mut lo_y = y0;
+            let mut hi_y = y1;
+            let base_mag = y0.abs().max(y1.abs()).max(1.0);
+            for _ in 0..8 {
+                let mid = 0.5 * (lo_x + hi_x);
+                let Some(my) = f(mid).filter(|v| v.is_finite()) else {
+                    return IntervalImage::Discontinuous;
+                };
+                if my.abs() > 16.0 * base_mag {
+                    return IntervalImage::Discontinuous;
+                }
+                if (lo_y > 0.0 && my < 0.0) || (lo_y < 0.0 && my > 0.0) {
+                    hi_x = mid;
+                    hi_y = my;
+                } else {
+                    lo_x = mid;
+                    lo_y = my;
+                }
+                if (hi_y - lo_y).abs() > 16.0 * base_mag {
+                    return IntervalImage::Discontinuous;
+                }
+            }
+        }
+    }
+
+    let (end_lo, end_hi) = if fa <= fb { (fa, fb) } else { (fb, fa) };
+    let mut min_idx = 0_usize;
+    let mut max_idx = 0_usize;
+    for (idx, &(_, y)) in samples.iter().enumerate() {
+        if y < samples.get(min_idx).map_or(f64::INFINITY, |p| p.1) {
+            min_idx = idx;
+        }
+        if y > samples.get(max_idx).map_or(f64::NEG_INFINITY, |p| p.1) {
+            max_idx = idx;
+        }
+    }
+    let mut lo = samples.get(min_idx).map_or(end_lo, |p| p.1);
+    let mut hi = samples.get(max_idx).map_or(end_hi, |p| p.1);
+    let scale = end_lo.abs().max(end_hi.abs()).max(lo.abs()).max(hi.abs()).max(1.0);
+    let tol = 1e-12 * scale;
+    let mut crossed_turning_point = false;
+
+    if min_idx > 0 && min_idx + 1 < samples.len() && lo + tol < end_lo {
+        crossed_turning_point = true;
+        if let (Some(&(lx, _)), Some(&(rx, _))) = (samples.get(min_idx - 1), samples.get(min_idx + 1)) {
+            if let Some(refined) = golden_section_extremum(lx, rx, true, &mut f) {
+                lo = lo.min(refined);
+            } else {
+                return IntervalImage::Discontinuous;
+            }
+        }
+    }
+    if max_idx > 0 && max_idx + 1 < samples.len() && hi > end_hi + tol {
+        crossed_turning_point = true;
+        if let (Some(&(lx, _)), Some(&(rx, _))) = (samples.get(max_idx - 1), samples.get(max_idx + 1)) {
+            if let Some(refined) = golden_section_extremum(lx, rx, false, &mut f) {
+                hi = hi.max(refined);
+            } else {
+                return IntervalImage::Discontinuous;
+            }
+        }
+    }
+    IntervalImage::Bounded { lo, hi, reversed: fa > fb, crossed_turning_point }
+}
+
+fn golden_section_extremum<F>(mut lo: f64, mut hi: f64, find_min: bool, f: &mut F) -> Option<f64>
+where
+    F: FnMut(f64) -> Option<f64>,
+{
+    const INV_PHI: f64 = 0.618_033_988_749_894_9;
+    let mut c = hi - INV_PHI * (hi - lo);
+    let mut d = lo + INV_PHI * (hi - lo);
+    let mut fc = f(c).filter(|v| v.is_finite())?;
+    let mut fd = f(d).filter(|v| v.is_finite())?;
+    for _ in 0..24 {
+        let take_left = if find_min { fc < fd } else { fc > fd };
+        if take_left {
+            hi = d;
+            d = c;
+            fd = fc;
+            c = hi - INV_PHI * (hi - lo);
+            fc = f(c).filter(|v| v.is_finite())?;
+        } else {
+            lo = c;
+            c = d;
+            fc = fd;
+            d = lo + INV_PHI * (hi - lo);
+            fd = f(d).filter(|v| v.is_finite())?;
+        }
+    }
+    Some(if find_min { fc.min(fd) } else { fc.max(fd) })
+}
+
+pub(super) enum CompiledOp {
+    Preset(MathTransformPreset),
+    Multiply(f64),
+    Divide(f64),
+    Add(f64),
+    Subtract(f64),
+    Antilog(f64),
+    UserExpr(Expr),
+    HanesWoolfY,
+    HillY { y_max: f64 },
+    DivideByX,
+}
+
+impl CompiledOp {
+    pub(super) fn compile(op: &MathTransformOp) -> Result<Self, TransformError> {
+        let compiled = match op {
+            MathTransformOp::Preset(p) => {
+                validate_preset(*p)?;
+                Self::Preset(*p)
+            }
+            MathTransformOp::Log10 => Self::Preset(MathTransformPreset::Log10),
+            MathTransformOp::Ln => Self::Preset(MathTransformPreset::Ln),
+            MathTransformOp::Log2 => Self::Preset(MathTransformPreset::Log2),
+            MathTransformOp::Exp10 => Self::Preset(MathTransformPreset::Exp10),
+            MathTransformOp::ExpE => Self::Preset(MathTransformPreset::Exp),
+            MathTransformOp::Reciprocal => Self::Preset(MathTransformPreset::Reciprocal),
+            MathTransformOp::Square => Self::Preset(MathTransformPreset::Square),
+            MathTransformOp::Sqrt => Self::Preset(MathTransformPreset::Sqrt),
+            MathTransformOp::Logit => Self::Preset(MathTransformPreset::Logit),
+            MathTransformOp::Probit => Self::Preset(MathTransformPreset::Probit),
+            MathTransformOp::ArcsinSqrt => Self::Preset(MathTransformPreset::ArcsinSqrt),
+            MathTransformOp::MultiplyByConstant(c) => {
+                check_finite(*c, "MultiplyByConstant")?;
+                Self::Multiply(*c)
+            }
+            MathTransformOp::DivideByConstant(c) => {
+                check_finite(*c, "DivideByConstant")?;
+                if *c == 0.0 {
+                    return Err(TransformError::InvalidSpec { message: String::from("DivideByConstant divisor cannot be zero") });
+                }
+                Self::Divide(*c)
+            }
+            MathTransformOp::AddConstant(c) => {
+                check_finite(*c, "AddConstant")?;
+                Self::Add(*c)
+            }
+            MathTransformOp::SubtractConstant(c) => {
+                check_finite(*c, "SubtractConstant")?;
+                Self::Subtract(*c)
+            }
+            MathTransformOp::Antilog { base } => {
+                check_finite(*base, "Antilog base")?;
+                if *base <= 0.0 || *base == 1.0 {
+                    return Err(TransformError::InvalidSpec { message: format!("Antilog base must be > 0 and != 1, got {base}") });
+                }
+                Self::Antilog(*base)
+            }
+            MathTransformOp::UserExpression(s) => Self::UserExpr(parse_formula(s)?),
+        };
+        Ok(compiled)
+    }
+
+    pub(super) fn eval(
+        &self,
+        v: f64,
+        x_ctx: Option<f64>,
+        is_x_axis: bool,
+        row_idx: usize,
+        info: Option<&InfoSheet>,
+        rng_counter: &mut u64,
+    ) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        let out = match self {
+            Self::Preset(p) => eval_preset(*p, v)?,
+            Self::Multiply(c) => v * c,
+            Self::Divide(c) => v / c,
+            Self::Add(c) => v + c,
+            Self::Subtract(c) => v - c,
+            Self::Antilog(base) => base.powf(v),
+            Self::UserExpr(expr) => eval_user_expr(expr, v, x_ctx, is_x_axis, row_idx, info, rng_counter)?,
+            Self::HanesWoolfY => {
+                let x = x_ctx?;
+                (x.is_finite() && v != 0.0).then(|| x / v)?
+            }
+            Self::HillY { y_max } => {
+                let denom = y_max - v;
+                (v > 0.0 && denom > 0.0).then(|| (v / denom).log10())?
+            }
+            Self::DivideByX => {
+                let x = x_ctx?;
+                (x.is_finite() && x != 0.0).then(|| v / x)?
+            }
+        };
+        out.is_finite().then_some(out)
+    }
+
+    pub(super) fn derivative(
+        &self,
+        v: f64,
+        x_ctx: Option<f64>,
+        is_x_axis: bool,
+        row_idx: usize,
+        info: Option<&InfoSheet>,
+        rng_counter: &mut u64,
+    ) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        let d = match self {
+            Self::Preset(p) => eval_preset_derivative(*p, v)?,
+            Self::Multiply(c) => *c,
+            Self::Divide(c) => 1.0 / *c,
+            Self::Add(_) | Self::Subtract(_) => 1.0,
+            Self::Antilog(base) => base.powf(v) * base.ln(),
+            Self::HanesWoolfY => {
+                let x = x_ctx?;
+                (x.is_finite() && v != 0.0).then(|| -x / (v * v))?
+            }
+            Self::HillY { y_max } => {
+                let denom = y_max - v;
+                (v > 0.0 && denom > 0.0).then(|| y_max / (v * denom * std::f64::consts::LN_10))?
+            }
+            Self::DivideByX => {
+                let x = x_ctx?;
+                (x.is_finite() && x != 0.0).then(|| 1.0 / x)?
+            }
+            Self::UserExpr(expr) => {
+                let h = if v != 0.0 { 1e-6 * v.abs() } else { 1e-6 };
+                if h == 0.0 || !h.is_finite() {
+                    return None;
+                }
+                let mut c_hi = *rng_counter;
+                let mut c_lo = *rng_counter;
+                let f_hi = eval_user_expr(expr, v + h, x_ctx, is_x_axis, row_idx, info, &mut c_hi);
+                let f_lo = eval_user_expr(expr, v - h, x_ctx, is_x_axis, row_idx, info, &mut c_lo);
+                match (f_hi, f_lo) {
+                    (Some(hi), Some(lo)) => (hi - lo) / (2.0 * h),
+                    (Some(hi), None) => {
+                        let mut c_mid = *rng_counter;
+                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, row_idx, info, &mut c_mid)?;
+                        (hi - f_mid) / h
+                    }
+                    (None, Some(lo)) => {
+                        let mut c_mid = *rng_counter;
+                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, row_idx, info, &mut c_mid)?;
+                        (f_mid - lo) / h
+                    }
+                    (None, None) => return None,
+                }
+            }
+        };
+        d.is_finite().then_some(d)
+    }
+
+    pub(super) fn transform_interval(
+        &self,
+        a: f64,
+        b: f64,
+        center: Option<f64>,
+        loc: RowTransformLoc<'_>,
+        info: Option<&InfoSheet>,
+        rng_counter: &mut u64,
+    ) -> IntervalImage {
+        let (lo_in, hi_in) = if a <= b { (a, b) } else { (b, a) };
+        match self {
+            Self::Preset(p) => eval_preset_interval(*p, lo_in, hi_in),
+            Self::HanesWoolfY => {
+                if lo_in <= 0.0 && hi_in >= 0.0 {
+                    IntervalImage::Discontinuous
+                } else {
+                    self.eval_monotone_endpoints(lo_in, hi_in, loc, info, rng_counter)
+                }
+            }
+            Self::HillY { y_max } => {
+                if lo_in <= 0.0 || hi_in >= *y_max {
+                    IntervalImage::Discontinuous
+                } else {
+                    self.eval_monotone_endpoints(lo_in, hi_in, loc, info, rng_counter)
+                }
+            }
+            Self::UserExpr(expr) => {
+                let mut c_copy = *rng_counter;
+                eval_sampled_interval(lo_in, hi_in, center, |v| eval_user_expr(expr, v, loc.x_val, loc.is_x_axis, loc.row_idx, info, &mut c_copy))
+            }
+            _ => self.eval_monotone_endpoints(lo_in, hi_in, loc, info, rng_counter),
+        }
+    }
+
+    fn eval_monotone_endpoints(&self, a: f64, b: f64, loc: RowTransformLoc<'_>, info: Option<&InfoSheet>, rng_counter: &mut u64) -> IntervalImage {
+        let fa = self.eval(a, loc.x_val, loc.is_x_axis, loc.row_idx, info, rng_counter);
+        let fb = self.eval(b, loc.x_val, loc.is_x_axis, loc.row_idx, info, rng_counter);
+        match (fa, fb) {
+            (Some(va), Some(vb)) if va > vb => IntervalImage::Bounded { lo: vb, hi: va, reversed: true, crossed_turning_point: false },
+            (Some(va), Some(vb)) => IntervalImage::Bounded { lo: va, hi: vb, reversed: false, crossed_turning_point: false },
+            _ => IntervalImage::Discontinuous,
+        }
+    }
+}
+
+pub(super) fn eval_user_expr(
+    expr: &Expr,
+    v: f64,
+    x_ctx: Option<f64>,
+    is_x_axis: bool,
+    row_idx: usize,
+    info: Option<&InfoSheet>,
+    rng_counter: &mut u64,
+) -> Option<f64> {
+    let mut bindings = Vec::with_capacity(6);
+    if is_x_axis {
+        bindings.push(("x", v));
+        bindings.push(("val", v));
+        bindings.push(("v", v));
+    } else {
+        bindings.push(("y", v));
+        bindings.push(("val", v));
+        bindings.push(("v", v));
+        if let Some(xv) = x_ctx {
+            bindings.push(("x", xv));
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    {
+        bindings.push(("$row", row_idx.saturating_add(1) as f64));
+        bindings.push(("$index", row_idx as f64));
+    }
+    let env = ScalarEnv::new(bindings, info);
+    eval_scalar_expr_with_rng(expr, &env, rng_counter).ok()?.as_finite_f64()
+}
+
+pub(super) struct MathColumnEnv<'a> {
+    pub(super) vals: &'a [Option<f64>],
+    pub(super) x_vals: Option<&'a [Option<f64>]>,
+    pub(super) is_x_axis: bool,
+    pub(super) info: Option<&'a InfoSheet>,
+}
+
+impl FormulaContext for MathColumnEnv<'_> {
+    fn row_count(&self) -> usize {
+        self.vals.len()
+    }
+
+    fn resolve_column_index(&self, name: &str) -> Option<usize> {
+        let needle = name.trim();
+        if self.is_x_axis {
+            (needle.eq_ignore_ascii_case("x") || needle.eq_ignore_ascii_case("val") || needle.eq_ignore_ascii_case("v")).then_some(0)
+        } else if needle.eq_ignore_ascii_case("y") || needle.eq_ignore_ascii_case("val") || needle.eq_ignore_ascii_case("v") {
+            Some(0)
+        } else if needle.eq_ignore_ascii_case("x") && self.x_vals.is_some() {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    fn column_count(&self) -> usize {
+        if !self.is_x_axis && self.x_vals.is_some() { 2 } else { 1 }
+    }
+
+    fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+        match col_idx {
+            0 => Some(self.vals.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect()),
+            1 if !self.is_x_axis => self.x_vals.map(|xs| xs.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect()),
+            _ => None,
+        }
+    }
+
+    fn resolve_x_column(&self) -> Option<Vec<FormulaValue>> {
+        if self.is_x_axis { self.column_values(0) } else { self.column_values(1) }
+    }
+
+    fn resolve_info_constant(&self, name: &str) -> Option<FormulaValue> {
+        ScalarEnv::new(Vec::new(), self.info).resolve_info_constant(name)
     }
 }

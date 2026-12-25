@@ -234,6 +234,123 @@ pub fn run_multivariate_analysis_cancellable(
     run_multivariate_analysis_inner(sheet, spec, mv_spec, cancelled)
 }
 
+fn append_kmeans_descriptive_anova_tab(out: &mut ResultSheet, anova_rows: &[super::kmeans_consensus::KMeansFeatureAnovaRow]) {
+    // CB-1622: Cluster labels are selected on these same variables, so ANOVA F statistics are
+    // descriptive separation summaries only; omit nominal P values to avoid post-selection inflation.
+    let a_labels: Vec<String> = anova_rows.iter().map(|r| r.variable.clone()).collect();
+    let a_cells: Vec<Vec<ResultCell>> = anova_rows
+        .iter()
+        .map(|r| {
+            vec![
+                num_cell(r.ss_between),
+                num_cell(r.df_between),
+                num_cell(r.ms_between),
+                num_cell(r.ss_within),
+                num_cell(r.df_within),
+                num_cell(r.ms_within),
+                num_cell(r.f_statistic),
+                num_cell(r.r_squared),
+            ]
+        })
+        .collect();
+    let mut anova_tab = build_tab(
+        "kmeans-anova",
+        "K-means cluster ANOVA summary (descriptive only)",
+        ResultTabKind::AnovaTable,
+        vec![
+            String::from("SS Between"),
+            String::from("DF Between"),
+            String::from("MS Between"),
+            String::from("SS Within"),
+            String::from("DF Within"),
+            String::from("MS Within"),
+            String::from("F (descriptive)"),
+            String::from("R squared"),
+        ],
+        a_labels,
+        a_cells,
+    );
+    anova_tab.footnotes.push(String::from(
+        "Descriptive only: clusters were chosen to separate these same variables, so F statistics do not follow a valid null F distribution; nominal P values are omitted because post-selection testing inflates false positives.",
+    ));
+    out.tabs.push(anova_tab);
+    out.checklist.push(checklist_item(
+        "Post-selection cluster ANOVA",
+        ChecklistStatus::Warn,
+        Some(String::from("Descriptive F / R squared only (P values omitted)")),
+        "Cluster labels were fitted on the same variables summarized in the cluster ANOVA table; F statistics are descriptive separation metrics and not valid hypothesis tests.",
+    ));
+}
+
+fn append_kmeans_sweep_curve_tab(out: &mut ResultSheet, sweep_results: &[KMeansResult], dist_metric: ClusterDistance, dist_label: &str) {
+    let s_labels: Vec<String> = sweep_results.iter().map(|r| format!("k = {}", r.k)).collect();
+    let s_rows: Vec<Vec<ResultCell>> = sweep_results.iter().map(|r| vec![count_cell(r.k), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
+    let (disp_col, curve_title) = if dist_metric == ClusterDistance::Euclidean {
+        (String::from("WCSS"), String::from("Candidate-k elbow (WCSS) & silhouette curve"))
+    } else {
+        (format!("Total within-cluster {dist_label} dissimilarity"), format!("Candidate-k elbow ({dist_label} dissimilarity) & silhouette curve"))
+    };
+    let mut sweep_tab = build_tab(
+        "kmeans-sweep-curve",
+        curve_title,
+        ResultTabKind::ModelComparison,
+        vec![String::from("Clusters (k)"), disp_col, String::from("Mean silhouette")],
+        s_labels,
+        s_rows,
+    );
+    if dist_metric != ClusterDistance::Euclidean {
+        sweep_tab.footnotes.push(format!(
+            "Under {dist_label} distance, within-cluster dispersion sums unsquared point-to-centroid {dist_label} distances minimized by Lloyd's algorithm."
+        ));
+    }
+    out.tabs.push(sweep_tab);
+}
+
+struct KMeansSelectCtx<'a> {
+    rows: &'a [Vec<f64>],
+    dist_mat: &'a [Vec<f64>],
+    dist_metric: ClusterDistance,
+    km_algo: KMeansAlgorithm,
+    n_distinct: usize,
+}
+
+fn select_kmeans_solution(
+    ctx: &KMeansSelectCtx<'_>,
+    k_means_k: Option<usize>,
+    consensus_res: Option<&super::kmeans_consensus::ConsensusOptimalKResult>,
+    sweep_results: &[KMeansResult],
+) -> Result<KMeansResult, StatsError> {
+    let n = ctx.rows.len();
+    if let Some(k) = k_means_k {
+        if let Some(found) = sweep_results.iter().find(|r| r.k == k) {
+            return Ok(found.clone());
+        }
+        return kmeans_with_algorithm_from_dist(ctx.rows, k, ctx.dist_metric, ctx.km_algo, KMEANS_DEFAULT_SEED, ctx.dist_mat, ctx.n_distinct);
+    }
+    if let Some(cons) = consensus_res {
+        return Ok(cons.best_fit.clone());
+    }
+    if let Some(best) = sweep_results
+        .iter()
+        .filter(|r| n < 3 || r.k < n)
+        .max_by(|a, b| {
+            if (a.mean_silhouette - b.mean_silhouette).abs() <= 1.0e-12 { b.k.cmp(&a.k) } else { a.mean_silhouette.total_cmp(&b.mean_silhouette) }
+        })
+        .or_else(|| sweep_results.first())
+    {
+        return Ok(best.clone());
+    }
+    kmeans_with_algorithm_from_dist(
+        ctx.rows,
+        ctx.n_distinct.clamp_or_lo(1, 2),
+        ctx.dist_metric,
+        ctx.km_algo,
+        KMEANS_DEFAULT_SEED,
+        ctx.dist_mat,
+        ctx.n_distinct,
+    )
+}
+
 fn run_multivariate_analysis_inner(
     sheet: &DataSheet,
     spec: &AnalysisSpec,
@@ -283,7 +400,7 @@ fn run_multivariate_analysis_inner(
                 return Err(StatsError::InvalidParameter { name: "cut_height", value: *h }.into());
             }
             let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
-            let (var_labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
+            let (var_labels, obs_labels, source_rows, rows) = (extracted.labels, extracted.obs_labels, extracted.source_rows, extracted.rows);
             let n = rows.len();
             if n > MAX_CLUSTERING_N {
                 return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 }.into());
@@ -335,38 +452,12 @@ fn run_multivariate_analysis_inner(
                 (None, sr)
             };
 
-            let km = if let Some(k) = k_means_k {
-                if let Some(found) = sweep_results.iter().find(|r| r.k == *k) {
-                    found.clone()
-                } else {
-                    kmeans_with_algorithm_from_dist(&rows, *k, dist_metric, km_algo, KMEANS_DEFAULT_SEED, &dist_mat, n_distinct)?
-                }
-            } else if let Some(ref cons) = consensus_res {
-                cons.best_fit.clone()
-            } else if let Some(best) = sweep_results
-                .iter()
-                .filter(|r| n < 3 || r.k < n)
-                .max_by(|a, b| {
-                    if (a.mean_silhouette - b.mean_silhouette).abs() <= 1.0e-12 {
-                        b.k.cmp(&a.k)
-                    } else {
-                        a.mean_silhouette.total_cmp(&b.mean_silhouette)
-                    }
-                })
-                .or_else(|| sweep_results.first())
-            {
-                best.clone()
-            } else {
-                kmeans_with_algorithm_from_dist(
-                    &rows,
-                    n_distinct.clamp_or_lo(1, 2),
-                    dist_metric,
-                    km_algo,
-                    KMEANS_DEFAULT_SEED,
-                    &dist_mat,
-                    n_distinct,
-                )?
-            };
+            let km = select_kmeans_solution(
+                &KMeansSelectCtx { rows: &rows, dist_mat: &dist_mat, dist_metric, km_algo, n_distinct },
+                *k_means_k,
+                consensus_res.as_ref(),
+                &sweep_results,
+            )?;
 
             push_scalar(&mut out, "Clusters (k)", None, km.k as f64);
             push_scalar(&mut out, "Total WCSS", None, km.wcss);
@@ -409,6 +500,19 @@ fn run_multivariate_analysis_inner(
                     c_labels,
                     c_rows,
                 );
+                km_tab.footnotes.push(format!(
+                    "Best partition selected across {} deterministic k-means++ restarts (base seed = {KMEANS_DEFAULT_SEED}).",
+                    super::kmeans_consensus::KMEANS_MULTISTART_STARTS
+                ));
+                if dist_metric == ClusterDistance::Cosine {
+                    km_tab.footnotes.push(String::from(
+                        "Cosine centroids are averages of L2 unit-normalized observation vectors (unit-sphere scale, not original variable units).",
+                    ));
+                } else if dist_metric == ClusterDistance::Pearson {
+                    km_tab.footnotes.push(String::from(
+                        "Pearson centroids are averages of row-centered, L2 unit-normalized observation vectors (standardized profile scale, not original variable units).",
+                    ));
+                }
                 if lloyd_fallback {
                     km_tab.footnotes.push(format!(
                         "{req_algo_label} requires Euclidean squared-error updates; fell back to Lloyd's algorithm for {dist_label} dissimilarity."
@@ -430,13 +534,14 @@ fn run_multivariate_analysis_inner(
                 for (i, row_vec) in rows.iter().enumerate() {
                     let c_idx = km.assignments[i];
                     let dist_c = pairwise_distance_unchecked(row_vec, &km.centroids[c_idx], dist_metric);
-                    assign_rows.push(vec![count_cell(c_idx + 1), num_cell(dist_c)]);
+                    let src_row = source_rows.get(i).copied().unwrap_or(i);
+                    assign_rows.push(vec![count_cell(c_idx + 1), num_cell(dist_c), count_cell(src_row + 1)]);
                 }
                 out.tabs.push(build_tab(
                     "kmeans-assignments",
                     "k-means++ observation cluster assignments",
                     ResultTabKind::ParametersAndConfidenceIntervals,
-                    vec![String::from("Assigned cluster"), format!("Distance to centroid ({dist_label})")],
+                    vec![String::from("Assigned cluster"), format!("Distance to centroid ({dist_label})"), String::from("Source row")],
                     obs_labels.clone(),
                     assign_rows,
                 ));
@@ -446,41 +551,7 @@ fn run_multivariate_analysis_inner(
                     && n > km.k
                     && let Ok(anova_rows) = kmeans_feature_anova(&rows, &var_labels, &km.assignments, km.k)
                 {
-                    let a_labels: Vec<String> = anova_rows.iter().map(|r| r.variable.clone()).collect();
-                    let a_cells: Vec<Vec<ResultCell>> = anova_rows
-                        .iter()
-                        .map(|r| {
-                            vec![
-                                num_cell(r.ss_between),
-                                num_cell(r.df_between),
-                                num_cell(r.ms_between),
-                                num_cell(r.ss_within),
-                                num_cell(r.df_within),
-                                num_cell(r.ms_within),
-                                num_cell(r.f_statistic),
-                                p_cell_at_alpha(r.p_value, p_fmt, spec.confidence_level.alpha()),
-                                num_cell(r.r_squared),
-                            ]
-                        })
-                        .collect();
-                    out.tabs.push(build_tab(
-                        "kmeans-anova",
-                        "K-means cluster ANOVA summary",
-                        ResultTabKind::AnovaTable,
-                        vec![
-                            String::from("SS Between"),
-                            String::from("DF Between"),
-                            String::from("MS Between"),
-                            String::from("SS Within"),
-                            String::from("DF Within"),
-                            String::from("MS Within"),
-                            String::from("F"),
-                            String::from("P value"),
-                            String::from("R squared"),
-                        ],
-                        a_labels,
-                        a_cells,
-                    ));
+                    append_kmeans_descriptive_anova_tab(&mut out, &anova_rows);
                 }
 
                 if let Some(ref cons) = consensus_res {
@@ -488,21 +559,11 @@ fn run_multivariate_analysis_inner(
                 }
 
                 if !sweep_results.is_empty() {
-                    let s_labels: Vec<String> = sweep_results.iter().map(|r| format!("k = {}", r.k)).collect();
-                    let s_rows: Vec<Vec<ResultCell>> =
-                        sweep_results.iter().map(|r| vec![count_cell(r.k), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
-                    out.tabs.push(build_tab(
-                        "kmeans-sweep-curve",
-                        "Candidate-k elbow (WCSS) & silhouette curve",
-                        ResultTabKind::ModelComparison,
-                        vec![String::from("Clusters (k)"), String::from("WCSS"), String::from("Mean silhouette")],
-                        s_labels,
-                        s_rows,
-                    ));
+                    append_kmeans_sweep_curve_tab(&mut out, &sweep_results, dist_metric, dist_label);
                 }
             }
 
-            let hier_meta = HierarchicalTabMeta { dist_label, link_label, cut_height: *cut_height };
+            let hier_meta = HierarchicalTabMeta { dist_label, link_label, cut_height: *cut_height, both_directions: cluster_rows && cluster_cols };
             if let (Some(merges), Some(coph_mat)) = (&row_merges, &row_coph_mat) {
                 append_row_hierarchical_tabs(&mut out, n, merges, coph_mat, &dist_mat, &obs_labels, hier_meta)?;
             }
@@ -522,6 +583,7 @@ fn run_multivariate_analysis_inner(
                     coph_row_label,
                     String::from("Distance metric"),
                     String::from("Linkage rule"),
+                    String::from("k-means++ restarts"),
                     String::from("Complete observations (n)"),
                     String::from("Variables (p)"),
                 ],
@@ -529,6 +591,7 @@ fn run_multivariate_analysis_inner(
                     vec![opt_num_cell(reported_coph_r)],
                     vec![ResultCell::Text(dist_label.to_owned())],
                     vec![ResultCell::Text(link_label.to_owned())],
+                    vec![count_cell(super::kmeans_consensus::KMEANS_MULTISTART_STARTS)],
                     vec![count_cell(n)],
                     vec![count_cell(p)],
                 ],

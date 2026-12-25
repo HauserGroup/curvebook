@@ -548,6 +548,17 @@ mod tests {
                 ".config/nextest.toml [profile.release-perf] must select release-only timing gate `{selector}`"
             );
         }
+        // CB-1984: Every other suite with release-only timing budgets (`desktop_perf_suite`, `stats_perf`,
+        // `anova_and_1m_perf::r15_2_egui_1m_column_ci_smoke`) must also be selected in both `.config/nextest.toml`
+        // and `.github/actions/run-release-perf/action.yml`.
+        for (filter_tok, action_tok) in [
+            ("binary(=desktop_perf_suite)", "-p curvebook --test desktop_perf_suite"),
+            ("binary(=stats_perf)", "-p curvebook-stats --test stats_perf"),
+            ("binary(=anova_and_1m_perf) & test(=r15_2_egui_1m_column_ci_smoke)", "--test anova_and_1m_perf"),
+        ] {
+            assert!(release_perf_profile.contains(filter_tok), ".config/nextest.toml [profile.release-perf] missing `{filter_tok}`");
+            assert!(run_release_perf_action.contains(action_tok), ".github/actions/run-release-perf/action.yml missing `{action_tok}`");
+        }
         assert!(
             release_perf_yml.contains("types: [labeled]") && release_perf_yml.contains("github.event.label.name == 'perf'"),
             "release-perf.yml must trigger release-performance gates when the `perf` label is added"
@@ -692,6 +703,10 @@ mod tests {
         git(&unmerged_wt, &["commit", "-m", "unmerged work"]);
 
         let busy_wt = add_wt("clean-merged-busy", "branch-busy");
+        std::fs::write(busy_wt.join("busy-merged.txt"), "done").expect("write busy-merged");
+        git(&busy_wt, &["add", "busy-merged.txt"]);
+        git(&busy_wt, &["commit", "-m", "busy branch work"]);
+        git(&repo, &["merge", "--no-ff", "branch-busy", "-m", "merge branch-busy"]);
         let busy_lock = busy_wt.join("target/.cargo-lock");
         std::fs::write(&busy_lock, "").expect("create busy lock");
         let mut holder = Command::new("bash")
@@ -706,14 +721,35 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(150));
 
         let idle_wt = add_wt("clean-merged-idle", "branch-idle");
+        std::fs::write(idle_wt.join("idle-merged.txt"), "done").expect("write idle-merged");
+        git(&idle_wt, &["add", "idle-merged.txt"]);
+        git(&idle_wt, &["commit", "-m", "idle branch work"]);
+        git(&repo, &["merge", "--no-ff", "branch-idle", "-m", "merge branch-idle"]);
 
-        let dry_out = Command::new("bash").arg(&script).current_dir(&repo).output().expect("run dry-run");
+        let fresh_wt = add_wt("clean-fresh-unstarted", "branch-fresh");
+
+        // Default minimum age (3600s) protects newly merged worktrees as well as unstarted ones (CB-1951).
+        let default_dry_out = Command::new("bash").arg(&script).current_dir(&repo).output().expect("run default dry-run");
+        let default_dry_stdout = String::from_utf8_lossy(&default_dry_out.stdout);
+        assert!(default_dry_out.status.success(), "default dry-run failed: {}", String::from_utf8_lossy(&default_dry_out.stderr));
+        assert!(
+            default_dry_stdout.contains("[keep fresh (no commits)] clean-fresh-unstarted (branch-fresh)"),
+            "default dry-run must keep unstarted worktree:\n{default_dry_stdout}"
+        );
+        assert!(
+            default_dry_stdout.contains("[keep recent (<3600s)] clean-merged-idle (branch-idle)"),
+            "default dry-run must keep recently created merged worktree:\n{default_dry_stdout}"
+        );
+
+        let dry_out = Command::new("bash").arg(&script).current_dir(&repo).env("CURVEBOOK_WORKTREE_MIN_AGE_SECS", "0").output().expect("run dry-run");
         let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
         assert!(dry_out.status.success(), "dry-run failed: {}", String::from_utf8_lossy(&dry_out.stderr));
         for needle in [
             "[skip non-worktree] scratch-folder",
             "[keep target] dirty-merged/target",
             "[keep target] clean-unmerged/target",
+            "[keep target] clean-fresh-unstarted/target",
+            "[keep fresh (no commits)] clean-fresh-unstarted (branch-fresh)",
             "[keep busy target] clean-merged-busy/target",
             "[would clean target] clean-merged-idle/target",
             "[would remove merged worktree] clean-merged-idle",
@@ -734,8 +770,14 @@ mod tests {
                 }
             }
         }
-        let unverified_out =
-            Command::new("bash").arg(&script).arg("--apply").current_dir(&repo).env("PATH", &bin_no_lsof).output().expect("run apply without lsof");
+        let unverified_out = Command::new("bash")
+            .arg(&script)
+            .arg("--apply")
+            .current_dir(&repo)
+            .env("PATH", &bin_no_lsof)
+            .env("CURVEBOOK_WORKTREE_MIN_AGE_SECS", "0")
+            .output()
+            .expect("run apply without lsof");
         let unverified_stdout = String::from_utf8_lossy(&unverified_out.stdout);
         assert!(unverified_out.status.success(), "apply without lsof failed: {}", String::from_utf8_lossy(&unverified_out.stderr));
         assert!(
@@ -744,8 +786,14 @@ mod tests {
         );
         assert!(idle_wt.join("target").exists(), "idle target must be retained when idle state cannot be verified");
 
-        // Now run --apply with normal PATH: only clean-merged-idle is removed.
-        let apply_out = Command::new("bash").arg(&script).arg("--apply").current_dir(&repo).output().expect("run apply");
+        // Now run --apply with normal PATH and MIN_AGE_SECS=0: only clean-merged-idle is removed.
+        let apply_out = Command::new("bash")
+            .arg(&script)
+            .arg("--apply")
+            .current_dir(&repo)
+            .env("CURVEBOOK_WORKTREE_MIN_AGE_SECS", "0")
+            .output()
+            .expect("run apply");
         let apply_stdout = String::from_utf8_lossy(&apply_out.stdout);
         let _ = holder.kill();
         let _ = holder.wait();
@@ -757,6 +805,7 @@ mod tests {
             (scratch.join("target/artifact"), "scratch folder must not be touched"),
             (dirty_wt.join("target"), "dirty worktree target must be retained"),
             (unmerged_wt.join("target"), "unmerged worktree target must be retained"),
+            (fresh_wt.join("target"), "fresh unstarted worktree target must be retained"),
             (busy_wt.join("target"), "busy worktree target must be retained"),
         ] {
             assert!(path.exists(), "{label}");

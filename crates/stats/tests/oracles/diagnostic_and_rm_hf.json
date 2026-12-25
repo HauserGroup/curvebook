@@ -719,9 +719,8 @@
           "name": "p_uncorrected",
           "expected": 5.2206169487605108e-10,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
@@ -746,18 +745,16 @@
           "name": "p_greenhouse_geisser",
           "expected": 5.3645870329900704e-06,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
           "name": "p_huynh_feldt",
           "expected": 1.4259528531301307e-07,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
@@ -773,9 +770,8 @@
           "name": "mauchly_p",
           "expected": 0.059561457325891194,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         }
       ]
@@ -811,9 +807,8 @@
           "name": "p_uncorrected",
           "expected": 1.2701647884556773e-17,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
@@ -838,18 +833,16 @@
           "name": "p_greenhouse_geisser",
           "expected": 5.8005302289856847e-11,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
           "name": "p_huynh_feldt",
           "expected": 1.2222629884503077e-11,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
@@ -865,9 +858,8 @@
           "name": "mauchly_p",
           "expected": 0.020239157503264247,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         }
       ]
@@ -902,9 +894,8 @@
           "name": "p_uncorrected",
           "expected": 1.2963456964613783e-08,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
@@ -929,18 +920,16 @@
           "name": "p_greenhouse_geisser",
           "expected": 1.2963456964613783e-08,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {
           "name": "p_huynh_feldt",
           "expected": 1.2963456964613783e-08,
           "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 1e-10
+            "kind": "rel",
+            "tol": 1e-10
           }
         },
         {

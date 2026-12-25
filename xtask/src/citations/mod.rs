@@ -1,5 +1,5 @@
 //! `cargo xtask citations`: enforce `D1` rule 1 (`AGENTS.md` › Statistical Rigor & Verified
-//! Oracles) across `crates/math`, `crates/stats`, `crates/fit`, and `crates/transform` (`R0.30`).
+//! Oracles) across `crates/math`, `crates/stats*`, `crates/fit*`, `crates/monte-carlo`, and `crates/transform*` (`R0.30`, `CB-1504`).
 
 mod doc_parse;
 mod oracles;
@@ -26,6 +26,7 @@ pub const NUMERICAL_SRC_DIRS: &[&str] = &[
     "crates/stats/src",
     "crates/fit-models/src",
     "crates/fit/src",
+    "crates/monte-carlo/src",
     "crates/transform-core/src",
     "crates/transform-curve/src",
     "crates/transform-formula/src",
@@ -43,6 +44,7 @@ pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
     "crates/stats",
     "crates/fit-models",
     "crates/fit",
+    "crates/monte-carlo",
     "crates/transform-core",
     "crates/transform-curve",
     "crates/transform-formula",
@@ -162,6 +164,10 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
     allow(
         "crates/fit-models/src/dsl/compile.rs",
         "Non-numerical DSL compiler frontend and span/suggestion diagnostics; expression evaluation is exercised by dsl::eval and curve-fit oracles",
+    ),
+    allow(
+        "crates/monte-carlo/src/lib.rs",
+        "Monte Carlo driver delegating RNG/distribution math to oracle-verified curvebook_math/curvebook_stats_core and tested in sibling src/tests.rs",
     ),
 ];
 
@@ -392,6 +398,10 @@ mod tests {
             ("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/fit-models/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            (
+                "crates/monte-carlo/src/lib.rs",
+                "//! Efron & Tibshirani (1993).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
             (
                 "crates/transform-core/src/lib.rs",
                 "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",

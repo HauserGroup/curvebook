@@ -97,6 +97,7 @@ pub(super) struct HierarchicalTabMeta<'a> {
     pub(super) dist_label: &'a str,
     pub(super) link_label: &'a str,
     pub(super) cut_height: Option<f64>,
+    pub(super) both_directions: bool,
 }
 
 pub(super) fn append_column_hierarchical_tabs(
@@ -107,7 +108,7 @@ pub(super) fn append_column_hierarchical_tabs(
     link_rule: ClusterLinkage,
     meta: HierarchicalTabMeta<'_>,
 ) -> Result<Option<f64>, StatsError> {
-    let HierarchicalTabMeta { dist_label, link_label, cut_height } = meta;
+    let HierarchicalTabMeta { dist_label, link_label, cut_height, both_directions } = meta;
     let p = var_labels.len();
     if p < 2 {
         return Ok(None);
@@ -142,27 +143,37 @@ pub(super) fn append_column_hierarchical_tabs(
     let cd_labels: Vec<String> = (1..=col_merges.len()).map(|s| format!("Merge {s}")).collect();
     let cd_rows: Vec<Vec<ResultCell>> =
         col_merges.iter().map(|m| vec![dendro_id_cell(m.left), dendro_id_cell(m.right), num_cell(m.distance), count_cell(m.cluster_size)]).collect();
-    out.tabs.push(build_tab(
+    let mut col_dendro_tab = build_tab(
         "hierarchical-dendrogram-columns",
         format!("{link_label} column dendrogram linkage ({dist_label})"),
         ResultTabKind::ModelComparison,
         cd_headers,
         cd_labels,
         cd_rows,
+    );
+    col_dendro_tab.footnotes.push(format!(
+        "Column clustering z-standardizes each variable (mean 0, sample SD 1; constant variables centered to 0) before computing {dist_label} distances; row clustering uses raw variable scales."
     ));
+    out.tabs.push(col_dendro_tab);
     if let Some(h) = cut_height {
         let cut_assigns = cut_dendrogram_at_height(p, &col_merges, h)?;
         let k_cut = cut_assigns.iter().copied().max().map_or(0, |m| m + 1);
         push_scalar(out, "Cut-height clusters (columns)", None, k_cut as f64);
         let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![count_cell(c + 1)]).collect();
-        out.tabs.push(build_tab(
+        let mut col_cut_tab = build_tab(
             "hierarchical-height-cut-columns",
             format!("Hierarchical column clusters at height <= {h:.4}"),
             ResultTabKind::ParametersAndConfidenceIntervals,
             vec![String::from("Assigned cluster")],
             var_labels.to_vec(),
             cut_rows,
-        ));
+        );
+        if both_directions {
+            col_cut_tab.footnotes.push(format!(
+                "Shared cut height {h:.4} is applied to z-standardized column distances here and to raw-scale row distances in the row cut table."
+            ));
+        }
+        out.tabs.push(col_cut_tab);
     }
     Ok(r_col)
 }
@@ -183,7 +194,7 @@ pub(super) fn append_row_hierarchical_tabs(
     obs_labels: &[String],
     meta: HierarchicalTabMeta<'_>,
 ) -> Result<(), StatsError> {
-    let HierarchicalTabMeta { dist_label, link_label, cut_height } = meta;
+    let HierarchicalTabMeta { dist_label, link_label, cut_height, both_directions } = meta;
     let d_headers = vec![String::from("Left"), String::from("Right"), format!("{link_label} distance"), String::from("Cluster size")];
     let d_labels: Vec<String> = (1..=merges.len()).map(|s| format!("Merge {s}")).collect();
     let d_rows: Vec<Vec<ResultCell>> =
@@ -202,14 +213,20 @@ pub(super) fn append_row_hierarchical_tabs(
         let k_cut = cut_assigns.iter().copied().max().map_or(0, |m| m + 1);
         push_scalar(out, "Cut-height clusters (rows)", None, k_cut as f64);
         let cut_rows: Vec<Vec<ResultCell>> = cut_assigns.iter().map(|&c| vec![count_cell(c + 1)]).collect();
-        out.tabs.push(build_tab(
+        let mut row_cut_tab = build_tab(
             "hierarchical-height-cut",
             format!("Hierarchical row clusters at height <= {h:.4}"),
             ResultTabKind::ParametersAndConfidenceIntervals,
             vec![String::from("Assigned cluster")],
             obs_labels.to_vec(),
             cut_rows,
-        ));
+        );
+        if both_directions {
+            row_cut_tab.footnotes.push(format!(
+                "Shared cut height {h:.4} is applied to raw-scale row distances here and to z-standardized column distances in the column cut table."
+            ));
+        }
+        out.tabs.push(row_cut_tab);
     }
 
     let max_hier_k = n.saturating_sub(1).min(8);

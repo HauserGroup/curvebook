@@ -662,6 +662,7 @@ fn menu_paste_on_a_graph_places_the_copied_result_table_there() -> Result<(), Bo
         selected_rows: None,
         selected_cols: None,
         has_unselected_cells: false,
+        copied_tsv: String::new(),
     });
 
     let outcome = paste(&mut rt)?;

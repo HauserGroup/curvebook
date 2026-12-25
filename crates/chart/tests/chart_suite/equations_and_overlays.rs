@@ -790,7 +790,7 @@ fn greek_parameters_builtins_polynomials_dsl_and_determinism() {
     assert_scene_backend_ready(&s1);
 
     let joined: String = text_boxes(&s1).into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
-    for expected in ['α', 'β', 'γ', 'Δ', 'θ', 'κ', 'λ', 'μ', 'σ', 'τ', 'φ', 'ψ', 'Ω'] {
+    for expected in ['α', 'β', 'γ', 'Δ', 'θ', 'κ', 'λ', 'μ', 'σ', 'τ', 'ϕ', 'ψ', 'Ω'] {
         assert!(joined.contains(expected), "missing Greek character `{expected}` in `{joined}`");
     }
 
@@ -1141,22 +1141,8 @@ fn linear_fixed_point_custom_dsl_branch_b_and_spline_equation_suppression() {
 #[test]
 fn sigmoid_curve_overlay_and_equation_box_compile_cleanly() {
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 12).expect("xy");
-    let pts = [
-        (0.5, 0.0),
-        (1.0, 0.0),
-        (1.5, 0.0),
-        (2.0, 1.0),
-        (2.5, 0.0),
-        (3.0, 1.0),
-        (3.5, 0.0),
-        (4.0, 1.0),
-        (4.5, 1.0),
-        (5.0, 1.0),
-        (5.5, 1.0),
-        (6.0, 1.0),
-    ];
-    for (r, (x, y)) in pts.into_iter().enumerate() {
-        xy.x_cells[r][0] = Cell::number(x);
+    for (r, y) in [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64 * 0.5);
         xy.data_sets[0].cells[r][0] = Cell::number(y);
     }
     let sheet = DataSheet::new("xy-1", "Binary Dose", TableArchetype::Xy(xy)).expect("sheet");
@@ -1195,7 +1181,17 @@ fn sigmoid_curve_overlay_and_equation_box_compile_cleanly() {
 
     let scene = compile_graph(&graph, &doc).expect("compile_graph");
     assert!(scene.warnings.is_empty(), "expected zero chart warnings, got {:?}", scene.warnings);
-    assert!(!scene.primitives.is_empty());
+    assert_eq!(scene.plotted_points.len(), 12, "all 12 binary observations must be plotted");
+    let has_curve =
+        scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { path, stroke: Some(_), fill: None, .. } if path.commands.len() >= 10));
+    let has_ribbon = scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { path, fill: Some(_), .. } if path.commands.len() >= 10));
+    assert!(has_curve, "fitted logistic sigmoid curve path must be emitted");
+    assert!(has_ribbon, "shaded logistic confidence ribbon must be emitted");
+    let joined = joined_scene_text(&scene);
+    assert!(
+        !joined.contains("Fit parameters unavailable") && joined.contains("P(Y=1)") && joined.contains("1 + e") && joined.contains("1.41 X)"),
+        "substituted logistic equation must render: {joined}"
+    );
 }
 
 #[test]

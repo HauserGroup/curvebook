@@ -583,16 +583,61 @@ pub(crate) fn is_documented_safety_cap_error(err: &curvebook_format::FormatError
         | FormatError::ZipBomb { .. } => true,
         FormatError::XmlParse { .. } => format_error_subclass(err) == "XmlParse:limit_exceeded",
         FormatError::CsvParse { .. } => format_error_subclass(err) == "CsvParse:limit_exceeded",
-        FormatError::Doc(
+        FormatError::Doc(doc_err) => match doc_err {
             DocError::TooManyRows { .. }
             | DocError::TooManyDataSets { .. }
             | DocError::TooManySubcolumns { .. }
             | DocError::TooManyCells { .. }
+            | DocError::ProjectCellTextTooLarge { .. }
             | DocError::TooManySheets { .. }
             | DocError::TooManyLayoutItems { .. }
-            | DocError::TooManyImageAssets { .. },
-        ) => true,
-        _ => false,
+            | DocError::TooManyImageAssets { .. }
+            | DocError::ImageAssetsTooLarge { .. } => true,
+            DocError::EmptyIdentifier
+            | DocError::InvalidIdentifier { .. }
+            | DocError::TitleTooLong { .. }
+            | DocError::InvalidSubcolumnCount { .. }
+            | DocError::IncompatibleSubcolumnMode { .. }
+            | DocError::SheetFrozen { .. }
+            | DocError::CellOutOfBounds { .. }
+            | DocError::InvalidCellValue { .. }
+            | DocError::InvalidGraphSpec { .. }
+            | DocError::InvalidLayoutSpec { .. }
+            | DocError::InvalidResultSheet { .. }
+            | DocError::InvalidImageAsset { .. }
+            | DocError::InvalidInfoSheet { .. }
+            | DocError::InvalidFloatingNote { .. }
+            | DocError::InvalidAnalysisSpec { .. }
+            | DocError::SheetNotFound { .. }
+            | DocError::SheetIndexOutOfBounds { .. }
+            | DocError::DuplicateSheetId { .. }
+            | DocError::InvalidConfidenceLevel { .. }
+            | DocError::InvalidAxisSegments { .. }
+            | DocError::InvalidAxisSegmentOrder { .. }
+            | DocError::IncompatibleRetargetTable { .. } => false,
+        },
+        FormatError::Io(_)
+        | FormatError::Json(_)
+        | FormatError::InvalidZip { .. }
+        | FormatError::UnsupportedZip64 { .. }
+        | FormatError::CorruptCrc { .. }
+        | FormatError::UnsupportedCompression { .. }
+        | FormatError::UnsafePath { .. }
+        | FormatError::DuplicateEntry { .. }
+        | FormatError::MissingArchiveEntry { .. }
+        | FormatError::UnsupportedSchemaVersion { .. }
+        | FormatError::InvalidArchiveKind { .. }
+        | FormatError::DependencyCycle { .. }
+        | FormatError::NonFiniteFloat { .. }
+        | FormatError::UnsupportedFormat { .. }
+        | FormatError::InvalidPipeline { .. }
+        | FormatError::ExportRefused { .. }
+        | FormatError::InvalidJournal { .. }
+        | FormatError::LeaseContention { .. }
+        | FormatError::JournalLimitExceeded { .. }
+        | FormatError::WorksheetRangeExceeded { .. }
+        | FormatError::ReadOnlyTarget { .. }
+        | FormatError::ModifiedExternally { .. } => false,
     }
 }
 

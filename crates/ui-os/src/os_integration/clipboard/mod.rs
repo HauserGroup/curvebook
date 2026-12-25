@@ -5,7 +5,6 @@ mod linux;
 mod macos;
 #[cfg(any(target_os = "windows", test))]
 pub(super) mod windows;
-#[cfg(all(unix, not(target_os = "macos")))]
 mod worker;
 
 pub use self::bundle::{ClipboardBundle, ClipboardFlavors, FIGURE_CLIPBOARD_DPI, build_cf_html_payload};
@@ -259,17 +258,10 @@ pub fn write_os_pasteboard(text: &str) -> Result<OsAdapterStatus, UiOsError> {
     if candidates.is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let owned = text.to_owned();
-        match worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "write_text", move || write_os_pasteboard_with(&candidates, &owned)) {
-            Ok(result) => result,
-            Err(err) => Ok(OsAdapterStatus::unavailable("os-pasteboard", err.to_string())),
-        }
-    }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    {
-        write_os_pasteboard_with(&candidates, text)
+    let owned = text.to_owned();
+    match worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "write_text", move || write_os_pasteboard_with(&candidates, &owned)) {
+        Ok(result) => result,
+        Err(err) => Ok(OsAdapterStatus::unavailable("os-pasteboard", err.to_string())),
     }
 }
 
@@ -299,6 +291,50 @@ fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> R
     Ok(path.to_string_lossy().into_owned())
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_linux_clipboard_binary_with_runner<F>(
+    candidates: &[OsCommandCandidate],
+    max_bytes: usize,
+    budget: std::time::Duration,
+    mut runner: F,
+) -> Option<Vec<u8>>
+where
+    F: FnMut(&OsCommandCandidate, ProcessBounds) -> Result<CandidateOutcome, String>,
+{
+    let deadline = std::time::Instant::now() + budget;
+    let default_bounds = ProcessBounds::default();
+    for candidate in candidates {
+        let now = std::time::Instant::now();
+        let Some(remaining) = deadline.checked_duration_since(now) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let bounds = ProcessBounds {
+            wall_timeout: default_bounds.wall_timeout.min(remaining),
+            idle_timeout: default_bounds.idle_timeout.min(remaining),
+            max_output_bytes: max_bytes,
+        };
+        match runner(candidate, bounds) {
+            Ok(CandidateOutcome::Completed(output)) if !output.stdout.is_empty() && output.stdout.len() <= max_bytes => {
+                return Some(output.stdout);
+            }
+            Err(err) if err.contains("timed out") => {
+                // Stop immediately on a wedged clipboard owner instead of stacking timeouts across candidates (`CB-1560`).
+                break;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn read_linux_clipboard_binary_with_deadline(candidates: &[OsCommandCandidate], max_bytes: usize, budget: std::time::Duration) -> Option<Vec<u8>> {
+    read_linux_clipboard_binary_with_runner(candidates, max_bytes, budget, |candidate, bounds| run_candidate(candidate, None, bounds))
+}
+
 /// Read binary `%PDF-` bytes from the host OS clipboard when a PDF representation is available.
 ///
 /// # Errors
@@ -306,7 +342,8 @@ fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> R
 pub fn read_os_clipboard_pdf_bytes() -> Result<Vec<u8>, UiOsError> {
     #[cfg(target_os = "macos")]
     {
-        const JXA_READ_PDF: &str = "\
+        match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_pdf", || {
+            const JXA_READ_PDF: &str = "\
 ObjC.import('Foundation');
 ObjC.import('AppKit');
 function run(argv) {
@@ -316,34 +353,29 @@ function run(argv) {
   if (!data || data.isNil() || Number(data.length) === 0) return 'EMPTY';
   return data.writeToFileAtomically($(outPath), true) ? String(data.length) : 'ERR';
 }";
-        let stage_dir = StageDirGuard::create("pb-read-pdf").map_err(UiOsError::Clipboard)?;
-        let out_path = stage_dir.path().join("read.pdf");
-        let candidate = OsCommandCandidate {
-            program: String::from("/usr/bin/osascript"),
-            args: vec![
-                String::from("-l"),
-                String::from("JavaScript"),
-                String::from("-e"),
-                String::from(JXA_READ_PDF),
-                out_path.to_string_lossy().into_owned(),
-            ],
-        };
-        let CandidateOutcome::Completed(output) = run_candidate(&candidate, None, ProcessBounds::default()).map_err(UiOsError::Clipboard)? else {
-            return Err(UiOsError::Clipboard(String::from("macOS osascript clipboard reader is unavailable")));
-        };
-        let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if marker == "EMPTY" {
-            return Err(UiOsError::Clipboard(String::from("OS pasteboard does not contain a `com.adobe.pdf` entry")));
+            let stage_dir = StageDirGuard::create("pb-read-pdf").map_err(UiOsError::Clipboard)?;
+            let out_path = stage_dir.path().join("read.pdf");
+            let candidate = OsCommandCandidate::new("/usr/bin/osascript", &["-l", "JavaScript", "-e", JXA_READ_PDF, &out_path.to_string_lossy()]);
+            let CandidateOutcome::Completed(output) = run_candidate(&candidate, None, ProcessBounds::default()).map_err(UiOsError::Clipboard)? else {
+                return Err(UiOsError::Clipboard(String::from("macOS osascript clipboard reader is unavailable")));
+            };
+            let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if marker == "EMPTY" {
+                return Err(UiOsError::Clipboard(String::from("OS pasteboard does not contain a `com.adobe.pdf` entry")));
+            }
+            if marker == "ERR" {
+                return Err(UiOsError::Clipboard(String::from("failed to write pasteboard PDF bytes to staging file")));
+            }
+            let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_PASTEBOARD_PDF_BYTES)
+                .map_err(|err| UiOsError::io("failed to read staged pasteboard PDF", std::io::Error::other(err)))?;
+            if bytes.is_empty() {
+                return Err(UiOsError::Clipboard(String::from("staged pasteboard `com.adobe.pdf` entry was empty")));
+            }
+            Ok(bytes)
+        }) {
+            Ok(result) => result,
+            Err(err) => Err(UiOsError::Clipboard(err.to_string())),
         }
-        if marker == "ERR" {
-            return Err(UiOsError::Clipboard(String::from("failed to write pasteboard PDF bytes to staging file")));
-        }
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_PASTEBOARD_PDF_BYTES)
-            .map_err(|err| UiOsError::io("failed to read staged pasteboard PDF", std::io::Error::other(err)))?;
-        if bytes.is_empty() {
-            return Err(UiOsError::Clipboard(String::from("staged pasteboard `com.adobe.pdf` entry was empty")));
-        }
-        Ok(bytes)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -357,17 +389,8 @@ function run(argv) {
         if candidates.is_empty() {
             return Err(UiOsError::Clipboard(String::from("OS clipboard does not contain `application/pdf` data or no display session is active")));
         }
-        let pdf_bounds = ProcessBounds { max_output_bytes: MAX_PASTEBOARD_PDF_BYTES, ..ProcessBounds::default() };
         match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_pdf", move || {
-            for candidate in &candidates {
-                if let Ok(CandidateOutcome::Completed(output)) = run_candidate(candidate, None, pdf_bounds)
-                    && !output.stdout.is_empty()
-                    && output.stdout.len() <= MAX_PASTEBOARD_PDF_BYTES
-                {
-                    return Some(output.stdout);
-                }
-            }
-            None
+            read_linux_clipboard_binary_with_deadline(&candidates, MAX_PASTEBOARD_PDF_BYTES, worker::BINARY_OP_TIMEOUT)
         }) {
             Ok(Some(bytes)) => Ok(bytes),
             Ok(None) => {
@@ -390,7 +413,8 @@ function run(argv) {
 pub fn read_os_clipboard_image_bytes() -> Result<Option<Vec<u8>>, UiOsError> {
     #[cfg(target_os = "macos")]
     {
-        const JXA_READ_IMG: &str = "\
+        match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_image", || {
+            const JXA_READ_IMG: &str = "\
 ObjC.import('Foundation');
 ObjC.import('AppKit');
 function run(argv) {
@@ -405,28 +429,23 @@ function run(argv) {
   }
   return 'EMPTY';
 }";
-        let stage_dir = StageDirGuard::create("pb-read-img").map_err(UiOsError::Clipboard)?;
-        let out_path = stage_dir.path().join("clipboard-image.bin");
-        let candidate = OsCommandCandidate {
-            program: String::from("/usr/bin/osascript"),
-            args: vec![
-                String::from("-l"),
-                String::from("JavaScript"),
-                String::from("-e"),
-                String::from(JXA_READ_IMG),
-                out_path.to_string_lossy().into_owned(),
-            ],
-        };
-        let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
-            return Ok(None);
-        };
-        let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if marker == "EMPTY" || marker == "ERR" || !out_path.exists() {
-            return Ok(None);
+            let stage_dir = StageDirGuard::create("pb-read-img").map_err(UiOsError::Clipboard)?;
+            let out_path = stage_dir.path().join("clipboard-image.bin");
+            let candidate = OsCommandCandidate::new("/usr/bin/osascript", &["-l", "JavaScript", "-e", JXA_READ_IMG, &out_path.to_string_lossy()]);
+            let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
+                return Ok(None);
+            };
+            let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if marker == "EMPTY" || marker == "ERR" || !out_path.exists() {
+                return Ok(None);
+            }
+            let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
+                .map_err(|err| UiOsError::io("failed to read staged pasteboard image", std::io::Error::other(err)))?;
+            Ok((!bytes.is_empty()).then_some(bytes))
+        }) {
+            Ok(result) => result,
+            Err(_) => Ok(None),
         }
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
-            .map_err(|err| UiOsError::io("failed to read staged pasteboard image", std::io::Error::other(err)))?;
-        Ok((!bytes.is_empty()).then_some(bytes))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -434,17 +453,8 @@ function run(argv) {
         if candidates.is_empty() {
             return Ok(None);
         }
-        let image_bounds = ProcessBounds { max_output_bytes: MAX_IMAGE_ASSET_BYTES, ..ProcessBounds::default() };
         match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_image", move || {
-            for candidate in &candidates {
-                if let Ok(CandidateOutcome::Completed(output)) = run_candidate(candidate, None, image_bounds)
-                    && !output.stdout.is_empty()
-                    && output.stdout.len() <= MAX_IMAGE_ASSET_BYTES
-                {
-                    return Some(output.stdout);
-                }
-            }
-            None
+            read_linux_clipboard_binary_with_deadline(&candidates, MAX_IMAGE_ASSET_BYTES, worker::BINARY_OP_TIMEOUT)
         }) {
             Ok(maybe_bytes) => Ok(maybe_bytes),
             Err(_) => Ok(None),
@@ -452,23 +462,28 @@ function run(argv) {
     }
     #[cfg(target_os = "windows")]
     {
-        let stage_dir = StageDirGuard::create("pb-read-img").map_err(UiOsError::Clipboard)?;
-        let out_path = stage_dir.path().join("clipboard-image.png");
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -ne $img) {{ $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); 'OK' }} else {{ 'EMPTY' }}",
-            out_path.to_string_lossy().replace('\'', "''")
-        );
-        let candidate = OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
-        let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
-            return Ok(None);
-        };
-        let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if marker != "OK" || !out_path.exists() {
-            return Ok(None);
+        match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_image", || {
+            let stage_dir = StageDirGuard::create("pb-read-img").map_err(UiOsError::Clipboard)?;
+            let out_path = stage_dir.path().join("clipboard-image.png");
+            let script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -ne $img) {{ $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); 'OK' }} else {{ 'EMPTY' }}",
+                out_path.to_string_lossy().replace('\'', "''")
+            );
+            let candidate = OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
+            let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
+                return Ok(None);
+            };
+            let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if marker != "OK" || !out_path.exists() {
+                return Ok(None);
+            }
+            let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
+                .map_err(|err| UiOsError::io("failed to read staged pasteboard image", std::io::Error::other(err)))?;
+            Ok((!bytes.is_empty()).then_some(bytes))
+        }) {
+            Ok(result) => result,
+            Err(_) => Ok(None),
         }
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
-            .map_err(|err| UiOsError::io("failed to read staged pasteboard image", std::io::Error::other(err)))?;
-        Ok((!bytes.is_empty()).then_some(bytes))
     }
 }
 
@@ -492,24 +507,20 @@ pub fn read_os_clipboard_text() -> Result<String, UiOsError> {
 /// without panicking.
 ///
 /// # Errors
-/// Returns [`UiOsError`] if an available clipboard adapter fails or returns non-UTF-8
-/// output.
+/// Returns [`UiOsError`] if an available clipboard adapter fails, does not answer in time, or
+/// returns non-UTF-8 output.
 pub fn read_os_pasteboard() -> Result<OsAdapterStatus, UiOsError> {
     let candidates = os_pasteboard_read_candidates();
     if candidates.is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        match worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "read_text", move || read_os_pasteboard_with(&candidates)) {
-            Ok(result) => result,
-            Err(err) => Ok(OsAdapterStatus::unavailable("os-pasteboard", err.to_string())),
-        }
-    }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    {
-        read_os_pasteboard_with(&candidates)
-    }
+    finish_text_read(worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "read_text", move || read_os_pasteboard_with(&candidates)))
+}
+
+/// A clipboard that exists but did not answer is an error, not "unavailable": callers fall back to
+/// their last internal copy when the clipboard is unavailable, and that copy may be out of date.
+fn finish_text_read(result: Result<Result<OsAdapterStatus, UiOsError>, worker::WorkerError>) -> Result<OsAdapterStatus, UiOsError> {
+    result.unwrap_or_else(|err| Err(UiOsError::Clipboard(err.to_string())))
 }
 
 #[cfg(test)]
@@ -589,10 +600,34 @@ pub(super) fn windows_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
     )]
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn with_macos_utf8_pasteboard_env(candidate: OsCommandCandidate) -> OsCommandCandidate {
+    // Finder-launched macOS apps have no LANG/LC_CTYPE and may carry a MacRoman
+    // `__CF_USER_TEXT_ENCODING`, causing `pbcopy`/`pbpaste` to mangle Unicode such as `µM` or `α`
+    // (`CB-1968`). Force UTF-8 explicitly on both tools.
+    candidate.without_env("LC_ALL").without_env("__CF_USER_TEXT_ENCODING").with_env("LANG", "en_US.UTF-8").with_env("LC_CTYPE", "UTF-8")
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn macos_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
+    vec![
+        with_macos_utf8_pasteboard_env(OsCommandCandidate::new("pbcopy", &[])),
+        with_macos_utf8_pasteboard_env(OsCommandCandidate::new("/usr/bin/pbcopy", &[])),
+    ]
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn macos_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
+    vec![
+        with_macos_utf8_pasteboard_env(OsCommandCandidate::new("pbpaste", &[])),
+        with_macos_utf8_pasteboard_env(OsCommandCandidate::new("/usr/bin/pbpaste", &[])),
+    ]
+}
+
 pub(super) fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
     #[cfg(target_os = "macos")]
     {
-        vec![OsCommandCandidate::new("pbcopy", &[]), OsCommandCandidate::new("/usr/bin/pbcopy", &[])]
+        macos_pasteboard_write_candidates()
     }
     #[cfg(target_os = "windows")]
     {
@@ -615,7 +650,7 @@ pub(super) fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
 pub(super) fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
     #[cfg(target_os = "macos")]
     {
-        vec![OsCommandCandidate::new("pbpaste", &[]), OsCommandCandidate::new("/usr/bin/pbpaste", &[])]
+        macos_pasteboard_read_candidates()
     }
     #[cfg(target_os = "windows")]
     {
@@ -632,5 +667,22 @@ pub(super) fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
             out.push(OsCommandCandidate::new("xsel", &["--clipboard", "--output"]));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{finish_text_read, worker::WorkerError};
+    use crate::UiOsError;
+
+    #[test]
+    fn failed_clipboard_read_is_an_error_not_an_absent_clipboard() {
+        for err in [WorkerError::TimedOut { timeout: Duration::from_secs(2) }, WorkerError::Busy, WorkerError::Disconnected] {
+            let expected = err.to_string();
+            let read = finish_text_read(Err(err));
+            assert!(matches!(&read, Err(UiOsError::Clipboard(msg)) if *msg == expected), "{expected}: {read:?}");
+        }
     }
 }

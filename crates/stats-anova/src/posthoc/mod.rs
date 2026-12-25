@@ -214,13 +214,13 @@ pub(crate) fn avg_factorial_design_over(
     sum_vec
 }
 
-pub(crate) fn factorial_pair_cells_exist(
-    observed: &BTreeSet<Vec<usize>>,
+pub(crate) fn pair_cells_exist_with(
     n_factors: usize,
     other_factors: &[usize],
     tup: &[usize],
     fixed_a: &[(usize, usize)],
     fixed_b: &[(usize, usize)],
+    contains: impl Fn(&[usize]) -> bool,
 ) -> bool {
     let mut cell = vec![0_usize; n_factors];
     for (&f, &v) in other_factors.iter().zip(tup.iter()) {
@@ -229,13 +229,24 @@ pub(crate) fn factorial_pair_cells_exist(
     for &(f, lvl) in fixed_a {
         cell[f] = lvl;
     }
-    if !observed.contains(&cell) {
+    if !contains(&cell) {
         return false;
     }
     for &(f, lvl) in fixed_b {
         cell[f] = lvl;
     }
-    observed.contains(&cell)
+    contains(&cell)
+}
+
+pub(crate) fn factorial_pair_cells_exist(
+    observed: &BTreeSet<Vec<usize>>,
+    n_factors: usize,
+    other_factors: &[usize],
+    tup: &[usize],
+    fixed_a: &[(usize, usize)],
+    fixed_b: &[(usize, usize)],
+) -> bool {
+    pair_cells_exist_with(n_factors, other_factors, tup, fixed_a, fixed_b, |c| observed.contains(c))
 }
 
 impl OlsPostHocModel {
@@ -244,20 +255,7 @@ impl OlsPostHocModel {
     }
 
     pub(crate) fn pair_cells_exist(&self, other_factors: &[usize], tup: &[usize], fixed_a: &[(usize, usize)], fixed_b: &[(usize, usize)]) -> bool {
-        let mut cell = vec![0_usize; self.factor_levels.len()];
-        for (&f, &v) in other_factors.iter().zip(tup.iter()) {
-            cell[f] = v;
-        }
-        for &(f, lvl) in fixed_a {
-            cell[f] = lvl;
-        }
-        if !self.cell_stats.contains_key(&cell) {
-            return false;
-        }
-        for &(f, lvl) in fixed_b {
-            cell[f] = lvl;
-        }
-        self.cell_stats.contains_key(&cell)
+        pair_cells_exist_with(self.factor_levels.len(), other_factors, tup, fixed_a, fixed_b, |c| self.cell_stats.contains_key(c))
     }
 
     pub(crate) fn eval_contrast_from_tuples(
@@ -273,7 +271,7 @@ impl OlsPostHocModel {
         let all_b = self.avg_design_over(other_factors, tuples, fixed_b);
         let all_l: Vec<f64> = all_a.iter().zip(all_b.iter()).map(|(&a, &b)| a - b).collect();
 
-        let (chosen, w_a, w_b, l) = if is_vec_estimable(&self.row_proj, &all_l)? {
+        let (w_a, w_b, l) = if is_vec_estimable(&self.row_proj, &all_l)? {
             let use_tups = if shared.len() == tuples.len() {
                 tuples
             } else if !shared.is_empty() && unequal_var {
@@ -284,7 +282,7 @@ impl OlsPostHocModel {
             let wa = self.avg_design_over(other_factors, use_tups, fixed_a);
             let wb = self.avg_design_over(other_factors, use_tups, fixed_b);
             let lv: Vec<f64> = wa.iter().zip(wb.iter()).map(|(&a, &b)| a - b).collect();
-            (use_tups, wa, wb, lv)
+            (wa, wb, lv)
         } else if !shared.is_empty() {
             let wa = self.avg_design_over(other_factors, &shared, fixed_a);
             let wb = self.avg_design_over(other_factors, &shared, fixed_b);
@@ -292,39 +290,38 @@ impl OlsPostHocModel {
             if !is_vec_estimable(&self.row_proj, &lv)? {
                 return Ok(None);
             }
-            (shared.as_slice(), wa, wb, lv)
+            (wa, wb, lv)
         } else {
             return Ok(None);
         };
 
         let diff = dot_slice(&l, &self.beta);
-        if unequal_var && chosen.iter().all(|t| self.pair_cells_exist(other_factors, t, fixed_a, fixed_b)) {
-            let w = 1.0 / (chosen.len() as f64);
-            let w2 = w * w;
-            // Accumulate weights on independent cell variances `s_c^2` (`n_c >= 2`) directly, and
-            // collect total singleton weight `W_sing` for cells with `n_c < 2` whose variance is
-            // estimated by `self.ms_resid`. Expanding `W_sing * MS_resid` into its underlying
-            // independent within-cell variances `(n_k - 1) / df_resid * s_k^2` (plus independent
-            // lack-of-fit residual SS, if any) guarantees every term passed to Welch–Satterthwaite
-            // is mutually independent and `df <= df_resid`.
+        let cov_l = self.cov_unscaled.matvec(&l)?;
+        if unequal_var {
+            // CB-1609: Express the OLS contrast `l^T beta_hat = l^T (X^T X)^+ X^T y` as exact
+            // linear weights `a_c = n_c * x_c^T (X^T X)^+ l` on every observed cell mean `ybar_c`.
+            // Under heteroscedastic cell variances `sigma_c^2`, `Var(l^T beta_hat) = sum_c (a_c^2 / n_c) * sigma_c^2`,
+            // which reduces to `w^2 / n_c` on full saturated models and stays exact when interactions
+            // are omitted (reduced `max_interaction_order` or selective formula).
+            let l_cov_l = dot_slice(&l, &cov_l).max(0.0);
+            let zero_tol = 1e-24 * l_cov_l.max(1e-300);
             let mut cell_var_weights: BTreeMap<Vec<usize>, f64> = BTreeMap::new();
             let mut singleton_weight = 0.0_f64;
-            let mut cell = vec![0_usize; self.factor_levels.len()];
-            for tup in chosen {
-                for (&f, &v) in other_factors.iter().zip(tup.iter()) {
-                    cell[f] = v;
+            for (k_cell, st) in &self.cell_stats {
+                if st.count == 0 {
+                    continue;
                 }
-                for fixed in [fixed_a, fixed_b] {
-                    for &(f, lvl) in fixed {
-                        cell[f] = lvl;
-                    }
-                    if let Some(st) = self.cell_stats.get(&cell) {
-                        if st.count >= 2 {
-                            *cell_var_weights.entry(cell.clone()).or_insert(0.0) += w2 / (st.count as f64);
-                        } else {
-                            singleton_weight += w2;
-                        }
-                    }
+                let x_c = factorial_design_vector(self.total_cols, &self.subsets, &self.factor_basis, k_cell);
+                let nc_f = st.count as f64;
+                let a_c = nc_f * dot_slice(&x_c, &cov_l);
+                let weight = (a_c * a_c) / nc_f;
+                if weight <= zero_tol {
+                    continue;
+                }
+                if st.count >= 2 {
+                    *cell_var_weights.entry(k_cell.clone()).or_insert(0.0) += weight;
+                } else {
+                    singleton_weight += weight;
                 }
             }
             let mut s_max = self.sd_resid;
@@ -372,7 +369,6 @@ impl OlsPostHocModel {
             return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }));
         }
 
-        let cov_l = self.cov_unscaled.matvec(&l)?;
         let se = self.sd_resid * dot_slice(&l, &cov_l).max(0.0).sqrt();
         let ctrl_var_pair = if is_vec_estimable(&self.row_proj, &w_a)? && is_vec_estimable(&self.row_proj, &w_b)? {
             Some((quad_form(&w_a, &self.cov_unscaled).max(0.0), quad_form(&w_b, &self.cov_unscaled).max(0.0)))

@@ -133,6 +133,25 @@ pub(super) fn series_supports_bars(series: &SeriesSpec) -> bool {
     matches!(series.gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. })
 }
 
+/// Whether `kind`'s chart compiler honours `SeriesSpec::show_raw_data` (`CB-1818`).
+pub(super) const fn graph_kind_supports_raw_data(kind: GraphKind) -> bool {
+    matches!(kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Histogram)
+}
+
+/// Whether `kind`'s chart compiler renders `SeriesSpec::y_error_bars` (`CB-1818`).
+pub(super) const fn graph_kind_supports_error_bars(kind: GraphKind) -> bool {
+    matches!(kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped)
+}
+
+#[cfg(test)]
+pub(super) fn resolve_volcano_fc_cutoffs_for_test(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    volc: &curvebook_doc::VolcanoSpec,
+) -> Option<(f64, f64)> {
+    specialized::resolve_volcano_fc_cutoffs(doc, gs, volc)
+}
+
 pub(super) const fn extract_series_alpha_byte(gdo: &GraphicalDataObject) -> u8 {
     match gdo {
         GraphicalDataObject::ScatterAndLine { marker, line, area_fill, .. } => {
@@ -185,29 +204,41 @@ pub(super) fn push_series_field(gs: &GraphSheet, sel_idx: usize, apply_all: bool
     push_series_patch(gs, sel_idx, apply_all, fields, intents);
 }
 
-pub(super) fn push_existing_error_bar_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool, eb_patch: Value, intents: &mut PendingUiIntents) {
+pub(super) fn push_existing_series_field(
+    gs: &GraphSheet,
+    sel_idx: usize,
+    apply_all: bool,
+    key: &str,
+    value: Value,
+    has_feature: impl Fn(&SeriesSpec) -> bool,
+    intents: &mut PendingUiIntents,
+) {
     if apply_all {
-        let all_enabled = gs.spec.series.iter().all(|s| s.y_error_bars.is_some());
-        if all_enabled {
-            let mut fields = Map::new();
-            fields.insert(String::from("y_error_bars"), eb_patch);
-            push_series_patch(gs, sel_idx, true, fields, intents);
+        if gs.spec.series.iter().all(&has_feature) {
+            push_series_field(gs, sel_idx, true, key, value, intents);
         } else {
             let patches: Vec<Value> = gs
                 .spec
                 .series
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.y_error_bars.is_some())
-                .map(|(idx, _)| json!({ "series_index": idx, "y_error_bars": eb_patch }))
+                .filter(|(_, s)| has_feature(s))
+                .map(|(idx, _)| {
+                    let mut m = Map::new();
+                    m.insert(String::from("series_index"), json!(idx));
+                    m.insert(key.to_owned(), value.clone());
+                    Value::Object(m)
+                })
                 .collect();
             push_per_series_patches(gs, patches, intents);
         }
-    } else {
-        let mut fields = Map::new();
-        fields.insert(String::from("y_error_bars"), eb_patch);
-        push_series_patch(gs, sel_idx, false, fields, intents);
+    } else if gs.spec.series.get(sel_idx).is_some_and(&has_feature) {
+        push_series_field(gs, sel_idx, false, key, value, intents);
     }
+}
+
+pub(super) fn push_existing_error_bar_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool, eb_patch: Value, intents: &mut PendingUiIntents) {
+    push_existing_series_field(gs, sel_idx, apply_all, "y_error_bars", eb_patch, |s| s.y_error_bars.is_some(), intents);
 }
 
 pub(super) fn series_matches_display(series: &SeriesSpec, target_bar: bool) -> bool {
@@ -285,21 +316,40 @@ pub(super) fn restore_or_build_display_gdo(
     build_display_gdo(target_bar, cur_color)
 }
 
-pub(super) fn restore_or_default_marker(
+/// Build a minimal `marker` JSON patch when re-enabling symbols (`CB-1817`), sending only fields
+/// that were explicitly overridden or non-default before hiding so figure-style updates still reach
+/// default series while custom GDO marker styles restore faithfully.
+pub(super) fn restore_or_default_marker_patch(
     sheet_id: &curvebook_doc::SheetId,
     series_index: usize,
     series: &SeriesSpec,
     state: &TrailingStudioEguiState,
-) -> MarkerStyle {
+) -> Value {
     let cur_color = series_primary_color(series);
-    if let Some(mut saved) = state.graph_inspector.saved_series_marker.get(&(sheet_id.clone(), series_index)).copied() {
+    let mut obj = Map::new();
+    if let Some((mut saved, saved_ov)) = state.graph_inspector.saved_series_marker.get(&(sheet_id.clone(), series_index)).copied() {
         if !same_rgb(saved.stroke_color, cur_color) && !same_rgb(saved.fill_color, cur_color) {
             saved.fill_color = carry_rgb(saved.fill_color, cur_color);
             saved.stroke_color = carry_rgb(saved.stroke_color, cur_color);
         }
-        return saved;
+        let slot = series.palette_slot.unwrap_or(series_index);
+        obj.insert(String::from("fill_color"), json!(saved.fill_color));
+        obj.insert(String::from("stroke_color"), json!(saved.stroke_color));
+        obj.insert(String::from("fill_mode"), json!(saved.fill_mode));
+        if saved_ov.marker_shape || saved.shape != curvebook_doc::default_marker_shape(slot) {
+            obj.insert(String::from("shape"), json!(saved.shape));
+        }
+        if saved_ov.marker_size_pt || (saved.size_pt - 5.0).abs() > 1e-9 {
+            obj.insert(String::from("size_pt"), json!(saved.size_pt));
+        }
+        if saved_ov.marker_stroke_width_pt || (saved.stroke_width_pt - 1.0).abs() > 1e-9 {
+            obj.insert(String::from("stroke_width_pt"), json!(saved.stroke_width_pt));
+        }
+    } else {
+        obj.insert(String::from("fill_color"), json!(cur_color));
+        obj.insert(String::from("stroke_color"), json!(cur_color));
     }
-    MarkerStyle { fill_color: cur_color, stroke_color: cur_color, ..MarkerStyle::default() }
+    Value::Object(obj)
 }
 
 fn build_display_gdo(target_bar: bool, color: Rgba8) -> GraphicalDataObject {
@@ -371,15 +421,23 @@ pub(super) fn render_data_tab(
         render_series_color_picker(ui, target, state, ctx_in, meta, intents);
         render_series_opacity_slider(ui, target, ctx_in, meta, intents);
 
-        let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
-        studio_switch_patch_row(
-            ui,
-            tokens,
-            meta,
-            &StudioSwitchPatchSpec::new("inspector.graph.show_raw_data", tr(locale, "inspector.graph.show_raw_data"), all_raw_shown, ctx_in.enabled)
+        // `CB-1818`: show raw-data toggle only on graph kinds whose chart compiler honours it.
+        if graph_kind_supports_raw_data(gs.spec.kind) {
+            let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
+            studio_switch_patch_row(
+                ui,
+                tokens,
+                meta,
+                &StudioSwitchPatchSpec::new(
+                    "inspector.graph.show_raw_data",
+                    tr(locale, "inspector.graph.show_raw_data"),
+                    all_raw_shown,
+                    ctx_in.enabled,
+                )
                 .with_tooltip(tr(locale, "tooltip.studio.data.show_raw_data")),
-            |next| push_series_field(gs, sel_idx, apply_all, "show_raw_data", json!(next), intents),
-        );
+                |next| push_series_field(gs, sel_idx, apply_all, "show_raw_data", json!(next), intents),
+            );
+        }
 
         // Symbol (shape / size / fill)
         if targets.iter().any(series_supports_markers) {
@@ -399,8 +457,10 @@ pub(super) fn render_data_tab(
             render_bar_width_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
-        // Error Bars (metric + direction)
-        render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
+        // Error Bars (metric + direction) — only for graph kinds that draw `SeriesSpec::y_error_bars` (`CB-1818`).
+        if graph_kind_supports_error_bars(gs.spec.kind) {
+            render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
+        }
     }
 
     // 2. Graph-wide styling (clearly separated from per-series controls by a `space_lg` divider gutter).

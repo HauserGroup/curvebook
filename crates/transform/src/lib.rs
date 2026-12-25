@@ -53,7 +53,10 @@ pub use formula::{
     evaluate_data_sheet_calculated_variables_cancellable, evaluate_data_sheet_calculated_variables_with_budget, evaluate_formula_for_sheet,
     extract_dependencies, parse_formula, unlink_calculated_variable, validate_no_formula_cycle,
 };
-pub use import::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, detect_link_cycles};
+pub use import::{
+    ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, detect_link_cycles,
+    wrap_grid_rows_preserving_interior_blanks,
+};
 pub use mv_pivot::{
     GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, MvPivotShapePreview, execute_mv_pivot, mv_pivot_plan_bound_cols,
     preview_mv_extract_shape, resolve_mv_pivot_plan,

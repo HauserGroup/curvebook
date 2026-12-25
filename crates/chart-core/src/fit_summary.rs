@@ -868,5 +868,6 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
         kind: crate::scene::SceneInlayKind::FitSummary,
         label: String::from("FitSummary"),
         bounds_pt,
+        plot_rect_pt: None,
     });
 }

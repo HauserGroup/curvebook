@@ -1,6 +1,6 @@
 //! Shared Options and Diagnostics tabs for the statistical parameter modal.
 
-use curvebook_doc::{AnalysisKind, MultiplicityMethod, StudyIntent, SurvivalAnalysisSpec};
+use curvebook_doc::{AnalysisKind, MultiplicityMethod, ProjectDocument, StudyIntent, SurvivalAnalysisSpec, TableArchetype};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
@@ -197,9 +197,29 @@ pub(super) fn render_stat_diagnostics_tab(
                 },
             );
         }
-        _ => {
+        AnalysisKind::Ancova(_)
+        | AnalysisKind::GeneralizedLinearModel(_)
+        | AnalysisKind::PassingBablok(_)
+        | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::BlandAltman(_) => {
             form.ui.label(
                 egui::RichText::new("Residual QQ plots, assumption checklist, and diagnostic exports are enabled automatically.")
+                    .small()
+                    .color(form.tokens.text_muted),
+            );
+        }
+        AnalysisKind::Survival(_) => {
+            form.ui.label(
+                egui::RichText::new(
+                    "Proportional-hazards diagnostics, assumption checklist, and survival summary tables are reported automatically in the result sheet.",
+                )
+                .small()
+                .color(form.tokens.text_muted),
+            );
+        }
+        _ => {
+            form.ui.label(
+                egui::RichText::new("Assumption checks and analysis-specific diagnostic summaries are reported automatically in the result sheet.")
                     .small()
                     .color(form.tokens.text_muted),
             );
@@ -245,6 +265,84 @@ fn apply_stat_multiplicity_method(spec: &curvebook_doc::AnalysisSpec, method: Mu
     });
 }
 
+/// Resolve `(card_title, Vec<(index, label)>)` for the Dunnett control picker (`CB-1895`).
+///
+/// For MV ANCOVA, `control_column` indexes 0-based group levels in order of appearance across
+/// active complete rows (matching `curvebook_stats::anova::ancova`). For MV Factorial ANOVA,
+/// `control_column` indexes levels of the target factor in `ordered_levels_with(&v.level_order)`
+/// order (matching `curvebook_stats::anova::sheet::factorial`).
+pub(in super::super) fn dunnett_control_options(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec) -> (String, Vec<(usize, String)>) {
+    let source_ds = spec.source_sheet_id.as_ref().and_then(|src| super::super::helpers::resolve_source_data_sheet(doc, src));
+    match (&spec.kind, source_ds.map(|ds| &ds.archetype)) {
+        (AnalysisKind::Ancova(anc), Some(TableArchetype::MultipleVariables(mv))) => {
+            if let Some(g_var) = mv.variables.get(anc.group_column) {
+                let y_var = mv.variables.get(anc.response_column);
+                let mut seen = std::collections::BTreeSet::new();
+                let mut levels = Vec::new();
+                for r in 0..mv.row_count() {
+                    let y_ok = y_var.is_none_or(|y| y.cells.get(r).and_then(curvebook_doc::Cell::active_number).is_some());
+                    let covs_ok = anc
+                        .covariate_columns
+                        .iter()
+                        .all(|&c| mv.variables.get(c).is_some_and(|v| v.cells.get(r).and_then(curvebook_doc::Cell::active_number).is_some()));
+                    if !y_ok || !covs_ok {
+                        continue;
+                    }
+                    let Some(cell) = g_var.cells.get(r) else {
+                        continue;
+                    };
+                    if cell.excluded {
+                        continue;
+                    }
+                    let label = match &cell.value {
+                        curvebook_doc::CellValue::Text(s) => {
+                            let t = s.trim();
+                            if t.is_empty() { continue } else { t.to_owned() }
+                        }
+                        curvebook_doc::CellValue::Number(v) if v.is_finite() => v.to_string(),
+                        _ => continue,
+                    };
+                    if seen.insert(label.clone()) {
+                        levels.push(label);
+                    }
+                }
+                if levels.is_empty() {
+                    for s in g_var.ordered_levels_with(&curvebook_doc::LevelOrderSpec::default()) {
+                        levels.push(s.level);
+                    }
+                }
+                return (format!("Dunnett Control Group ({})", g_var.title), levels.into_iter().enumerate().collect());
+            }
+        }
+        (AnalysisKind::FactorialAnova(fac), Some(TableArchetype::MultipleVariables(mv))) if !fac.multifactor_columns.is_empty() => {
+            let factor_vars: Vec<_> = fac.multifactor_columns.iter().filter_map(|&c| mv.variables.get(c)).collect();
+            let target_var = fac
+                .control_factor
+                .and_then(|tf| factor_vars.get(tf).copied())
+                .or_else(|| factor_vars.iter().copied().find(|v| v.ordered_levels_with(&v.level_order).len() >= 2))
+                .or_else(|| factor_vars.first().copied());
+            if let Some(v) = target_var {
+                let levels: Vec<(usize, String)> = v.ordered_levels_with(&v.level_order).into_iter().enumerate().map(|(i, s)| (i, s.level)).collect();
+                if !levels.is_empty() {
+                    return (format!("Dunnett Control Level ({})", v.title), levels);
+                }
+            }
+        }
+        _ => {}
+    }
+    let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
+    let options = titles
+        .into_iter()
+        .enumerate()
+        .filter(|(ci, _)| {
+            spec.selected_data_sets.is_empty()
+                || matches!(spec.kind, AnalysisKind::Ancova(_) | AnalysisKind::FactorialAnova(_))
+                || spec.selected_data_sets.contains(ci)
+        })
+        .collect();
+    (String::from("Dunnett Control Group Column"), options)
+}
+
 /// Render the Multiplicity Adjustment / Post-Hoc tab for generalized statistical modals (`I5.6`–`I5.9`).
 pub(super) fn render_stat_multiplicity_tab(
     ui: &mut Ui,
@@ -267,9 +365,13 @@ pub(super) fn render_stat_multiplicity_tab(
         _ => MultiplicityMethod::None,
     };
     let is_row_t = matches!(spec.kind, AnalysisKind::MultipleRowTTests(_));
+    let (ctrl_card_title, ctrl_options) = dunnett_control_options(app.document(), spec);
     let default_ctrl_col = match cur {
         MultiplicityMethod::Dunnett { control_column } => control_column,
-        _ => spec.selected_data_sets.first().copied().unwrap_or(ep.control_column),
+        _ => {
+            let cand = spec.selected_data_sets.first().copied().unwrap_or(ep.control_column);
+            if ctrl_options.iter().any(|(idx, _)| *idx == cand) { cand } else { ctrl_options.first().map_or(0, |(idx, _)| *idx) }
+        }
     };
     let locale = tokens.locale;
     let m = tokens.metrics;
@@ -371,36 +473,27 @@ pub(super) fn render_stat_multiplicity_tab(
         }
     });
 
-    if let MultiplicityMethod::Dunnett { control_column } = cur {
-        let titles = column_titles_for_draft(app.document(), spec.source_sheet_id.as_ref());
-        if !titles.is_empty() {
-            ui.add_space(m.space_lg);
-            crate::egui_shell::ui_kit::settings_card(ui, tokens, Some("Dunnett Control Group Column"), |ui| {
-                let mut form = FormCtx::modal(ui, tokens, meta);
-                if let Some(ci) = form.segmented_row(
-                    titles
-                        .iter()
-                        .enumerate()
-                        .filter(|(ci, _)| {
-                            spec.selected_data_sets.is_empty()
-                                || matches!(spec.kind, AnalysisKind::Ancova(_) | AnalysisKind::FactorialAnova(_))
-                                || spec.selected_data_sets.contains(ci)
-                        })
-                        .map(|(ci, col_title)| {
-                            SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), col_title.as_str(), ci, control_column == ci)
-                        }),
-                ) {
-                    let updated = MultiplicityMethod::Dunnett { control_column: ci };
-                    edit_analysis_draft(spec, intents, |kind| match kind {
-                        AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
-                        AnalysisKind::FactorialAnova(f) => f.multiplicity.method = updated,
-                        AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
-                        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
-                        _ => {}
-                    });
-                }
-            });
-        }
+    if let MultiplicityMethod::Dunnett { control_column } = cur
+        && !ctrl_options.is_empty()
+    {
+        ui.add_space(m.space_lg);
+        crate::egui_shell::ui_kit::settings_card(ui, tokens, Some(ctrl_card_title.as_str()), |ui| {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            if let Some(ci) = form.segmented_row(
+                ctrl_options
+                    .iter()
+                    .map(|(ci, lbl)| SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), lbl.as_str(), *ci, control_column == *ci)),
+            ) {
+                let updated = MultiplicityMethod::Dunnett { control_column: ci };
+                edit_analysis_draft(spec, intents, |kind| match kind {
+                    AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
+                    AnalysisKind::FactorialAnova(f) => f.multiplicity.method = updated,
+                    AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
+                    AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
+                    _ => {}
+                });
+            }
+        });
     }
     if matches!(spec.kind, AnalysisKind::FactorialAnova(_)) {
         super::super::factorial_mv::render_factorial_comparison_family_controls(ui, app, state, spec, tokens, meta, intents);

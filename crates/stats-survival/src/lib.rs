@@ -52,9 +52,4 @@ pub fn run_survival_and_cif_analysis_cancellable(
     Ok(out)
 }
 
-/// Format a checklist *P*-value clause (`"P = 0.0423"`, `"P < 0.0001"`, or `"P = unavailable"`),
-/// omitting `=` whenever [`curvebook_math::format_checklist_p_value`] returns a `< ...` bound.
-pub(crate) fn format_checklist_p_clause(label: &str, p: f64) -> String {
-    let val = curvebook_math::format_checklist_p_value(p);
-    if val.starts_with('<') || val.starts_with('>') { format!("{label} {val}") } else { format!("{label} = {val}") }
-}
+pub(crate) use curvebook_stats_core::common::format_checklist_p_clause;

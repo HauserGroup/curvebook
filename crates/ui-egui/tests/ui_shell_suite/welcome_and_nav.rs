@@ -10,7 +10,6 @@ use curvebook_chart::{PointPt, compile_graph};
 use curvebook_doc::VariableSource;
 use curvebook_tools::CanvasToolMode;
 use curvebook_tools::canvas::resolve_category_slots;
-use curvebook_tools::grid::parse_tsv_clipboard;
 use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
 use curvebook_ui_egui::egui_shell::leading_dock::{LeadingDockEguiState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
 use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeArchetypeChoice, WelcomeHubEguiState, build_sample_creation_intent, render_welcome_hub};
@@ -229,8 +228,8 @@ fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_comm
         ("welcome.arch.contingency", &[], &[], TableKind::Contingency),
         (
             "welcome.arch.survival",
+            &["welcome.survival.event_code.inc", "welcome.survival.time_elapsed"],
             &["welcome.survival.event_code.inc"],
-            &["welcome.survival.event_code.inc", "welcome.survival.time_date"],
             TableKind::Survival,
         ),
         ("welcome.arch.parts_of_whole", &[], &[], TableKind::PartsOfWhole),
@@ -404,12 +403,13 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert_eq!(driver.state().app.document().data_sheets[0].title, "Kinetic Updated");
 
-    let (from, to) = (widget_center(&driver, "nav.sheet.data-1")?, widget_center(&driver, "nav.sheet.data-2")?);
-    driver.drag(from, to)?;
-    assert_eq!(
-        (driver.state().app.document().data_sheets[0].id.as_str(), driver.state().app.document().data_sheets[1].id.as_str()),
-        ("data-2", "data-1")
-    );
+    // Dragging one row down (from data-1), up (back to the top), then down again swaps the two rows each time.
+    for order in [["data-2", "data-1"], ["data-1", "data-2"], ["data-2", "data-1"]] {
+        let (from, to) = (widget_center(&driver, "nav.sheet.data-1")?, widget_center(&driver, "nav.sheet.data-2")?);
+        driver.drag(from, to)?;
+        let ids: Vec<&str> = driver.state().app.document().data_sheets.iter().take(2).map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, order);
+    }
 
     driver.click_widget_id("nav.section.info")?;
     let (res_from, ds2_to) = (widget_center(&driver, "nav.sheet.res-1")?, widget_center(&driver, "nav.sheet.data-2")?);
@@ -869,13 +869,14 @@ fn r1_s10_07_locale_set_syncs_all_grid_parsing_and_compositor() -> TestRes {
     app.nav.welcome.open = false;
 
     let check_seps = |a: &UiApp, sep: char| -> TestRes {
-        for (name, got) in [
+        let seps = [
             ("preset", a.locale_preset.decimal_separator),
             ("grid", a.grid.decimal_separator),
             ("tool", a.grid.tool.decimal_separator),
             ("wizard", a.grid.import.decimal_separator),
             ("reshape", a.grid.import_reshape.decimal_separator),
-        ] {
+        ];
+        for (name, got) in seps {
             ensure(got == sep, format!("{name} separator expected `{sep}`, got `{got}`"))?;
         }
         Ok(())
@@ -884,17 +885,15 @@ fn r1_s10_07_locale_set_syncs_all_grid_parsing_and_compositor() -> TestRes {
     let resp_de = call_egui_control(&mut app, &json!({ "id": 1, "op": "ui.locale.set", "params": { "locale": "de-DE" } }))?;
     ensure(resp_de["ok"] == json!(true), format!("de-DE failed: {resp_de}"))?;
     check_seps(&app, ',')?;
-
-    let parsed = parse_tsv_clipboard("3,75", app.grid.tool.decimal_separator, false).map_err(|e| e.to_string())?;
-    let val = parsed.first().and_then(|r| r.first()).and_then(Cell::active_number).ok_or("expected numeric from '3,75'")?;
+    let paste = json!({ "sheet_id": "ds-1", "text": "3,75", "start_row": 0, "start_col": 0, "delimiter": "\t", "decimal_separator": app.grid.tool.decimal_separator.to_string(), "propagate_title_header": false });
+    exec(&mut app, "table.paste", paste)?;
+    let ds = app.document().data_sheet(&SheetId::new("ds-1")).ok_or("missing ds-1")?;
+    let val = ds.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number).ok_or("expected numeric from '3,75'")?;
     ensure((val - 3.75).abs() < 1e-9, format!("expected 3.75, got {val}"))?;
     ensure(format_cell_display(&Cell::number(1.25), &app.locale_preset) == "1,25", "de-DE display format mismatch")?;
-
-    let img = app
-        .render_egui_shell_rgba(RenderTargetSpec { width_px: 1024, height_px: 640, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
-        .map_err(|e| e.to_string())?;
+    let spec = RenderTargetSpec { width_px: 1024, height_px: 640, dpi: 96 };
+    let img = app.render_egui_shell_rgba(spec, ScreenshotRegionTarget::FullWindow).map_err(|e| e.to_string())?;
     ensure(!img.rgba.is_empty(), "expected non-empty egui rgba")?;
-
     let resp_en = call_egui_control(&mut app, &json!({ "id": 2, "op": "ui.locale.set", "params": { "locale": "en-US" } }))?;
     ensure(resp_en["ok"] == json!(true), format!("en-US failed: {resp_en}"))?;
     check_seps(&app, '.')
@@ -924,7 +923,6 @@ fn r1_s11_11_navigator_drag_preserves_sheet_id_under_mid_drag_edits() -> TestRes
     app.nav.welcome.open = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::default());
     let (p_start, p_drop) = (widget_center(&h.driver, "nav.sheet.data-a")?, widget_center(&h.driver, "nav.sheet.data-c")?);
-
     h.driver.dispatch_events(vec![
         Event::PointerMoved(p_start),
         Event::PointerButton { pos: p_start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
@@ -936,7 +934,6 @@ fn r1_s11_11_navigator_drag_preserves_sheet_id_under_mid_drag_edits() -> TestRes
         Event::PointerMoved(p_drop),
         Event::PointerButton { pos: p_drop, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
     ]);
-
     let order: Vec<&str> = h.app().document().data_sheets.iter().map(|s| s.id.as_str()).collect();
     ensure(order == vec!["data-b", "data-c", "data-a"], format!("unexpected order: {order:?}"))
 }

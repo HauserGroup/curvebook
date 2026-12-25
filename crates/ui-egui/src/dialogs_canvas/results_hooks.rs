@@ -1,8 +1,81 @@
 //! `UiApp`-coupled result-table clipboard serialization (`copy_result_table_to_clipboard`).
 
-use curvebook_doc::{DataSheet, ResultCell, ResultTab, TableArchetype};
-use curvebook_ui_state::dialogs_canvas::ResultSheetViewState;
+use curvebook_doc::{CiBound, DataSheet, PValueFormat, ResultCell, ResultTab, TableArchetype};
 use serde_json::json;
+
+/// Format a finite `f64` at lossless full precision for clipboard TSV export (`CB-1868`).
+///
+/// When `sig_figs` is set and its formatted text round-trips to the exact `f64` (zero lost
+/// digits, e.g. `12.0` -> `"12.0"`), keeps that representation; otherwise emits exact `f64`.
+fn format_clipboard_f64(value: f64, sig_figs: Option<u8>) -> String {
+    if !value.is_finite() {
+        return String::from("—");
+    }
+    if value == 0.0 {
+        return String::from("0");
+    }
+    if let Some(d) = sig_figs {
+        let s = curvebook_doc::format_significant_digits(value, d);
+        if s.parse::<f64>().ok() == Some(value) {
+            return s;
+        }
+    }
+    if !(5e-5..1e15).contains(&value.abs()) { format!("{value:e}") } else { value.to_string() }
+}
+
+fn format_clipboard_ci_bound(bound: CiBound, is_survival_summary: bool, sig_figs: Option<u8>) -> String {
+    match bound {
+        CiBound::Finite(v) if v.is_finite() => format_clipboard_f64(v, sig_figs),
+        CiBound::Finite(_) | CiBound::Open => String::from(if is_survival_summary { "Not reached" } else { "unbounded" }),
+        CiBound::Unavailable => String::from("Unavailable"),
+    }
+}
+
+/// Format a [`ResultCell`] at full `f64` precision for clipboard TSV copy (`CB-1868`,
+/// matching `crates/doc/src/result/rounding.rs` contract).
+fn format_result_cell_for_clipboard(cell: &ResultCell, p_format: PValueFormat, is_survival_summary: bool, sig_figs: Option<u8>) -> String {
+    match cell {
+        ResultCell::Empty => String::new(),
+        ResultCell::Number { value, prefix, units } => {
+            let num = format_clipboard_f64(*value, sig_figs);
+            let pfx = prefix.as_deref().unwrap_or("");
+            match units.as_deref() {
+                Some(u) if !u.is_empty() => format!("{pfx}{num} {u}"),
+                _ => format!("{pfx}{num}"),
+            }
+        }
+        ResultCell::Integer(n) => n.to_string(),
+        ResultCell::ConfidenceInterval { lower, upper } => {
+            if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
+                String::from("Unavailable")
+            } else if matches!(lower, CiBound::Open) && matches!(upper, CiBound::Open) {
+                String::from(if is_survival_summary { "Not reached" } else { "Not bounded" })
+            } else {
+                let lo = format_clipboard_ci_bound(*lower, is_survival_summary, sig_figs);
+                let hi = format_clipboard_ci_bound(*upper, is_survival_summary, sig_figs);
+                format!("[{lo}, {hi}]")
+            }
+        }
+        ResultCell::PValue { raw, formatted, stars } => {
+            let p_text = if raw.is_finite() {
+                format_clipboard_f64(*raw, None)
+            } else if !formatted.is_empty() {
+                formatted.clone()
+            } else {
+                p_format.format_p(*raw)
+            };
+            if stars.is_empty() { p_text } else { format!("{p_text} {stars}") }
+        }
+        ResultCell::Text(s) => {
+            if s.contains("???") {
+                String::from("Unstable")
+            } else {
+                s.clone()
+            }
+        }
+        ResultCell::Boolean(b) => String::from(if *b { "Yes" } else { "No" }),
+    }
+}
 
 /// Serialize a [`ResultSheet`](curvebook_doc::ResultSheet) selection (or full active tab when `force_full` is true) into TSV
 /// and publish it to `app`'s internal and OS clipboard state.
@@ -73,6 +146,7 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
         selected_rows: sel_rows,
         selected_cols: sel_cols,
         has_unselected_cells,
+        copied_tsv: tsv.clone(),
     });
     if let Err(err) = app.write_clipboard_text(&tsv) {
         app.canvas_dialogs.publish_notice(
@@ -123,7 +197,7 @@ fn format_tab_selection_tsv(
     if copied_rows.len() == 1 && c0 == c1 {
         let r = copied_rows[0];
         let cell = tab.rows.get(r).and_then(|row| row.get(c0)).unwrap_or(&ResultCell::Empty);
-        return (ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs), copied_rows);
+        return (format_result_cell_for_clipboard(cell, p_fmt, is_survival_summary, sig_figs), copied_rows);
     }
 
     // #27: Copy Selection (sel.is_some()) copies strictly the selected cells with no silently prepended
@@ -149,7 +223,7 @@ fn format_tab_selection_tsv(
         }
         for c in c0..=c1 {
             let cell = tab.rows.get(r).and_then(|row| row.get(c)).unwrap_or(&ResultCell::Empty);
-            parts.push(ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs));
+            parts.push(format_result_cell_for_clipboard(cell, p_fmt, is_survival_summary, sig_figs));
         }
         lines.push(parts.join("\t"));
     }
@@ -192,7 +266,7 @@ fn format_tab_discontiguous_tsv(
         for &c in &cols {
             if selected_cells.contains(&(r, c)) {
                 let cell = tab.rows.get(r).and_then(|row| row.get(c)).unwrap_or(&ResultCell::Empty);
-                parts.push(ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs));
+                parts.push(format_result_cell_for_clipboard(cell, p_fmt, is_survival_summary, sig_figs));
             } else {
                 has_unselected_cells = true;
                 parts.push(String::new());
@@ -376,4 +450,42 @@ fn tab_column_count(tab: &ResultTab) -> usize {
 
 fn tab_column_header(tab: &ResultTab, c_idx: usize) -> String {
     tab.column_headers.get(c_idx).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Col {}", c_idx + 1))
+}
+
+#[cfg(test)]
+mod cb1868_tests {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, CiBound, DescriptiveSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+
+    use crate::UiApp;
+
+    #[test]
+    fn cb_1868_copied_results_preserve_full_f64_precision() {
+        let mut doc = ProjectDocument::new("CB1868").unwrap();
+        let mut rs =
+            ResultSheet::new(AnalysisSpec::new("res-1", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+        rs.tabs = vec![ResultTab {
+            id: String::from("summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Value")],
+            row_labels: vec![String::from("Mean"), String::from("CI"), String::from("P")],
+            rows: vec![
+                vec![ResultCell::Number { value: 1_523_456.1, prefix: None, units: None }],
+                vec![ResultCell::ConfidenceInterval { lower: CiBound::Finite(1_523_456.125), upper: CiBound::Finite(1_523_459.875) }],
+                vec![ResultCell::PValue { raw: 0.000_012_345_678_9, formatted: String::from("<0.0001"), stars: String::from("****") }],
+            ],
+            footnotes: Vec::new(),
+        }]
+        .into();
+        doc.result_sheets.push(rs);
+        doc.active_sheet_id = Some(curvebook_doc::SheetId::new("res-1"));
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let out = super::copy_result_table_to_clipboard(&mut app, "res-1", false);
+        assert!(out.handled, "copy must succeed: {out:?}");
+        let tsv = app.interaction.last_copied_result_table.as_ref().expect("copied TSV").copied_tsv.as_str();
+        assert!(tsv.contains("1523456.1"), "CB-1868: expected full-precision 1523456.1 in copied TSV, got:\n{tsv}");
+        assert!(!tsv.contains("1.523e6"), "CB-1868: must not truncate to 4-digit scientific notation:\n{tsv}");
+        assert!(tsv.contains("1523456.125") && tsv.contains("1523459.875"), "CI bounds must keep full precision:\n{tsv}");
+        assert!(tsv.contains("0.0000123456789") || tsv.contains("1.23456789e-5"), "P value must keep full precision:\n{tsv}");
+    }
 }

@@ -267,3 +267,41 @@ fn portfolio_current_family_filter_uses_family_anchor_sheet_id() {
     assert!(card_ids.contains("r1"), "sibling result sheet under family anchor must remain visible");
     assert!(!card_ids.contains("d2"), "unrelated sheet must be filtered out");
 }
+
+#[test]
+fn full_section_reorder_index_adjusts_downward_and_ignores_search_filtering() {
+    let mut doc = ProjectDocument::new("Reorder Index Test").unwrap();
+    for (id, title) in [("d1", "Alpha"), ("d2", "Beta"), ("d3", "Gamma"), ("d4", "Alpha Two")] {
+        let ds =
+            DataSheet::new(SheetId::from(id), title, TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 2).unwrap())).unwrap();
+        doc.data_sheets.push(ds);
+    }
+    let g1 = GraphSheet {
+        id: SheetId::from("g1"),
+        title: String::from("Graph 1"),
+        initialized: true,
+        spec: GraphSpec::default_for_data_sheet(&doc.data_sheets[0]),
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc.graph_sheets.push(g1);
+
+    // Downward drag: drop `d1` (idx 0) before `d4` (idx 3) -> final 0-based index 2 (`[d2, d3, d1, d4]`).
+    assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("d4")), Some(2));
+    // Adjacent downward drag: drop `d1` (idx 0) before `d2` (idx 1) -> final 0-based index 0.
+    assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("d2")), Some(0));
+    // Upward drag: drop `d4` (idx 3) before `d2` (idx 1) -> final 0-based index 1 (`[d1, d4, d2, d3]`).
+    assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d4"), &SheetId::from("d2")), Some(1));
+    // Filtered Navigator showing only `[d1, d4]` still resolves against full section indices (0 -> 3 => 2).
+    let mut nav = WorkspaceNavState::default();
+    nav.set_search_query("Alpha", &doc);
+    nav.sync_from_document(&doc);
+    let visible_ids: Vec<&str> = nav.folders[0].entries.iter().map(|e| e.sheet_id.as_str()).collect();
+    assert_eq!(visible_ids, vec!["d1", "d4"]);
+    assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("d4")), Some(2));
+    // Same sheet, cross-section, or missing sheet -> None.
+    assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("d1")), None);
+    assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("g1")), None);
+    assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("missing")), None);
+}

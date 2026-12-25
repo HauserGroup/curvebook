@@ -171,12 +171,7 @@ pub fn run_anova_analysis(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<Resu
     Ok(out)
 }
 
-/// Format a checklist *P*-value clause (`"P = 0.0423"` or `"P < 0.0001"`), omitting `=` whenever
-/// [`curvebook_math::format_checklist_p_value`] returns a `< ...` bound.
-pub(crate) fn format_checklist_p_clause(label: &str, p: f64) -> String {
-    let val = curvebook_math::format_checklist_p_value(p);
-    if val.starts_with('<') || val.starts_with('>') { format!("{label} {val}") } else { format!("{label} = {val}") }
-}
+pub(crate) use curvebook_stats_core::common::format_checklist_p_clause;
 
 /// Format an optional finite Mauchly *P*-value clause (`"P = n/a"` when non-finite, `"P < 0.0001"`
 /// for sub-`1e-4`, `"P = 0.1234"` otherwise; compact form uses `"P=..."` / `"P < ..."`).
@@ -184,13 +179,11 @@ pub(crate) fn format_mauchly_p_clause(label: &str, p: f64, compact: bool) -> Str
     if !p.is_finite() {
         return if compact { format!("{label}=n/a") } else { format!("{label} = n/a") };
     }
-    let val = curvebook_math::format_checklist_p_value(p);
-    if val.starts_with('<') || val.starts_with('>') {
-        format!("{label} {val}")
-    } else if compact {
-        format!("{label}={val}")
+    if compact {
+        let val = curvebook_math::format_checklist_p_value(p);
+        if val.starts_with('<') || val.starts_with('>') { format!("{label} {val}") } else { format!("{label}={val}") }
     } else {
-        format!("{label} = {val}")
+        format_checklist_p_clause(label, p)
     }
 }
 

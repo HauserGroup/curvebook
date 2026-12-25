@@ -147,19 +147,21 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
     session.set_path_policy(policy);
 
     let outcome = with_file_hook_path(resolved_in.as_deref(), || session.execute_with_caller(spec.id, parsed.params, Caller::Cli, cancelled))?;
-    let warnings: Vec<String> = input_warnings.into_iter().map(|w| format!("input: {w}")).chain(outcome.warnings).collect();
-    for w in &warnings {
-        eprintln!("warning: {w}");
-    }
+    let mut warnings: Vec<String> = input_warnings.into_iter().map(|w| format!("input: {w}")).chain(outcome.warnings).collect();
 
     let saved_out = if let Some((ref out_path, format)) = out_target {
-        run_guarded_cli("cli.direct.export_out", || {
+        let export_warnings = run_guarded_cli("cli.direct.export_out", || {
             with_file_hook_path(resolved_in.as_deref(), || persist_session_output(&session, out_path, format))
         })?;
+        warnings.extend(export_warnings);
         Some(out_path.to_string_lossy().into_owned())
     } else {
         None
     };
+
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
 
     if parsed.json {
         let mut payload = json!({
@@ -524,6 +526,14 @@ fn parse_bool_literal(raw: &str, flag_name: &str) -> Result<bool, CliError> {
     }
 }
 
+fn parse_strict_bool_literal(raw: &str, flag_name: &str) -> Result<bool, CliError> {
+    match raw.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(CliError::Usage(format!("invalid boolean `{raw}` for `--{flag_name}` (expected true/false)"))),
+    }
+}
+
 fn parse_typed_scalar_or_composite(kind: &PropKind, nullable: bool, raw: &str, flag_name: &str) -> Result<Value, CliError> {
     if nullable && raw == "null" && !matches!(kind, PropKind::String) {
         return Ok(Value::Null);
@@ -593,14 +603,74 @@ fn parse_array_value(item_kind: Option<&PropKind>, raw: &str, flag_name: &str) -
 
     if can_split_csv {
         let mut items = Vec::new();
-        for part in trimmed.split(',') {
-            items.push(parse_typed_scalar_or_composite(item_kind_ref, false, part.trim(), flag_name)?);
+        for part in split_csv_array_items(trimmed, flag_name)? {
+            items.push(parse_typed_scalar_or_composite(item_kind_ref, false, &part, flag_name)?);
         }
         return Ok(Value::Array(items));
     }
 
     let single = parse_typed_scalar_or_composite(item_kind_ref, false, raw, flag_name)?;
     Ok(Value::Array(vec![single]))
+}
+
+/// Split a comma-separated CLI array value using RFC-4180-style double-quote escaping so
+/// values containing commas (for example `"Dose, low","Dose, high"`) stay intact.
+fn split_csv_array_items(raw: &str, flag_name: &str) -> Result<Vec<String>, CliError> {
+    let mut items = Vec::new();
+    let mut chars = raw.chars().peekable();
+    loop {
+        while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
+            chars.next();
+        }
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut field = String::new();
+            let mut closed = false;
+            while let Some(ch) = chars.next() {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        field.push('"');
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    field.push(ch);
+                }
+            }
+            if !closed {
+                return Err(CliError::Usage(format!("unclosed quote in comma-separated list for `--{flag_name}`")));
+            }
+            items.push(field);
+            while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
+                chars.next();
+            }
+            match chars.next() {
+                None => break,
+                Some(',') => continue,
+                Some(unexpected) => {
+                    return Err(CliError::Usage(format!(
+                        "unexpected character `{unexpected}` after quoted item in `--{flag_name}` (expected `,` or end of value)"
+                    )));
+                }
+            }
+        }
+        let mut field = String::new();
+        let mut saw_comma = false;
+        for ch in chars.by_ref() {
+            if ch == ',' {
+                saw_comma = true;
+                break;
+            }
+            field.push(ch);
+        }
+        items.push(field.trim().to_owned());
+        if !saw_comma {
+            break;
+        }
+    }
+    Ok(items)
 }
 
 fn parse_multi_branch(options: &[PropKind], allow_null: bool, raw: &str, flag_name: &str) -> Result<Value, CliError> {
@@ -622,7 +692,14 @@ fn parse_multi_branch(options: &[PropKind], allow_null: bool, raw: &str, flag_na
     {
         return Ok(val);
     }
+    let allows_text = options.iter().any(|opt| matches!(opt, PropKind::String | PropKind::AnyJson));
     for opt in options {
+        if matches!(opt, PropKind::Bool) && allows_text {
+            if let Ok(b) = parse_strict_bool_literal(raw, flag_name) {
+                return Ok(Value::Bool(b));
+            }
+            continue;
+        }
         if !matches!(opt, PropKind::String | PropKind::AnyJson)
             && let Ok(val) = parse_typed_scalar_or_composite(opt, false, raw, flag_name)
         {
@@ -657,8 +734,8 @@ fn resolve_and_validate_out_target(resolver: &PathResolver, raw_out: &str) -> Re
     Ok((out_path, fmt))
 }
 
-fn persist_session_output(session: &Session, out_path: &Path, format: ExportFormat) -> Result<(), CliError> {
-    crate::cmd_convert::export_from_document_with_policy(
+fn persist_session_output(session: &Session, out_path: &Path, format: ExportFormat) -> Result<Vec<String>, CliError> {
+    let summary = crate::cmd_convert::export_from_document_with_policy(
         &ExportRequest {
             doc: session.document(),
             out_path,
@@ -675,7 +752,9 @@ fn persist_session_output(session: &Session, out_path: &Path, format: ExportForm
         },
         session.path_policy(),
     )?;
-    Ok(())
+    let mut out_warnings = summary.warnings;
+    out_warnings.extend(summary.export_warnings);
+    Ok(out_warnings)
 }
 
 #[cfg(test)]
@@ -764,5 +843,48 @@ mod tests {
         assert_eq!(payload["error"]["code"], json!("cancelled"));
         assert_eq!(payload["error"]["category"], json!("compute"));
         assert_eq!(payload["error"]["retryable"], json!(true));
+    }
+
+    #[test]
+    fn multi_typed_cell_value_keeps_yes_and_no_as_text_while_strict_bools_parse() {
+        let spec = registry().get("table.setCell").unwrap();
+        let schema = (spec.input_schema)();
+
+        for text_val in ["Yes", "no", "NO", "YES", "True", "False"] {
+            let args: Vec<String> = ["--sheet-id", "mv1", "--row", "0", "--col", "0", "--value", text_val].into_iter().map(String::from).collect();
+            let parsed = parse_direct_command_args(spec, &schema, &args).unwrap();
+            assert_eq!(parsed.params["value"], json!(text_val), "expected text preservation for `{text_val}`");
+        }
+
+        for (raw_bool, expected) in [("true", true), ("false", false)] {
+            let args: Vec<String> = ["--sheet-id", "mv1", "--row", "0", "--col", "0", "--value", raw_bool].into_iter().map(String::from).collect();
+            let parsed = parse_direct_command_args(spec, &schema, &args).unwrap();
+            assert_eq!(parsed.params["value"], json!(expected));
+        }
+    }
+
+    #[test]
+    fn csv_array_flag_preserves_quoted_commas_and_rejects_unclosed_quotes() {
+        let spec = registry().get("table.setCategoricalOrder").unwrap();
+        let schema = (spec.input_schema)();
+
+        let quoted: Vec<String> = ["--sheet-id", "mv1", "--col", "0", "--order", "explicit", "--levels", "\"Dose, low\",\"Dose, high\""]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let parsed = parse_direct_command_args(spec, &schema, &quoted).unwrap();
+        assert_eq!(parsed.params["levels"], json!(["Dose, low", "Dose, high"]));
+
+        let escaped: Vec<String> = ["--sheet-id", "mv1", "--col", "0", "--order", "explicit", "--levels", "\"Arm \"\"A\"\", low\",\"Arm B\""]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let parsed_escaped = parse_direct_command_args(spec, &schema, &escaped).unwrap();
+        assert_eq!(parsed_escaped.params["levels"], json!(["Arm \"A\", low", "Arm B"]));
+
+        let unclosed: Vec<String> =
+            ["--sheet-id", "mv1", "--col", "0", "--order", "explicit", "--levels", "\"Dose, low"].into_iter().map(String::from).collect();
+        let err = parse_direct_command_args(spec, &schema, &unclosed).err();
+        assert!(matches!(err, Some(CliError::Usage(msg)) if msg.contains("unclosed quote")));
     }
 }

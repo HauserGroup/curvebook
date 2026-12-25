@@ -111,6 +111,13 @@ pub struct VariableCandidate {
     pub is_response: bool,
 }
 
+/// Response column choice remembered across a detour through `stats.pcr`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResponseChoice {
+    pub explicit: Option<usize>,
+    pub flagged: Option<usize>,
+}
+
 /// Resolution chosen by the user when an analysis of the same family already exists on a table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnalyzeDuplicateChoice {
@@ -288,6 +295,9 @@ pub struct AnalyzeDialogState {
     pub outlier_iterative: bool,
     #[serde(skip)]
     pub explicit_response_column: Option<usize>,
+    /// Response choice held while `stats.pcr` is active, so leaving PCR restores the model the user had before.
+    #[serde(skip)]
+    pub response_before_pcr: Option<ResponseChoice>,
     #[serde(skip)]
     pub force_create_new_once: bool,
     #[serde(default)]
@@ -428,6 +438,7 @@ impl Default for AnalyzeDialogState {
             outlier_fdr_q_percent: default_outlier_fdr_q(),
             outlier_iterative: false,
             explicit_response_column: None,
+            response_before_pcr: None,
             force_create_new_once: false,
             collapsed_categories: Vec::new(),
             duplicate_choice: DuplicateChoice::CreateNew,

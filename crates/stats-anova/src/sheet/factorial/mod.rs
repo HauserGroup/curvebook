@@ -63,9 +63,16 @@ fn build_factorial_main_tab(
                 ],
             );
         }
-        tab.push_footnote(
-            "Mixed-effects REML fixed-effects table reports Wald F statistics with per-term Kenward-Roger or Satterthwaite denominator degrees of freedom so each P value equals F(Num df, Den df).",
-        );
+        let is_non_reml_fallback = estimator_note.as_deref().is_some_and(|n| n.contains("unstructured REML skipped"));
+        if is_non_reml_fallback {
+            tab.push_footnote(
+                "Unstructured REML was skipped due to insufficient subjects or residual df; Wald F statistics use the regularized SPD moment fallback with conservative between-subject denominator degrees of freedom.",
+            );
+        } else {
+            tab.push_footnote(
+                "Mixed-effects REML fixed-effects table reports Wald F statistics with per-term Kenward-Roger or Satterthwaite denominator degrees of freedom so each P value equals F(Num df, Den df).",
+            );
+        }
         tab
     } else {
         let mut headers = vec![String::from("SS"), String::from("df"), String::from("MS"), String::from("F"), String::from("P value")];

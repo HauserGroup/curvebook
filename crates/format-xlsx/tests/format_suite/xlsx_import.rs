@@ -980,3 +980,107 @@ fn xlsx_cell_range_above_max_rows_allows_intersecting_merged_cells() -> Result<(
     assert_eq!(ds.cell(CellCoord::new(1, 1, 0)), Some(&Cell::number(44.5)));
     Ok(())
 }
+
+#[test]
+fn xlsx_colon_titles_date_headers_hidden_rows_and_error_cell_kind_inference() -> TestResult {
+    let build_xlsx = |styles_xml: Option<&str>, ws_xml: &str| {
+        let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+        let wb_rels = if styles_xml.is_some() {
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#
+        } else {
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#
+        };
+        let mut entries = vec![("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", wb_rels), ("xl/worksheets/sheet1.xml", ws_xml)];
+        if let Some(s) = styles_xml {
+            entries.push(("xl/styles.xml", s));
+        }
+        build_zip_str_entries(&entries)
+    };
+
+    // CB-1772: Colon-bearing titles ("Dilution 1:10", "Dilution 1:100") stay distinct while ":Y1" strips.
+    let ws_colon = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Dilution 1:10</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Dilution 1:10</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>Dilution 1:100</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>Dilution 1:100</t></is></c>
+      <c r="E1" t="inlineStr"><is><t>Treated:Y1</t></is></c>
+      <c r="F1" t="inlineStr"><is><t>Treated:Y2</t></is></c>
+    </row>
+    <row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c><c r="C2"><v>3</v></c><c r="D2"><v>4</v></c><c r="E2"><v>5</v></c><c r="F2"><v>6</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    let rep_colon = import_xlsx_bytes_with_options(
+        &build_xlsx(None, ws_colon),
+        &XlsxImportOptions { table_kind: Some(TableKind::Grouped), subcolumn_mode: SubcolumnMode::RawReplicates(2), ..XlsxImportOptions::default() },
+    )?;
+    let TableArchetype::Grouped(grp) = &rep_colon.document.data_sheets[0].archetype else {
+        return Err("expected Grouped".into());
+    };
+    let titles: Vec<&str> = grp.data_sets.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, vec!["Dilution 1:10", "Dilution 1:100", "Treated"]);
+
+    // CB-1773: TimeOnly header formats as HH:MM and DateOrDateTime header emits warning.
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cellXfs count="3">
+    <xf numFmtId="0"/>
+    <xf numFmtId="14" applyNumberFormat="1"/>
+    <xf numFmtId="20" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>"#;
+    let ws_dates = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" s="1"><v>45352</v></c><c r="B1" s="2"><v>0.354166666666667</v></c></row>
+    <row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    let rep_dates = import_xlsx_bytes_with_options(
+        &build_xlsx(Some(styles), ws_dates),
+        &XlsxImportOptions { table_kind: Some(TableKind::Column), ..XlsxImportOptions::default() },
+    )?;
+    let TableArchetype::Column(col_d) = &rep_dates.document.data_sheets[0].archetype else {
+        return Err("expected Column".into());
+    };
+    assert_eq!(col_d.data_sets[1].title, "08:30");
+    assert!(
+        rep_dates.warnings.iter().any(|w| w.message.contains("date-formatted header") && w.message.contains("45352")),
+        "expected warning for date-formatted header cell, got {:?}",
+        rep_dates.warnings
+    );
+
+    // CB-1774 (hidden row imported with warning) + CB-1775 (error cell does not flip XY inference to MultipleVariables).
+    let ws_hidden_err = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Dose</t></is></c><c r="B1" t="inlineStr"><is><t>Resp</t></is></c></row>
+    <row r="2"><c r="A2"><v>1</v></c><c r="B2" t="e"><v>#DIV/0!</v></c></row>
+    <row r="3" hidden="1"><c r="A3"><v>2</v></c><c r="B3"><v>999</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    let rep_he = import_xlsx_bytes(&build_xlsx(None, ws_hidden_err))?;
+    let TableArchetype::Xy(xy_he) = &rep_he.document.data_sheets[0].archetype else {
+        return Err(format!(
+            "single #DIV/0! error cell must not change XY inference to MultipleVariables: {:?}",
+            rep_he.document.data_sheets[0].archetype
+        )
+        .into());
+    };
+    assert_eq!(xy_he.x_cells[1][0], Cell::number(2.0));
+    assert_eq!(xy_he.data_sets[0].cell(1, 0), Some(&Cell::number(999.0)));
+    assert!(rep_he.warnings.iter().any(|w| w.message.contains("1 hidden row(s)")), "expected hidden-row warning, got {:?}", rep_he.warnings);
+    Ok(())
+}

@@ -182,7 +182,7 @@ pub(super) fn render_volcano_controls(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let cur_vol = state.overlay_volcano(&gs.id, &gs.spec.volcano);
+    let cur_vol = state.overlay_volcano(app.document(), gs);
 
     studio_section_header_with_tooltip(
         ui,
@@ -219,37 +219,81 @@ pub(super) fn render_volcano_controls(
         },
     );
 
-    let fc_cur = cur_vol.fc_upper.or_else(|| cur_vol.fc_lower.map(f64::abs)).unwrap_or(1.0).clamp_or_lo(0.0, 10.0);
-    studio_spec_spinner_row(
+    let active_fc_cuts = resolve_volcano_fc_cutoffs(app.document(), gs, &cur_vol);
+    let no_fc_cutoff = active_fc_cuts.is_none();
+    studio_switch_patch_row(
         ui,
-        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
-        &gs.id,
-        &StudioSpinnerRowSpec {
-            widget_id: "inspector.graph.volcano_fc_cutoff",
-            label: tr(locale, "inspector.graph.volcano_fc_cutoff"),
-            command_id: Some("graph.setSpec"),
-            field: "volcano_fc_cutoff",
-            value: fc_cur,
-            min: 0.0,
-            max: 10.0,
-            step: 0.1,
-            enabled: ctx_in.enabled,
-            kind: StudioSpinnerKind::Numeric { decimals: 2 },
-        },
-        |st| &mut st.graph_inspector.volcano_fc_spinner,
-        |val| val.clamp_or_lo(0.0, 10.0),
-        |_, mag, intents| {
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new("inspector.graph.volcano_fc_none", tr(locale, "inspector.graph.volcano_fc_none"), no_fc_cutoff, ctx_in.enabled),
+        |disable_cutoff| {
             let mut next = cur_vol.clone();
-            if mag <= 1e-9 {
-                next.fc_lower = None;
-                next.fc_upper = None;
+            if disable_cutoff {
+                next.fc_lower = Some(0.0);
+                next.fc_upper = Some(0.0);
             } else {
-                next.fc_lower = Some(-mag);
-                next.fc_upper = Some(mag);
+                next.fc_lower = Some(-1.0);
+                next.fc_upper = Some(1.0);
             }
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },
     );
+
+    if let Some((lo_cur, hi_cur)) = active_fc_cuts {
+        let lo_clamped = lo_cur.clamp_or_lo(-20.0, 0.0);
+        let hi_clamped = hi_cur.clamp_or_lo(0.0, 20.0);
+        studio_spec_spinner_row(
+            ui,
+            &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+            &gs.id,
+            &StudioSpinnerRowSpec {
+                widget_id: "inspector.graph.volcano_fc_lower",
+                label: tr(locale, "inspector.graph.volcano_fc_lower"),
+                command_id: Some("graph.setSpec"),
+                field: "volcano_fc_lower",
+                value: lo_clamped,
+                min: -20.0,
+                max: 0.0,
+                step: 0.1,
+                enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 2 },
+            },
+            |st| &mut st.graph_inspector.volcano_fc_lower_spinner,
+            |val| val.clamp_or_lo(-20.0, 0.0),
+            |_, val, intents| {
+                let mut next = cur_vol.clone();
+                next.fc_lower = Some(val);
+                next.fc_upper = Some(hi_clamped);
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+            },
+        );
+
+        studio_spec_spinner_row(
+            ui,
+            &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+            &gs.id,
+            &StudioSpinnerRowSpec {
+                widget_id: "inspector.graph.volcano_fc_cutoff",
+                label: tr(locale, "inspector.graph.volcano_fc_upper"),
+                command_id: Some("graph.setSpec"),
+                field: "volcano_fc_cutoff",
+                value: hi_clamped,
+                min: 0.0,
+                max: 20.0,
+                step: 0.1,
+                enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 2 },
+            },
+            |st| &mut st.graph_inspector.volcano_fc_spinner,
+            |val| val.clamp_or_lo(0.0, 20.0),
+            |_, val, intents| {
+                let mut next = cur_vol.clone();
+                next.fc_lower = Some(lo_clamped);
+                next.fc_upper = Some(val);
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+            },
+        );
+    }
 
     let label_modes = [
         StudioSegmentedOption::new(
@@ -404,4 +448,20 @@ pub(super) fn render_volcano_controls(
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },
     );
+}
+
+/// Resolve the active fold-change cutoffs `(lower, upper)` in effect for a Volcano plot (`CB-1808`),
+/// delegating to `curvebook_chart::resolve_volcano_fc_cutoffs` with any buffered `volc` overlay applied.
+pub(super) fn resolve_volcano_fc_cutoffs(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    volc: &curvebook_doc::VolcanoSpec,
+) -> Option<(f64, f64)> {
+    if &gs.spec.volcano == volc {
+        curvebook_chart::resolve_volcano_fc_cutoffs(gs, doc)
+    } else {
+        let mut effective = gs.clone();
+        effective.spec.volcano = volc.clone();
+        curvebook_chart::resolve_volcano_fc_cutoffs(&effective, doc)
+    }
 }

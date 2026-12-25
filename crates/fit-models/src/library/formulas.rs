@@ -68,28 +68,31 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
         "Y = \\mathrm{Bottom} + \\frac{(\\mathrm{Top} - \\mathrm{Bottom}) X^{\\mathrm{HillSlope}}}{\\mathrm{EC50}^{\\mathrm{HillSlope}} + X^{\\mathrm{HillSlope}}}",
     ),
     row(&["agonist_vs_response_normalized"], "Y = 100 * X / (EC50 + X)"),
-    row(&["agonist_vs_response_normalized_var"], "Y = 100 / (1 + (EC50 / X)^HillSlope)"),
+    row(&["agonist_vs_response_normalized_var"], "Y = 100 * X^HillSlope / (EC50^HillSlope + X^HillSlope)"),
     row(&["log_agonist_vs_response_5pl"], "Y = Bottom + (Top - Bottom) / (1 + (2^(1 / S) - 1) * 10^((LogEC50 - X) * HillSlope))^S"),
-    row(&["agonist_vs_response_5pl"], "Y = Bottom + (Top - Bottom) / (1 + (2^(1 / S) - 1) * (EC50 / X)^HillSlope)^S"),
+    row(&["agonist_vs_response_5pl"], "Y = Bottom + (Top - Bottom) / (1 + (2^(1 / S) - 1) * (X / EC50)^(-HillSlope))^S"),
     row(
         &["bell_shaped_dose_response"],
         "Y = Dip + (Plateau1 - Dip) / (1 + 10^((X - LogEC50_1) * nH1)) + (Plateau2 - Dip) / (1 + 10^((LogEC50_2 - X) * nH2))",
     ),
-    row(&["bell_shaped_dose_response_conc"], "Y = Dip + (Plateau1 - Dip) / (1 + (X / EC50_1)^nH1) + (Plateau2 - Dip) / (1 + (EC50_2 / X)^nH2)"),
+    row(&["bell_shaped_dose_response_conc"], "Y = Dip + (Plateau1 - Dip) / (1 + (X / EC50_1)^nH1) + (Plateau2 - Dip) / (1 + (X / EC50_2)^(-nH2))"),
     row(
         &["biphasic_dose_response"],
         "Y = Bottom + (Top - Bottom) * (Frac / (1 + 10^((LogEC50_1 - X) * nH1)) + (1 - Frac) / (1 + 10^((LogEC50_2 - X) * nH2)))",
     ),
-    row(&["biphasic_dose_response_conc"], "Y = Bottom + (Top - Bottom) * (Frac / (1 + (EC50_1 / X)^nH1) + (1 - Frac) / (1 + (EC50_2 / X)^nH2))"),
+    row(
+        &["biphasic_dose_response_conc"],
+        "Y = Bottom + (Top - Bottom) * (Frac / (1 + (X / EC50_1)^(-nH1)) + (1 - Frac) / (1 + (X / EC50_2)^(-nH2)))",
+    ),
     row(&["log_agonist_vs_response_ecf"], "Y = Bottom + (Top - Bottom) / (1 + ((100 - F) / F) * 10^((LogECF - X) * HillSlope))"),
-    row(&["agonist_vs_response_ecf"], "Y = Bottom + (Top - Bottom) / (1 + ((100 - F) / F) * (ECF / X)^HillSlope)"),
+    row(&["agonist_vs_response_ecf"], "Y = Bottom + (Top - Bottom) / (1 + ((100 - F) / F) * (X / ECF)^(-HillSlope))"),
     row(
         &["ec50_shift_gaddum_schild"],
         "LogEC50Shift = LogEC50 + log10(1 + (AntagConc * 10^pA2)^SchildSlope)\nY = Bottom + (Top - Bottom) / (1 + 10^((LogEC50Shift - X) * HillSlope))",
     ),
     row(
         &["ec50_shift_gaddum_schild_conc"],
-        "EC50Shift = EC50 * (1 + (AntagConc * 10^pA2)^SchildSlope)\nY = Bottom + (Top - Bottom) / (1 + (EC50Shift / X)^HillSlope)",
+        "EC50Shift = EC50 * (1 + (AntagConc * 10^pA2)^SchildSlope)\nY = Bottom + (Top - Bottom) / (1 + (X / EC50Shift)^(-HillSlope))",
     ),
     row(
         &["ec50_shift_gaddum_schild_unity_log"],
@@ -97,7 +100,7 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
     ),
     row(
         &["ec50_shift_gaddum_schild_unity_conc"],
-        "EC50Shift = EC50 * (1 + AntagConc * 10^pKB)\nY = Bottom + (Top - Bottom) / (1 + (EC50Shift / X)^HillSlope)",
+        "EC50Shift = EC50 * (1 + AntagConc * 10^pKB)\nY = Bottom + (Top - Bottom) / (1 + (X / EC50Shift)^(-HillSlope))",
     ),
     row(
         &["ec50_shift_ratio_log"],
@@ -105,7 +108,7 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
     ),
     row(
         &["ec50_shift_ratio_conc"],
-        "<A> Y = Bottom + (Top - Bottom) / (1 + (EC50Control / X)^HillSlope)\n<~A> Y = Bottom + (Top - Bottom) / (1 + (EC50Control * EC50Ratio / X)^HillSlope)",
+        "<A> Y = Bottom + (Top - Bottom) / (1 + (X / EC50Control)^(-HillSlope))\n<~A> Y = Bottom + (Top - Bottom) / (1 + (X / (EC50Control * EC50Ratio))^(-HillSlope))",
     ),
     row(
         &["allosteric_ec50_shift"],
@@ -113,7 +116,7 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
     ),
     row(
         &["allosteric_ec50_shift_conc"],
-        "Ratio = (1 + ModConc / Kb) / (1 + alpha * ModConc / Kb)\nY = Bottom + (Top - Bottom) / (1 + (EC50 * Ratio / X)^HillSlope)",
+        "Ratio = (1 + ModConc / Kb) / (1 + alpha * ModConc / Kb)\nY = Bottom + (Top - Bottom) / (1 + (X / (EC50 * Ratio))^(-HillSlope))",
     ),
     row(
         &["operational_model_agonist"],
@@ -121,13 +124,13 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
     ),
     row(
         &["operational_model_agonist_conc"],
-        "<A> Y = Basal + (EffectMax - Basal) / (1 + (EC50 / X)^n)\n<~A> Y = Basal + (EffectMax - Basal) / (1 + ((KA + X) / (Tau * X))^n)",
+        "<A> Y = Basal + (EffectMax - Basal) * X^n / (EC50^n + X^n)\n<~A> Y = Basal + (EffectMax - Basal) * (Tau * X)^n / ((Tau * X)^n + (KA + X)^n)",
     ),
     row(
         &["operational_model_depletion_log"],
         "A = 10^X\nKA = 10^LogKA\nTau = 10^LogTau\nY = Basal + (EffectMax - Basal) / (1 + ((KA + A) / (Tau * A))^n)",
     ),
-    row(&["operational_model_depletion_conc"], "Y = Basal + (EffectMax - Basal) / (1 + ((KA + X) / (Tau * X))^n)"),
+    row(&["operational_model_depletion_conc"], "Y = Basal + (EffectMax - Basal) * (Tau * X)^n / ((Tau * X)^n + (KA + X)^n)"),
     row_full(
         &["log_inhibitor_vs_response_3pl", "one_site_fit_logic50"],
         "Y = Bottom + (Top - Bottom) / (1 + 10^(X - LogIC50))",
@@ -159,7 +162,7 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
         "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + (X / \\mathrm{IC50})^{\\mathrm{HillSlope}}}",
     ),
     row(&["inhibitor_vs_response_normalized"], "Y = 100 / (1 + X / IC50)"),
-    row(&["inhibitor_vs_response_normalized_var"], "Y = 100 / (1 + (IC50 / X)^HillSlope)"),
+    row(&["inhibitor_vs_response_normalized_var"], "Y = 100 / (1 + (X / IC50)^(-HillSlope))"),
     row(
         &["absolute_ic50_4pl"],
         "Mid = 0.5 * (Control0 + Control100)\nY = Bottom + (Top - Bottom) / (1 + ((Top - Mid) / (Mid - Bottom)) * 10^((X - LogIC50) * HillSlope))",

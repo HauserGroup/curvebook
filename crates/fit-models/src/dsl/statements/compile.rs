@@ -43,10 +43,17 @@ fn resolve_constraint_param<'a>(raw: &str, param_names: &'a [String], line_no: u
     if let Some(exact) = param_names.iter().find(|p| p.as_str() == trimmed) {
         return Ok(exact.as_str());
     }
-    if let Some(ci) = param_names.iter().find(|p| p.eq_ignore_ascii_case(trimmed)) {
-        return Ok(ci.as_str());
+    let mut ci = param_names.iter().filter(|p| p.eq_ignore_ascii_case(trimmed));
+    if let Some(first) = ci.next()
+        && ci.next().is_none()
+    {
+        return Ok(first.as_str());
     }
     Err(FitError::DslCompileError { message: format!("Unknown parameter `{trimmed}` in [Constraints]"), line: line_no, column: 1 })
+}
+
+fn strip_ascii_prefix_preserve_case<'a>(orig: &'a str, lower: &str, prefix: &str) -> Option<&'a str> {
+    if lower.starts_with(prefix) { orig.get(prefix.len()..) } else { None }
 }
 
 const MAX_CONSTRAINT_LINES: usize = 256;
@@ -233,7 +240,8 @@ fn parse_prose_constraint(
     if !is_valid_ident(first) {
         return Ok(false);
     }
-    let rest_lower = rest_words.join(" ").to_ascii_lowercase();
+    let rest_orig = rest_words.join(" ");
+    let rest_lower = rest_orig.to_ascii_lowercase();
 
     // `<P> shared` / `<P> shared value for all data sets` / `<P> is shared`
     if rest_lower == "shared"
@@ -293,19 +301,18 @@ fn parse_prose_constraint(
     }
 
     // `<P> must be greater than [or equal to] <val|Q>` / `<P> must be >|>=|<|<= <val|Q>` (`FT-11`).
-    let prose_cmp = rest_lower
-        .strip_prefix("must be greater than or equal to ")
+    let prose_cmp = strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be greater than or equal to ")
         .map(|rhs| (RelCmpOp::Ge, rhs))
-        .or_else(|| rest_lower.strip_prefix("must be greater than ").map(|rhs| (RelCmpOp::Gt, rhs)))
-        .or_else(|| rest_lower.strip_prefix("must be less than or equal to ").map(|rhs| (RelCmpOp::Le, rhs)))
-        .or_else(|| rest_lower.strip_prefix("must be less than ").map(|rhs| (RelCmpOp::Lt, rhs)))
-        .or_else(|| rest_lower.strip_prefix("must be >=").map(|rhs| (RelCmpOp::Ge, rhs)))
-        .or_else(|| rest_lower.strip_prefix("must be >").map(|rhs| (RelCmpOp::Gt, rhs)))
-        .or_else(|| rest_lower.strip_prefix("must be <=").map(|rhs| (RelCmpOp::Le, rhs)))
-        .or_else(|| rest_lower.strip_prefix("must be <").map(|rhs| (RelCmpOp::Lt, rhs)));
-    if let Some((op, rhs_lower)) = prose_cmp {
+        .or_else(|| strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be greater than ").map(|rhs| (RelCmpOp::Gt, rhs)))
+        .or_else(|| strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be less than or equal to ").map(|rhs| (RelCmpOp::Le, rhs)))
+        .or_else(|| strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be less than ").map(|rhs| (RelCmpOp::Lt, rhs)))
+        .or_else(|| strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be >=").map(|rhs| (RelCmpOp::Ge, rhs)))
+        .or_else(|| strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be >").map(|rhs| (RelCmpOp::Gt, rhs)))
+        .or_else(|| strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be <=").map(|rhs| (RelCmpOp::Le, rhs)))
+        .or_else(|| strip_ascii_prefix_preserve_case(&rest_orig, &rest_lower, "must be <").map(|rhs| (RelCmpOp::Lt, rhs)));
+    if let Some((op, rhs_orig)) = prose_cmp {
         let param = resolve_constraint_param(first, param_names, line_no)?;
-        let rhs_trim = rhs_lower.trim();
+        let rhs_trim = rhs_orig.trim();
         if let Some(val) = eval_constant_constraint_number(rhs_trim, line_no, remaining_vm_steps) {
             let entry = accum.entry(param.to_owned()).or_default();
             match op {

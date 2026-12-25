@@ -6,7 +6,7 @@
 
 use curvebook_doc::{
     ColumnDesignHint, DataSheet, DiagnosticPlotKind, ErrorBarMetric, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement,
-    ProjectDocument, SheetId, SummaryMeasure, SurvivalDisplayMetric, TableArchetype, TableKind,
+    HistogramDisplayStyle, PartsOfWholeLayout, ProjectDocument, SheetId, SummaryMeasure, SurvivalDisplayMetric, TableArchetype, TableKind,
 };
 use curvebook_engine::cmd::graph_presets::{GraphPreset, GraphPresetOptions, apply_graph_preset, find_graph_preset, presets as engine_presets};
 use curvebook_tools::ToolCommandIntent;
@@ -206,12 +206,31 @@ pub struct ChangeGraphTypeState {
     pub selected_option_id: String,
     pub summary_measure: SummaryMeasure,
     pub error_bar_metric: ErrorBarMetric,
+    /// Whether Y error bars are currently enabled on this graph (`CB-1917`: false when source graph has `y_error_bars: None`).
+    #[serde(default = "default_true_flag")]
+    pub error_bar_enabled: bool,
     #[serde(default)]
     pub survival_metric: SurvivalDisplayMetric,
     #[serde(default = "default_true_flag")]
     pub survival_staircase: bool,
     #[serde(default)]
     pub survival_error_display: Option<ErrorBarMetric>,
+    #[serde(default)]
+    pub was_initialized: bool,
+    #[serde(default)]
+    pub initial_option_id: Option<String>,
+    #[serde(default)]
+    pub initial_summary_measure: Option<SummaryMeasure>,
+    #[serde(default)]
+    pub initial_error_bar_enabled: Option<bool>,
+    #[serde(default)]
+    pub initial_error_bar_metric: Option<ErrorBarMetric>,
+    #[serde(default)]
+    pub initial_survival_metric: Option<SurvivalDisplayMetric>,
+    #[serde(default)]
+    pub initial_survival_staircase: Option<bool>,
+    #[serde(default)]
+    pub initial_survival_error_display: Option<Option<ErrorBarMetric>>,
 }
 
 impl Default for ChangeGraphTypeState {
@@ -223,9 +242,18 @@ impl Default for ChangeGraphTypeState {
             selected_option_id: String::from("xy.scatter"),
             summary_measure: SummaryMeasure::Mean,
             error_bar_metric: ErrorBarMetric::Sd,
+            error_bar_enabled: true,
             survival_metric: SurvivalDisplayMetric::PercentSurvival,
             survival_staircase: true,
             survival_error_display: None,
+            was_initialized: false,
+            initial_option_id: None,
+            initial_summary_measure: None,
+            initial_error_bar_enabled: None,
+            initial_error_bar_metric: None,
+            initial_survival_metric: None,
+            initial_survival_staircase: None,
+            initial_survival_error_display: None,
         }
     }
 }
@@ -251,7 +279,11 @@ pub fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
             if gs.spec.histogram.cumulative {
                 "hist.cumulative"
             } else {
-                "hist.bars"
+                match gs.spec.histogram.display_style {
+                    HistogramDisplayStyle::XyCurve => "hist.curve",
+                    HistogramDisplayStyle::StepOutline => "hist.step",
+                    HistogramDisplayStyle::Bars => "hist.bars",
+                }
             }
         }
         GraphKind::Grouped => match gs.spec.grouped_arrangement {
@@ -264,7 +296,10 @@ pub fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
             _ => "grouped.interleaved",
         },
         GraphKind::Survival => "survival.km",
-        GraphKind::PartsOfWhole => "parts.donut",
+        GraphKind::PartsOfWhole => match first_gdo {
+            Some(GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Pie, .. }) => "parts.pie",
+            _ => "parts.donut",
+        },
         GraphKind::MultipleVariables => "mv.bubble",
         GraphKind::Diagnostic(diag) => match diag {
             DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap => "diag.heatmap",
@@ -295,17 +330,43 @@ impl ChangeGraphTypeState {
         })
     }
 
-    fn preset_options(&self, preset: &GraphPreset, resolved_kind: GraphKind) -> GraphPresetOptions {
+    /// Effective Y error-bar choice (`None` when the graph had no error bars and the user did not
+    /// pick a metric; `Some(metric)` when enabled or explicitly mutated from its initial value).
+    #[must_use]
+    pub fn effective_error_bar_metric(&self) -> Option<ErrorBarMetric> {
+        if self.error_bar_enabled || self.initial_error_bar_metric.is_some_and(|init| init != self.error_bar_metric) {
+            Some(self.error_bar_metric)
+        } else {
+            None
+        }
+    }
+
+    /// True when no option has changed relative to the snapshot captured in [`Self::open_for_graph`].
+    #[must_use]
+    pub fn is_unchanged(&self) -> bool {
+        let Some(ref init_opt) = self.initial_option_id else {
+            return false;
+        };
+        let init_eb = self.initial_error_bar_enabled.unwrap_or(true).then(|| self.initial_error_bar_metric.unwrap_or(ErrorBarMetric::Sd));
+        *init_opt == self.selected_option_id
+            && self.initial_summary_measure == Some(self.summary_measure)
+            && init_eb == self.effective_error_bar_metric()
+            && self.initial_survival_metric == Some(self.survival_metric)
+            && self.initial_survival_staircase == Some(self.survival_staircase)
+            && self.initial_survival_error_display == Some(self.survival_error_display)
+    }
+
+    fn preset_options(&self, preset: &GraphPreset, resolved_kind: GraphKind, include_series_overrides: bool) -> GraphPresetOptions {
         let supports_eb = preset.supports_error_bars_for(resolved_kind, preset.grouped_arrangement);
         GraphPresetOptions {
             grouped_arrangement: preset.grouped_arrangement,
             histogram_display_style: preset.histogram.map(|h| h.display_style),
             histogram_cumulative: preset.histogram.map(|h| h.cumulative),
-            summary_measure: preset.supports_summary_measure.then_some(self.summary_measure),
-            error_bar_metric: supports_eb.then_some(Some(self.error_bar_metric)),
-            survival_metric: preset.supports_survival_options.then_some(self.survival_metric),
-            survival_staircase: preset.supports_survival_options.then_some(self.survival_staircase),
-            survival_error_display: preset.supports_survival_options.then_some(self.survival_error_display),
+            summary_measure: (include_series_overrides && preset.supports_summary_measure).then_some(self.summary_measure),
+            error_bar_metric: (include_series_overrides && supports_eb).then_some(self.effective_error_bar_metric()),
+            survival_metric: (include_series_overrides && preset.supports_survival_options).then_some(self.survival_metric),
+            survival_staircase: (include_series_overrides && preset.supports_survival_options).then_some(self.survival_staircase),
+            survival_error_display: (include_series_overrides && preset.supports_survival_options).then_some(self.survival_error_display),
         }
     }
 
@@ -330,7 +391,9 @@ impl ChangeGraphTypeState {
                 _ => None,
             })
             .unwrap_or(SummaryMeasure::Mean);
-        self.error_bar_metric = graph.spec.series.iter().find_map(|s| s.y_error_bars.as_ref().map(|eb| eb.metric)).unwrap_or(ErrorBarMetric::Sd);
+        let existing_eb = graph.spec.series.iter().find_map(|s| s.y_error_bars.as_ref().map(|eb| eb.metric));
+        self.error_bar_enabled = existing_eb.is_some();
+        self.error_bar_metric = existing_eb.unwrap_or(ErrorBarMetric::Sd);
         if let Some((metric, staircase, err_disp)) = graph.spec.series.iter().find_map(|s| match s.gdo {
             GraphicalDataObject::KaplanMeierStep { display_metric, staircase, error_display, show_greenwood_ci, .. } => {
                 let effective_err = error_display.or_else(|| show_greenwood_ci.then_some(ErrorBarMetric::ConfidenceInterval95));
@@ -346,6 +409,14 @@ impl ChangeGraphTypeState {
             self.survival_staircase = true;
             self.survival_error_display = None;
         }
+        self.was_initialized = graph.initialized;
+        self.initial_option_id = Some(self.selected_option_id.clone());
+        self.initial_summary_measure = Some(self.summary_measure);
+        self.initial_error_bar_enabled = Some(self.error_bar_enabled);
+        self.initial_error_bar_metric = Some(self.error_bar_metric);
+        self.initial_survival_metric = Some(self.survival_metric);
+        self.initial_survival_staircase = Some(self.survival_staircase);
+        self.initial_survival_error_display = Some(self.survival_error_display);
     }
 
     /// Options tailored to the active `TableArchetype` and `ColumnDesignHint` (`PairedRepeatedMeasures`
@@ -370,8 +441,9 @@ impl ChangeGraphTypeState {
             return false;
         };
         let kind = preset.resolve_kind(None, self.source_table_kind);
-        let options = self.preset_options(preset, kind);
-        apply_graph_preset(spec, preset, kind, &options, true);
+        let reset_series = !(self.was_initialized && self.is_unchanged());
+        let options = self.preset_options(preset, kind, reset_series);
+        apply_graph_preset(spec, preset, kind, &options, reset_series);
         true
     }
 
@@ -382,12 +454,13 @@ impl ChangeGraphTypeState {
         let id = self.graph_sheet_id.as_ref()?;
         let preset = find_graph_preset(&self.selected_option_id)?;
         let kind = preset.resolve_kind(None, self.effective_source_table_kind(doc));
-        let options = self.preset_options(preset, kind);
+        let reset_series = !(self.was_initialized && self.is_unchanged());
+        let options = self.preset_options(preset, kind, reset_series);
         let mut params = Map::new();
         params.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
         params.insert(String::from("option_id"), Value::String(preset.id.to_owned()));
         params.insert(String::from("kind"), json!(kind));
-        params.insert(String::from("reset_series_style"), Value::Bool(true));
+        params.insert(String::from("reset_series_style"), Value::Bool(reset_series));
         options.write_set_kind_params(&mut params);
         Some(ToolCommandIntent::new("graph.setKind", Value::Object(params)))
     }
@@ -504,5 +577,56 @@ mod tests {
         state.open_for_graph(&fresh, &doc);
         assert_eq!(state.summary_measure, SummaryMeasure::Mean);
         assert_eq!(state.error_bar_metric, ErrorBarMetric::Sd);
+        assert!(!state.error_bar_enabled);
+        assert_eq!(state.effective_error_bar_metric(), None);
+    }
+
+    #[test]
+    fn cb_1917_preserves_pie_histogram_style_and_no_error_bars() {
+        let mut doc = ProjectDocument::new("CB-1917").expect("doc");
+        let ds_id = SheetId::try_new("d-xy").expect("id");
+        let ds = DataSheet::new(
+            ds_id.clone(),
+            "XY",
+            TableArchetype::Xy(curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 3).expect("xy")),
+        )
+        .expect("ds");
+        doc.data_sheets.push(ds.clone());
+
+        // 1. Pie chart stays pie when confirmed unchanged.
+        let mut pie = GraphSheet::new_uninitialized_for_data("g-pie", &ds).expect("pie");
+        pie.initialized = true;
+        pie.spec.kind = GraphKind::PartsOfWhole;
+        pie.spec.series[0].gdo = GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Pie, show_center_total: false };
+        let mut st = ChangeGraphTypeState::default();
+        st.open_for_graph(&pie, &doc);
+        assert_eq!(st.selected_option_id, "parts.pie");
+        let intent = st.commit_intent_for_doc(Some(&doc)).expect("intent");
+        assert_eq!(intent.params["option_id"], "parts.pie");
+        assert_eq!(intent.params["reset_series_style"], false);
+
+        // 2. Step-outline histogram stays hist.step.
+        let mut hist = GraphSheet::new_uninitialized_for_data("g-hist", &ds).expect("hist");
+        hist.initialized = true;
+        hist.spec.kind = GraphKind::Histogram;
+        hist.spec.histogram.cumulative = false;
+        hist.spec.histogram.display_style = HistogramDisplayStyle::StepOutline;
+        st.open_for_graph(&hist, &doc);
+        assert_eq!(st.selected_option_id, "hist.step");
+
+        // 3. Changing graph type on a graph without error bars keeps error_bar_metric = "none".
+        let mut xy = GraphSheet::new_uninitialized_for_data("g-xy", &ds).expect("xy");
+        xy.initialized = true;
+        for s in &mut xy.spec.series {
+            s.y_error_bars = None;
+        }
+        st.open_for_graph(&xy, &doc);
+        assert!(!st.error_bar_enabled);
+        st.selected_option_id = String::from("xy.scatter_line");
+        let intent2 = st.commit_intent_for_doc(Some(&doc)).expect("intent2");
+        assert_eq!(intent2.params["error_bar_metric"], "none");
+        let mut preview = xy.spec.clone();
+        assert!(st.apply_to_spec(&mut preview));
+        assert!(preview.series.iter().all(|s| s.y_error_bars.is_none()));
     }
 }

@@ -13,7 +13,7 @@ mod user_equations;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
+use curvebook_doc::{AnalysisKind, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_fit::{EquationCatalogEntry, EquationCategory, list_builtin_equations};
 use egui::{Context, Key, Modifiers, Stroke, Vec2};
 
@@ -253,7 +253,6 @@ pub struct FitModalEguiState {
     pub user_eq_overwrite: bool,
     pub user_eq_status_message: Option<String>,
     pub user_eq_error_message: Option<String>,
-    pub saved_default_spec: Option<AnalysisSpec>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,
     pub show_method_reference: bool,
@@ -265,7 +264,7 @@ pub struct FitModalEguiState {
     pub(crate) inline_hook_options_cache: Option<InlineHookOptionsCache>,
 }
 
-/// Reset transient per-session drafts on `FitModalEguiState` while preserving `saved_default_spec`.
+/// Reset transient per-session drafts on `FitModalEguiState`.
 pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.open_session_sheet_id = None;
     state.open_session_decimal_sep = None;
@@ -577,14 +576,14 @@ pub fn render_fit_modal(
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
-        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
-    {
-        step_fit_tab(&tabs, state, 1, intents);
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
     {
         step_fit_tab(&tabs, state, -1, intents);
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
+    {
+        step_fit_tab(&tabs, state, 1, intents);
     }
 
     capture

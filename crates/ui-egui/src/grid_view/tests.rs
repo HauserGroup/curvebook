@@ -326,3 +326,26 @@ fn discontiguous_selection_and_sparse_linked_region_overlap_stay_consistent() {
     let hit = curvebook_doc::SheetCellRange::new(CellCoord::new(4, 0, 0), CellCoord::new(4, 0, 0));
     assert!(crate::grid_view::range_overlaps_linked_region(hit, &reg));
 }
+
+#[test]
+fn copying_a_large_ctrl_click_selection_keeps_columns_aligned() {
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 6, 1100).unwrap();
+    for c in 0..6 {
+        for r in 0..1100 {
+            col.data_sets[c].cells[r][0] = Cell::number((c * 10_000 + r) as f64);
+        }
+    }
+    let sheet = DataSheet::new("d1", "Large", TableArchetype::Column(col)).unwrap();
+    let mut grid = GridViewState::default();
+    grid.select_single_for_sheet(&sheet.id, GridCellCoord::new(0, 0, 0));
+    grid.extend_shift_range(&sheet, GridCellCoord::new(1023, 3, 0));
+    grid.toggle_cmd_selection(&sheet, GridCellCoord::new(5, 5, 0));
+    grid.toggle_cmd_selection(&sheet, GridCellCoord::new(2, 0, 0));
+
+    let plan = grid.prepare_clipboard_selection(&sheet, '.').unwrap();
+    let lines: Vec<&str> = plan.tsv.lines().collect();
+    assert_eq!(lines.len(), 1024);
+    assert_eq!(lines[0], "0\t10000\t20000\t30000\t");
+    assert_eq!(lines[2], "\t10002\t20002\t30002\t");
+    assert_eq!(lines[5], "5\t10005\t20005\t30005\t50005");
+}

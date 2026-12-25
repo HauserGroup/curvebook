@@ -13,7 +13,8 @@ use crate::workspace_nav::{ActiveWorkspacePane, NavigatorEntry};
 
 use super::LeadingDockEguiState;
 use super::state::{
-    DragDropOutcome, DropCommitAction, NavFrameSignals, NavigatorContextMenuState, NavigatorTreeNode, begin_inline_rename, focus_nav_tree_item,
+    DragDropOutcome, DropCommitAction, DropEdge, NavFrameSignals, NavigatorContextMenuState, NavigatorTreeNode, begin_inline_rename,
+    focus_nav_tree_item,
 };
 
 pub(super) fn ordered_selected_subset(visible_ids: &[SheetId], selected_set: &BTreeSet<SheetId>) -> Vec<SheetId> {
@@ -66,9 +67,14 @@ pub(super) fn paint_navigator_row_drag_drop(
     if ui.ctx().layer_id_at(pos).is_some_and(|top| top != ui.layer_id() && top.order > ui.layer_id().order) {
         return;
     }
-    match evaluate_drag_drop_outcome(doc, state.dragging_sheet_id.as_ref(), entry, section_index) {
-        DragDropOutcome::ReorderCandidate { target_index, .. } => {
-            ui.painter().hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, tokens.accent));
+    let pointed_edge = if pos.y < rect.center().y { DropEdge::Above } else { DropEdge::Below };
+    match evaluate_drag_drop_outcome(doc, state.dragging_sheet_id.as_ref(), entry, section_index, pointed_edge) {
+        DragDropOutcome::ReorderCandidate { target_index, edge, .. } => {
+            let line_y = match edge {
+                DropEdge::Above => rect.top() + 1.0,
+                DropEdge::Below => rect.bottom() - 1.0,
+            };
+            ui.painter().hline(rect.x_range(), line_y, Stroke::new(2.0, tokens.accent));
             if ui.ctx().input(|i| i.pointer.any_released())
                 && let Some(drag_id) = state.dragging_sheet_id.clone()
             {
@@ -178,11 +184,22 @@ pub(super) fn handle_navigator_row_interaction(
     }
 }
 
+fn full_section_position(doc: &ProjectDocument, section: SheetSection, sheet_id: &SheetId) -> Option<usize> {
+    match section {
+        SheetSection::Data => doc.data_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Info => doc.info_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Analyses => doc.result_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Graphs => doc.graph_sheets.iter().position(|s| &s.id == sheet_id),
+        SheetSection::Layouts => doc.layout_sheets.iter().position(|s| &s.id == sheet_id),
+    }
+}
+
 pub(super) fn evaluate_drag_drop_outcome(
     doc: &ProjectDocument,
     drag_id: Option<&SheetId>,
     target_entry: &NavigatorEntry,
-    target_index: usize,
+    _display_index: usize,
+    pointed_edge: DropEdge,
 ) -> DragDropOutcome {
     let Some(drag_id) = drag_id else {
         return DragDropOutcome::None;
@@ -203,7 +220,29 @@ pub(super) fn evaluate_drag_drop_outcome(
         return DragDropOutcome::RetargetIncompatible;
     }
     if drag_section == target_entry.section {
-        return DragDropOutcome::ReorderCandidate { section: target_entry.section, target_index };
+        let Some(drag_full_idx) = full_section_position(doc, drag_section, drag_id) else {
+            return DragDropOutcome::None;
+        };
+        // Delegate final-index calculation to `curvebook_ui_nav::full_section_reorder_index` (`CB-1890`)
+        // so downward drags and filtered navigator views stay on one canonical contract.
+        let Some(above_index) = curvebook_ui_nav::full_section_reorder_index(doc, drag_id, &target_entry.sheet_id) else {
+            return DragDropOutcome::None;
+        };
+        // On a directly adjacent row one edge is where the sheet already sits, so the whole row
+        // offers the other edge. `above_index` and `below_index` differ, so one always moves it.
+        let below_index = above_index.saturating_add(1);
+        let edge = if above_index == drag_full_idx {
+            DropEdge::Below
+        } else if below_index == drag_full_idx {
+            DropEdge::Above
+        } else {
+            pointed_edge
+        };
+        let target_index = match edge {
+            DropEdge::Above => above_index,
+            DropEdge::Below => below_index,
+        };
+        return DragDropOutcome::ReorderCandidate { section: target_entry.section, target_index, edge };
     }
     DragDropOutcome::None
 }

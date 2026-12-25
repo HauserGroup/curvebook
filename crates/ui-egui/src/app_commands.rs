@@ -142,10 +142,41 @@ impl UiApp {
     }
 
     /// Pre-execute hook shared by every `UiApp` engine entry point: commit buffered info-notes
-    /// text first, so saves, exports, undo and reads see what the user typed (`CB-1004`, `CB-1154`).
+    /// and valid open inline info-constant edits first, so saves, exports, sheet switches, undo
+    /// and reads see what the user typed (`CB-1004`, `CB-1154`, `CB-1867`).
     fn flush_info_notes_before(&mut self, command_id: &str) {
         if command_id != "info.setNote" {
             interaction::flush_pending_info_notes(self, false);
+        }
+        if !matches!(
+            command_id,
+            "info.setConstant" | "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo"
+        ) {
+            // Leaving the sheet closes the editor; any other command may arrive while the user is
+            // still typing, so the editor stays open with what was typed so far.
+            let leaves_sheet = command_id == "sheet.select";
+            let doc = self.session.document();
+            let views = &mut self.shell.egui_views;
+            let take_params = |view: &mut egui_shell::info_view::InfoViewEguiState| {
+                let params = view.take_valid_constant_commit_params(doc, &self.shell.locale_preset)?;
+                if leaves_sheet {
+                    view.clear_constant_edit_state()
+                } else {
+                    view.rebase_constant_draft()
+                }
+                Some(params)
+            };
+            let primary_params = take_params(&mut views.info_view);
+            let secondary_params = take_params(&mut views.center_stage.secondary_info_view);
+            for params in primary_params.into_iter().chain(secondary_params) {
+                let _ = Self::record_session_cmd_on(
+                    &mut self.session,
+                    self.batch_undo_log.as_mut(),
+                    &mut self.shell.mutation_seq,
+                    "info.setConstant",
+                    |session| session.execute_as_ui("info.setConstant", params),
+                );
+            }
         }
     }
 
@@ -404,6 +435,14 @@ impl UiApp {
             cv.direct_label_drag = None;
             cv.dragging_user_guide = None;
             cv.annotation_drag_preview = None;
+            // Clear index-based canvas selection on undo/redo/restore so reordering objects never
+            // leaves a different object selected (`CB-1846`).
+            cv.selected_panel_index = None;
+            cv.selected_graph_annotation = None;
+            for vp in cv.sheet_viewports.values_mut() {
+                vp.selected_panel_index = None;
+                vp.selected_graph_annotation = None;
+            }
         };
         clear_canvas(&mut self.egui_views.canvas_view);
         clear_canvas(&mut self.egui_views.center_stage.secondary_canvas_view);
@@ -417,7 +456,7 @@ impl UiApp {
     /// a concise summary in `#459` notice history) when reopening a project with stale results
     /// or linked-source updates (`R36.10`, `DP6`). Strictly ephemeral session state.
     pub fn arm_reopen_rollup_if_needed(&mut self) {
-        let rollup = egui_shell::status_footer::links::collect_project_reopen_rollup(self.session.document());
+        let rollup = egui_shell::status_footer::links::collect_project_reopen_rollup(self);
         if rollup.is_empty() {
             self.egui_views.center_stage.reopen_rollup_armed = false;
             self.egui_views.center_stage.reopen_rollup_dismissed = false;
@@ -452,10 +491,12 @@ impl UiApp {
             self.reset_ephemeral_project_state();
         }
         if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
-            self.arm_reopen_rollup_if_needed();
+            self.shell.appended_cluster_columns.clear();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
             self.sync_external_link_baselines();
+            self.arm_reopen_rollup_if_needed();
         } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
+            self.shell.appended_cluster_columns.clear();
             self.clear_reopen_rollup();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
         } else if matches!(command_id, "project.recalculate" | "table.importCsv" | "table.importXlsx" | "table.pasteLink" | "table.relinkSource") {
@@ -644,6 +685,7 @@ impl UiApp {
             self.shell.grid.selected_coords.len(),
             self.shell.grid.selected_coords.first().copied(),
             self.shell.grid.selected_coords.last().copied(),
+            self.shell.grid.selected_ranges.clone(),
         );
         if self.last_quick_stats_key.0.as_ref() != Some(&qs_key) {
             self.shell.grid.refresh_selection_stats(doc);

@@ -105,7 +105,7 @@ fn replace_matched_cell_text(raw: &str, find_query: &str, query_cmp: &str, repla
         replace_with.to_owned()
     } else if match_case {
         raw.replace(find_query, replace_with)
-    } else {
+    } else if raw.is_ascii() && query_cmp.is_ascii() {
         let mut out = String::new();
         let lower_raw = raw.to_ascii_lowercase();
         let mut cursor = 0usize;
@@ -122,15 +122,90 @@ fn replace_matched_cell_text(raw: &str, find_query: &str, query_cmp: &str, repla
             out.push_str(tail);
         }
         out
+    } else {
+        // Unicode-safe case-insensitive replacement without byte-offset drift.
+        let mut out = String::with_capacity(raw.len());
+        let starts: Vec<usize> = raw.char_indices().map(|(idx, _)| idx).chain(std::iter::once(raw.len())).collect();
+        let mut ci = 0usize;
+        while ci + 1 < starts.len() {
+            let start_byte = starts[ci];
+            let mut matched_end_ci: Option<usize> = None;
+            let mut acc = String::new();
+            for end_ci in (ci + 1)..starts.len() {
+                let prev_byte = starts[end_ci - 1];
+                let end_byte = starts[end_ci];
+                if let Some(ch_slice) = raw.get(prev_byte..end_byte) {
+                    acc.push_str(&ch_slice.to_lowercase());
+                }
+                if acc == query_cmp {
+                    matched_end_ci = Some(end_ci);
+                    break;
+                }
+                if !query_cmp.starts_with(&acc) {
+                    break;
+                }
+            }
+            if let Some(end_ci) = matched_end_ci {
+                out.push_str(replace_with);
+                ci = end_ci;
+            } else {
+                if let Some(ch_slice) = raw.get(start_byte..starts[ci + 1]) {
+                    out.push_str(ch_slice);
+                }
+                ci += 1;
+            }
+        }
+        out
     }
 }
 
-fn cell_raw_find_text(cell: &curvebook_doc::Cell) -> Option<String> {
+/// Return `true` when a lowercased find query can possibly match a formatted finite number.
+#[must_use]
+pub(crate) fn query_can_match_number(query_lower: &str, locale_preset: &crate::i18n::LocalePreset) -> bool {
+    query_lower.chars().all(|ch| matches!(ch, '0'..='9' | '.' | ',' | '+' | '-' | 'e' | 'E') || ch == locale_preset.decimal_separator)
+}
+
+/// Format a data cell into its locale-consistent display/edit text for Find Next, Find Previous, and
+/// Replace All (`CB-1564`).
+#[must_use]
+pub(crate) fn cell_localized_find_text(cell: &curvebook_doc::Cell, locale_preset: &crate::i18n::LocalePreset) -> Option<String> {
     match &cell.value {
         curvebook_doc::CellValue::Empty => None,
-        curvebook_doc::CellValue::Number(v) => Some(v.to_string()),
+        curvebook_doc::CellValue::Number(v) => {
+            if !v.is_finite() {
+                return None;
+            }
+            let clean = if *v == 0.0 { 0.0 } else { *v };
+            let mut text = clean.to_string();
+            if locale_preset.decimal_separator != '.' {
+                text = text.replace('.', &locale_preset.decimal_separator.to_string());
+            }
+            Some(text)
+        }
         curvebook_doc::CellValue::Text(t) => Some(t.clone()),
     }
+}
+
+/// Shared cell matcher used by Find Next, Find Previous, and Replace All (`CB-1564`).
+pub(crate) fn match_cell_for_find(
+    cell: &curvebook_doc::Cell,
+    query_cmp: &str,
+    match_case: bool,
+    match_entire_cell: bool,
+    can_match_num: bool,
+    locale_preset: &crate::i18n::LocalePreset,
+) -> Option<String> {
+    if matches!(cell.value, curvebook_doc::CellValue::Number(_)) && !can_match_num {
+        return None;
+    }
+    let raw = cell_localized_find_text(cell, locale_preset)?;
+    let matched = if match_case {
+        if match_entire_cell { raw.as_str() == query_cmp } else { raw.contains(query_cmp) }
+    } else {
+        let hay = raw.to_lowercase();
+        if match_entire_cell { hay.as_str() == query_cmp } else { hay.contains(query_cmp) }
+    };
+    matched.then_some(raw)
 }
 
 pub(super) fn apply_find_replace_on_active_sheet(
@@ -147,7 +222,10 @@ pub(super) fn apply_find_replace_on_active_sheet(
     let Some(ds_id) = app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned() else {
         return Ok(UiIntentOutcome::ShellUpdated);
     };
-    let query_cmp = if match_case { find_query.to_owned() } else { find_query.to_ascii_lowercase() };
+    let query_lower = find_query.to_lowercase();
+    let query_cmp: &str = if match_case { find_query } else { &query_lower };
+    let locale_preset = app.locale_preset.clone();
+    let can_match_num = query_can_match_number(&query_lower, &locale_preset);
     let mut matches: Vec<FindCellMatch> = Vec::new();
     {
         let Some(ds) = app.session.document().data_sheet(&ds_id) else {
@@ -166,19 +244,15 @@ pub(super) fn apply_find_replace_on_active_sheet(
                     let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
                         break;
                     };
-                    if let Some(raw) = cell_raw_find_text(cell) {
-                        let hay = if match_case { raw.clone() } else { raw.to_ascii_lowercase() };
-                        let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
-                        if matched {
-                            let next_value = replace_all
-                                .then(|| replace_matched_cell_text(&raw, find_query, &query_cmp, replace_with, match_case, match_entire_cell));
-                            matches.push(FindCellMatch {
-                                pos_key: (r, false, 0, xs),
-                                target: FindCellTarget::XCell { row: r, subcol: xs },
-                                next_value,
-                                excluded: cell.excluded,
-                            });
-                        }
+                    if let Some(raw) = match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, &locale_preset) {
+                        let next_value =
+                            replace_all.then(|| replace_matched_cell_text(&raw, find_query, query_cmp, replace_with, match_case, match_entire_cell));
+                        matches.push(FindCellMatch {
+                            pos_key: (r, false, 0, xs),
+                            target: FindCellTarget::XCell { row: r, subcol: xs },
+                            next_value,
+                            excluded: cell.excluded,
+                        });
                     }
                 }
             }
@@ -189,14 +263,9 @@ pub(super) fn apply_find_replace_on_active_sheet(
                     let Some(cell) = ds.archetype.data_cell(coord) else {
                         continue;
                     };
-                    let Some(raw) = cell_raw_find_text(cell) else {
-                        continue;
-                    };
-                    let hay = if match_case { raw.clone() } else { raw.to_ascii_lowercase() };
-                    let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
-                    if matched {
+                    if let Some(raw) = match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, &locale_preset) {
                         let next_value =
-                            replace_all.then(|| replace_matched_cell_text(&raw, find_query, &query_cmp, replace_with, match_case, match_entire_cell));
+                            replace_all.then(|| replace_matched_cell_text(&raw, find_query, query_cmp, replace_with, match_case, match_entire_cell));
                         matches.push(FindCellMatch {
                             pos_key: (r, true, c, s),
                             target: FindCellTarget::DataCell { coord },
@@ -286,4 +355,55 @@ pub(super) fn apply_find_replace_on_active_sheet(
         }
     }
     Ok(UiIntentOutcome::ShellUpdated)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{CellCoord, CellValue, SheetId};
+
+    use super::{apply_find_replace_on_active_sheet, match_cell_for_find, query_can_match_number};
+    use crate::UiApp;
+
+    #[test]
+    fn cb_1564_replace_all_preserves_numbers_under_decimal_comma_locale() {
+        let mut app = UiApp::new();
+        assert_eq!(app.set_locale("de"), "de");
+        assert_eq!(app.locale_preset.decimal_separator, ',');
+        app.execute_session_ui_cmd(
+            "sheet.createData",
+            serde_json::json!({ "sheet_id": "ds-fr", "title": "CommaFind", "kind": "column", "cols": 1, "rows": 3 }),
+        )
+        .expect("create sheet");
+        app.execute_session_ui_cmd(
+            "table.setCells",
+            serde_json::json!({
+                "sheet_id": "ds-fr",
+                "edits": [
+                    { "row": 0, "col": 0, "subcol": 0, "value": 1.5 },
+                    { "row": 1, "col": 0, "subcol": 0, "value": 0.1 },
+                    { "row": 2, "col": 0, "subcol": 0, "value": 1.234 },
+                ]
+            }),
+        )
+        .expect("seed cells");
+
+        // Shared matcher finds locale-formatted "1,5" and "1,234" under decimal-comma locale.
+        let ds_before = app.document().data_sheet(&SheetId::new("ds-fr")).expect("sheet");
+        let can_num = query_can_match_number("1,5", &app.locale_preset);
+        assert!(
+            match_cell_for_find(ds_before.archetype.data_cell(CellCoord::new(0, 0, 0)).unwrap(), "1,5", false, false, can_num, &app.locale_preset)
+                .is_some()
+        );
+        assert!(
+            match_cell_for_find(ds_before.archetype.data_cell(CellCoord::new(0, 0, 0)).unwrap(), "1.5", false, false, true, &app.locale_preset)
+                .is_none()
+        );
+
+        apply_find_replace_on_active_sheet(&mut app, true, "1", "2", false, false).expect("replace all");
+
+        let ds_after = app.document().data_sheet(&SheetId::new("ds-fr")).expect("sheet");
+        assert_eq!(ds_after.archetype.data_cell(CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&CellValue::Number(2.5)));
+        assert_eq!(ds_after.archetype.data_cell(CellCoord::new(1, 0, 0)).map(|c| &c.value), Some(&CellValue::Number(0.2)));
+        assert_eq!(ds_after.archetype.data_cell(CellCoord::new(2, 0, 0)).map(|c| &c.value), Some(&CellValue::Number(2.234)));
+    }
 }

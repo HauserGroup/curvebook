@@ -8,7 +8,9 @@ use curvebook_doc::{
 
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
-use crate::mv_pivot::{CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot_filtered};
+use crate::mv_pivot::{
+    CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot_filtered, ordered_active_levels,
+};
 use crate::ops::bounded_suffixed_str;
 use crate::sheet_helpers::{
     count_mv_row_occupied, is_occupied, mv_cell_level_token, non_empty_or, parse_numeric_row_spacing, set_dataset_cell, set_mv_cell,
@@ -17,8 +19,8 @@ use crate::sheet_helpers::{
 
 use super::col_grouped_xy::{populate_generated_or_titled_x, warn_grouped_metadata_loss};
 use super::helpers::{
-    ConversionAcc, DataSetSubcolumnUnpacker, LevelInterner, MvPartition, SlottedBucketMap, column_row_count, fill_mv_label_row_titles,
-    has_non_empty_title, require_non_empty_datasets, resized_titles, xy_materialized_x_cell, xy_row_count,
+    ConversionAcc, DataSetSubcolumnUnpacker, MvPartition, SlottedBucketMap, column_row_count, fill_mv_label_row_titles, has_non_empty_title,
+    require_non_empty_datasets, resized_titles, xy_materialized_x_cell, xy_row_count,
 };
 
 pub(super) fn convert_grouped_to_mv(grp: &GroupedTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
@@ -86,6 +88,34 @@ fn resolve_stacked_display_decimals(data_sets: &[DataSetColumn], rows: usize, su
     }
 }
 
+fn warn_duplicate_populated_dataset_titles(
+    data_sets: &[DataSetColumn],
+    labels: &[String],
+    rows: usize,
+    subcols: usize,
+    source_kind: &str,
+    target_column: &str,
+    acc: &mut ConversionAcc<'_>,
+) {
+    let mut seen_populated = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for (c, ds) in data_sets.iter().enumerate() {
+        let populated = (0..rows).any(|r| ds.cells.get(r).is_some_and(|rc| rc.iter().take(subcols).any(is_occupied)));
+        if populated
+            && let Some(label) = labels.get(c)
+            && !seen_populated.insert(label.as_str())
+        {
+            duplicates.insert(label.as_str());
+        }
+    }
+    if !duplicates.is_empty() {
+        let joined = duplicates.into_iter().collect::<Vec<_>>().join(", ");
+        acc.warn_lossy(format!(
+            "Multiple {source_kind} columns share the same title ({joined}) and will be pooled into a single {target_column} in MultipleVariables"
+        ));
+    }
+}
+
 fn convert_grouped_reps_to_mv(
     grp: &GroupedTable,
     rows: usize,
@@ -118,6 +148,7 @@ fn convert_grouped_reps_to_mv(
         val_var.display_decimals = resolve_stacked_display_decimals(&grp.data_sets, rows, n, acc);
     }
     let col_labels: Vec<String> = grp.data_sets.iter().enumerate().map(|(c, ds)| non_empty_or(&ds.title, &default_column_label(c))).collect();
+    warn_duplicate_populated_dataset_titles(&grp.data_sets, &col_labels, rows, n, "Grouped", "factor level", acc);
 
     let mut out_r = 0_usize;
     for r in 0..rows {
@@ -181,6 +212,7 @@ fn convert_grouped_summary_to_mv(
 
     let mut mv = init_grouped_factor_mv(out_rows, row_title, col_title, sub_labels, "Grouped-to-MultipleVariables summary reshape")?;
     let col_labels: Vec<String> = grp.data_sets.iter().enumerate().map(|(c, ds)| non_empty_or(&ds.title, &default_column_label(c))).collect();
+    warn_duplicate_populated_dataset_titles(&grp.data_sets, &col_labels, rows, sub_count, "Grouped", "factor level", acc);
 
     let mut out_r = 0_usize;
     for r in 0..rows {
@@ -357,10 +389,10 @@ fn pivot_mv_summary_to_grouped(
         part.cat_cols.iter().skip(2).chain(part.label_cols.iter()).chain(part.num_cols.iter().filter(|c| !summary_cols.contains(c))).copied();
     acc.drop_mv_columns(mv, extra_cols, part.rows);
 
-    let mut row_levels = LevelInterner::default();
-    let mut col_levels = LevelInterner::default();
-    let mut entries: Vec<(usize, usize, usize, [Cell; 3])> = Vec::new();
-    let mut seen_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut active_rows: BTreeSet<String> = BTreeSet::new();
+    let mut active_cols: BTreeSet<String> = BTreeSet::new();
+    let mut raw_entries: Vec<(String, String, usize, [Cell; 3])> = Vec::new();
+    let mut seen_pairs: BTreeSet<(String, String)> = BTreeSet::new();
 
     let row_fac_var = mv.variables.get(row_fac_col);
     let col_fac_var = mv.variables.get(col_fac_col);
@@ -377,33 +409,40 @@ fn pivot_mv_summary_to_grouped(
             acc.drop_cells(skipped);
             continue;
         };
-        let ri = row_levels.intern(rk);
-        let ci = col_levels.intern(ck);
-        if !seen_pairs.insert((ri, ci)) {
+        if !seen_pairs.insert((rk.clone(), ck.clone())) {
             acc.drop_cells(2 + triplet.iter().filter(|c| is_occupied(c)).count());
             continue;
         }
-        entries.push((ri, ci, r, triplet));
+        active_rows.insert(rk.clone());
+        active_cols.insert(ck.clone());
+        raw_entries.push((rk, ck, r, triplet));
     }
 
-    if col_levels.is_empty() || row_levels.is_empty() {
+    if active_cols.is_empty() || active_rows.is_empty() {
         return Err(TransformError::InvalidInput {
             message: String::from("MultipleVariables summary Grouped pivot requires at least one row factor level and one column factor level"),
         });
     }
-    let col_titles: Vec<String> = col_levels.into_levels().into_iter().map(|s| truncate_utf8_to_bytes(&s, MAX_TITLE_BYTES).to_owned()).collect();
-    let bounded_rows: Vec<String> = row_levels.into_levels().into_iter().map(|s| truncate_utf8_to_bytes(&s, MAX_TITLE_BYTES).to_owned()).collect();
+    let ordered_rows = row_fac_var.map_or_else(|| active_rows.iter().cloned().collect(), |v| ordered_active_levels(v, &active_rows));
+    let ordered_cols = col_fac_var.map_or_else(|| active_cols.iter().cloned().collect(), |v| ordered_active_levels(v, &active_cols));
+    let row_idx_map: BTreeMap<&str, usize> = ordered_rows.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+    let col_idx_map: BTreeMap<&str, usize> = ordered_cols.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+    let col_titles: Vec<String> = ordered_cols.iter().map(|s| truncate_utf8_to_bytes(s, MAX_TITLE_BYTES).to_owned()).collect();
+    let bounded_rows: Vec<String> = ordered_rows.iter().map(|s| truncate_utf8_to_bytes(s, MAX_TITLE_BYTES).to_owned()).collect();
     let row_fac_title = row_fac_var.map_or("", |v| v.title.as_str());
     let col_fac_title = col_fac_var.map_or("", |v| v.title.as_str());
     let mut grouped =
         build_grouped_shell(mode, bounded_rows, &col_titles, (row_fac_title, Some(col_fac_title)), "MultipleVariables summary Grouped pivot")?;
 
-    acc.preserved += entries.len() * 2;
-    for (ri, ci, old_r, triplet) in entries {
-        for (s, (cell, &src_col)) in triplet.into_iter().zip(summary_cols.iter()).enumerate() {
-            acc.record_preserved(&cell);
-            set_dataset_cell(&mut grouped.data_sets, ci, ri, s, cell);
-            acc.map_coord(CellCoord::new(old_r, src_col, 0), CellCoord::new(ri, ci, s));
+    acc.preserved += raw_entries.len() * 2;
+    for (rk, ck, old_r, triplet) in &raw_entries {
+        let (Some(&ri), Some(&ci)) = (row_idx_map.get(rk.as_str()), col_idx_map.get(ck.as_str())) else {
+            continue;
+        };
+        for (s, (cell, &src_col)) in triplet.iter().zip(summary_cols.iter()).enumerate() {
+            acc.record_preserved(cell);
+            set_dataset_cell(&mut grouped.data_sets, ci, ri, s, cell.clone());
+            acc.map_coord(CellCoord::new(*old_r, src_col, 0), CellCoord::new(ri, ci, s));
         }
     }
     if acc.schema_lossy {
@@ -423,8 +462,8 @@ fn pivot_mv_one_factor_to_grouped(
     let row_fac_var = mv.variables.get(row_fac_col);
     acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows);
 
-    let mut row_levels = LevelInterner::default();
-    let mut row_slot_count: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut active_rows: BTreeSet<String> = BTreeSet::new();
+    let mut row_slot_count: BTreeMap<String, usize> = BTreeMap::new();
     let mut buckets: SlottedBucketMap<Cell> = BTreeMap::new();
 
     for r in 0..part.rows {
@@ -434,29 +473,31 @@ fn pivot_mv_one_factor_to_grouped(
             continue;
         };
         acc.preserved += 1;
-        let ri = row_levels.intern(rk);
+        active_rows.insert(rk.clone());
         if part.num_cols.iter().any(|&nc| mv.variables.get(nc).and_then(|v| v.cells.get(r)).is_some_and(is_occupied)) {
-            let slot_entry = row_slot_count.entry(ri).or_insert(0);
+            let slot_entry = row_slot_count.entry(rk.clone()).or_insert(0);
             let slot = *slot_entry;
             *slot_entry += 1;
             for (ci, &nc) in part.num_cols.iter().enumerate() {
                 if let Some(cell) = mv.variables.get(nc).and_then(|v| v.cells.get(r))
                     && is_occupied(cell)
                 {
-                    buckets.entry((ri, ci)).or_default().push((slot, r, cell.clone()));
+                    buckets.entry((rk.clone(), ci)).or_default().push((slot, r, cell.clone()));
                 }
             }
         }
     }
 
-    if row_levels.is_empty() {
+    if active_rows.is_empty() {
         return Err(TransformError::InvalidInput {
             message: String::from("MultipleVariables one-factor Grouped pivot requires at least one row factor level"),
         });
     }
+    let ordered_rows = row_fac_var.map_or_else(|| active_rows.iter().cloned().collect(), |v| ordered_active_levels(v, &active_rows));
+    let row_idx_map: BTreeMap<&str, usize> = ordered_rows.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
     let max_reps = row_slot_count.values().copied().max().unwrap_or(1).max(1);
     let col_titles: Vec<String> = part.num_cols.iter().filter_map(|&nc| mv.variables.get(nc).map(|v| v.title.clone())).collect();
-    let bounded_rows: Vec<String> = row_levels.into_levels().into_iter().map(|s| truncate_utf8_to_bytes(&s, MAX_TITLE_BYTES).to_owned()).collect();
+    let bounded_rows: Vec<String> = ordered_rows.iter().map(|s| truncate_utf8_to_bytes(s, MAX_TITLE_BYTES).to_owned()).collect();
     let row_fac_title = row_fac_var.map_or("", |v| v.title.as_str());
     let mut grouped = build_grouped_shell(
         SubcolumnMode::RawReplicates(max_reps),
@@ -466,11 +507,13 @@ fn pivot_mv_one_factor_to_grouped(
         "MultipleVariables one-factor Grouped pivot",
     )?;
 
-    for ((ri, ci), entries) in buckets {
-        let Some(&old_col) = part.num_cols.get(ci) else { continue };
+    for ((rk, ci), entries) in &buckets {
+        let (Some(&ri), Some(&old_col)) = (row_idx_map.get(rk.as_str()), part.num_cols.get(*ci)) else {
+            continue;
+        };
         for (s, old_r, cell) in entries {
-            set_dataset_cell(&mut grouped.data_sets, ci, ri, s, cell);
-            acc.map_coord(CellCoord::new(old_r, old_col, 0), CellCoord::new(ri, ci, s));
+            set_dataset_cell(&mut grouped.data_sets, *ci, ri, *s, cell.clone());
+            acc.map_coord(CellCoord::new(*old_r, old_col, 0), CellCoord::new(ri, *ci, *s));
             acc.preserved += 1;
         }
     }
@@ -626,21 +669,7 @@ fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize, acc: &mut Conversi
     let mut paired_y_rows = BTreeSet::new();
     let mut counted_x_rows = BTreeSet::new();
     let grp_labels: Vec<String> = xy.data_sets.iter().enumerate().map(|(c, ds)| non_empty_or(&ds.title, &default_column_label(c))).collect();
-    let mut seen_populated_labels = BTreeSet::new();
-    let mut duplicate_labels = BTreeSet::new();
-    for (c, ds) in xy.data_sets.iter().enumerate() {
-        let populated = (0..rows).any(|r| ds.cells.get(r).is_some_and(|rc| rc.iter().take(n).any(is_occupied)));
-        if populated
-            && let Some(label) = grp_labels.get(c)
-            && !seen_populated_labels.insert(label.as_str())
-        {
-            duplicate_labels.insert(label.as_str());
-        }
-    }
-    if !duplicate_labels.is_empty() {
-        let joined = duplicate_labels.into_iter().collect::<Vec<_>>().join(", ");
-        acc.warn_lossy(format!("Multiple XY series share the same title ({joined}) and will be pooled into a single Group in MultipleVariables"));
-    }
+    warn_duplicate_populated_dataset_titles(&xy.data_sets, &grp_labels, rows, n, "XY series", "Group", acc);
     let mut out_r = 0_usize;
 
     for r in 0..rows {

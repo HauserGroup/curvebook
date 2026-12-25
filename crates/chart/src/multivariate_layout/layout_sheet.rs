@@ -10,7 +10,8 @@ use super::layout_vocab::{
     LiveGraphMeta, apply_layout_visual_vocabulary, build_layout_visual_vocabulary, compute_column_bands, compute_grid_label_suppressions,
     compute_reading_order_and_rows, suppression_key,
 };
-use super::protrusions::{ProtrusionCompileCtx, compile_protrusion_grid_layout};
+pub use super::protrusions::ResolvedLayoutPanelMetrics;
+use super::protrusions::{ProtrusionCompileCtx, collect_resolved_panel_metrics, compile_protrusion_grid_layout};
 use super::shared_legend::{
     compute_freeform_shared_legend_rect, emit_shared_legend_primitives, prepare_layout_shared_legend, warn_if_shared_legend_overlaps_panels,
 };
@@ -195,6 +196,29 @@ pub(crate) fn compile_layout_scene_with_typography(
     doc: &ProjectDocument,
     typography: &ExportTypography,
 ) -> Result<ChartScene, ChartError> {
+    compile_layout_scene_internal(layout, doc, typography, None)
+}
+
+/// Resolve the exact drawn plot-area metrics for every [`LayoutItem::LiveGraph`] panel in `layout`,
+/// sharing the exact placement pipeline as [`compile_layout_scene`] (freeform + `align_plot_origins`,
+/// `protrusion_grid`, and `shared_legend` suppression; `CB-1721`).
+///
+/// # Errors
+/// Returns [`ChartError::InvalidSpec`] or [`ChartError::ResourceLimit`] when layout parameters are invalid.
+pub fn resolve_layout_panel_metrics(layout: &LayoutSheet, doc: &ProjectDocument) -> Result<Vec<ResolvedLayoutPanelMetrics>, ChartError> {
+    let mut metrics = Vec::new();
+    let _ = crate::scene::with_hover_meta_mode(crate::scene::HoverMetaMode::Disabled, || {
+        compile_layout_scene_internal(layout, doc, ExportTypography::bundled_only(), Some(&mut metrics))
+    })?;
+    Ok(metrics)
+}
+
+fn compile_layout_scene_internal(
+    layout: &LayoutSheet,
+    doc: &ProjectDocument,
+    typography: &ExportTypography,
+    panel_metrics_out: Option<&mut Vec<ResolvedLayoutPanelMetrics>>,
+) -> Result<ChartScene, ChartError> {
     layout.spec.validate_item_count().map_err(|err| ChartError::ResourceLimit { message: err.to_string() })?;
     if !matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1) && layout.spec.protrusion_grid.enabled {
         layout.spec.protrusion_grid.validate().map_err(|err| ChartError::InvalidSpec { message: err.to_string() })?;
@@ -208,9 +232,10 @@ pub(crate) fn compile_layout_scene_with_typography(
         .spec
         .items
         .iter()
-        .filter_map(|item| match item {
+        .enumerate()
+        .filter_map(|(item_index, item)| match item {
             LayoutItem::LiveGraph { id, graph_sheet_id, bounds_pt, .. } => {
-                Some(LiveGraphMeta { item_id: id.as_str(), graph_sheet_id, bounds: RectPt::from(*bounds_pt) })
+                Some(LiveGraphMeta { item_index, item_id: id.as_str(), graph_sheet_id, bounds: RectPt::from(*bounds_pt) })
             }
             _ => None,
         })
@@ -239,6 +264,7 @@ pub(crate) fn compile_layout_scene_with_typography(
                 visual_vocab: &visual_vocab,
                 typography,
             },
+            panel_metrics_out,
         );
     }
 
@@ -315,6 +341,11 @@ pub(crate) fn compile_layout_scene_with_typography(
     if layout.spec.align_plot_origins {
         let legacy_v1 = is_legacy_v1_layout(layout, doc);
         align_placed_panel_origins(&mut panels, &compiled_graphs, legacy_v1);
+    }
+
+    if let Some(metrics_out) = panel_metrics_out {
+        *metrics_out = collect_resolved_panel_metrics(&live_graph_metas, &panels, &compiled_graphs);
+        return Ok(scene);
     }
 
     let shared_legend_draw = if !is_legacy_layout && layout.spec.shared_legend.enabled {
@@ -682,6 +713,8 @@ fn emit_placed_panel(
             if !skipped_any {
                 append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
             }
+            let panel_plot_rect = transform_rect(sub.plot_rect_pt, panel.tx, panel.ty, panel.scale);
+            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), (panel.tx, panel.ty, panel.scale));
             let sub_points = std::mem::take(&mut sub.plotted_points);
             scene.plotted_points.reserve(sub_points.len());
             for mut p in sub_points {
@@ -722,6 +755,8 @@ fn emit_placed_panel(
             if !skipped_any {
                 append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
             }
+            let panel_plot_rect = transform_rect(sub.plot_rect_pt, panel.tx, panel.ty, panel.scale);
+            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), (panel.tx, panel.ty, panel.scale));
             scene.plotted_points.reserve(sub.plotted_points.len());
             for p in &sub.plotted_points {
                 scene.plotted_points.push(PlottedPointMeta {

@@ -139,6 +139,12 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let is_data = matches!(ctx.context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables);
     let clear_reason = (!is_data).then(|| command_disabled_reason_for_app(ctx.app, "ui.table.clear"));
 
+    let doc = ctx.app.document();
+    let paste_enabled = doc.active_sheet_id.as_ref().is_some_and(|id| {
+        (doc.data_sheet(id).is_some() || doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)
+    });
+    let paste_reason = (!paste_enabled).then(|| command_disabled_reason_for_app(ctx.app, "edit.paste"));
+
     let paste_sp_btn = b
         .ui_act_with(
             "toolbar.paste_special",
@@ -161,7 +167,7 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             IconId::ClipboardText,
             tr(locale, "menu.edit.paste"),
             "edit.paste",
-            UiActOpts::enabled(has_sheet).reason(need_sheet),
+            UiActOpts::enabled(paste_enabled).reason(paste_reason),
         )
         .split_with(paste_sp_btn);
     let copy_btn =
@@ -531,4 +537,64 @@ pub(super) fn sort_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
         b.cmd_opt("toolbar.sort.desc", tr(locale, "cmd.ui.table.sortRowsDesc"), "ui.table.sortRowsDesc", false, json!({}), None),
         b.cmd_opt("toolbar.sort.titles", tr(locale, "cmd.ui.table.sortByRowTitles"), "ui.table.sortByRowTitles", false, json!({}), None),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, GraphSheet, ProjectDocument, ResultSheet, SheetId,
+        TableArchetype,
+    };
+    use curvebook_engine::Session;
+
+    use crate::UiApp;
+    use crate::egui_shell::top_chrome::TopChromeLiveViews;
+    use crate::egui_shell::top_chrome::tier2_groups::{RibbonZonesInput, collect_ribbon_zones};
+
+    fn toolbar_paste_enabled(app: &UiApp) -> bool {
+        let zones = collect_ribbon_zones(RibbonZonesInput {
+            app,
+            modal_enabled: true,
+            has_pending_edit: false,
+            host_draws_menu_bar: false,
+            layout_dpi: 300,
+            live: TopChromeLiveViews::default(),
+            include_compact_help: false,
+        });
+        for group in zones.iter_all() {
+            for item in group.rows.iter().flatten() {
+                if item.action.widget_id == "toolbar.paste" {
+                    return item.action.enabled;
+                }
+            }
+        }
+        panic!("toolbar.paste button not found in tier2 groups");
+    }
+
+    #[test]
+    fn toolbar_paste_matches_edit_paste_enablement_across_sheet_kinds_cb1963() {
+        let mut doc = ProjectDocument::default();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col");
+        let ds = DataSheet::new("d1", "Data 1", TableArchetype::Column(col)).expect("ds");
+        let gs = GraphSheet::new_uninitialized_for_data("g1", &ds).expect("gs");
+        doc.add_data_sheet(ds).expect("add ds");
+        let spec = AnalysisSpec::new("r1", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+        let rs = ResultSheet::new(spec).expect("rs");
+        doc.add_result_sheet(rs).expect("add rs");
+        doc.add_graph_sheet(gs).expect("add gs");
+
+        doc.select_in_navigator(&SheetId::new("d1")).expect("select d1");
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        assert!(toolbar_paste_enabled(&app), "toolbar.paste must be enabled on unfrozen DataSheet");
+
+        app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "r1" })).expect("select r1");
+        assert!(!toolbar_paste_enabled(&app), "toolbar.paste must be disabled on ResultSheet");
+
+        app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "g1" })).expect("select g1");
+        assert!(toolbar_paste_enabled(&app), "toolbar.paste must be enabled on unfrozen GraphSheet");
+
+        app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "d1" })).expect("select d1");
+        app.execute_command("sheet.freeze", serde_json::json!({ "sheet_id": "d1" })).expect("freeze d1");
+        assert!(!toolbar_paste_enabled(&app), "toolbar.paste must be disabled on frozen DataSheet");
+    }
 }

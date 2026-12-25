@@ -11,10 +11,7 @@ use egui::{Color32, Id, Pos2, Rect};
 use crate::UiApp;
 use crate::egui_shell::canvas_view::CanvasViewEguiState;
 
-use super::{
-    CompositeSceneSpec, RasterRequestKey, ViewportGeometry, canvas_async_worker_stats, canvas_texture_slot_id, drag_preview,
-    raster_words_to_color_image,
-};
+use super::{CompositeSceneSpec, RasterRequestKey, ViewportGeometry, canvas_texture_slot_id, drag_preview, raster_words_to_color_image};
 
 /// Maximum UI-thread time budget (milliseconds) for synchronous dirty-rect partial patching.
 pub(super) const PARTIAL_PATCH_BUDGET_MS: f64 = 8.0;
@@ -30,6 +27,8 @@ struct CommittedCanvasScene {
     sheet_id: SheetId,
     mutation_seq: u64,
     scene: Arc<ChartScene>,
+    /// Measured duration (ms) of the full-viewport render that committed this texture, if known.
+    full_render_ms: Option<f64>,
     /// Measured cost per megapixel of the most recent partial patch on this slot, if any.
     last_patch_ms_per_mpx: Option<f64>,
 }
@@ -38,14 +37,28 @@ fn committed_scene_slot_id(slot_tag: &str) -> Id {
     Id::unique(("egui_shell.canvas_committed_scene", slot_tag))
 }
 
-/// Record the committed [`ChartScene`] currently displayed in `slot_tag`'s GPU texture.
-pub(super) fn record_committed_scene(ctx: &egui::Context, slot_tag: &str, sheet_id: &SheetId, mutation_seq: u64, scene: &Arc<ChartScene>) {
+/// Record the committed [`ChartScene`] currently displayed in `slot_tag`'s GPU texture after a
+/// full-viewport render, resetting any prior partial-patch rate (`CB-1575`).
+pub(super) fn record_committed_scene(
+    ctx: &egui::Context,
+    slot_tag: &str,
+    sheet_id: &SheetId,
+    mutation_seq: u64,
+    scene: &Arc<ChartScene>,
+    full_render_ms: Option<f64>,
+) {
     let slot_id = committed_scene_slot_id(slot_tag);
+    let sanitized_ms = full_render_ms.filter(|ms| ms.is_finite() && *ms > 0.0);
     ctx.data_mut(|d| {
-        let prev_rate = d.get_temp::<CommittedCanvasScene>(slot_id).filter(|c| c.sheet_id == *sheet_id).and_then(|c| c.last_patch_ms_per_mpx);
         d.insert_temp(
             slot_id,
-            CommittedCanvasScene { sheet_id: sheet_id.clone(), mutation_seq, scene: Arc::clone(scene), last_patch_ms_per_mpx: prev_rate },
+            CommittedCanvasScene {
+                sheet_id: sheet_id.clone(),
+                mutation_seq,
+                scene: Arc::clone(scene),
+                full_render_ms: sanitized_ms,
+                last_patch_ms_per_mpx: None,
+            },
         );
     });
 }
@@ -56,6 +69,12 @@ pub(super) fn clear_committed_scene(ctx: &egui::Context, slot_tag: &str) {
     ctx.data_mut(|d| {
         d.remove::<CommittedCanvasScene>(slot_id);
     });
+}
+
+#[cfg(test)]
+pub(super) fn committed_patch_rate_for_test(ctx: &egui::Context, slot_tag: &str) -> Option<f64> {
+    let slot_id = committed_scene_slot_id(slot_tag);
+    ctx.data(|d| d.get_temp::<CommittedCanvasScene>(slot_id)).and_then(|c| c.last_patch_ms_per_mpx)
 }
 
 /// Transform `rect_pt` into viewport device pixels through `view_affine`, expand by AA padding,
@@ -231,9 +250,9 @@ pub(super) fn try_apply_dirty_rect_patch(
             }
             #[allow(clippy::cast_precision_loss)]
             let area_frac = (dirty_area as f64) / (total_area as f64);
-            if let Some(stats) = canvas_async_worker_stats(ctx)
-                && stats.last_render_ms > 0.0
-                && stats.last_render_ms * area_frac > PARTIAL_PATCH_BUDGET_MS
+            if let Some(full_ms) = committed.full_render_ms
+                && full_ms > 0.0
+                && full_ms * area_frac > PARTIAL_PATCH_BUDGET_MS
             {
                 return false;
             }
@@ -261,6 +280,7 @@ pub(super) fn try_apply_dirty_rect_patch(
                 sheet_id: spec.sheet_id.clone(),
                 mutation_seq: req_key.mutation_seq,
                 scene: Arc::clone(spec.scene),
+                full_render_ms: committed.full_render_ms,
                 last_patch_ms_per_mpx: measured_rate,
             },
         );

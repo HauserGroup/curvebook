@@ -159,6 +159,7 @@ struct PdfPathGraphicsState {
     line_width_bits: Option<u64>,
     line_cap: Option<LineCap>,
     line_join: Option<LineJoin>,
+    miter_limit_set: bool,
     dash: Option<(curvebook_palette::LineDashStyle, u64)>,
 }
 
@@ -172,6 +173,7 @@ impl Default for PdfPathGraphicsState {
             line_width_bits: None,
             line_cap: None,
             line_join: None,
+            miter_limit_set: false,
             dash: None,
         }
     }
@@ -389,8 +391,10 @@ impl<'a> StreamCtx<'a, '_> {
         let need_w = self.path_state.line_width_bits != Some(w_bits);
         let need_cap = self.path_state.line_cap != Some(st.cap);
         let need_join = self.path_state.line_join != Some(st.join);
+        // PDF defaults miter limit to 10; emit `4 M` for miter joins to match SVG and raster (`CB-1783`).
+        let need_miter = st.join == LineJoin::Miter && !self.path_state.miter_limit_set;
 
-        if need_color || need_w || need_cap || need_join {
+        if need_color || need_w || need_cap || need_join || need_miter {
             let mut wrote_any = false;
             if need_color {
                 write_stroke_color(&mut self.buf, st.color, self.color_space);
@@ -429,6 +433,14 @@ impl<'a> StreamCtx<'a, '_> {
                 };
                 let _ = write!(self.buf, "{join_code} j");
                 self.path_state.line_join = Some(st.join);
+                wrote_any = true;
+            }
+            if need_miter {
+                if wrote_any {
+                    self.buf.push(' ');
+                }
+                self.buf.push_str("4 M");
+                self.path_state.miter_limit_set = true;
             }
             self.buf.push('\n');
         }
@@ -679,7 +691,7 @@ impl<'a> StreamCtx<'a, '_> {
                     self.check_raw_stream_budget()?;
                 }
                 PreparedPdfSegment::Outlined { glyphs, actual_text, width_pt } => {
-                    self.emit_prepared_outlined_segment(glyphs, actual_text, *width_pt, span_size, state)?;
+                    self.emit_prepared_outlined_segment(glyphs, actual_text, *width_pt, state)?;
                     self.check_raw_stream_budget()?;
                 }
             }
@@ -769,7 +781,6 @@ impl<'a> StreamCtx<'a, '_> {
         glyphs: &[PositionedGlyphOutline],
         actual_text: &str,
         width_pt: f64,
-        span_size: f64,
         state: &mut SelectableTextState,
     ) -> Result<(), PdfError> {
         // Close any active `BT ... ET` and outer alpha `q ... Q` before emitting vector glyph outlines.
@@ -785,8 +796,7 @@ impl<'a> StreamCtx<'a, '_> {
         };
         let tagged = self.begin_actual_text_span(actual_text);
         for glyph in glyphs {
-            let glyph_size = effective_outlined_glyph_size_pt(glyph, span_size);
-            self.emit_single_outlined_glyph(glyph, state.base_color, glyph_size, &xform)?;
+            self.emit_single_outlined_glyph(glyph, state.base_color, &xform)?;
         }
         if tagged {
             self.end_actual_text_span();
@@ -840,8 +850,7 @@ impl<'a> StreamCtx<'a, '_> {
             let logical_line: String = line.spans.iter().map(|s| s.text.as_str()).collect();
             let tagged = self.begin_actual_text_span(&logical_line);
             for glyph in &outlines {
-                let glyph_size = effective_outlined_glyph_size_pt(glyph, text.font_size_pt);
-                self.emit_single_outlined_glyph(glyph, text.color, glyph_size, &xform)?;
+                self.emit_single_outlined_glyph(glyph, text.color, &xform)?;
             }
             if tagged {
                 self.end_actual_text_span();
@@ -873,7 +882,6 @@ impl<'a> StreamCtx<'a, '_> {
         &mut self,
         glyph: &PositionedGlyphOutline,
         default_color: Rgba8,
-        font_size_pt: f64,
         xform: &TextOutlineTransform,
     ) -> Result<(), PdfError> {
         if glyph.commands.is_empty() {
@@ -884,20 +892,14 @@ impl<'a> StreamCtx<'a, '_> {
             return Ok(());
         }
 
-        let has_close = glyph.commands.iter().any(|c| matches!(c, GlyphOutlineCmd::Close));
+        // All emitted glyph contours are closed filled outlines (`CB-1788`).
         self.buf.push_str("q\n");
         if color.a < 255 {
             self.used.gs_both.insert(color.a);
             let _ = writeln!(self.buf, "/GSa{:03} gs", color.a);
         }
-        if has_close {
-            write_fill_color(&mut self.buf, color, self.color_space);
-            self.buf.push('\n');
-        } else {
-            let stroke_w = checked_pdf_scalar((font_size_pt * 0.08).max(0.4), "outlined glyph stroke width")?;
-            write_stroke_color(&mut self.buf, color, self.color_space);
-            let _ = writeln!(self.buf, " {} w 1 J 1 j", f3(stroke_w));
-        }
+        write_fill_color(&mut self.buf, color, self.color_space);
+        self.buf.push('\n');
 
         let mut cur_scene = PointPt::new(0.0, 0.0);
         let mut start_scene = cur_scene;
@@ -958,7 +960,7 @@ impl<'a> StreamCtx<'a, '_> {
             self.check_raw_stream_budget()?;
         }
 
-        self.buf.push_str(if has_close { "f\nQ\n" } else { "S\nQ\n" });
+        self.buf.push_str("f\nQ\n");
         Ok(())
     }
 
@@ -1078,16 +1080,12 @@ impl TextOutlineTransform {
     }
 }
 
-fn effective_outlined_glyph_size_pt(glyph: &PositionedGlyphOutline, fallback_size_pt: f64) -> f64 {
-    if glyph.font_size_pt.is_finite() && glyph.font_size_pt > 0.0 { glyph.font_size_pt } else { fallback_size_pt }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn open_contour_outlined_glyph_uses_scaled_glyph_font_size_with_fallback() {
+    fn miter_join_emits_miter_limit_4_and_outlined_glyphs_always_fill() {
         let options = PdfExportOptions::default();
         let typography = ExportTypography::default();
         let embedded = EmbeddedPdfFonts::empty();
@@ -1118,6 +1116,16 @@ mod tests {
             path_group_clip: None,
             path_state: PdfPathGraphicsState::default(),
         };
+        let mut path = Path2D::new();
+        path.commands.push(PathCmd::MoveTo(PointPt::new(10.0, 10.0)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(20.0, 80.0)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(22.0, 10.0)));
+        let miter_stroke = StrokePaint { join: LineJoin::Miter, ..StrokePaint::solid(Rgba8::BLACK, 2.0) };
+        ctx.emit_path(&path, None, Some(miter_stroke), None).expect("emit miter path");
+        ctx.close_path_group();
+        assert!(ctx.buf.contains("0 j 4 M\n"), "miter join must set PDF miter limit 4:\n{}", ctx.buf);
+
+        ctx.buf.clear();
         let mut state = SelectableTextState {
             anchor_pt: PointPt::new(10.0, 40.0),
             base_color: Rgba8::BLACK,
@@ -1137,38 +1145,27 @@ mod tests {
             in_text_block: false,
             pending_underlines: Vec::new(),
         };
-        let open_cmds = vec![GlyphOutlineCmd::MoveTo { x_pt: 0.0, y_pt: 0.0 }, GlyphOutlineCmd::LineTo { x_pt: 5.0, y_pt: 8.0 }];
-        let glyphs = vec![
-            PositionedGlyphOutline {
-                codepoint: '2',
-                origin_x_pt: 0.0,
-                origin_y_pt: 0.0,
-                advance_x_pt: 6.0,
-                color: None,
-                commands: open_cmds.clone(),
-                font_cache_id: 0,
-                glyph_id: 0,
-                font_size_pt: 12.0,
-                synthetic_slant: false,
-                underlined: false,
-            },
-            PositionedGlyphOutline {
-                codepoint: 'x',
-                origin_x_pt: 6.0,
-                origin_y_pt: 0.0,
-                advance_x_pt: 10.0,
-                color: None,
-                commands: open_cmds,
-                font_cache_id: 0,
-                glyph_id: 0,
-                font_size_pt: 0.0,
-                synthetic_slant: false,
-                underlined: false,
-            },
+        let closed_cmds = vec![
+            GlyphOutlineCmd::MoveTo { x_pt: 0.0, y_pt: 0.0 },
+            GlyphOutlineCmd::LineTo { x_pt: 5.0, y_pt: 0.0 },
+            GlyphOutlineCmd::LineTo { x_pt: 5.0, y_pt: 8.0 },
+            GlyphOutlineCmd::Close,
         ];
-        ctx.emit_prepared_outlined_segment(&glyphs, "2x", 16.0, 20.0, &mut state).expect("emit prepared outlined segment");
-        // 12.0 * 0.08 = 0.96 w for the scaled superscript glyph; 20.0 * 0.08 = 1.6 w for the zero-size fallback.
-        assert!(ctx.buf.contains(" 0.96 w "), "expected scaled 12pt glyph stroke width 0.96 w:\n{}", ctx.buf);
-        assert!(ctx.buf.contains(" 1.6 w "), "expected fallback 20pt glyph stroke width 1.6 w:\n{}", ctx.buf);
+        let glyphs = vec![PositionedGlyphOutline {
+            codepoint: 'x',
+            origin_x_pt: 0.0,
+            origin_y_pt: 0.0,
+            advance_x_pt: 6.0,
+            color: None,
+            commands: closed_cmds,
+            font_cache_id: 0,
+            glyph_id: 0,
+            font_size_pt: 12.0,
+            synthetic_slant: false,
+            underlined: false,
+        }];
+        ctx.emit_prepared_outlined_segment(&glyphs, "x", 6.0, &mut state).expect("emit outlined glyph");
+        assert!(ctx.buf.contains("f\nQ\n"), "outlined glyphs must fill:\n{}", ctx.buf);
+        assert!(!ctx.buf.contains("S\nQ\n"), "outlined glyphs must not stroke:\n{}", ctx.buf);
     }
 }

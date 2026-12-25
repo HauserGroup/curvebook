@@ -3,6 +3,30 @@
 use curvebook_doc::{ChecklistItem, ChecklistStatus, ResultSheet, ResultTabKind, SheetId};
 use serde::{Deserialize, Serialize};
 
+/// Match `needle` inside lowercase `haystack` with ASCII word boundaries on both ends when the
+/// needle starts/ends with an ASCII alphanumeric character (`CB-1939`: prevents `"ties"` matching `"probabilities"`).
+fn contains_keyword_bounded(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    if n_bytes.is_empty() || n_bytes.len() > bytes.len() {
+        return false;
+    }
+    let check_left = n_bytes.first().is_some_and(u8::is_ascii_alphanumeric);
+    let check_right = n_bytes.last().is_some_and(u8::is_ascii_alphanumeric);
+    let mut start = 0usize;
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
+        let pos = start + rel;
+        let end = pos + n_bytes.len();
+        let left_ok = !check_left || pos == 0 || !bytes.get(pos - 1).is_some_and(u8::is_ascii_alphanumeric);
+        let right_ok = !check_right || end == bytes.len() || !bytes.get(end).is_some_and(u8::is_ascii_alphanumeric);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
 /// Whether a [`ChecklistStatus::Info`] item reports an inconclusive check or small-sample/asymptotic limitation.
 #[must_use]
 pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
@@ -33,7 +57,7 @@ pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
         "normality test",
     ]
     .iter()
-    .any(|kw| combined.contains(kw))
+    .any(|kw| contains_keyword_bounded(&combined, kw))
 }
 
 /// Default canonical shortcut for `ui.editParams.open` (`Change Analysis Parameters...`).
@@ -580,8 +604,12 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
 fn extract_bracketed_dataset_name(row_label: &str) -> Option<&str> {
     let trimmed = row_label.trim();
     let without_close = trimmed.strip_suffix(']')?;
-    let open_idx = without_close.rfind('[')?;
-    let name = without_close.get(open_idx + 1..)?.trim();
+    let name = if let Some(inner) = without_close.strip_prefix('[') {
+        inner.trim()
+    } else {
+        let open_idx = without_close.find(" [")?;
+        without_close.get(open_idx + 2..)?.trim()
+    };
     (!name.is_empty()).then_some(name)
 }
 
@@ -592,6 +620,15 @@ fn extract_bracketed_dataset_name(row_label: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cb_1572_bracketed_dataset_name_preserves_nested_brackets() {
+        assert_eq!(extract_bracketed_dataset_name("Top [Drug [10 uM]]"), Some("Drug [10 uM]"));
+        assert_eq!(extract_bracketed_dataset_name("LogEC50 [Control]"), Some("Control"));
+        assert_eq!(extract_bracketed_dataset_name("[Cohort [A]]"), Some("Cohort [A]"));
+        assert_eq!(extract_bracketed_dataset_name("Top []"), None);
+        assert_eq!(extract_bracketed_dataset_name("No brackets"), None);
+    }
 
     #[test]
     fn row_oriented_nl_ambiguity_banner_names_datasets_not_confidence_interval_header() {
@@ -704,5 +741,26 @@ mod tests {
         assert_eq!(de.severity, ChecklistStatus::Info);
         assert_ne!(de.limitation_note, en.limitation_note);
         assert!(de.limitation_note.contains("Kontrolle"));
+    }
+
+    #[test]
+    fn cb_1939_probabilities_word_does_not_match_ties_keyword() {
+        let binomial_info = ChecklistItem {
+            assumption: String::from("Exact binomial probabilities"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: None,
+            explanation: String::from("Exact two-sided probabilities were computed under the binomial distribution."),
+            remediation: None,
+        };
+        assert!(!is_inconclusive_info_item(&binomial_info));
+
+        let real_ties = ChecklistItem {
+            assumption: String::from("Rank ties"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: None,
+            explanation: String::from("Ties detected in ranks; asymptotic approximation applied."),
+            remediation: None,
+        };
+        assert!(is_inconclusive_info_item(&real_ties));
     }
 }

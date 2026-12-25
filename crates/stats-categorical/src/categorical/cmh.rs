@@ -750,10 +750,7 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
     out.tabs.push(strata_tab.build());
 
     // Checklist items.
-    let fmt_p_clause = |p: f64| {
-        let s = p_fmt.format_p(p);
-        if s.starts_with('<') || s.starts_with('>') { format!("P {s}") } else { format!("P = {s}") }
-    };
+    let fmt_p_clause = |p: f64| curvebook_stats_core::common::format_p_clause_from_str("P", &p_fmt.format_p(p));
     out.checklist.push(checklist_item(
         "Conditional independence (CMH test)",
         ChecklistStatus::Info,

@@ -267,8 +267,9 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
     push_auc_scalars(&mut sheet.scalars, &outcomes);
     sheet.analyzable_data = Some(build_auc_analyzable_sheet(analysis, &outcomes)?);
     sheet.checklist = build_auc_checklist(&outcomes, spec, non_numeric_x_rows);
-    let analyzed: usize = outcomes.iter().filter_map(|o| o.outcome.as_ref().ok()).map(|e| e.result.n_points).sum();
-    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, analyzed, false));
+    let succeeded_cols: Vec<usize> = outcomes.iter().filter(|o| o.outcome.is_ok()).map(|o| o.ds_idx).collect();
+    let x_window = (spec.x_min.is_some() || spec.x_max.is_some()).then_some((spec.x_min, spec.x_max));
+    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, None, Some(&succeeded_cols), x_window, false));
     Ok(sheet)
 }
 
@@ -1246,7 +1247,7 @@ fn push_bridged_rows_checklist_item(items: &mut Vec<ChecklistItem>, outcomes: &[
     });
 }
 
-pub(super) fn format_compact_f64(value: f64) -> String {
+pub(crate) fn format_compact_f64(value: f64) -> String {
     let v = normalize_zero(value);
     if !v.is_finite() {
         return format!("{v}");

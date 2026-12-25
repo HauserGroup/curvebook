@@ -63,6 +63,11 @@ pub(super) fn render_unsaved_modal(
                     "dialog.unsaved.new_project_prompt",
                     "You have unsaved changes. Save before creating a new project?",
                 ),
+                UnsavedChangesPromptContext::InstantiateTemplate => crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.unsaved.new_project_prompt",
+                    "You have unsaved changes. Save before replacing the current project with a template?",
+                ),
                 UnsavedChangesPromptContext::OpenExample { .. } => crate::i18n::tr_or_fallback(
                     locale,
                     "dialog.unsaved.open_example_prompt",
@@ -303,47 +308,6 @@ pub(super) fn render_write_conflict_modal(
 // 3. Find & Replace Modal
 // ============================================================================
 
-fn query_can_match_number_ascii(query_lower: &str) -> bool {
-    query_lower.bytes().all(|b| matches!(b, b'0'..=b'9' | b'.' | b',' | b'+' | b'-' | b'e' | b'n' | b'a' | b'i' | b'f'))
-}
-
-fn cell_matches_find_previous(
-    cell: &curvebook_doc::Cell,
-    query_cmp: &str,
-    match_case: bool,
-    match_entire_cell: bool,
-    can_match_num: bool,
-    locale_preset: &crate::i18n::LocalePreset,
-    scratch: &mut String,
-) -> bool {
-    match &cell.value {
-        curvebook_doc::CellValue::Empty => false,
-        curvebook_doc::CellValue::Number(v) => {
-            if !can_match_num || !v.is_finite() {
-                return false;
-            }
-            scratch.clear();
-            let clean = if *v == 0.0 { 0.0 } else { *v };
-            let _ = std::fmt::Write::write_fmt(scratch, format_args!("{clean}"));
-            if locale_preset.decimal_separator != '.' {
-                *scratch = scratch.replace('.', &locale_preset.decimal_separator.to_string());
-            }
-            if !match_case {
-                *scratch = scratch.to_lowercase();
-            }
-            if match_entire_cell { scratch.as_str() == query_cmp } else { scratch.contains(query_cmp) }
-        }
-        curvebook_doc::CellValue::Text(s) => {
-            if match_case {
-                if match_entire_cell { s.as_str() == query_cmp } else { s.contains(query_cmp) }
-            } else {
-                *scratch = s.to_lowercase();
-                if match_entire_cell { scratch.as_str() == query_cmp } else { scratch.contains(query_cmp) }
-            }
-        }
-    }
-}
-
 fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiState, intents: &mut PendingUiIntents) {
     let find_query = state.find_replace.find_query.as_str();
     if find_query.is_empty() {
@@ -365,9 +329,9 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
     let match_case = state.find_replace.match_case;
     let match_entire_cell = state.find_replace.match_entire_cell;
     let query_lower = find_query.to_lowercase();
-    let can_match_num = query_can_match_number_ascii(&query_lower);
-    let query_cmp: &str = if match_case { find_query } else { &query_lower };
     let locale_preset = &app.locale_preset;
+    let can_match_num = crate::egui_shell::intents::query_can_match_number(&query_lower, locale_preset);
+    let query_cmp: &str = if match_case { find_query } else { &query_lower };
     let x_is_generated_seq = matches!(
         &ds.archetype,
         curvebook_doc::TableArchetype::Xy(xy) if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
@@ -385,8 +349,7 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
         app.grid.active_cell_for_sheet(&ds_id).map(|ac| (ac.row, true, ac.col, ac.subcol))
     };
 
-    let mut scratch = String::with_capacity(64);
-    let mut scan_row_rev =
+    let scan_row_rev =
         |r: usize, upper_excl: Option<(usize, bool, usize, usize)>, lower_incl: Option<(usize, bool, usize, usize)>| -> Option<MatchTarget> {
             for c in (0..cols).rev() {
                 let subcols = col_subcols.get(c).copied().unwrap_or(1);
@@ -398,7 +361,9 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
                     let Some(cell) = ds.archetype.data_cell(curvebook_doc::CellCoord::new(r, c, s)) else {
                         continue;
                     };
-                    if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset, &mut scratch) {
+                    if crate::egui_shell::intents::match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset)
+                        .is_some()
+                    {
                         return Some(MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) });
                     }
                 }
@@ -416,7 +381,9 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
                     let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
                         continue;
                     };
-                    if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset, &mut scratch) {
+                    if crate::egui_shell::intents::match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset)
+                        .is_some()
+                    {
                         return Some(MatchTarget::XCell { row: r, subcol: xs });
                     }
                 }

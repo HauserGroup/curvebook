@@ -24,7 +24,8 @@ use crate::solver::inference::{
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
     MAX_FIT_FREE_PARAMETERS, ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, build_observations_with_source, check_fit_abort,
-    collect_column_title_values, obs_replicate_count, obs_ss_within, rules_for_dataset, try_alloc_square_f64_matrix, uses_replicate_summary_moments,
+    collect_column_title_values, find_rule_for_param, obs_replicate_count, obs_ss_within, rules_for_dataset, try_alloc_square_f64_matrix,
+    uses_replicate_summary_moments,
 };
 use crate::solver::lm::{LmRunOutput, solve_with_warm_start};
 use crate::solver::poly::PreparedCenteredPoly;
@@ -399,10 +400,16 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     if n_d < min_d {
         return Err(FitError::InsufficientData { required: min_d, actual: n_d });
     }
-    let centered = if seed_override.is_none() { crate::solver::poly::prepare_centered_solve(model, &ds_layout, &ds_obs, ds_slice) } else { None };
+    let centered = crate::solver::poly::prepare_centered_solve(model, &ds_layout, &ds_obs, ds_slice);
     let active_model: &dyn ParametricModel = centered.as_ref().map_or(model, |c| &c.ctx.model);
     let active_layout: &ParameterLayout = centered.as_ref().map_or(&ds_layout, |c| &c.c_layout);
-    let init_u: Vec<f64> = seed_override.map_or_else(|| active_layout.u_init(), |s| active_layout.theta_to_u(s));
+    let init_u: Vec<f64> = match (seed_override, centered.as_ref()) {
+        (Some(seed), Some(c)) => {
+            c.ctx.raw_to_centered_theta(seed).map_or_else(|| active_layout.u_init(), |theta_c| active_layout.theta_to_u(&theta_c))
+        }
+        (Some(seed), None) => active_layout.theta_to_u(seed),
+        (None, _) => active_layout.u_init(),
+    };
 
     let mut lm_out = match config.method {
         FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. } => {
@@ -533,7 +540,9 @@ pub(in crate::solver) fn solve_single_dataset_unit(
 
 fn classify_recoverable_dataset_error(err: &FitError) -> Option<(FitStatus, String)> {
     match err {
-        FitError::EmptyInput | FitError::InsufficientData { .. } => Some((FitStatus::InsufficientData, err.to_string())),
+        FitError::EmptyInput | FitError::InsufficientData { .. } | FitError::InsufficientNumericColumns { .. } => {
+            Some((FitStatus::InsufficientData, err.to_string()))
+        }
         FitError::ImpossibleWeights { .. } => Some((FitStatus::ImpossibleWeights, err.to_string())),
         FitError::BadInitialValues { .. } => Some((FitStatus::BadInitialValues, err.to_string())),
         FitError::DslEvalError { .. } | FitError::OdeIntegrationFailed { .. } | FitError::ImplicitSolveFailed { .. } | FitError::Math(_) => {
@@ -542,7 +551,7 @@ fn classify_recoverable_dataset_error(err: &FitError) -> Option<(FitStatus, Stri
         FitError::UnknownEquation { .. }
         | FitError::InvalidParameter { .. }
         | FitError::IncompatibleTable { .. }
-        | FitError::RequiresRawReplicates
+        | FitError::RequiresRawReplicates { .. }
         | FitError::UnsupportedSubcolumnMode { .. }
         | FitError::DslCompileError { .. }
         | FitError::ExplicitVmBudgetExceeded { .. }
@@ -1248,7 +1257,7 @@ fn collect_independent_fixed_constants(
         if entries.is_empty() {
             continue;
         }
-        let explicit_rule = config.parameter_rules.iter().find(|r| r.name.eq_ignore_ascii_case(pname));
+        let explicit_rule = find_rule_for_param(&config.parameter_rules, model.param_names(), pname);
         let is_global_constant_rule = match explicit_rule.map(|r| &r.scope) {
             Some(ParameterScope::Constant(_) | ParameterScope::HookedConstant(_)) => true,
             Some(ParameterScope::PerDatasetConstant(_) | ParameterScope::ColumnTitleConstant) => false,

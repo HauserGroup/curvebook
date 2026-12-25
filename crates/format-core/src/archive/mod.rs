@@ -31,12 +31,12 @@ pub use streaming::{
     parse_bounded_json_outcome, parse_streamed_document_outcome,
 };
 pub use unpacked::{
-    ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in, is_unpacked_project_dir, is_unpacked_project_dir_in,
-    open_project_unpacked_dir, open_project_unpacked_dir_in, open_project_unpacked_dir_in_with_warnings,
-    open_project_unpacked_dir_in_with_warnings_and_bytes, open_project_unpacked_dir_in_with_warnings_and_fingerprint,
-    open_project_unpacked_dir_with_warnings, open_project_unpacked_dir_with_warnings_and_bytes,
-    open_project_unpacked_dir_with_warnings_and_fingerprint, save_project_unpacked_dir, save_project_unpacked_dir_in,
-    save_project_unpacked_dir_in_with_hook,
+    UnpackedSaveOutcome, capture_unpacked_project_fingerprint, capture_unpacked_project_fingerprint_in, ensure_existing_unpacked_dir_not_newer,
+    ensure_existing_unpacked_dir_not_newer_in, is_unpacked_project_dir, is_unpacked_project_dir_in, open_project_unpacked_dir,
+    open_project_unpacked_dir_in, open_project_unpacked_dir_in_with_warnings, open_project_unpacked_dir_in_with_warnings_and_bytes,
+    open_project_unpacked_dir_in_with_warnings_and_fingerprint, open_project_unpacked_dir_with_warnings,
+    open_project_unpacked_dir_with_warnings_and_bytes, open_project_unpacked_dir_with_warnings_and_fingerprint, save_project_unpacked_dir,
+    save_project_unpacked_dir_guarded, save_project_unpacked_dir_in, save_project_unpacked_dir_in_guarded, save_project_unpacked_dir_in_with_hook,
 };
 pub use validation::{
     detect_dependency_cycles, sanitize_circular_hooks, validate_data_sheet_floats, validate_project_document,

@@ -109,7 +109,6 @@ pub struct AnovaModalEguiState {
     pub show_method_reference: bool,
     pub method_reference_focus: Option<super::ui_kit::MethodReferenceDrillUp>,
     pub last_resolved_banner: String,
-    pub saved_default_spec: Option<AnalysisSpec>,
     pub open_session_sheet_id: Option<String>,
     pub selected_pairs_filter: String,
     pub selected_pairs_cache: Option<SelectedPairsFilterCache>,
@@ -126,7 +125,6 @@ impl Default for AnovaModalEguiState {
             show_method_reference: false,
             method_reference_focus: None,
             last_resolved_banner: String::new(),
-            saved_default_spec: None,
             open_session_sheet_id: None,
             selected_pairs_filter: String::new(),
             selected_pairs_cache: None,
@@ -227,7 +225,7 @@ pub fn render_one_way_anova_modal(
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
 
-    sync_modal_state_from_app(ctx, app, state, result_sheet_id, spec, intents);
+    sync_modal_state_from_app(ctx, app, state, result_sheet_id, spec);
 
     let locale = normalize_locale(&app.locale);
     let screen_rect = ctx.content_rect();
@@ -351,14 +349,7 @@ fn compute_modal_dimensions(screen_rect: Rect) -> (f32, f32) {
     (target_w, target_h)
 }
 
-fn sync_modal_state_from_app(
-    ctx: &Context,
-    app: &UiApp,
-    state: &mut AnovaModalEguiState,
-    result_sheet_id: &SheetId,
-    spec: &AnalysisSpec,
-    intents: &mut PendingUiIntents,
-) {
+fn sync_modal_state_from_app(ctx: &Context, app: &UiApp, state: &mut AnovaModalEguiState, result_sheet_id: &SheetId, spec: &AnalysisSpec) {
     let ep = &app.canvas_dialogs.edit_params;
     let key_last_ep_tab = Id::unique("anova_modal.last_ep_tab");
     let is_create_mode = app.document().result_sheet(result_sheet_id).is_none();
@@ -378,12 +369,6 @@ fn sync_modal_state_from_app(
                 &spec.kind,
                 AnalysisKind::OneWayAnova(a) if is_non_default_secondary_post_hoc_method(a.multiplicity.method)
             );
-        if is_create_mode && let Some(saved) = &state.saved_default_spec {
-            let applied = super::stats_modals::apply_saved_default_to_create_spec(app.document(), spec, saved);
-            if applied != *spec {
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
-            }
-        }
         let rm_tab_enabled = ep.paired_or_matched && ep.assume_gaussian;
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
             state.active_tab = if !rm_tab_enabled && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
@@ -428,14 +413,14 @@ fn handle_modal_keyboard(
         return;
     }
 
-    let next_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
-        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown);
     let prev_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp);
-    if next_shortcut {
-        step_enabled_tab(ep, state, 1, intents);
-    } else if prev_shortcut {
+    let next_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown);
+    if prev_shortcut {
         step_enabled_tab(ep, state, -1, intents);
+    } else if next_shortcut {
+        step_enabled_tab(ep, state, 1, intents);
     }
 }
 
@@ -495,16 +480,6 @@ fn render_modal_tab_strip(
     {
         state.active_tab = tab;
         intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.legacy_id().to_owned() });
-    }
-    let tab_focused = form.ui.ctx().memory(|mem| mem.focused()).is_some_and(|focused_id| {
-        form.meta.entries.iter().rev().take(tab_specs.len()).any(|e| e.widget_id.starts_with("edit.tab.") && e.egui_id == focused_id)
-    });
-    if tab_focused {
-        if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowRight) {
-            step_enabled_tab(ep, state, 1, intents);
-        } else if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowLeft) {
-            step_enabled_tab(ep, state, -1, intents);
-        }
     }
 }
 

@@ -4,7 +4,7 @@ use super::vello_backend::{
 };
 use super::{
     ChartScene, ClipRectPx, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderOptions, RenderTargetSpec,
-    render_scene, render_scene_viewport, render_scene_with_options,
+    render_scene, render_scene_with_options, render_viewport_words,
 };
 use curvebook_chart::{
     FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
@@ -476,16 +476,17 @@ fn viewport_render_matches_cropped_full_scene_render() {
     // Viewport render of the [120..280, 80..200] sub-region at identical 4 px/pt scale.
     let (ox, oy, vw, vh) = (120u32, 80u32, 160u32, 120u32);
     let view_affine = [4.0, 0.0, 0.0, 4.0, -f64::from(ox), -f64::from(oy)];
-    let vp = render_scene_viewport(&scene, vw, vh, view_affine, CanvasPreviewFilter::Normal).expect("viewport render");
+    let vp = render_viewport_words(&scene, vw, vh, view_affine, CanvasPreviewFilter::Normal).expect("viewport render");
 
     let mut max_channel_diff = 0u8;
     let mut off_by_one_pixels = 0usize;
+    let vp_bytes = vp.as_rgba_bytes();
     for y in 0..vh {
         let full_row_start = (((oy + y) as usize) * 400 + (ox as usize)) * 4;
         let vp_row_start = ((y as usize) * (vw as usize)) * 4;
         let row_bytes = (vw as usize) * 4;
         let full_row = full.rgba.get(full_row_start..full_row_start + row_bytes).expect("full row");
-        let vp_row = vp.rgba.get(vp_row_start..vp_row_start + row_bytes).expect("vp row");
+        let vp_row = vp_bytes.get(vp_row_start..vp_row_start + row_bytes).expect("vp row");
         for (a, b) in full_row.as_chunks::<4>().0.iter().zip(vp_row.as_chunks::<4>().0.iter()) {
             if a != b {
                 off_by_one_pixels += 1;
@@ -513,17 +514,17 @@ fn viewport_render_at_1600_percent_zoom_stays_within_memory_budget() {
         clip: None,
     });
     let view_affine = [16.0, 0.0, 0.0, 16.0, -1_500.0, -1_200.0];
-    let img_a = render_scene_viewport(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport a");
-    let img_b = render_scene_viewport(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport b");
-    assert_eq!(img_a.rgba.len(), 800 * 600 * 4);
-    assert_eq!(img_a.rgba, img_b.rgba, "1600% viewport render must be deterministic");
-    let blue_pixels = img_a.rgba.as_chunks::<4>().0.iter().filter(|px| px[2] > 180 && px[0] < 60).count();
+    let img_a = render_viewport_words(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport a");
+    let img_b = render_viewport_words(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport b");
+    assert_eq!(img_a.as_rgba_bytes().len(), 800 * 600 * 4);
+    assert_eq!(img_a.pixels, img_b.pixels, "1600% viewport render must be deterministic");
+    let blue_pixels = img_a.as_rgba_bytes().as_chunks::<4>().0.iter().filter(|px| px[2] > 180 && px[0] < 60).count();
     assert!(blue_pixels > 10_000, "expected zoomed-in rect ink inside 1600% viewport, got {blue_pixels}");
 
     // Oversized viewport targets must still be rejected cleanly without OOM.
-    let err_dim = render_scene_viewport(&scene, MAX_RASTER_DIM_PX + 1, 64, view_affine, CanvasPreviewFilter::Normal);
+    let err_dim = render_viewport_words(&scene, MAX_RASTER_DIM_PX + 1, 64, view_affine, CanvasPreviewFilter::Normal);
     assert!(matches!(err_dim, Err(RenderError::InvalidTarget { .. })));
-    let err_budget = render_scene_viewport(&scene, 10_000, 10_000, view_affine, CanvasPreviewFilter::Normal);
+    let err_budget = render_viewport_words(&scene, 10_000, 10_000, view_affine, CanvasPreviewFilter::Normal);
     assert!(matches!(err_budget, Err(RenderError::InvalidTarget { .. })));
 }
 
@@ -740,9 +741,9 @@ fn off_clip_primitives_are_culled_and_long_polylines_clip_before_vello() {
 
     // Viewport focused on doc [150..220, 95..155] at 400% zoom (4 px/pt -> 280 x 240 px).
     let view_affine = [4.0, 0.0, 0.0, 4.0, -600.0, -380.0];
-    let img_vis = render_scene_viewport(&visible_only, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("visible-only render");
-    let img_all = render_scene_viewport(&with_offclip, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("with-offclip render");
-    assert_eq!(img_vis.rgba, img_all.rgba, "culled off-clip primitives must not alter viewport pixels");
+    let img_vis = render_viewport_words(&visible_only, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("visible-only render");
+    let img_all = render_viewport_words(&with_offclip, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("with-offclip render");
+    assert_eq!(img_vis.pixels, img_all.pixels, "culled off-clip primitives must not alter viewport pixels");
 
     // 5. Long polyline rendered through zoomed viewport matches the cropped full-scene render.
     let mut poly_scene = ChartScene::new("poly-vp", "PolyVP", 200.0, 100.0, Some(Rgba8::WHITE));
@@ -760,14 +761,15 @@ fn off_clip_primitives_are_culled_and_long_polylines_clip_before_vello() {
     });
     let full_poly = render_scene(&poly_scene, RenderTargetSpec { width_px: 400, height_px: 200, dpi: 144 }).expect("full poly");
     // Crop [140..260, 40..160] at 2 px/pt.
-    let vp_poly = render_scene_viewport(&poly_scene, 120, 120, [2.0, 0.0, 0.0, 2.0, -140.0, -40.0], CanvasPreviewFilter::Normal).expect("vp poly");
+    let vp_poly = render_viewport_words(&poly_scene, 120, 120, [2.0, 0.0, 0.0, 2.0, -140.0, -40.0], CanvasPreviewFilter::Normal).expect("vp poly");
+    let vp_poly_bytes = vp_poly.as_rgba_bytes();
     let mut max_diff = 0u8;
     for y in 0..120u32 {
         for x in 0..120u32 {
             let fi = (((40 + y) * 400 + (140 + x)) * 4) as usize;
             let vi = ((y * 120 + x) * 4) as usize;
             for c in 0..4 {
-                max_diff = max_diff.max(full_poly.rgba[fi + c].abs_diff(vp_poly.rgba[vi + c]));
+                max_diff = max_diff.max(full_poly.rgba[fi + c].abs_diff(vp_poly_bytes[vi + c]));
             }
         }
     }
@@ -1057,13 +1059,17 @@ fn small_text_snapping_aligns_subpixel_y_preserves_pan_and_skips_rotated_or_larg
 
     // Whole-pixel pan invariance: viewport tx=0.0 vs tx=17.0 shifts pixels by exactly 17 px.
     let pan_scene = make_label_scene(10.3, 20.2);
-    let vp_0 = render_scene_viewport(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=0");
-    let vp_17 = render_scene_viewport(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 17.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=17");
+    let vp_0 = render_viewport_words(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=0");
+    let vp_17 = render_viewport_words(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 17.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=17");
     for y in 0..40usize {
         for x in 0..(140 - 17) {
             let idx0 = (y * 140 + x) * 4;
             let idx17 = (y * 140 + (x + 17)) * 4;
-            assert_eq!(vp_0.rgba.get(idx0..idx0 + 4), vp_17.rgba.get(idx17..idx17 + 4), "whole-pixel pan mismatch at ({x}, {y})");
+            assert_eq!(
+                vp_0.as_rgba_bytes().get(idx0..idx0 + 4),
+                vp_17.as_rgba_bytes().get(idx17..idx17 + 4),
+                "whole-pixel pan mismatch at ({x}, {y})"
+            );
         }
     }
 }
@@ -1147,9 +1153,9 @@ fn scene_renderer_reuses_buffers_and_matches_stateless_and_multithreaded() {
     assert_eq!(mt2.rgba, ref2.rgba, "resized multi-threaded SceneRenderer must match stateless render");
 
     // Viewport reuse check.
-    let vp_ref = render_scene_viewport(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_ref");
-    let vp_st = st.render_scene_viewport(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_st");
-    assert_eq!(vp_st.rgba, vp_ref.rgba);
+    let vp_ref = render_viewport_words(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_ref");
+    let vp_st = st.render_viewport_words(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_st");
+    assert_eq!(vp_st.pixels, vp_ref.pixels);
 }
 
 #[test]
@@ -1282,19 +1288,50 @@ fn render_viewport_words_and_scene_words_match_raster_image_pixels() {
         stroke: Some(StrokePaint::solid(Rgba8::rgb(200, 40, 60), 2.0)),
         clip: None,
     });
-    let affine = [1.5, 0.0, 0.0, 1.5, -10.0, -5.0];
-    for filter in [CanvasPreviewFilter::Normal, CanvasPreviewFilter::GrayscalePrint, CanvasPreviewFilter::Deuteranopia] {
-        let img = render_scene_viewport(&scene, 140, 100, affine, filter).expect("viewport image");
-        let words = super::render_viewport_words(&scene, 140, 100, affine, filter).expect("viewport words");
-        assert!(words.premultiplied);
-        assert_eq!(words.width_px, img.width_px);
-        assert_eq!(words.height_px, img.height_px);
-        assert_eq!(words.dpi, img.dpi);
-        assert_eq!(words.as_rgba_bytes(), img.rgba.as_slice(), "filter {filter:?} viewport words must match RasterImage");
-    }
-
     let target = RenderTargetSpec { width_px: 120, height_px: 90, dpi: 96 };
     let full_img = render_scene(&scene, target).expect("scene image");
     let full_words = super::render_scene_words(&scene, target, CanvasPreviewFilter::Normal).expect("scene words");
     assert_eq!(full_words.as_rgba_bytes(), full_img.rgba.as_slice(), "render_scene_words must match render_scene");
+    let affine = [f64::from(target.width_px) / scene.width_pt, 0.0, 0.0, f64::from(target.height_px) / scene.height_pt, 0.0, 0.0];
+    for filter in [CanvasPreviewFilter::Normal, CanvasPreviewFilter::GrayscalePrint, CanvasPreviewFilter::Deuteranopia] {
+        let mut expected = full_img.clone();
+        if filter != CanvasPreviewFilter::Normal {
+            super::apply_canvas_preview_filter(&mut expected, filter);
+        }
+        let vp_words = render_viewport_words(&scene, target.width_px, target.height_px, affine, filter).expect("viewport words");
+        assert_eq!(vp_words.width_px, expected.width_px);
+        assert_eq!(vp_words.height_px, expected.height_px);
+        assert_eq!(vp_words.as_rgba_bytes(), expected.rgba.as_slice(), "filter {filter:?} viewport words must match filtered RasterImage");
+    }
+}
+
+#[test]
+fn default_export_render_uses_mipmaps_and_from_scene_strict_computes_effective_dpi() {
+    // CB-1784: Default render_scene (export path) must enable mipmaps so a 64x64 checkerboard
+    // shrunk to 8x8 averages smoothly to mid-gray instead of aliasing to pure black or white.
+    assert!(RenderOptions::default().image_mips);
+    let (w, h) = (64u32, 64u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x + y) % 2 == 0 { 0u8 } else { 255u8 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let mut scene = ChartScene::new("export-mip", "ExportMip", 8.0, 8.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::RasterImage(make_raster_prim("checker", w, h, rgba, RectPt::new(0.0, 0.0, 8.0, 8.0))));
+    let img = render_scene(&scene, RenderTargetSpec { width_px: 8, height_px: 8, dpi: 72 }).expect("default export render");
+    for &[r, g, b, a] in img.rgba.as_chunks::<4>().0 {
+        assert_eq!(a, 255);
+        assert!(r.abs_diff(128) <= 2 && g.abs_diff(128) <= 2 && b.abs_diff(128) <= 2, "expected smooth mip gray (~128), got ({r},{g},{b},{a})");
+    }
+
+    // CB-1788 / CB-1779: 3.5-inch (252 pt) figure exported with width_px=2400 and dpi=None
+    // must report effective physical DPI = round(2400 / 3.5) = 686 (not 300).
+    let fig = ChartScene::new("fig-dpi", "FigDpi", 252.0, 180.0, None);
+    let spec = RenderTargetSpec::from_scene_strict(&fig, Some(2400), None, None, 300).expect("strict target");
+    assert_eq!(spec.width_px, 2400);
+    assert_eq!(spec.dpi, 686);
+    let explicit = RenderTargetSpec::from_scene_strict(&fig, Some(2400), None, Some(300), 300).expect("explicit dpi");
+    assert_eq!(explicit.dpi, 300);
 }

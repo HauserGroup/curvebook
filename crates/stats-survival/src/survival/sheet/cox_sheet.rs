@@ -3,6 +3,7 @@ use curvebook_doc::{
     ObservationAccounting, ObservationAccountingKind, PValueFormat, RegressionCiMethod, ResultSheet, ResultTabKind, SurvivalStatus, VariableRole,
 };
 use curvebook_math::dist::chi2_sf;
+use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::super::{CoxBaselinePoint, CoxPhResult, CoxSubject};
@@ -214,22 +215,45 @@ pub(super) fn append_cox_profile_curves(
     Ok(())
 }
 
+fn subjects_design_matrix(subjects: &[CoxSubject]) -> Result<DenseMatrix, StatsError> {
+    let n = subjects.len();
+    let p = subjects.first().map_or(0, |s| s.x.len());
+    let mut flat = Vec::with_capacity(n * p);
+    for s in subjects {
+        flat.extend_from_slice(&s.x);
+    }
+    Ok(DenseMatrix::from_row_major(n, p, flat)?)
+}
+
 pub(super) fn append_cox_nested_comparison(
     out: &mut ResultSheet,
     primary: &CoxPhResult,
     nested: &CoxPhResult,
+    primary_subjects: &[CoxSubject],
+    nested_subjects: &[CoxSubject],
     p_fmt: PValueFormat,
     alpha: f64,
 ) -> Result<(), StatsError> {
-    let (full, red) = if primary.covariates.len() >= nested.covariates.len() { (primary, nested) } else { (nested, primary) };
+    let (full, red, full_subj, red_subj) = if primary.covariates.len() >= nested.covariates.len() {
+        (primary, nested, primary_subjects, nested_subjects)
+    } else {
+        (nested, primary, nested_subjects, primary_subjects)
+    };
     let df = (full.covariates.len() as f64) - (red.covariates.len() as f64);
     let (_, full_aicc) = cox_aic_and_aicc_by_events(full.log_lik_model, full.covariates.len(), full.n_events);
     let (_, red_aicc) = cox_aic_and_aicc_by_events(red.log_lik_model, red.covariates.len(), red.n_events);
     let delta_aicc = full_aicc - red_aicc;
     let both_converged = full.converged && red.converged;
+    let is_nested = if df > 0.0 {
+        let full_x = subjects_design_matrix(full_subj)?;
+        let red_x = subjects_design_matrix(red_subj)?;
+        curvebook_stats_core::primitives::regression::is_column_space_nested(&full_x, &red_x)?
+    } else {
+        false
+    };
     let ll_tol = 1e-6 * full.log_lik_model.abs().max(red.log_lik_model.abs()).max(1.0);
     let ll_order_ok = full.log_lik_model.is_finite() && red.log_lik_model.is_finite() && full.log_lik_model + ll_tol >= red.log_lik_model;
-    let (chi2, p_val) = if df > 0.0 && both_converged && ll_order_ok {
+    let (chi2, p_val) = if df > 0.0 && is_nested && both_converged && ll_order_ok {
         let c = (2.0 * (full.log_lik_model - red.log_lik_model)).max(0.0);
         (c, chi2_sf(c, df)?)
     } else {
@@ -253,6 +277,8 @@ pub(super) fn append_cox_nested_comparison(
         .num("Delta AICc (full - reduced)", delta_aicc);
     if df <= 0.0 {
         kv = kv.footnote("Nested Cox LRT requires strictly different parameter counts between the full and reduced models.");
+    } else if !is_nested {
+        kv = kv.footnote("Nested Cox LRT omitted because the candidate models are not nested (the smaller model's predictors do not lie in the column space of the larger model); compare models via AICc instead.");
     } else if !both_converged {
         kv = kv.footnote("Nested Cox LRT omitted because at least one model did not converge.");
     } else if !ll_order_ok {

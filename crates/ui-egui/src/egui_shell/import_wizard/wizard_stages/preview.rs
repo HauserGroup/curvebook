@@ -4,7 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use curvebook_doc::{Cell, CellValue, ImportFilterSpec, SheetCellRange, SheetId, infer_number_separators};
+use curvebook_doc::{Cell, CellValue, ImportFilterSpec, SheetCellRange, SheetId, resolve_delimited_number_separators};
 use curvebook_format::{CsvOptions, collapse_merged_header_rows, write_delimited_records};
 use curvebook_math::SafeClamp;
 use egui::{Context, RichText, Stroke, Ui, vec2};
@@ -453,8 +453,7 @@ fn build_wizard_grid_from_records(
         raw_body_rows
     };
 
-    let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
-    let thousands_sep = crate::i18n::effective_thousands_separator(wiz.decimal_separator, detected_thousands);
+    let resolved_sep = resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, wiz.decimal_separator);
 
     let mut out = Vec::with_capacity(body_rows.len() + usize::from(collapsed_hdr.is_some()));
     if let Some(hdr) = collapsed_hdr {
@@ -468,7 +467,12 @@ fn build_wizard_grid_from_records(
                     if missing_tokens.iter().any(|m| m.eq_ignore_ascii_case(trimmed)) {
                         Cell::empty()
                     } else {
-                        Cell::parse_import_token_with_thousands(trimmed, wiz.decimal_separator, thousands_sep, wiz.filter.parse_asterisk_exclusions)
+                        Cell::parse_import_token_with_thousands(
+                            trimmed,
+                            resolved_sep.decimal_separator,
+                            resolved_sep.thousands_separator,
+                            wiz.filter.parse_asterisk_exclusions,
+                        )
                     }
                 })
                 .collect(),
@@ -509,6 +513,56 @@ fn read_internal_result_sheet_grid(app: &UiApp, wiz: &ImportState, missing_token
     Ok(rows)
 }
 
+/// Apply text filter, row window, and row decimation strictly to data rows below `body_start`
+/// so the header/title row is preserved intact (`CB-1821`).
+fn apply_wizard_row_filter_and_window(
+    grid: &mut Vec<Vec<Cell>>,
+    app: &UiApp,
+    wiz: &ImportState,
+    state: &ImportWizardPipelineDraft,
+    body_start: usize,
+) {
+    if !state.filter_predicate_draft.trim().is_empty() {
+        let needle = state.filter_predicate_draft.trim().to_lowercase();
+        let mut next = Vec::with_capacity(grid.len());
+        for (idx, row) in std::mem::take(grid).into_iter().enumerate() {
+            if idx < body_start || row.iter().any(|c| format_cell_display(c, &app.locale_preset).to_lowercase().contains(&needle)) {
+                next.push(row);
+            }
+        }
+        *grid = next;
+    }
+    if let Some((r0, r1)) = wiz.filter.row_window {
+        let mut next = Vec::new();
+        if body_start > 0 && !grid.is_empty() {
+            next.push(grid[0].clone());
+        }
+        let data_rows = grid.get(body_start..).unwrap_or(&[]);
+        if r0 <= r1 && r0 < data_rows.len() {
+            next.extend_from_slice(&data_rows[r0..=r1.min(data_rows.len() - 1)]);
+        }
+        *grid = next;
+    }
+}
+
+fn apply_wizard_decimate(grid: &mut Vec<Vec<Cell>>, has_hdr: bool, decimate_every_k: Option<usize>) {
+    if let Some(k) = decimate_every_k
+        && k >= 1
+    {
+        let hdr_n = usize::from(has_hdr && !grid.is_empty());
+        let taken = std::mem::take(grid);
+        let mut it = taken.into_iter();
+        let mut next = Vec::new();
+        for _ in 0..hdr_n {
+            if let Some(hdr) = it.next() {
+                next.push(hdr);
+            }
+        }
+        next.extend(it.step_by(k));
+        *grid = next;
+    }
+}
+
 fn apply_wizard_grid_transforms(
     grid: &mut Vec<Vec<Cell>>,
     split_blocks: &mut Vec<String>,
@@ -519,18 +573,9 @@ fn apply_wizard_grid_transforms(
 ) -> (Option<String>, Option<String>) {
     let mut unstack_warning = None;
     let mut unstack_error = None;
-    if !state.filter_predicate_draft.trim().is_empty() {
-        let needle = state.filter_predicate_draft.trim().to_lowercase();
-        grid.retain(|row| row.iter().any(|c| format_cell_display(c, &app.locale_preset).to_lowercase().contains(&needle)));
-    }
-    if let Some((r0, r1)) = wiz.filter.row_window {
-        if r0 <= r1 && r0 < grid.len() {
-            *grid = grid[r0..=r1.min(grid.len() - 1)].to_vec();
-        } else {
-            grid.clear();
-        }
-    }
-    let has_hdr = wiz.header_rows > 0 || wiz.placement.propagate_title_header;
+    let has_hdr = wiz.has_header_row();
+    let body_start = usize::from(has_hdr && !grid.is_empty());
+    apply_wizard_row_filter_and_window(grid, app, wiz, state, body_start);
     if let Some(scol) = wiz.split_by_column {
         let body_start = usize::from(has_hdr && !grid.is_empty());
         let mut first_label: Option<String> = None;
@@ -587,7 +632,7 @@ fn apply_wizard_grid_transforms(
         *grid = next;
     }
     if let Some(gcol) = wiz.filter.unstack_group_column {
-        let skip_header = wiz.header_rows >= 1 || wiz.placement.propagate_title_header;
+        let skip_header = wiz.has_header_row();
         let max_cells = if preview_cap { MAX_UNSTACK_PREVIEW_CELLS } else { MAX_UNSTACK_COMMIT_CELLS };
         match unstack_wizard_grid(grid, gcol, state.unstack_value_column, skip_header, max_cells, &app.locale_preset) {
             Ok((pivoted, warn)) => {
@@ -609,11 +654,7 @@ fn apply_wizard_grid_transforms(
             }
         }
     }
-    if let Some(k) = wiz.filter.decimate_every_k
-        && k >= 1
-    {
-        *grid = std::mem::take(grid).into_iter().step_by(k).collect();
-    }
+    apply_wizard_decimate(grid, has_hdr, wiz.filter.decimate_every_k);
     if wiz.placement.skip_contiguous_blanks {
         grid.retain(|row| row.iter().any(|c| !c.is_empty()));
     }

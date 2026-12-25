@@ -1,6 +1,8 @@
 //! Spreadsheet and delimited preview evaluation, delimited import preparation, and plate extraction.
 
-use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, infer_number_separators};
+use curvebook_doc::{
+    Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, resolve_delimited_number_separators,
+};
 use curvebook_format::{
     CsvFilteredImportSpec, CsvOptions, FormulaCellCounts, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter,
     import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
@@ -42,7 +44,7 @@ impl ImportState {
         }
         Some(XlsxImportOptions {
             sheet_names: selected,
-            has_header: header_rows > 0 || self.placement.propagate_title_header,
+            has_header: header_rows > 0,
             header_rows,
             has_row_titles: self.has_row_titles,
             include_hidden: true,
@@ -121,7 +123,7 @@ impl ImportState {
                     header_rows: self.header_rows,
                     has_row_titles: false,
                     parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
-                    missing_sentinels: Vec::new(),
+                    missing_sentinels: self.filter.missing_sentinels.clone(),
                 };
                 let row_start_margin = self.filter.row_window.map_or(0, |(r0, _)| r0.min(1024));
                 let preview_rows = MAX_PREVIEW_PARSE_ROWS.saturating_add(self.header_rows.min(16)).saturating_add(row_start_margin);
@@ -132,8 +134,7 @@ impl ImportState {
                 let raw_body_rows = records.get(hdr_n..).unwrap_or(&[]);
                 let body_rows =
                     if raw_body_rows.len() > preview_rows { raw_body_rows.get(..preview_rows).unwrap_or(raw_body_rows) } else { raw_body_rows };
-                let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
-                let thousands_sep = crate::i18n::effective_thousands_separator(self.decimal_separator, detected_thousands);
+                let resolved_sep = resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, self.decimal_separator);
                 let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
                 if let Some(hdr) = collapsed_header {
                     out_rows.push(hdr.into_iter().map(Cell::text).collect());
@@ -144,8 +145,8 @@ impl ImportState {
                             .map(|tok| {
                                 Cell::parse_import_token_with_thousands(
                                     tok,
-                                    self.decimal_separator,
-                                    thousands_sep,
+                                    resolved_sep.decimal_separator,
+                                    resolved_sep.thousands_separator,
                                     self.filter.parse_asterisk_exclusions,
                                 )
                             })
@@ -515,8 +516,8 @@ impl ImportState {
                 }
                 SpreadsheetReshapeKind::RowWrapBlock => {
                     let per_row = self.reshape.values_per_row.max(1);
-                    let flat: Vec<String> = records.into_iter().flatten().filter(|s| !s.trim().is_empty()).collect();
-                    records = flat.chunks(per_row).map(<[String]>::to_vec).collect();
+                    // Drop completely blank lines, but keep missing cells inside a line (`CB-1675`).
+                    records = curvebook_transform::wrap_grid_rows_preserving_interior_blanks(records, per_row, |s| s.trim().is_empty());
                     skipped_notices.push(format!("Wrapped values into {per_row} column(s) per row (from {total_before} raw rows)."));
                 }
             }
@@ -671,21 +672,64 @@ impl ImportState {
             usize::from(col0_all_non_numeric)
         };
 
-        let mut vals = Vec::new();
-        for row in &table.rows {
-            for cell in row.get(start_col..).unwrap_or(&[]) {
-                vals.push(parse_plate_cell_opt(cell, &preset));
+        // Strip a leading plate column-number header row (e.g. `1, 2, ..., 12` or `1..=24`) when
+        // present in `table.rows`, without dropping numeric row A of a headerless plate (`CB-1820`).
+        let data_start_row = usize::from(is_leading_plate_col_number_row(&table.rows, start_col));
+        let data_rows = table.rows.get(data_start_row..).unwrap_or(&[]);
+        let n_rows = data_rows.len();
+        let n_cols = data_rows.iter().map(|r| r.len().saturating_sub(start_col)).max().unwrap_or(0);
+        if n_rows == 0 || n_cols == 0 {
+            return None;
+        }
+        // Choose 96-well (8x12) vs 384-well (16x24) from matrix dimensions and refuse non-plate
+        // shapes instead of flattening rows into wrong wells (`CB-1820`).
+        let (is_384, plate_cols, target_len) = if n_rows <= 8 && n_cols <= 12 {
+            (false, 12usize, 96usize)
+        } else if n_rows <= 16 && n_cols <= 24 {
+            (true, 24usize, 384usize)
+        } else {
+            return None;
+        };
+
+        let mut vals = vec![None; target_len];
+        for (r, row) in data_rows.iter().enumerate() {
+            for (c, cell) in row.get(start_col..).unwrap_or(&[]).iter().enumerate() {
+                if let Some(slot) = vals.get_mut(r * plate_cols + c) {
+                    *slot = parse_plate_cell_opt(cell, &preset);
+                }
             }
         }
         if vals.iter().all(Option::is_none) {
             return None;
         }
-        let is_384 = vals.len() > 96;
-        let target_len = if is_384 { 384 } else { 96 };
-        vals.truncate(target_len);
-        vals.resize(target_len, None);
         Some((vals, is_384))
     }
+}
+
+/// Detect a leading unstripped plate column-number header row (`1..=N`, `2 <= N <= 24`).
+fn is_leading_plate_col_number_row(rows: &[Vec<String>], start_col: usize) -> bool {
+    let Some(first) = rows.first() else {
+        return false;
+    };
+    if rows.len() < 2 {
+        return false;
+    }
+    let slice = first.get(start_col..).unwrap_or(&[]);
+    if slice.len() < 2 || slice.len() > 24 {
+        return false;
+    }
+    let sequential_1_to_n = slice.iter().enumerate().all(|(i, s)| s.trim().parse::<usize>().ok() == Some(i + 1));
+    if !sequential_1_to_n {
+        return false;
+    }
+    if start_col > 0 {
+        let corner = first.first().map_or("", |s| s.trim());
+        let is_plate_row_letter = corner.len() == 1 && corner.as_bytes()[0].is_ascii_alphabetic();
+        return !is_plate_row_letter;
+    }
+    // Without a row-label column, only strip `1..=N` when the table has 9 rows (header + 8) or
+    // 17 rows (header + 16), avoiding false positives on an 8-row numeric plate starting with 1..N.
+    (rows.len() == 9 && slice.len() <= 12) || (rows.len() == 17 && slice.len() <= 24)
 }
 
 fn is_english_thousands_grouped(t: &str) -> bool {

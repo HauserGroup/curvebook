@@ -433,3 +433,174 @@ fn d1_linear_replicate_fit_mode_oracles() {
     let err = execute_linear_analysis(&spec_deming, &lin_deming, &ds).unwrap_err();
     assert!(matches!(err, FitError::InvalidParameter { name: "replicate_fit_mode", .. }), "expected InvalidParameter, got {err:?}");
 }
+
+#[test]
+fn deming_from_duplicates_accounts_for_incomplete_specimens_and_computes_auc_on_fitted_pairs() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, DataSheet, LinearRegressionSpec, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+    use curvebook_fit::execute_linear_analysis;
+
+    // 6 specimens: row 5 lacks its second Y replicate. Only rows 0..5 should be fitted,
+    // accounting must report 5 analyzed and 1 omitted (missing), and AUC must match the 5 fitted means.
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::RawReplicates(2), 1, 6)
+            .unwrap();
+    let specimens: [(f64, f64, f64, Option<f64>); 6] = [
+        (0.9, 1.1, 1.9, Some(2.1)),
+        (1.9, 2.1, 3.8, Some(4.2)),
+        (2.9, 3.1, 5.9, Some(6.1)),
+        (3.9, 4.1, 7.8, Some(8.2)),
+        (4.9, 5.1, 9.9, Some(10.1)),
+        (5.9, 6.1, 11.9, None),
+    ];
+    for (r, &(x0, x1, y0, y1)) in specimens.iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x0);
+        xy.x_cells[r][1] = Cell::number(x1);
+        *xy.data_sets[0].cell_mut(r, 0).unwrap() = Cell::number(y0);
+        if let Some(yv) = y1 {
+            *xy.data_sets[0].cell_mut(r, 1).unwrap() = Cell::number(yv);
+        }
+    }
+    let sheet = DataSheet::new("xy-dem-dup", "Deming Dup", TableArchetype::Xy(xy)).unwrap();
+    let lin_spec = LinearRegressionSpec { deming_model_ii: true, deming_error_from_duplicates: true, ..LinearRegressionSpec::default() };
+    let spec = AnalysisSpec::new("res-dem-dup", "xy-dem-dup", AnalysisKind::LinearRegression(lin_spec)).unwrap();
+    let rs = execute_linear_analysis(&spec, &lin_spec, &sheet).unwrap();
+
+    let acc = rs.observation_accounting.as_ref().expect("observation accounting");
+    assert_eq!(acc.analyzed, 5, "only 5 complete duplicate pairs analyzed");
+    assert_eq!(acc.omitted_missing, 1, "incomplete 6th specimen must be counted as omitted_missing");
+
+    // Exact trapezoidal AUC on the 5 fitted pair means (x=1..5, y=2..10): 4 * (2 + 10) / 2 = 24.0
+    // (including the omitted 6th specimen at x=6, y=11.9 would yield ~35.0).
+    let auc_trap = rs.scalars.iter().find(|s| s.key == "AUC (trapezoidal)").expect("AUC (trapezoidal) scalar").value;
+    let auc_curve = rs.scalars.iter().find(|s| s.key == "AUC (fitted curve)").expect("AUC (fitted curve) scalar").value;
+    assert!((auc_trap - 24.0).abs() < 1e-6, "expected trapezoidal AUC on 5 fitted pairs = 24.0, got {auc_trap}");
+    assert!((auc_curve - 24.0).abs() < 1e-3, "expected fitted-curve AUC on 5 fitted pairs ~ 24.0, got {auc_curve}");
+}
+
+#[test]
+fn row_means_mode_interpolation_intervals_and_follow_on_note() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CellCoord, CiBound, DataSheet, LinearRegressionSpec, NonlinearFitSpec, ReplicateFitMode, ResultCell,
+        SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_fit::execute_linear_analysis;
+
+    // 10 X standards with 3 replicates each, plus two unknown rows:
+    // row 10 has 3 replicates (mean = 11.0, true X = 5.0), row 11 has only 1 replicate (11.0).
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 12).unwrap();
+    let deltas = [-0.6, 0.0, 0.6];
+    let row_noise = [0.25, -0.30, 0.20, -0.15, 0.35, -0.25, 0.15, -0.20, 0.30, -0.35];
+    for r in 0..10 {
+        let x = (r + 1) as f64;
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        for (s, &d) in deltas.iter().enumerate() {
+            *xy.data_sets[0].cell_mut(r, s).unwrap() = Cell::number(1.0 + 2.0 * x + row_noise[r] + d);
+        }
+    }
+    for (s, &y) in [10.4, 11.0, 11.6].iter().enumerate() {
+        *xy.data_sets[0].cell_mut(10, s).unwrap() = Cell::number(y);
+    }
+    *xy.data_sets[0].cell_mut(11, 0).unwrap() = Cell::number(11.0);
+    let sheet = DataSheet::new("xy-rm-interp", "RowMeans Interp", TableArchetype::Xy(xy)).unwrap();
+
+    // Nonlinear RowMeansOnly:
+    let mut nl_rm = NonlinearFitSpec::new("straight_line");
+    nl_rm.replicate_fit_mode = ReplicateFitMode::RowMeansOnly;
+    nl_rm.interpolate_unknowns = true;
+    nl_rm.profile_likelihood_ci = false;
+    let res_rm = crate::common::exec_nl(&sheet, nl_rm);
+
+    let mean_tab = res_rm.tabs.iter().find(|t| t.id == "nonlinear_interpolated_mean_x").expect("mean_x tab");
+    assert_eq!(mean_tab.rows.len(), 2);
+    // Row 10 (mean of 3): finite calibration interval, strictly wider than mean-response CI.
+    let (mean_lo, mean_hi) = match mean_tab.rows[0][2] {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(l), upper: CiBound::Finite(u) } => (l, u),
+        ref other => panic!("expected finite mean CI, got {other:?}"),
+    };
+    let (cal_lo, cal_hi) = match mean_tab.rows[0][3] {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(l), upper: CiBound::Finite(u) } => (l, u),
+        ref other => panic!("expected finite calibration interval for mean of 3, got {other:?}"),
+    };
+    assert!(cal_hi - cal_lo > (mean_hi - mean_lo) * 1.5, "calibration interval must include full row-mean variance (not divided by m again)");
+
+    // Row 11 (mean of 1 on a 3-replicate table): calibration interval withheld as Unavailable with footnote.
+    assert_eq!(mean_tab.rows[1][3], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    assert!(mean_tab.footnotes.iter().any(|f| f.contains("RowMeansOnly")), "expected RowMeansOnly footnote: {:?}", mean_tab.footnotes);
+
+    // Individual replicates tab in RowMeansOnly: every calibration interval withheld with footnote.
+    let rep_tab = res_rm.tabs.iter().find(|t| t.id == "nonlinear_interpolated_replicates").expect("replicates tab");
+    for row in &rep_tab.rows {
+        assert_eq!(row[3], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    }
+    assert!(rep_tab.footnotes.iter().any(|f| f.contains("RowMeansOnly")));
+
+    // CB-1637: follow-on analyzable_data sheet must carry a floating note naming the interval.
+    let follow_on = res_rm.analyzable_data.as_ref().expect("follow-on interpolated sheet");
+    assert!(
+        follow_on.floating_notes.iter().any(|n| n.body_markdown.contains("mean-response") && n.body_markdown.contains("Calibration")),
+        "expected floating note naming interval on follow-on table: {:?}",
+        follow_on.floating_notes
+    );
+
+    // Linear RowMeansOnly: collapses 3-replicate unknown row to row mean with calibration interval,
+    // and withholds calibration interval for the 1-replicate unknown row.
+    let lin_rm =
+        LinearRegressionSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, interpolate_unknowns: true, ..LinearRegressionSpec::default() };
+    let lin_spec = AnalysisSpec::new("res-lin-rm", "xy-rm-interp", AnalysisKind::LinearRegression(lin_rm)).unwrap();
+    let lin_res = execute_linear_analysis(&lin_spec, &lin_rm, &sheet).unwrap();
+    let lin_tab = lin_res.tabs.iter().find(|t| t.id == "linear_interpolated").expect("linear_interpolated tab");
+    assert_eq!(lin_tab.rows.len(), 2, "two unknown rows collapsed to one entry per row");
+    assert!(matches!(lin_tab.rows[0][3], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
+    assert_eq!(lin_tab.rows[1][3], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    assert!(lin_tab.footnotes.iter().any(|f| f.contains("RowMeansOnly")));
+
+    // Also verify empirical 95% calibration coverage in nonlinear RowMeansOnly across 200 deterministic
+    // replicate datasets (straight line, 10 X values, 3 replicates, 3 unknown replicates at true X=5).
+    let mut covered = 0_usize;
+    let trials = 200_usize;
+    let mut state = 0x5EED_1633_u64;
+    let mut next_norm = || -> f64 {
+        // Box-Muller using splitmix64.
+        let mut next_u = || -> f64 {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            ((z >> 11) as f64 + 0.5) / ((1_u64 << 53) as f64)
+        };
+        let u1 = next_u().max(1e-12);
+        let u2 = next_u();
+        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+    };
+    let mut nl_sim = NonlinearFitSpec::new("straight_line");
+    nl_sim.replicate_fit_mode = ReplicateFitMode::RowMeansOnly;
+    nl_sim.interpolate_unknowns = true;
+    nl_sim.profile_likelihood_ci = false;
+    nl_sim.confidence_bands = false;
+    nl_sim.prediction_bands = false;
+    for _ in 0..trials {
+        let mut sim_sheet =
+            DataSheet::new("xy-sim", "Sim", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(3), 1, 11).unwrap())).unwrap();
+        for r in 0..10 {
+            let x = (r + 1) as f64;
+            sim_sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+            for s in 0..3 {
+                sim_sheet.set_cell(CellCoord::new(r, 0, s), Cell::number(2.0 + 3.0 * x + next_norm())).unwrap();
+            }
+        }
+        for s in 0..3 {
+            sim_sheet.set_cell(CellCoord::new(10, 0, s), Cell::number(2.0 + 3.0 * 5.0 + next_norm())).unwrap();
+        }
+        let rs = crate::common::exec_nl(&sim_sheet, nl_sim.clone());
+        let tab = rs.tabs.iter().find(|t| t.id == "nonlinear_interpolated_mean_x").expect("mean_x");
+        if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = tab.rows[0][3]
+            && lo <= 5.0
+            && 5.0 <= hi
+        {
+            covered += 1;
+        }
+    }
+    let rate = (covered as f64) / (trials as f64);
+    assert!(rate >= 0.90, "RowMeansOnly 95% calibration coverage too low: {covered}/{trials} ({rate:.3})");
+}

@@ -22,8 +22,8 @@ struct ContingencyMatrix {
     series_labels: Vec<String>,
     series_colors: Vec<Rgba8>,
     series_patterns: Vec<FillPattern>,
-    /// `counts[cat_idx][series_idx]`
-    counts: Vec<Vec<f64>>,
+    /// `counts[cat_idx][series_idx]`; `None` marks an invalid cell omitted with a warning (`CB-1748`).
+    counts: Vec<Vec<Option<f64>>>,
 }
 
 fn contingency_bar_width_override(spec: &GraphSpec, s_idx: usize) -> Option<f64> {
@@ -54,10 +54,10 @@ pub(super) fn compile_contingency(
     let mut values = mat.counts.clone();
     if let Some(scale_top) = proportion_scale {
         for row in &mut values {
-            let row_sum: f64 = row.iter().sum();
+            let row_sum: f64 = row.iter().flatten().copied().sum();
             if row_sum > 0.0 {
-                for cell in row.iter_mut() {
-                    *cell = (*cell / row_sum) * scale_top;
+                for v in row.iter_mut().flatten() {
+                    *v = (*v / row_sum) * scale_top;
                 }
             }
         }
@@ -67,13 +67,13 @@ pub(super) fn compile_contingency(
         if is_stacked {
             scale_top
         } else {
-            let obs_max = values.iter().flat_map(|r| r.iter()).copied().fold(0.0_f64, f64::max);
+            let obs_max = values.iter().flat_map(|r| r.iter().flatten()).copied().fold(0.0_f64, f64::max);
             if obs_max > 0.0 { obs_max } else { 1.0 }
         }
     } else if is_stacked {
-        values.iter().map(|r| r.iter().sum::<f64>()).fold(0.0_f64, f64::max).max(1.0)
+        values.iter().map(|r| r.iter().flatten().copied().sum::<f64>()).fold(0.0_f64, f64::max).max(1.0)
     } else {
-        values.iter().flat_map(|r| r.iter()).copied().fold(0.0_f64, f64::max).max(1.0)
+        values.iter().flat_map(|r| r.iter().flatten()).copied().fold(0.0_f64, f64::max).max(1.0)
     };
 
     let y_hi_bound = if proportion_scale.is_some() && is_stacked { data_max } else { data_max * 1.1 };
@@ -112,7 +112,10 @@ pub(super) fn compile_contingency(
         if is_stacked {
             let bar_w = contingency_bar_width_override(&graph.spec, 0).unwrap_or_else(|| (slot_w * 0.62).min(48.0));
             let mut acc = 0.0;
-            for (s_idx, &val) in row_vals.iter().enumerate() {
+            for (s_idx, val_opt) in row_vals.iter().enumerate() {
+                let Some(&val) = val_opt.as_ref() else {
+                    continue;
+                };
                 if !val.is_finite() || val <= 0.0 {
                     if val.is_finite() {
                         acc += val;
@@ -152,7 +155,7 @@ pub(super) fn compile_contingency(
             }
         } else if is_superimposed {
             let default_base_w = (slot_w * 0.62).min(44.0);
-            let mut order: Vec<(usize, f64)> = row_vals.iter().copied().enumerate().collect();
+            let mut order: Vec<(usize, f64)> = row_vals.iter().enumerate().filter_map(|(i, v)| v.map(|val| (i, val))).collect();
             order.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()).then_with(|| a.0.cmp(&b.0)));
             for (rank, &(s_idx, val)) in order.iter().enumerate() {
                 if !val.is_finite() {
@@ -185,8 +188,11 @@ pub(super) fn compile_contingency(
             let group_ratio = if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Separated) { 0.58 } else { 0.74 };
             let overrides: Vec<Option<f64>> = (0..n_s).map(|s_idx| contingency_bar_width_override(&graph.spec, s_idx)).collect();
             let placements = crate::scales::position::dodge_contingency_bars(center_x, slot_w, n_s, group_ratio, &overrides);
-            for (s_idx, &val) in row_vals.iter().enumerate() {
+            for (s_idx, val_opt) in row_vals.iter().enumerate() {
                 let Some(&(x_left, drawn_w)) = placements.get(s_idx) else { continue };
+                let Some(&val) = val_opt.as_ref() else {
+                    continue;
+                };
                 if !val.is_finite() {
                     continue;
                 }
@@ -269,6 +275,26 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
             if nrows == 0 || ncols == 0 {
                 return None;
             }
+            let read_count = |r: usize, c: usize, warnings: &mut Vec<ChartWarning>| -> Option<f64> {
+                match cont.count_at(r, c) {
+                    Ok(Some(n)) => Some(n as f64),
+                    Ok(None) => Some(0.0),
+                    Err(err) => {
+                        let row_name = cont.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1));
+                        let col_name = cont
+                            .data_sets
+                            .get(c)
+                            .map(|d| d.title.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map_or_else(|| format!("Col {}", c + 1), str::to_owned);
+                        warnings.push(ChartWarning::new(
+                            "invalid_contingency_count",
+                            format!("contingency cell ('{row_name}', '{col_name}') has invalid count and was omitted: {err}"),
+                        ));
+                        None
+                    }
+                }
+            };
             if by_columns {
                 let category_labels = cont.data_sets.iter().map(|c| c.title.clone()).collect();
                 let series_labels: Vec<String> = (0..nrows)
@@ -276,10 +302,10 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
                     .collect();
                 let series_colors = (0..nrows).map(|r| series_color_or_palette(graph, r)).collect();
                 let series_patterns = (0..nrows).map(|r| series_pattern_or_palette(graph, r, nrows)).collect();
-                let mut counts = vec![vec![0.0; nrows]; ncols];
+                let mut counts = vec![vec![None; nrows]; ncols];
                 for (c, col_counts) in counts.iter_mut().enumerate() {
                     for (r, slot) in col_counts.iter_mut().enumerate() {
-                        *slot = cont.count_at(r, c).ok().flatten().unwrap_or(0) as f64;
+                        *slot = read_count(r, c, warnings);
                     }
                 }
                 Some(ContingencyMatrix { category_labels, series_labels, series_colors, series_patterns, counts })
@@ -300,10 +326,10 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
                     .collect();
                 let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c)).collect();
                 let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols)).collect();
-                let mut counts = vec![vec![0.0; ncols]; nrows];
+                let mut counts = vec![vec![None; ncols]; nrows];
                 for (r, row_counts) in counts.iter_mut().enumerate() {
                     for (c, slot) in row_counts.iter_mut().enumerate() {
-                        *slot = cont.count_at(r, c).ok().flatten().unwrap_or(0) as f64;
+                        *slot = read_count(r, c, warnings);
                     }
                 }
                 Some(ContingencyMatrix { category_labels, series_labels, series_colors, series_patterns, counts })
@@ -320,10 +346,10 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
             let series_labels = col.data_sets.iter().map(|d| d.title.clone()).collect();
             let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c)).collect();
             let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols)).collect();
-            let mut counts = vec![vec![0.0; ncols]; nrows];
+            let mut counts = vec![vec![None; ncols]; nrows];
             for (r, row_counts) in counts.iter_mut().enumerate() {
                 for (cell_out, ds_col) in row_counts.iter_mut().zip(&col.data_sets) {
-                    *cell_out = ds_col.cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).unwrap_or(0.0).max(0.0);
+                    *cell_out = Some(ds_col.cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).unwrap_or(0.0).max(0.0));
                 }
             }
             Some(ContingencyMatrix { category_labels, series_labels, series_colors, series_patterns, counts })
@@ -375,5 +401,33 @@ mod tests {
         assert_eq!(scale_for("Percentile rank"), None);
         assert_eq!(scale_for("Fractional yield"), None);
         assert_eq!(scale_for("Subjects"), None);
+    }
+
+    #[test]
+    fn cb_1748_invalid_contingency_count_omits_bar_and_warns_naming_cell() {
+        use curvebook_doc::{Cell, ContingencyTable, DataSheet, GraphKind, GraphSheet, ProjectDocument, SheetId, TableArchetype};
+
+        let mut cont = ContingencyTable::new(2, 2).expect("cont");
+        cont.row_titles = vec![String::from("Treated"), String::from("Control")];
+        cont.data_sets[0].title = String::from("Alive");
+        cont.data_sets[1].title = String::from("Dead");
+        cont.data_sets[0].cells[0][0] = Cell::number(12.5); // non-integer invalid count
+        cont.data_sets[1].cells[0][0] = Cell::number(8.0);
+        cont.data_sets[0].cells[1][0] = Cell::number(10.0);
+        cont.data_sets[1].cells[1][0] = Cell::number(5.0);
+        let ds = DataSheet::new(SheetId::new("cont-1748"), "Cont1748", TableArchetype::Contingency(cont)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1748"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Contingency;
+        let scene = crate::compile_graph(&gs, &doc).expect("compile");
+        let warn = scene.warnings.iter().find(|w| w.code == "invalid_contingency_count").expect("must warn on non-integer contingency cell 12.5");
+        assert!(warn.message.contains("Treated") && warn.message.contains("Alive"), "warning must name cell: {}", warn.message);
+        let bar_rects = scene
+            .primitives
+            .iter()
+            .filter(|p| matches!(p, crate::ScenePrimitive::Path { fill: Some(_), stroke: Some(_), clip: Some(_), .. }))
+            .count();
+        assert_eq!(bar_rects, 3, "invalid cell must be omitted rather than drawn as a zero bar (expected 3 valid bars, got {bar_rects})");
     }
 }

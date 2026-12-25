@@ -107,7 +107,20 @@ impl ResultTabSeContext {
             return Self::default();
         }
 
-        let se_cols: Vec<usize> = tab.column_headers.iter().enumerate().filter_map(|(idx, h)| is_se_header(h).then_some(idx)).collect();
+        let has_kv_se = tab.row_labels.iter().any(|lbl| classify_kv_se_row(lbl).is_some());
+        // Multi-column SE pairing only applies to tables whose column headers are CurveBook-authored
+        // statistical columns, never to tables whose column headers carry user data-column titles
+        // (such as Descriptive Statistics where a user column named "Se" sits next to "Calcium").
+        let allow_multi_col_se = !has_kv_se && !is_user_column_summary_tab(tab);
+        let se_cols: Vec<usize> = if allow_multi_col_se {
+            let candidates: Vec<usize> = tab.column_headers.iter().enumerate().filter_map(|(idx, h)| is_se_header(h).then_some(idx)).collect();
+            let has_statistical_companion = tab.column_headers.iter().enumerate().any(|(idx, h)| {
+                !candidates.contains(&idx) && (is_se_paired_column_header(h) || is_excluded_diagnostic_label(&h.trim().to_ascii_lowercase()))
+            });
+            if has_statistical_companion { candidates } else { Vec::new() }
+        } else {
+            Vec::new()
+        };
         // Only the fitted-parameters table has these diagnostics. Other tabs can carry the user's
         // own column titles, which may contain the same words.
         let is_parameter_table = tab.column_headers.first().is_some_and(|h| h == "Best-fit value");
@@ -115,7 +128,6 @@ impl ResultTabSeContext {
         let diag_cols: Vec<(usize, DiagnosticFixedKind)> =
             tab.column_headers.iter().enumerate().filter_map(|(idx, h)| diagnostic_label(h).map(|k| (idx, k))).collect();
 
-        let has_kv_se = tab.row_labels.iter().any(|lbl| classify_kv_se_row(lbl).is_some());
         let diag_rows: Vec<(usize, DiagnosticFixedKind)> =
             tab.row_labels.iter().enumerate().filter_map(|(idx, lbl)| diagnostic_label(lbl).map(|k| (idx, k))).collect();
 
@@ -236,12 +248,41 @@ fn is_se_header(header: &str) -> bool {
         || lower.ends_with(" sem")
 }
 
+fn has_ascii_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let wlen = word.len();
+    if wlen == 0 || bytes.len() < wlen {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(word)) {
+        let pos = start + rel;
+        let left_ok = pos == 0 || !bytes.get(pos - 1).is_some_and(u8::is_ascii_alphanumeric);
+        let right_ok = pos + wlen == bytes.len() || !bytes.get(pos + wlen).is_some_and(u8::is_ascii_alphanumeric);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn is_user_column_summary_tab(tab: &ResultTab) -> bool {
+    tab.row_labels.iter().any(|lbl| {
+        let lower = lbl.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "number of values" | "excluded values" | "minimum" | "maximum" | "25% percentile" | "75% percentile" | "std. deviation"
+        )
+    })
+}
+
 fn is_se_paired_column_header(header: &str) -> bool {
     let lower = header.trim().to_ascii_lowercase();
     if lower.is_empty() || is_excluded_diagnostic_label(&lower) {
         return false;
     }
-    lower.contains("ci")
+    has_ascii_word(&lower, "ci")
         || lower.contains("confidence interval")
         || lower.contains("best-fit")
         || lower.contains("estimate")
@@ -660,5 +701,63 @@ mod tests {
         assert_eq!(ctx.decimals_for_cell(0, 0), None);
         assert_eq!(ctx.decimals_for_cell(0, 1), Some(4));
         assert_eq!(ctx.decimals_for_cell(0, 2), Some(4));
+    }
+
+    #[test]
+    fn user_column_titled_se_does_not_drive_rounding_of_calcium_or_other_columns() {
+        // CB-1707: Descriptive statistics of user columns "Se" (mean 118.36) and "Calcium" (mean 2.354).
+        let tab = ResultTab {
+            id: String::from("desc-summary"),
+            title: String::from("Descriptive Statistics"),
+            kind: ResultTabKind::DescriptiveSummary,
+            column_headers: vec![String::from("Se"), String::from("Calcium")],
+            row_labels: vec![
+                String::from("Number of values"),
+                String::from("Minimum"),
+                String::from("Median"),
+                String::from("Maximum"),
+                String::from("Mean"),
+                String::from("Std. Error of Mean"),
+            ],
+            rows: vec![
+                vec![ResultCell::Number { value: 5.0, prefix: None, units: None }, ResultCell::Number { value: 5.0, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 110.0, prefix: None, units: None }, ResultCell::Number { value: 2.1, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 118.0, prefix: None, units: None }, ResultCell::Number { value: 2.35, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 125.0, prefix: None, units: None }, ResultCell::Number { value: 2.6, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 118.36, prefix: None, units: None }, ResultCell::Number { value: 2.354, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 2.45, prefix: None, units: None }, ResultCell::Number { value: 0.042, prefix: None, units: None }],
+            ],
+            footnotes: Vec::new(),
+        };
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        // Minimum, Median, Maximum of Calcium must NOT be rounded by column "Se".
+        assert_eq!(ctx.decimals_for_cell(1, 1), None);
+        assert_eq!(ctx.decimals_for_cell(2, 1), None);
+        assert_eq!(ctx.decimals_for_cell(3, 1), None);
+        // Mean and SEM of Calcium pair with Calcium's own SEM (0.042 -> 3 decimals), not Se's value (118.36 -> 0).
+        assert_eq!(ctx.decimals_for_cell(4, 1), Some(3));
+        assert_eq!(ctx.decimals_for_cell(5, 1), Some(3));
+
+        // Even with SEM row omitted and a user column named "Mean", user-column summary tables do not trigger column-SE pairing.
+        let tab_no_sem = ResultTab {
+            id: String::from("desc-summary"),
+            title: String::from("Descriptive Statistics"),
+            kind: ResultTabKind::DescriptiveSummary,
+            column_headers: vec![String::from("Se"), String::from("Mean")],
+            row_labels: vec![String::from("Number of values"), String::from("Minimum"), String::from("Median")],
+            rows: vec![
+                vec![ResultCell::Number { value: 5.0, prefix: None, units: None }, ResultCell::Number { value: 5.0, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 110.0, prefix: None, units: None }, ResultCell::Number { value: 2.1, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 118.0, prefix: None, units: None }, ResultCell::Number { value: 2.35, prefix: None, units: None }],
+            ],
+            footnotes: Vec::new(),
+        };
+        let ctx_no_sem = ResultTabSeContext::from_tab(&tab_no_sem);
+        for r in 0..3 {
+            assert_eq!(ctx_no_sem.decimals_for_cell(r, 0), None);
+            assert_eq!(ctx_no_sem.decimals_for_cell(r, 1), None);
+        }
+        assert!(!is_se_paired_column_header("Calcium"));
+        assert!(is_se_paired_column_header("95% CI"));
     }
 }

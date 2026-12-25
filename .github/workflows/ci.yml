@@ -12,8 +12,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  # Never cancel pushes on `main` (CB-1946): a fast docs-only push right after a code push
+  # must not cancel the code push's full test run, while PR pushes still cancel stale runs.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CI: 'true'
@@ -63,7 +65,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git -c core.quotepath=false diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
+          git -c core.quotepath=false diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
           CHANGED_FILE_LIST="$RUNNER_TEMP/changed-files.txt" python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import os
           from pathlib import Path
@@ -76,13 +78,42 @@ jobs:
               "SECURITY.md",
           }
 
+          # Canonical list of `docs/` paths read by Rust tests (kept in 1:1 parity with
+          # `xtask/src/ci_quick.rs` by unit test `test_read_docs_parity_with_ci_workflow`; CB-1947).
+          TEST_READ_DOCS_FILES = {
+              "docs/architecture.md",
+              "docs/ci.md",
+              "docs/commands.md",
+              "docs/control-protocol.md",
+              "docs/development.md",
+              "docs/evidence/overview.md",
+              "docs/extending.md",
+              "docs/faq.html",
+              "docs/file-formats.md",
+              "docs/images/curvebook.png",
+              "docs/index.html",
+              "docs/linux.html",
+              "docs/mcp-for-beginners.md",
+              "docs/open-pzfx-files.html",
+              "docs/privacy.html",
+              "docs/pzfx-format-specification.html",
+              "docs/release/github-pages.md",
+              "docs/release/releasing.md",
+              "docs/site.css",
+          }
+          TEST_READ_DOCS_PREFIXES = (
+              "docs/implementation/",
+              "docs/reference/",
+              "docs/schemas/",
+          )
+
           def is_docs_only_path(path: str) -> bool:
               if path in ROOT_DOCS or path == ".agents/skills.json":
                   return True
               if path.startswith((".claude/skills/", "site/search-worker/", "scripts/", ".githooks/")):
                   return True
               if path.startswith("docs/"):
-                  if path == "docs/control-protocol.md" or path.startswith("docs/schemas/"):
+                  if path in TEST_READ_DOCS_FILES or path.startswith(TEST_READ_DOCS_PREFIXES):
                       return False
                   return True
               return False

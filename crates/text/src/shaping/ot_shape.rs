@@ -10,12 +10,13 @@ use harfrust::{ClusterLevel, Direction, Feature, Font as HarfFont, Script, Shape
 
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline};
 use crate::markup::{SpanSlope, SpanWeight, TextDirection, shape_bidi_runs};
-use crate::metrics::{is_combining_mark, is_invisible_ignorable_char, is_wide_cjk};
+use crate::metrics::{is_combining_mark, is_invisible_ignorable_char, is_shaping_join_control, is_wide_cjk};
 
 use super::layout_ctx::{BoundedFifoCache, ShapePlanCacheKey, TextLayoutContext, with_thread_layout_ctx};
 use super::{
     ExportFallbackEvent, ExportTypography, FontBytes, FontFallbackSource, FontFamilyKind, LoadedFontFace, MAX_OUTLINE_CACHE_ENTRIES, OutlineCacheKey,
-    ShapeCharCtx, ShapedGlyphRun, SystemFontSet, is_curvebook_symbol_fallback_face, is_tabular_numeral_char, record_fallback_event,
+    ShapeCharCtx, ShapedGlyphRun, SystemFontSet, face_matches_requested_candidate, is_curvebook_symbol_fallback_face, is_explicit_named_font_request,
+    is_tabular_numeral_char, record_fallback_event, requested_font_candidates,
 };
 
 /// A single OpenType-shaped glyph returned by [`shape_sfnt_run`].
@@ -201,7 +202,7 @@ fn resolve_face_idx_in_order(faces: &[Arc<LoadedFontFace>], order: &[usize], ch:
 }
 
 fn is_run_breaking_char(ch: char) -> bool {
-    ch == '\t' || ch.is_control() || is_invisible_ignorable_char(ch)
+    ch == '\t' || ch.is_control() || (is_invisible_ignorable_char(ch) && !is_shaping_join_control(ch))
 }
 
 /// Split `segment` into contiguous `(byte_start, byte_end, Option<face_idx>)` sub-runs inside `out`.
@@ -211,7 +212,9 @@ fn itemize_sfnt_runs_into(faces: &[Arc<LoadedFontFace>], order: &[usize], segmen
 
     for (byte_idx, ch) in segment.char_indices() {
         let char_end = byte_idx + ch.len_utf8();
-        let face_idx = if is_run_breaking_char(ch) {
+        let face_idx = if is_shaping_join_control(ch) {
+            prev_face
+        } else if is_run_breaking_char(ch) {
             prev_face = None;
             None
         } else {
@@ -361,7 +364,7 @@ impl SystemFontSet {
                 break;
             };
             let ch = cluster_char(slice, ot.cluster);
-            let adv_em = if is_combining_mark(ch) {
+            let adv_em = if is_combining_mark(ch) || is_shaping_join_control(ch) {
                 0.0
             } else if is_mono {
                 if is_wide_cjk(ch) { ot.x_advance_em.max(ctx.em.mono_cell_em) } else { ctx.em.mono_cell_em }
@@ -374,8 +377,8 @@ impl SystemFontSet {
             let x_px = *sink.pen_x + ot.x_offset_em * ctx.glyph_px;
             let y_px = sink.y_line - ot.y_offset_em * ctx.glyph_px;
             let advance_px = adv_em * ctx.glyph_px;
-            let glyph_id = (ot.gid != 0).then_some(ot.gid);
-            let (used_vector_fallback, missing_glyph) = if glyph_id.is_some() || ch.is_whitespace() {
+            let glyph_id = if is_shaping_join_control(ch) { None } else { (ot.gid != 0).then_some(ot.gid) };
+            let (used_vector_fallback, missing_glyph) = if glyph_id.is_some() || ch.is_whitespace() || is_shaping_join_control(ch) {
                 (false, false)
             } else if has_cleanroom_vector_outline(ch) {
                 (true, false)
@@ -405,32 +408,61 @@ impl SystemFontSet {
     }
 }
 
+/// Span typography attributes passed to [`ExportTypography`] shaping and measurement helpers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExportSpanStyle<'a> {
+    pub requested_family: Option<&'a str>,
+    pub family: FontFamilyKind,
+    pub weight: SpanWeight,
+    pub slope: SpanSlope,
+}
+
 /// Source tier for an SFNT face resolved by [`ExportTypography`] for a contiguous run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExportFaceTier {
     Primary,
+    PrimaryNamed(usize),
+    NamedRuntimeDir(usize),
+    NamedHost(usize),
+    PrimarySubstituted,
     RuntimeDir(usize),
     Host(usize),
 }
 
 impl ExportTypography {
-    /// Resolve the best SFNT face tier covering `ch` (excluding `CurveBook Symbols`), keeping
-    /// combining marks on `prev_tier` when that face covers them.
-    pub(crate) fn resolve_export_face_tier(
-        &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-        prev_tier: Option<ExportFaceTier>,
-    ) -> Option<ExportFaceTier> {
+    /// Resolve the best SFNT face tier covering `ch` (excluding `CurveBook Symbols`), trying any
+    /// explicitly requested span font family before falling back to the primary export face
+    /// (`CB-1780`) and keeping combining marks on `prev_tier` when that face covers them.
+    pub(crate) fn resolve_export_face_tier(&self, style: ExportSpanStyle<'_>, ch: char, prev_tier: Option<ExportFaceTier>) -> Option<ExportFaceTier> {
+        let ExportSpanStyle { requested_family, family, weight, slope } = style;
         if is_combining_mark(ch)
             && let Some(tier) = prev_tier
             && self.export_face_for_tier(weight, slope, tier).and_then(|f| f.lookup_char(ch)).is_some()
         {
             return Some(tier);
         }
-        if self.lookup_primary_char(weight, slope, ch).is_some() {
+        if let Some(req) = is_explicit_named_font_request(requested_family) {
+            for cand in requested_font_candidates(req) {
+                if let Some(primary) = self.primary_loaded_face_ref(weight, slope)
+                    && face_matches_requested_candidate(primary, cand)
+                    && primary.lookup_char(ch).is_some()
+                {
+                    return Some(ExportFaceTier::Primary);
+                }
+                if let Some(idx) = self.resolve_primary_named_face_idx(cand, weight, slope, ch) {
+                    return Some(ExportFaceTier::PrimaryNamed(idx));
+                }
+                if let Some(idx) = self.runtime_dir_fonts().resolve_export_face_idx_matching(cand, family, weight, slope, ch) {
+                    return Some(ExportFaceTier::NamedRuntimeDir(idx));
+                }
+                if let Some(idx) = self.host_fonts().resolve_export_face_idx_matching(cand, family, weight, slope, ch) {
+                    return Some(ExportFaceTier::NamedHost(idx));
+                }
+            }
+            if self.lookup_primary_char(weight, slope, ch).is_some() {
+                return Some(ExportFaceTier::PrimarySubstituted);
+            }
+        } else if self.lookup_primary_char(weight, slope, ch).is_some() {
             return Some(ExportFaceTier::Primary);
         }
         if let Some(idx) = self.runtime_dir_fonts().resolve_export_face_idx(family, weight, slope, ch) {
@@ -444,9 +476,10 @@ impl ExportTypography {
 
     pub(crate) fn export_face_for_tier(&self, weight: SpanWeight, slope: SpanSlope, tier: ExportFaceTier) -> Option<&LoadedFontFace> {
         match tier {
-            ExportFaceTier::Primary => self.primary_loaded_face_ref(weight, slope),
-            ExportFaceTier::RuntimeDir(idx) => self.runtime_dir_fonts().face_ref(idx),
-            ExportFaceTier::Host(idx) => self.host_fonts().face_ref(idx),
+            ExportFaceTier::Primary | ExportFaceTier::PrimarySubstituted => self.primary_loaded_face_ref(weight, slope),
+            ExportFaceTier::PrimaryNamed(idx) => self.primary_face_by_idx(idx),
+            ExportFaceTier::NamedRuntimeDir(idx) | ExportFaceTier::RuntimeDir(idx) => self.runtime_dir_fonts().face_ref(idx),
+            ExportFaceTier::NamedHost(idx) | ExportFaceTier::Host(idx) => self.host_fonts().face_ref(idx),
         }
     }
 
@@ -454,33 +487,30 @@ impl ExportTypography {
     /// using OpenType shaping for contiguous SFNT runs and cleanroom fallback for uncovered chars.
     pub(crate) fn measure_span_line_em(
         &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
+        style: ExportSpanStyle<'_>,
         line_slice: &str,
         fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
     ) -> f64 {
-        with_thread_layout_ctx(|ctx| self.measure_span_line_em_with_ctx(family, weight, slope, line_slice, fallbacks, ctx))
+        with_thread_layout_ctx(|ctx| self.measure_span_line_em_with_ctx(style, line_slice, fallbacks, ctx))
     }
 
     pub(crate) fn measure_span_line_em_with_ctx(
         &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
+        style: ExportSpanStyle<'_>,
         line_slice: &str,
         fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
         layout_ctx: &mut TextLayoutContext,
     ) -> f64 {
         let stripped;
-        let clean_slice = if line_slice.chars().any(|ch| ch == '\r' || is_invisible_ignorable_char(ch)) {
-            stripped = line_slice.chars().filter(|&ch| ch != '\r' && !is_invisible_ignorable_char(ch)).collect::<String>();
+        let strip_char = |ch: char| ch == '\r' || (is_invisible_ignorable_char(ch) && !is_shaping_join_control(ch));
+        let clean_slice = if line_slice.chars().any(strip_char) {
+            stripped = line_slice.chars().filter(|&ch| !strip_char(ch)).collect::<String>();
             stripped.as_str()
         } else {
             line_slice
         };
         let mut total_em = 0.0_f64;
-        self.itemize_export_runs_into(family, weight, slope, clean_slice, &mut layout_ctx.export_run_scratch);
+        self.itemize_export_runs_into(style, clean_slice, &mut layout_ctx.export_run_scratch);
         let run_count = layout_ctx.export_run_scratch.len();
         for run_idx in 0..run_count {
             let Some(&(start, end, tier_opt)) = layout_ctx.export_run_scratch.get(run_idx) else {
@@ -490,42 +520,37 @@ impl ExportTypography {
                 continue;
             };
             if let Some(tier) = tier_opt
-                && let Some(face) = self.export_face_for_tier(weight, slope, tier)
+                && let Some(face) = self.export_face_for_tier(style.weight, style.slope, tier)
                 && shape_sfnt_run_into(face, slice, OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true }, layout_ctx)
             {
-                self.record_tier_fallback_for_slice(tier, face, slice, fallbacks);
+                self.record_tier_fallback_for_slice(tier, face, style.requested_family, slice, fallbacks);
                 for &ot in &layout_ctx.ot_glyph_scratch {
                     let ch = cluster_char(slice, ot.cluster);
-                    if !is_combining_mark(ch) {
+                    if !is_combining_mark(ch) && !is_shaping_join_control(ch) {
                         total_em += ot.x_advance_em;
                     }
                 }
                 continue;
             }
             for ch in slice.chars() {
-                total_em += self.measure_single_fallback_char_em(family, weight, slope, ch, fallbacks);
+                total_em += self.measure_single_fallback_char_em(style, ch, fallbacks);
             }
         }
         total_em
     }
 
-    pub(crate) fn itemize_export_runs_into(
-        &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        text: &str,
-        out: &mut Vec<(usize, usize, Option<ExportFaceTier>)>,
-    ) {
+    pub(crate) fn itemize_export_runs_into(&self, style: ExportSpanStyle<'_>, text: &str, out: &mut Vec<(usize, usize, Option<ExportFaceTier>)>) {
         out.clear();
         let mut prev_tier: Option<ExportFaceTier> = None;
         for (byte_idx, ch) in text.char_indices() {
             let char_end = byte_idx + ch.len_utf8();
-            let tier = if ch == '\n' || ch == '\r' || ch == '\t' || is_invisible_ignorable_char(ch) {
+            let tier = if is_shaping_join_control(ch) {
+                prev_tier
+            } else if ch == '\n' || ch == '\r' || ch == '\t' || is_invisible_ignorable_char(ch) {
                 prev_tier = None;
                 None
             } else {
-                let resolved = self.resolve_export_face_tier(family, weight, slope, ch, prev_tier);
+                let resolved = self.resolve_export_face_tier(style, ch, prev_tier);
                 if !is_combining_mark(ch) {
                     prev_tier = resolved;
                 }
@@ -543,9 +568,13 @@ impl ExportTypography {
         }
     }
 
-    fn tier_fallback_source(&self, tier: ExportFaceTier, face: &LoadedFontFace) -> Option<FontFallbackSource> {
+    fn tier_fallback_source(&self, tier: ExportFaceTier, face: &LoadedFontFace, requested_family: Option<&str>) -> Option<FontFallbackSource> {
         match tier {
-            ExportFaceTier::Primary => None,
+            ExportFaceTier::Primary | ExportFaceTier::PrimaryNamed(_) | ExportFaceTier::NamedRuntimeDir(_) | ExportFaceTier::NamedHost(_) => None,
+            ExportFaceTier::PrimarySubstituted => {
+                let req = requested_family.map_or("", str::trim);
+                Some(FontFallbackSource::HostSystemFont { face_name: format!("{} (requested font '{req}' not found)", face.name) })
+            }
             ExportFaceTier::RuntimeDir(_) => Some(if self.has_primary_face() {
                 FontFallbackSource::RuntimeFontsDir { face_name: face.name.clone() }
             } else {
@@ -566,6 +595,7 @@ impl ExportTypography {
         &self,
         tier: ExportFaceTier,
         face: &LoadedFontFace,
+        requested_family: Option<&str>,
         ch: char,
         fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
     ) {
@@ -575,7 +605,7 @@ impl ExportTypography {
         let Some(events) = fallbacks.as_deref_mut() else {
             return;
         };
-        if let Some(source) = self.tier_fallback_source(tier, face) {
+        if let Some(source) = self.tier_fallback_source(tier, face, requested_family) {
             record_fallback_event(events, source, ch);
         }
     }
@@ -584,13 +614,14 @@ impl ExportTypography {
         &self,
         tier: ExportFaceTier,
         face: &LoadedFontFace,
+        requested_family: Option<&str>,
         slice: &str,
         fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
     ) {
         let Some(events) = fallbacks.as_deref_mut() else {
             return;
         };
-        let Some(source) = self.tier_fallback_source(tier, face) else {
+        let Some(source) = self.tier_fallback_source(tier, face, requested_family) else {
             return;
         };
         for ch in slice.chars() {
@@ -600,21 +631,14 @@ impl ExportTypography {
         }
     }
 
-    fn measure_single_fallback_char_em(
-        &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-        fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
-    ) -> f64 {
+    fn measure_single_fallback_char_em(&self, style: ExportSpanStyle<'_>, ch: char, fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>) -> f64 {
         if matches!(ch, '\n' | '\r') || is_invisible_ignorable_char(ch) || is_combining_mark(ch) {
             return 0.0;
         }
         if ch == '\t' {
-            return 4.0 * self.measure_single_fallback_char_em(family, weight, slope, ' ', fallbacks);
+            return 4.0 * self.measure_single_fallback_char_em(style, ' ', fallbacks);
         }
-        let (adv, source) = self.resolve_advance_em(family, weight, slope, ch);
+        let (adv, source) = self.resolve_advance_em_for_family(style.requested_family, style.family, style.weight, style.slope, ch);
         if let Some(source) = source
             && !ch.is_whitespace()
             && let Some(events) = fallbacks.as_deref_mut()
@@ -640,6 +664,50 @@ impl SystemFontSet {
             }
             if face.lookup_char(ch).is_some() {
                 return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn resolve_export_face_idx_matching(
+        &self,
+        candidate: &str,
+        family: FontFamilyKind,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        ch: char,
+    ) -> Option<usize> {
+        let order = self.face_order(family, weight, slope);
+        for &idx in order {
+            let face = self.faces.get(idx)?;
+            if is_curvebook_symbol_fallback_face(&face.name, &face.meta.family_name) {
+                continue;
+            }
+            if face_matches_requested_candidate(face, candidate) && face.lookup_char(ch).is_some() {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn advance_em_matching_family(
+        &self,
+        candidate: &str,
+        family: FontFamilyKind,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        ch: char,
+    ) -> Option<(f64, String)> {
+        let order = self.face_order(family, weight, slope);
+        for &idx in order {
+            let face = self.faces.get(idx)?;
+            if is_curvebook_symbol_fallback_face(&face.name, &face.meta.family_name) {
+                continue;
+            }
+            if face_matches_requested_candidate(face, candidate)
+                && let Some((_, adv)) = face.lookup_char(ch)
+            {
+                return Some((adv, face.name.clone()));
             }
         }
         None

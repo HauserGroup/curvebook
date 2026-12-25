@@ -164,3 +164,59 @@ fn coalesce_short_circuits_once_all_rows_are_valid() {
     assert_eq!(out_short, out_one);
     assert_eq!(b_short.ops_used(), b_one.ops_used(), "short-circuited coalesce must not charge ops for unevaluated fallbacks");
 }
+
+#[test]
+fn rolling_sd_and_zscore_on_constant_decimal_series_stay_exact_zero_and_missing() {
+    // Non-dyadic constants like 0.1 and 0.7 must produce exact SD = 0 and Missing z-score
+    // over sliding frames (never rounding noise ~5.4e-18 yielding z = +-2.58).
+    for val in [0.1_f64, 0.7_f64, 0.3_f64] {
+        let cells: Vec<Cell> = vec![num(val); 10];
+        let s = mv_sheet("const-roll", &[("X", &cells)]);
+        let sds = evaluate_formula_for_sheet("sd(X) OVER (ROWS BETWEEN 5 PRECEDING AND CURRENT ROW)", &s, None).unwrap();
+        assert_eq!(sds[0], FormulaValue::Missing, "n=1 rolling SD must be Missing");
+        for (idx, v) in sds.iter().enumerate().skip(1) {
+            assert_eq!(*v, FormulaValue::Number(0.0), "constant {val} rolling SD at row {idx} must be exact 0.0, got {v:?}");
+        }
+        let zs = evaluate_formula_for_sheet("zscore(X) OVER (ROWS BETWEEN 5 PRECEDING AND CURRENT ROW)", &s, None).unwrap();
+        for (idx, v) in zs.iter().enumerate() {
+            assert_eq!(*v, FormulaValue::Missing, "constant {val} rolling zscore at row {idx} must be Missing, got {v:?}");
+        }
+        let centered = evaluate_formula_for_sheet("center(X) OVER (ROWS BETWEEN 5 PRECEDING AND CURRENT ROW)", &s, None).unwrap();
+        for (idx, v) in centered.iter().enumerate() {
+            assert_eq!(*v, FormulaValue::Number(0.0), "constant {val} rolling center at row {idx} must be exact 0.0, got {v:?}");
+        }
+    }
+}
+
+#[test]
+fn word_not_binds_looser_than_comparisons_even_before_parentheses() {
+    let s = mv_sheet("not-prec", &[("A", &[num(2.0), num(8.0)]), ("B", &[num(3.0), num(5.0)])]);
+    // Row 0: A + B = 5 -> (A + B) > 10 is false -> NOT (A + B) > 10 must be true (1.0).
+    // Row 1: A + B = 13 -> (A + B) > 10 is true -> NOT (A + B) > 10 must be false (0.0).
+    let bracketed = evaluate_formula_for_sheet("NOT (A + B) > 10", &s, None).unwrap();
+    let unbracketed = evaluate_formula_for_sheet("NOT A + B > 10", &s, None).unwrap();
+    let fully_grouped = evaluate_formula_for_sheet("NOT ((A + B) > 10)", &s, None).unwrap();
+    assert_eq!(bracketed, vec![FormulaValue::Number(1.0), FormulaValue::Number(0.0)]);
+    assert_eq!(bracketed, unbracketed);
+    assert_eq!(bracketed, fully_grouped);
+
+    // Function-like `not(expr)` and conjunction with `AND` continue to work identically.
+    let single = evaluate_formula_for_sheet("not(A > 5)", &s, None).unwrap();
+    assert_eq!(single, vec![FormulaValue::Number(1.0), FormulaValue::Number(0.0)]);
+    let conj = evaluate_formula_for_sheet("NOT (A + B) > 10 AND B > 2", &s, None).unwrap();
+    assert_eq!(conj, vec![FormulaValue::Number(1.0), FormulaValue::Number(0.0)]);
+}
+
+#[test]
+fn bracketed_not_is_applied_before_arithmetic_on_its_result() {
+    let s = mv_sheet("not-arith", &[("A", &[num(1.0), num(8.0)]), ("B", &[num(7.0), num(7.0)]), ("F", &[num(0.0), num(1.0)])]);
+    let eval = |f: &str| evaluate_formula_for_sheet(f, &s, None).unwrap();
+    let pair = |a: f64, b: f64| vec![FormulaValue::Number(a), FormulaValue::Number(b)];
+    for f in ["not(A > 5) * B", "NOT (A > 5) * B", "not(F) * B", "B * not(A > 5)", "not(not(not(A > 5))) * B"] {
+        assert_eq!(eval(f), pair(7.0, 0.0), "{f}");
+    }
+    assert_eq!(eval("not(A > 5) + 1"), pair(2.0, 1.0));
+    assert_eq!(eval("not(A > 5) * B > 3 AND B > 2"), pair(1.0, 0.0));
+    // A spaced bracket that only groups arithmetic still belongs to the comparison.
+    assert_eq!(eval("NOT (A + B) * 2 > 20"), pair(1.0, 0.0));
+}

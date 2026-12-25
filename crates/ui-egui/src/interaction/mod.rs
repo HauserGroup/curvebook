@@ -165,7 +165,7 @@ fn handle_pinch_zoom(app: &mut UiApp, metrics: ViewportMetrics, logical_pos: [f6
 fn handle_inertial_pan(app: &mut UiApp, metrics: ViewportMetrics, delta: [f64; 2], dt_sec: f64, step_coast: bool) -> UiEventOutcome {
     let _ = metrics;
     if step_coast {
-        let still_moving = app.canvas_dialogs.pan_zoom.step_inertia(dt_sec);
+        let still_moving = crate::egui_shell::canvas_view::apply_focused_pan(app, |camera| camera.step_inertia(dt_sec));
         sync_canvas_camera_from_inertia(app);
         return UiEventOutcome {
             handled: true,
@@ -174,7 +174,7 @@ fn handle_inertial_pan(app: &mut UiApp, metrics: ViewportMetrics, delta: [f64; 2
             ..Default::default()
         };
     }
-    app.canvas_dialogs.pan_zoom.apply_pan_delta(delta, dt_sec);
+    crate::egui_shell::canvas_view::apply_focused_pan(app, |camera| camera.apply_pan_delta(delta, dt_sec));
     sync_canvas_camera_from_inertia(app);
     UiEventOutcome {
         handled: true,
@@ -192,7 +192,7 @@ fn sync_canvas_camera_from_inertia(app: &mut UiApp) {
 impl UiApp {
     /// Advance active inertial pan coasting by `dt_sec` and synchronize canvas camera offsets.
     pub fn tick_inertial_pan(&mut self, dt_sec: f64) -> bool {
-        let moving = self.canvas_dialogs.pan_zoom.step_inertia(dt_sec);
+        let moving = crate::egui_shell::canvas_view::apply_focused_pan(self, |camera| camera.step_inertia(dt_sec));
         sync_canvas_camera_from_inertia(self);
         moving
     }

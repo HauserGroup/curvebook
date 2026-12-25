@@ -475,3 +475,179 @@ fn absolute_ic50_and_boltzmann_sigmoid_accept_sub_femtomolar_scales() {
     assert!(boltz.eval(&[v], &[0.0, 1.0, 1e-16, 0.0], 0).is_none());
     assert!(!boltz.grad(&[v], &[0.0, 1.0, 1e-16, 0.0], 0, &mut g));
 }
+
+#[test]
+fn tex_equation_ctx_prefers_exact_per_dataset_and_exact_case_before_normalized() {
+    use curvebook_fit_models::{format_model_equation_tex, format_model_equation_tex_for_dataset};
+    // Custom DSL with K = 100 and k = 0.5: exact case must win over case-insensitive match.
+    let src = "Y = K * Y0 / ((K - Y0) * exp(-k * X) + Y0)";
+    let params = vec![(String::from("K"), 100.0), (String::from("Y0"), 5.0), (String::from("k"), 0.5)];
+    let tex = format_model_equation_tex("custom_dsl", Some(src), &params, true, 4);
+    assert!(tex.contains("100"), "expected K=100 in {tex}");
+    assert!(tex.contains("0.5"), "expected k=0.5 in {tex}");
+    assert!(!tex.contains("-100"), "k must not be substituted with K=100 in {tex}");
+
+    // Multi-dataset case: per-dataset exact key `[DS2]` must beat case-colliding `[DS2]` and global key.
+    let params_ds = vec![
+        (String::from("K [DS2]"), 200.0),
+        (String::from("k [DS2]"), 0.25),
+        (String::from("K"), 100.0),
+        (String::from("k"), 0.5),
+        (String::from("Y0"), 5.0),
+    ];
+    let tex_ds = format_model_equation_tex_for_dataset("custom_dsl", Some(src), &params_ds, Some(1), true, 4);
+    assert!(tex_ds.contains("200"), "expected K [DS2]=200 in {tex_ds}");
+    assert!(tex_ds.contains("0.25"), "expected k [DS2]=0.25 in {tex_ds}");
+    assert!(!tex_ds.contains("-200"), "k [DS2] must not resolve to K [DS2]=200 in {tex_ds}");
+
+    // When only `K [DS2]` and shared `k` exist, exact `k` must beat case-colliding normalized `K [DS2]`.
+    let params_shared_k = vec![(String::from("K [DS2]"), 200.0), (String::from("k"), 0.5), (String::from("Y0"), 5.0)];
+    let tex_shared_k = format_model_equation_tex_for_dataset("custom_dsl", Some(src), &params_shared_k, Some(1), true, 4);
+    assert!(tex_shared_k.contains("200"), "expected K [DS2]=200 in {tex_shared_k}");
+    assert!(tex_shared_k.contains("0.5"), "expected shared k=0.5 in {tex_shared_k}");
+    assert!(!tex_shared_k.contains("-200"), "shared k must not resolve to K [DS2]=200 in {tex_shared_k}");
+}
+
+#[test]
+fn every_cloned_builtin_formula_matches_builtin_at_zero_and_positive_x() {
+    use curvebook_fit_models::{DataPoint, list_builtin_equations};
+
+    // Sample points spanning X = 0 and positive concentrations.
+    let sample_pts: Vec<DataPoint> = [0.0, 0.5, 1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .enumerate()
+        .map(|(row, x)| DataPoint {
+            x: vec![x],
+            y: 10.0 + 15.0 * x / (2.0 + x),
+            sd: None,
+            n: None,
+            explicit_weight: None,
+            source_subcolumn: 0,
+            data_set_index: 0,
+            row,
+        })
+        .collect();
+
+    for meta in list_builtin_equations() {
+        let Some(model) = get_builtin_model(&meta.id) else {
+            continue;
+        };
+        let Some(formula) = builtin_equation_formula(&meta.id) else {
+            continue;
+        };
+        // Skip multi-X NIST models like nist_nelson which take 2D X.
+        if meta.id == "nist_nelson" {
+            continue;
+        }
+        let cloned = CompiledDslModel::compile(format!("{}_copy", meta.id), &formula.dsl_body)
+            .unwrap_or_else(|e| panic!("failed to compile formula for {}: {e}", meta.id));
+        let mut p = model.initial_guess(&sample_pts);
+        // Ensure strictly positive values where models require >0 (e.g. mandatory constants or denominators).
+        for (i, &(_, _)) in model.default_bounds().iter().enumerate() {
+            if let Some(v) = p.get_mut(i)
+                && !v.is_finite()
+            {
+                *v = 1.0;
+            }
+        }
+        // For models that require positive rates/concentrations/constants (like Control0 != Control100).
+        if meta.id.starts_with("absolute_ic50") && p.len() >= 6 {
+            p[0] = 0.0;
+            p[1] = 100.0;
+            p[4] = 0.0;
+            p[5] = 100.0;
+        }
+        if meta.id == "one_site_competition_ligand_depletion" {
+            continue;
+        }
+        let dsl_p = reorder_params(&cloned, model.as_ref(), &p);
+        for ds_idx in [0_usize, 1_usize] {
+            if let Some(y_bi_zero) = model.eval(&[0.0], &p, ds_idx) {
+                let y_dsl_zero = cloned.eval(&[0.0], &dsl_p, ds_idx).unwrap_or_else(|| {
+                    panic!("cloned formula for `{}` (ds={ds_idx}) returned None at X = 0 while built-in returned {y_bi_zero}", meta.id)
+                });
+                assert_approx_eq(y_dsl_zero, y_bi_zero, 1e-9, 1e-9, &format!("cloned `{}` (ds={ds_idx}) mismatch at X = 0", meta.id));
+            }
+            if let Some(y_bi_pos) = model.eval(&[2.5], &p, ds_idx) {
+                let y_dsl_pos = cloned.eval(&[2.5], &dsl_p, ds_idx).unwrap_or_else(|| {
+                    panic!("cloned formula for `{}` (ds={ds_idx}) returned None at X = 2.5 while built-in returned {y_bi_pos}", meta.id)
+                });
+                assert_approx_eq(y_dsl_pos, y_bi_pos, 1e-8, 1e-8, &format!("cloned `{}` (ds={ds_idx}) mismatch at X = 2.5", meta.id));
+            }
+        }
+    }
+}
+
+#[test]
+fn prose_constraints_preserve_second_parameter_case() {
+    let src = "\
+Y = K * Y0 / ((K - Y0) * exp(-k * X) + Y0)
+[Constraints]
+Y0 must be less than K
+k must be less than K
+";
+    let model = CompiledDslModel::compile("prose_case", src).expect("k < K and Y0 < K must compile");
+    let rels = model.default_relational_constraints();
+    assert_eq!(rels.len(), 2);
+    assert!(rels.iter().any(|r| r.lhs_param == "K" && r.rhs_param == "Y0"), "expected K > Y0, got {rels:?}");
+    assert!(rels.iter().any(|r| r.lhs_param == "K" && r.rhs_param == "k"), "expected K > k, got {rels:?}");
+}
+
+#[test]
+fn bare_expression_branch_works_alongside_implicit_branch() {
+    let src = "\
+<A> Y = Bmax * (X - Y) / (Kd + X - Y)
+<B> A0 * exp(-k * X)
+";
+    let model = CompiledDslModel::compile("mixed_imp_bare", src).expect("mixed implicit + bare branch compiles");
+    let names = model.param_names();
+    let idx = |n: &str| names.iter().position(|p| p == n).unwrap();
+    let mut p = vec![0.0; names.len()];
+    p[idx("Bmax")] = 10.0;
+    p[idx("Kd")] = 2.0;
+    p[idx("A0")] = 1.0;
+    p[idx("k")] = 0.5;
+    // Branch B (dataset_index = 1): Y = 1.0 * exp(-0.5 * 2.6137) ~ 0.2707
+    let x = 2.613_705_638_88_f64;
+    let y_b = model.eval(&[x], &p, 1).expect("bare branch B must evaluate");
+    assert_approx_eq(y_b, (-0.5 * x).exp(), 1e-9, 1e-9, "bare branch alongside implicit branch");
+    // Branch A (dataset_index = 0): implicit equation still solves cleanly.
+    let y_a = model.eval(&[5.0], &p, 0).expect("implicit branch A must evaluate");
+    let rhs_a = 10.0 * (5.0 - y_a) / (2.0 + 5.0 - y_a);
+    assert_approx_eq(y_a, rhs_a, 1e-8, 1e-8, "implicit branch A satisfies equation");
+}
+
+#[test]
+fn builtin_derived_transforms_match_formula_table_entries_and_beta_growth_name() {
+    use curvebook_fit_models::list_builtin_equations;
+
+    for meta in list_builtin_equations() {
+        let Some(model) = get_builtin_model(&meta.id) else {
+            continue;
+        };
+        let Some(formula) = builtin_equation_formula(&meta.id) else {
+            continue;
+        };
+        let Some(transforms_text) = formula.dsl_transforms else {
+            continue;
+        };
+        let expected_names: Vec<&str> =
+            transforms_text.lines().filter_map(|line| line.split_once('=').map(|(lhs, _)| lhs.trim())).filter(|n| !n.is_empty()).collect();
+        // Provide positive finite parameters so all positive-domain transforms (HalfLife, DoublingTime, EC50) emit.
+        let params: Vec<f64> = (0..model.param_names().len()).map(|i| 1.0 + 0.5 * (i as f64)).collect();
+        let actual: Vec<String> = model.derived_transforms(&params).into_iter().map(|d| d.name).collect();
+        for exp in expected_names {
+            assert!(
+                actual.iter().any(|a| a == exp),
+                "built-in `{}` is missing derived scalar `{exp}` listed in formulas.rs (actual: {actual:?})",
+                meta.id
+            );
+        }
+    }
+
+    // CB-1603: beta_growth_then_decay keeps its canonical ID while its display name states it plateaus.
+    let beta = get_builtin_model("beta_growth_then_decay").expect("beta_growth_then_decay");
+    assert_eq!(beta.id(), "beta_growth_then_decay");
+    assert!(!beta.name().to_ascii_lowercase().contains("decay"), "display name must not claim decay: {}", beta.name());
+    assert!(beta.name().to_ascii_lowercase().contains("plateau"), "display name should indicate plateau: {}", beta.name());
+}

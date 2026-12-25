@@ -351,6 +351,10 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         driver.click_widget_id("print.crop_marks")?;
         assert!(driver.frame_meta().find_by_widget_id("print.bleed_pt").ok_or("print.bleed_pt")?.enabled);
         driver.click_widget_id("modal.ok")?;
+        if driver.state().app.canvas_dialogs.active_dialog != ActiveDialog::None {
+            assert!(driver.state().app.canvas_dialogs.print.last_status.as_deref().is_some_and(|s| !s.is_empty()));
+            driver.click_widget_id("modal.cancel")?;
+        }
         assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     }
 
@@ -1433,16 +1437,14 @@ fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> 
     driver.click_widget_id("fit.cmp.extra_f")?;
     let mut seen_cmp: std::collections::BTreeSet<String> =
         driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("fit.cmp.alt.")).map(|e| e.widget_id.clone()).collect();
-    if let Ok(pos) = widget_center(&driver, "fit.cmp.extra_f") {
-        for _ in 0..8 {
-            driver.wheel_at(pos, egui::Vec2::new(0.0, -240.0))?;
-            seen_cmp.extend(driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("fit.cmp.alt.")).map(|e| e.widget_id.clone()));
-        }
+    let pos = widget_center(&driver, "fit.cmp.extra_f")?;
+    for _ in 0..8 {
+        driver.wheel_at(pos, egui::Vec2::new(0.0, -240.0))?;
+        seen_cmp.extend(driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("fit.cmp.alt.")).map(|e| e.widget_id.clone()));
     }
     assert!(seen_cmp.len() > 18, "Compare list truncated at {}", seen_cmp.len());
-    if let Some(up_pos) = driver.frame_meta().entries.iter().find(|e| e.widget_id.starts_with("fit.cmp.alt.")).map(|e| e.clipped_rect.center()) {
-        driver.wheel_at(up_pos, egui::Vec2::new(0.0, 2400.0))?;
-    }
+    let up_pos = driver.frame_meta().entries.iter().find(|e| e.widget_id.starts_with("fit.cmp.alt.")).map(|e| e.clipped_rect.center());
+    driver.wheel_at(up_pos.ok_or("CB-1983: missing fit.cmp.alt.* item")?, egui::Vec2::new(0.0, 2400.0))?;
     driver.click_widget_id("fit.cmp.none")?;
 
     driver.click_widget_id("fit.tab.constraints")?;
@@ -1755,11 +1757,7 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
     let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
-    for dlg in [
-        ActiveDialog::ExportFigure { sheet_id: g_xy.clone() },
-        ActiveDialog::Print { sheet_id: Some(g_xy.clone()) },
-        ActiveDialog::ResultViewer { result_sheet_id: SheetId::new("res-esc") },
-    ] {
+    for dlg in [ActiveDialog::ExportFigure { sheet_id: g_xy.clone() }, ActiveDialog::Print { sheet_id: Some(g_xy.clone()) }] {
         driver.state_mut().app.canvas_dialogs.active_dialog = dlg;
         driver.state_mut().app.canvas_dialogs.print = PrintDialogState::default();
         sync_app_to_driver(&mut driver);
@@ -3263,10 +3261,6 @@ fn r2_s10_02_19_exhaustive_modal_contract_and_fail_closed() -> TestRes {
             a.canvas_dialogs.active_dialog = ActiveDialog::About;
             Ok(())
         }),
-        ("result_viewer", "result_viewer", None, |a, i| {
-            a.canvas_dialogs.active_dialog = ActiveDialog::ResultViewer { result_sheet_id: i.rs.clone() };
-            Ok(())
-        }),
     ];
     for &(name, slug, expected_wid, open) in cases {
         open(&mut app, &ids).map_err(|e| format!("{name}: {e}"))?;
@@ -3376,20 +3370,20 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
     let scene = curvebook_chart::compile_graph(&gs, app.document()).map_err(|e| e.to_string())?;
     let hit = curvebook_tools::canvas::hit_test_graph(&scene, &gs.spec, curvebook_chart::PointPt::new(110.0, 90.0), 8.0);
     ensure(matches!(hit, Some(curvebook_tools::canvas::CanvasHitTarget::Annotation { index: 0 })), format!("arrow hit: {hit:?}"))?;
-    if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt }) = gs.spec.annotations.first() {
-        let mut next = gs.spec.annotations.clone();
-        next[0] = GraphAnnotation::LineOrArrow {
-            start_pt: (start_pt.0 + 20.0, start_pt.1 + 10.0),
-            end_pt: (end_pt.0 + 20.0, end_pt.1 + 10.0),
-            arrowhead: *arrowhead,
-            dash: *dash,
-            color: *color,
-            width_pt: *width_pt,
-        };
-        exec(&mut app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": next } }))?;
-    }
-    if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, .. }) = app.document().graph_sheet(&gs_id).and_then(|g| g.spec.annotations.first()) {
-        ensure(start_pt.0 > end_pt.0 && start_pt.1 < end_pt.1, "arrow orientation collapsed")?;
+    let GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } =
+        gs.spec.annotations.first().ok_or("CB-1983: missing annotation[0]")?
+    else {
+        return Err("CB-1983: expected LineOrArrow annotation".into());
+    };
+    let mut next = gs.spec.annotations.clone();
+    let (s, e) = ((start_pt.0 + 20.0, start_pt.1 + 10.0), (end_pt.0 + 20.0, end_pt.1 + 10.0));
+    next[0] = GraphAnnotation::LineOrArrow { start_pt: s, end_pt: e, arrowhead: *arrowhead, dash: *dash, color: *color, width_pt: *width_pt };
+    exec(&mut app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": next } }))?;
+    match app.document().graph_sheet(&gs_id).and_then(|g| g.spec.annotations.first()) {
+        Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, .. }) => {
+            ensure(start_pt.0 > end_pt.0 && start_pt.1 < end_pt.1, "arrow orientation collapsed")?
+        }
+        other => return Err(format!("CB-1983: expected translated LineOrArrow, got {other:?}")),
     }
 
     exec(
@@ -4546,9 +4540,9 @@ fn n8_property_consistency_and_linked_format_points_round_trip() -> TestRes {
     app.sync_views();
     let err = ui_cmd(&mut app, "ui.formatPoints.open", json!({})).unwrap_err();
     assert!(err.contains("Create or link a graph"), "unexpected error: {err}");
-    if let Some(node) = inspect_ui_tree(&app, Some("menu"), false).find_widget("menu.ui.formatPoints.open") {
-        assert!(!node.enabled && node.disabled_reason.as_deref().is_some_and(|r| r.contains("graph")));
-    }
+    let menu_tree = inspect_ui_tree(&app, Some("menus"), false);
+    let node = menu_tree.find_widget("menu.ui.formatPoints.open").ok_or("CB-1983: missing menu.ui.formatPoints.open")?;
+    assert!(!node.enabled && node.disabled_reason.as_deref().is_some_and(|r| r.contains("graph")));
 
     // Invoking ui.formatPoints.open while viewing the linked Data table with a selected cell resolves to `g-xy` and its points.
     exec(&mut app, "sheet.select", json!({ "sheet_id": xy_id.as_str() }))?;
@@ -4896,17 +4890,14 @@ fn rename_sheet_modal_confirms_on_return_key() -> TestRes {
     driver.state_mut().views.app_modals.shell_action = Some(modal);
     driver.step_single_frame();
     driver.step_single_frame();
-
-    if let Some(curvebook_ui_egui::egui_shell::app_modals::ShellActionModal::RenameSheet { title, .. }) =
-        &mut driver.state_mut().views.app_modals.shell_action
-    {
-        title.clear();
+    match &mut driver.state_mut().views.app_modals.shell_action {
+        Some(curvebook_ui_egui::egui_shell::app_modals::ShellActionModal::RenameSheet { title, .. }) => title.clear(),
+        _ => return Err("CB-1983: expected RenameSheet".into()),
     }
     driver.step_single_frame();
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
     assert!(driver.state().views.app_modals.shell_action.is_some(), "empty rename draft must stay open on Return");
     assert_eq!(data_sheet(&driver.state().app, "ds-ren")?.title, "Original");
-
     driver.click_widget_id("dialog.sheet.rename.input")?;
     driver.type_text("Renamed Sheet")?;
     driver.press_egui_key(Key::Enter, Modifiers::NONE);

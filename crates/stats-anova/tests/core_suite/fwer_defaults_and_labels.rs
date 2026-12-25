@@ -176,3 +176,288 @@ fn parametric_one_way_anova_emits_single_small_sample_checklist_note() {
         assert_eq!(small_n_count, 1, "method={method:?} emitted {small_n_count} small-sample checklist entries");
     }
 }
+
+#[test]
+fn games_howell_reduced_order_model_uses_exact_ols_cell_weights() {
+    use curvebook_doc::{Cell, DataSheet, FactorialAnovaSpec, GroupedTable, ResultCell, SubcolumnMode, TableArchetype};
+
+    // 2x2 additive OLS model (`max_interaction_order = 1`): B1 cells have tiny variance while B2
+    // cells have huge variance. Under the additive model, the A1 vs A2 simple effect within B1
+    // equals the pooled main effect of A, so its variance depends on B2's cells too (SE ≈ 4.45).
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    g.row_titles = vec![String::from("B1"), String::from("B2")];
+    g.data_sets[0].title = String::from("A1");
+    g.data_sets[1].title = String::from("A2");
+    let vals: [[[f64; 3]; 2]; 2] = [[[4.9, 5.0, 5.1], [4.9, 5.0, 5.1]], [[-7.0, 8.0, 14.0], [1.0, 12.0, 23.0]]];
+    for r in 0..2 {
+        for c in 0..2 {
+            for s in 0..3 {
+                g.data_sets[c].cells[r][s] = Cell::number(vals[r][c][s]);
+            }
+        }
+    }
+    let sh = DataSheet::new("gh-additive", "GH Additive", TableArchetype::Grouped(g)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            max_interaction_order: 1,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::GamesHowell, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab =
+        rs.tabs.iter().find(|t| t.id.contains("simple") && t.row_labels.iter().any(|l| l.contains("B1"))).expect("simple-effects tab containing B1");
+    let b1_idx = tab.row_labels.iter().position(|l| l.contains("B1")).expect("B1 row");
+    let se_col = tab.column_headers.iter().position(|h| h.contains("SE")).expect("SE column");
+    let p_col = tab.column_headers.iter().position(|h| h.contains("P")).expect("P column");
+    let se = match &tab.rows[b1_idx][se_col] {
+        ResultCell::Number { value, .. } => *value,
+        other => panic!("expected numeric SE, got {other:?}"),
+    };
+    let p_val = match &tab.rows[b1_idx][p_col] {
+        ResultCell::PValue { raw, .. } => *raw,
+        ResultCell::Number { value, .. } => *value,
+        other => panic!("expected P value, got {other:?}"),
+    };
+    // oracle: exact analytical closed-form heteroscedastic OLS cell-weight SE = sqrt((0.01 + 0.01 + 117 + 121) / 12).
+    assert!((se - 4.4488).abs() < 0.2, "expected exact OLS heteroscedastic SE ≈ 4.45, got {se}");
+    assert!(p_val > 0.3, "expected non-significant P > 0.3, got {p_val}");
+}
+
+#[test]
+fn scheffe_two_level_simple_effects_reports_sidak_footnote() {
+    use curvebook_doc::{Cell, DataSheet, FactorialAnovaSpec, GroupedTable, SubcolumnMode, TableArchetype};
+
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 3).unwrap();
+    g.row_titles = vec![String::from("R1"), String::from("R2"), String::from("R3")];
+    g.data_sets[0].title = String::from("C1");
+    g.data_sets[1].title = String::from("C2");
+    for r in 0..3 {
+        for c in 0..2 {
+            for s in 0..4 {
+                g.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0 + (s as f64) * 0.4);
+            }
+        }
+    }
+    let sh = DataSheet::new("scheffe-2lvl", "Scheffe 2lvl", TableArchetype::Grouped(g)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab = tab_by_id(&rs, "multiple-comparisons-simple-b-within-a");
+    let notes = tab.footnotes.join(" ");
+    assert!(notes.contains("Correction: Sidak"), "expected Sidak correction footnote, got: {notes}");
+    assert!(!notes.contains("Correction: Scheffe"), "must not claim Scheffe when replaced by Sidak: {notes}");
+}
+
+#[test]
+fn three_way_rm_discloses_reduced_interaction_order_and_rejects_formula() {
+    use curvebook_doc::{
+        Cell, ChecklistStatus, DataSheet, FactorialAnovaSpec, GroupedTable, RepeatedMeasuresDesign, SubcolumnMode, TableArchetype,
+        ThreeWayColumnGrouping,
+    };
+    use curvebook_stats_core::error::StatsError;
+
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(4), 4, 2).unwrap();
+    g.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: String::from("Drug"),
+        factor_1_levels: [String::from("Ctrl"), String::from("Active")],
+        factor_2_name: String::from("Sex"),
+        factor_2_levels: [String::from("F"), String::from("M")],
+    });
+    g.row_factor_title = String::from("Time");
+    g.row_titles = vec![String::from("T1"), String::from("T2")];
+    for r in 0..2 {
+        for c in 0..4 {
+            for s in 0..4 {
+                let v = 10.0 + (r as f64) * 2.0 + (c as f64) * 1.5 + (s as f64) * 0.7 + (((r + c + s) % 3) as f64) * 0.1;
+                g.data_sets[c].cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    let sh = DataSheet::new("rm3-order", "RM3 Order", TableArchetype::Grouped(g)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            three_way_rm_factors: Some([false, false, true]),
+            max_interaction_order: 2,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let cl = rs.checklist.iter().find(|c| c.assumption == "Three-way RM interaction order").expect("order disclosure checklist");
+    assert_eq!(cl.status, ChecklistStatus::Warn);
+    let anova_tab = tab_by_id(&rs, "factorial-anova");
+    assert!(
+        anova_tab.footnotes.iter().any(|f| f.contains("full three-way factorial model")),
+        "expected full three-way disclosure footnote: {:?}",
+        anova_tab.footnotes
+    );
+
+    let err = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            three_way_rm_factors: Some([false, false, true]),
+            formula: Some(curvebook_doc::ModelFormulaSpec { include_intercept: true, terms: vec![curvebook_doc::FormulaTerm::Main(0)] }),
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .expect_err("custom formula must be rejected on classical 3-way RM ANOVA");
+    assert!(matches!(err, StatsError::IncompatibleAnalysisSpec { .. }), "got {err:?}");
+}
+
+#[test]
+fn swap_direction_preserves_vs_inside_level_names_and_friedman_marks_asymptotic_p() {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GroupedTable, RuntimePValueMethod, SubcolumnMode, TableArchetype,
+    };
+
+    // 1. CB-1618: Swapping direction with level names containing `" vs. "` must not scramble labels.
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    g.row_titles = vec![String::from("R1"), String::from("R2")];
+    g.data_sets[0].title = String::from("WT vs. KO");
+    g.data_sets[1].title = String::from("X");
+    for r in 0..2 {
+        for c in 0..2 {
+            for s in 0..3 {
+                g.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 4.0 + (s as f64) * 0.3);
+            }
+        }
+    }
+    let sh_swap = DataSheet::new("swap-vs", "Swap VS", TableArchetype::Grouped(g)).unwrap();
+    let rs_swap = run_kind(
+        &sh_swap,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            swap_direction: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let mc_b = tab_by_id(&rs_swap, "multiple-comparisons-factor-b");
+    assert_eq!(mc_b.row_labels, vec!["X vs. WT vs. KO"], "CB-1618 scrambled swapped label: {:?}", mc_b.row_labels);
+
+    // 2. CB-1619: Friedman result marks p_value_method = AsymptoticChiSquare and adds footnote.
+    let mut ct = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
+    for s in 0..4 {
+        ct.data_sets[0].cells[s][0] = Cell::number(1.0 + s as f64);
+        ct.data_sets[1].cells[s][0] = Cell::number(5.0 + s as f64);
+        ct.data_sets[2].cells[s][0] = Cell::number(9.0 + s as f64);
+    }
+    let sh_fr = DataSheet::new("friedman-pm", "Friedman P Method", TableArchetype::Column(ct)).unwrap();
+    let rs_fr = run_kind(&sh_fr, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::Friedman))).unwrap();
+    assert_eq!(rs_fr.p_value_method, Some(RuntimePValueMethod::AsymptoticChiSquare));
+    let fr_tab = tab_by_id(&rs_fr, "friedman");
+    assert!(fr_tab.footnotes.iter().any(|f| f.contains("asymptotic chi-square")), "footnotes={:?}", fr_tab.footnotes);
+}
+
+#[test]
+fn rank_posthoc_labels_match_executed_correction_and_missing_rm_reports_reml_assumptions() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, OneWayMethod, ResultTabKind, TableArchetype};
+
+    // 1. CB-1855: Kruskal-Wallis with FisherLsd runs unadjusted -> header must be "Unadjusted P",
+    // footnote must NOT claim FWER control; HolmBonferroni must name Holm-Bonferroni; TamhaneT2 -> Sidak.
+    let mut kw_ct = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).unwrap();
+    let kw_vals = [[1.0, 2.0, 3.0, 4.0, 5.0], [6.0, 7.0, 8.0, 9.0, 10.0], [15.0, 16.0, 17.0, 18.0, 19.0]];
+    for c in 0..3 {
+        for r in 0..5 {
+            kw_ct.data_sets[c].cells[r][0] = Cell::number(kw_vals[c][r]);
+        }
+    }
+    let sh_kw = DataSheet::new("kw-labels", "KW Labels", TableArchetype::Column(kw_ct)).unwrap();
+
+    let rs_kw_lsd = run_kind(
+        &sh_kw,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis)
+        }),
+    )
+    .unwrap();
+    let mc_lsd = rs_kw_lsd.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("KW LSD tab");
+    assert!(mc_lsd.column_headers.iter().any(|h| h == "Unadjusted P"), "headers={:?}", mc_lsd.column_headers);
+    assert!(!mc_lsd.column_headers.iter().any(|h| h == "Adjusted P"), "headers={:?}", mc_lsd.column_headers);
+    let lsd_notes = mc_lsd.footnotes.join(" ");
+    assert!(lsd_notes.contains("P values unadjusted"), "footnotes={lsd_notes}");
+    assert!(!lsd_notes.contains("controls familywise error rate"), "footnotes={lsd_notes}");
+
+    let rs_kw_holm = run_kind(
+        &sh_kw,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis)
+        }),
+    )
+    .unwrap();
+    let mc_holm = rs_kw_holm.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("KW Holm tab");
+    assert!(mc_holm.column_headers.iter().any(|h| h == "Adjusted P"), "headers={:?}", mc_holm.column_headers);
+    assert!(mc_holm.footnotes.join(" ").contains("Correction: Holm"), "footnotes={:?}", mc_holm.footnotes);
+
+    let rs_kw_t2 = run_kind(
+        &sh_kw,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TamhaneT2, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis)
+        }),
+    )
+    .unwrap();
+    let mc_t2 = rs_kw_t2.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("KW TamhaneT2 tab");
+    assert!(mc_t2.footnotes.join(" ").contains("Correction: Sidak"), "footnotes={:?}", mc_t2.footnotes);
+
+    // Friedman with FisherLsd and HolmBonferroni also match executed correction.
+    let mut fr_ct = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 5).unwrap();
+    for s in 0..5 {
+        fr_ct.data_sets[0].cells[s][0] = Cell::number(1.0 + s as f64);
+        fr_ct.data_sets[1].cells[s][0] = Cell::number(5.0 + s as f64);
+        fr_ct.data_sets[2].cells[s][0] = Cell::number(12.0 + s as f64);
+    }
+    let sh_fr = DataSheet::new("fr-labels", "Friedman Labels", TableArchetype::Column(fr_ct)).unwrap();
+    let rs_fr_lsd = run_kind(
+        &sh_fr,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::Friedman,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::Friedman)
+        }),
+    )
+    .unwrap();
+    let fr_mc_lsd = rs_fr_lsd.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("Friedman LSD tab");
+    assert!(fr_mc_lsd.column_headers.iter().any(|h| h == "Unadjusted P"), "headers={:?}", fr_mc_lsd.column_headers);
+    assert!(!fr_mc_lsd.footnotes.join(" ").contains("controls familywise error rate"), "footnotes={:?}", fr_mc_lsd.footnotes);
+
+    // 2. CB-1724: RM one-way ANOVA with a blank cell switches to mixed-effects REML and emits REML/MAR assumptions.
+    let mut rm_ct = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 5).unwrap();
+    for s in 0..5 {
+        rm_ct.data_sets[0].cells[s][0] = Cell::number(10.0 + s as f64 * 1.5);
+        rm_ct.data_sets[1].cells[s][0] = Cell::number(14.0 + s as f64 * 1.5 + (s % 2) as f64 * 0.3);
+        rm_ct.data_sets[2].cells[s][0] = Cell::number(20.0 + s as f64 * 1.5 + (s % 3) as f64 * 0.2);
+    }
+    rm_ct.data_sets[2].cells[4][0] = Cell::empty();
+    let sh_rm = DataSheet::new("rm-missing", "RM Missing", TableArchetype::Column(rm_ct)).unwrap();
+    let rs_rm = run_kind(
+        &sh_rm,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            mixed_effects_reml: false,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+        }),
+    )
+    .unwrap();
+    let assump =
+        rs_rm.checklist.iter().find(|c| c.assumption == "Null hypothesis and supporting assumptions").expect("stated assumptions checklist item");
+    assert!(assump.diagnostic_metric.as_deref().unwrap_or("").contains("REML"), "metric={:?}", assump.diagnostic_metric);
+    assert!(assump.explanation.contains("MAR"), "explanation={}", assump.explanation);
+    assert!(!assump.explanation.contains("classical F assumes sphericity"), "explanation={}", assump.explanation);
+}

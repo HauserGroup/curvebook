@@ -40,8 +40,8 @@ use spec_build::{
 };
 use spec_build::{
     apply_kind_patch_and_overrides, apply_metadata_updates, build_analysis_spec, extract_clean_patch_map, has_explicit_alpha_param,
-    reject_extra_keys_without_creation, resolve_kind_shorthand, sync_multiplicity_and_confidence, validate_confidence_percent,
-    validate_map_keys_for_kind,
+    kind_multiplicity_threshold, kind_object_has_multiplicity_threshold, reject_extra_keys_without_creation, resolve_kind_shorthand,
+    sync_multiplicity_and_confidence, validate_confidence_percent, validate_map_keys_for_kind,
 };
 #[cfg(test)]
 use spec_build::{domain_prefix, validate_domain_and_compat};
@@ -310,7 +310,26 @@ pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> 
     let (report, _) =
         dag::recalculate_project_with_links_report_cached(&mut session.doc, None, Some(ctx.cancelled), true, &mut session.recalc_fingerprints)?;
     let recalculated = report.total_updated();
-    Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
+    let failed_sheets = dag::collect_failed_result_sheets_for_ids(&session.doc, &report.failed_result_sheets);
+    let failed_json: Vec<Value> = failed_sheets.iter().map(dag::FailedResultSheet::to_json).collect();
+    let mut warnings: Vec<String> = failed_sheets.iter().map(|f| format!("analysis `{}` failed ({}): {}", f.sheet_id, f.code, f.message)).collect();
+    warnings.extend(report.warning_messages());
+    let message = if failed_sheets.is_empty() {
+        String::from("ran analysis pipeline")
+    } else {
+        let ids: Vec<&str> = failed_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+        format!("ran analysis pipeline with {} failed result sheet(s): {}", failed_sheets.len(), ids.join(", "))
+    };
+    Ok(CommandOutcome::mutated(
+        "analyze.run",
+        message,
+        json!({
+            "recalculated_sheets": recalculated,
+            "failed_count": failed_sheets.len(),
+            "failed_result_sheets": failed_json,
+        }),
+    )
+    .with_warnings(warnings))
 }
 
 pub(crate) fn exec_transform_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
@@ -689,6 +708,8 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
     }
     let mut updated = existing_rs.analysis.clone();
+    let prev_conf_pct = updated.confidence_level.percent();
+    let prev_mult_threshold = kind_multiplicity_threshold(&updated.kind);
     let prev_create_summary_graph = matches!(&updated.kind, AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph);
     let prev_fd = match &updated.kind {
         AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
@@ -721,7 +742,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         parsed.extra.contains_key("custom_dsl") || cleaned_patch_map.as_ref().is_some_and(|m| m.contains_key("custom_dsl"));
     let explicit_conf = parsed.confidence_percent.is_some()
         || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("confidence_percent"));
-    let explicit_alpha = has_explicit_alpha_param(&combined) || cleaned_patch_val.as_ref().is_some_and(has_explicit_alpha_param);
+    let top_explicit_alpha = has_explicit_alpha_param(&combined) || cleaned_patch_val.as_ref().is_some_and(has_explicit_alpha_param);
     let explicit_sel = parsed.selected_data_sets.is_some()
         || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("selected_data_sets"));
     let explicit_col = combined.get("column").is_some_and(|v| !v.is_null())
@@ -743,6 +764,12 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
     }
     regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
+    // CB-1685: clear inherited auto-populated MV columns when `selected_data_sets` changes on a partial update,
+    // but preserve MV columns explicitly provided inside a full `kind` object (e.g. GUI Edit Parameters modals).
+    let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
+    if explicit_sel && !kind_is_explicit_object && source_kind == curvebook_doc::TableKind::MultipleVariables {
+        clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, &combined, cleaned_patch_val.as_ref());
+    }
     updated.update_kind(next_kind);
     if let AnalysisKind::PValueStack(ref mut ps) = updated.kind {
         if explicit_sel && !explicit_col && !updated.selected_data_sets.is_empty() {
@@ -751,7 +778,22 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             updated.selected_data_sets.clear();
         }
     }
-    sync_multiplicity_and_confidence(&mut updated, explicit_conf, explicit_alpha)?;
+    let kind_has_threshold = kind_object_has_multiplicity_threshold(&combined);
+    let kind_threshold_changed = kind_has_threshold
+        && kind_multiplicity_threshold(&updated.kind).is_some_and(|next| prev_mult_threshold.is_none_or(|prev| (next - prev).abs() > 1e-12));
+    let conf_changed = explicit_conf && (updated.confidence_level.percent() - prev_conf_pct).abs() > 1e-12;
+    let (eff_explicit_conf, eff_explicit_alpha) = if top_explicit_alpha {
+        (explicit_conf, true)
+    } else if !explicit_conf {
+        (false, kind_has_threshold)
+    } else if kind_threshold_changed && !conf_changed {
+        (false, true)
+    } else if kind_threshold_changed && conf_changed {
+        (true, true)
+    } else {
+        (true, false)
+    };
+    sync_multiplicity_and_confidence(&mut updated, eff_explicit_conf, eff_explicit_alpha)?;
 
     validate_map_keys_for_kind(&updated.kind, &parsed.extra, KeyValidationMode::UpdateParamsTopLevel, "parameter")?;
     if let Some(ref patch_map) = cleaned_patch_map {
@@ -780,7 +822,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         )
         .with_remediation("Choose an analysis kind compatible with the source table archetype."));
     }
-    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
+    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, (kind_replaced || explicit_sel).then_some(explicit_empty_selection))?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
@@ -859,18 +901,37 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
         updated.selected_data_sets.clone()
     };
 
+    // The stored group, response, X and time columns override `selected_data_sets`, so a new selection
+    // resets them (CB-1685). A new table alone keeps them. The dialog clears the selection when another
+    // table is picked, so an empty selection for a new table is not a new choice of columns.
+    let selection_changed = parsed.clear_selected_data_sets == Some(true)
+        || (next_selected != updated.selected_data_sets && !(source_changed && next_selected.is_empty()));
+    let explicit_empty_retarget = parsed.clear_selected_data_sets == Some(true) || parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     updated.retarget_source(new_source.clone(), new_table_kind, next_selected)?;
     if source_changed && let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
         ba.xy_compare_x_vs_y = None;
     }
     let new_source_ds = require_analyzable_data_sheet(doc, &new_source)?;
-    validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, None)?;
+    let mut reset_notice = None;
+    if new_table_kind == curvebook_doc::TableKind::MultipleVariables {
+        let missing_column = highest_stored_mv_column(&updated.kind).is_some_and(|c| c >= new_source_ds.archetype.column_count());
+        if selection_changed || missing_column {
+            clear_unexplicit_mv_columns_on_selection_change(&mut updated.kind, &Value::Null, None);
+        }
+        if missing_column && !selection_changed {
+            reset_notice = Some(format!(
+                "`{new_source}` has fewer columns than the previous table, so the column settings of `{id}` were reset to its defaults"
+            ));
+        }
+    }
+    validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, (source_changed || selection_changed).then_some(explicit_empty_retarget))?;
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
     let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
     let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), summary.payload);
     outcome.warnings = summary.warnings;
+    outcome.warnings.extend(reset_notice);
     if source_changed {
         for gs in &doc.graph_sheets {
             if gs.spec.primary_source_sheet_id == new_source {
@@ -889,6 +950,78 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
         }
     }
     Ok(outcome)
+}
+
+fn clear_unexplicit_mv_columns_on_selection_change(kind: &mut AnalysisKind, combined: &Value, patch: Option<&Value>) {
+    let has_explicit = |keys: &[&str]| keys.iter().any(|k| combined.get(*k).is_some() || patch.is_some_and(|p| p.get(*k).is_some()));
+    match kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            if !has_explicit(&["mv_group_column", "group_column"]) {
+                tg.mv_group_column = None;
+            }
+            if !has_explicit(&["mv_response_column", "response_column"]) {
+                tg.mv_response_column = None;
+            }
+        }
+        AnalysisKind::NonlinearRegression(nl) => {
+            if !has_explicit(&["mv_x_columns", "x_columns", "x_column"]) {
+                nl.mv_x_columns.clear();
+            }
+            if !has_explicit(&["mv_y_column", "y_column"]) {
+                nl.mv_y_column = None;
+            }
+            if !has_explicit(&["mv_y_columns", "y_columns"]) {
+                nl.mv_y_columns.clear();
+            }
+            if !has_explicit(&["mv_group_columns", "group_columns", "group_column"]) {
+                nl.mv_group_columns.clear();
+            }
+        }
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
+            mv_time_column,
+            mv_status_column,
+            mv_status_columns,
+            mv_group_column,
+            mv_group_columns,
+            ..
+        }) => {
+            if !has_explicit(&["mv_time_column", "time_column"]) {
+                *mv_time_column = None;
+            }
+            if !has_explicit(&["mv_status_column", "status_column"]) {
+                *mv_status_column = None;
+            }
+            if !has_explicit(&["mv_status_columns", "status_columns"]) {
+                mv_status_columns.clear();
+            }
+            if !has_explicit(&["mv_group_column", "group_column"]) {
+                *mv_group_column = None;
+            }
+            if !has_explicit(&["mv_group_columns", "group_columns"]) {
+                mv_group_columns.clear();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Highest column index among the settings [`clear_unexplicit_mv_columns_on_selection_change`] resets.
+fn highest_stored_mv_column(kind: &AnalysisKind) -> Option<usize> {
+    match kind {
+        AnalysisKind::TwoGroupComparison(tg) => tg.mv_group_column.max(tg.mv_response_column),
+        AnalysisKind::NonlinearRegression(nl) => {
+            nl.mv_x_columns.iter().chain(&nl.mv_y_column).chain(&nl.mv_y_columns).chain(&nl.mv_group_columns).copied().max()
+        }
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
+            mv_time_column,
+            mv_status_column,
+            mv_status_columns,
+            mv_group_column,
+            mv_group_columns,
+            ..
+        }) => mv_time_column.iter().chain(mv_status_column).chain(mv_status_columns).chain(mv_group_column).chain(mv_group_columns).copied().max(),
+        _ => None,
+    }
 }
 
 fn map_analysis_failure_code(code: ErrorCode, message: &str) -> ErrorCode {

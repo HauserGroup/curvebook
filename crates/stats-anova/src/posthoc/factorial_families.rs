@@ -196,13 +196,17 @@ fn swap_standard_multiplicity_outputs(out: &mut ResultSheet, start_tabs: usize, 
             rec.estimate_diff = Some(-d);
         }
     }
+    let mut pair_cursor = start_pairs;
     for tab in &mut out.tabs[start_tabs..] {
         if tab.kind != curvebook_doc::ResultTabKind::MultipleComparisons {
             continue;
         }
+        // CB-1618: Rebuild swapped row labels from stored `label_a` / `label_b` on the matching
+        // pairwise records instead of splitting on `" vs. "` (which scrambles level names containing `" vs. "`).
         for lbl in &mut tab.row_labels {
-            if let Some((a, b)) = lbl.split_once(" vs. ") {
-                *lbl = format!("{b} vs. {a}");
+            if let Some(rec) = out.pairwise_comparisons.get(pair_cursor) {
+                *lbl = format!("{} vs. {}", rec.label_a, rec.label_b);
+                pair_cursor += 1;
             }
         }
         for row in &mut tab.rows {

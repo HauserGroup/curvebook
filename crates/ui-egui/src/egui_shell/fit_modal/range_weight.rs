@@ -68,12 +68,18 @@ pub(super) fn render_fit_range_tab(
             );
 
             if min_resp.changed() || max_resp.changed() {
-                let next_lo =
-                    if state.x_min_draft.trim().is_empty() { Some(None) } else { parse_fit_number(&state.x_min_draft, locale_preset).map(Some) };
-                let next_hi =
-                    if state.x_max_draft.trim().is_empty() { Some(None) } else { parse_fit_number(&state.x_max_draft, locale_preset).map(Some) };
-                let lo_val = next_lo.unwrap_or(cur_lo);
-                let hi_val = next_hi.unwrap_or(cur_hi);
+                // Only re-parse the field that actually changed (`CB-1908`), preserving full IEEE-754
+                // precision on the untouched bound instead of round-tripping its formatted draft text.
+                let lo_val = if min_resp.changed() {
+                    if state.x_min_draft.trim().is_empty() { None } else { parse_fit_number(&state.x_min_draft, locale_preset).map_or(cur_lo, Some) }
+                } else {
+                    cur_lo
+                };
+                let hi_val = if max_resp.changed() {
+                    if state.x_max_draft.trim().is_empty() { None } else { parse_fit_number(&state.x_max_draft, locale_preset).map_or(cur_hi, Some) }
+                } else {
+                    cur_hi
+                };
                 edit_fit_draft(spec, intents, |fit| fit.x_range_filter = Some((lo_val, hi_val)));
             }
         });
@@ -121,23 +127,32 @@ fn render_fit_outlier_controls(
     intents: &mut PendingUiIntents,
 ) {
     let en = ControlEnablement::enabled();
+    let rout_active = matches!(nl.method, FitMethod::RoutOutlierElimination { .. });
+    // Reflect the engine's actual effective outlier handling (ROUT defaults `None` -> `Eliminate`, `CB-1912`).
+    let effective_handling = nl.effective_outlier_handling();
+    let none_en = if rout_active {
+        ControlEnablement::disabled("ROUT always detects outliers; switch the fitting objective to Least Squares to disable outlier detection.")
+    } else {
+        en.clone()
+    };
     form.section_title_with_tooltip(
         tr(locale, "fit.outlier.title"),
         "Optionally detect and exclude extreme residuals automatically during fitting using the ROUT false discovery rate Q.",
     );
     if let Some(mode) = form.segmented_row([
-        SegmentItem::new("fit.outlier.none", tr(locale, "fit.outlier.none"), OutlierHandling::None, nl.outlier_handling == OutlierHandling::None),
+        SegmentItem::new("fit.outlier.none", tr(locale, "fit.outlier.none"), OutlierHandling::None, effective_handling == OutlierHandling::None)
+            .with_enablement(none_en),
         SegmentItem::new(
             "fit.outlier.count_only",
             tr(locale, "fit.outlier.count_only"),
             OutlierHandling::IdentifyAndCountOnly,
-            nl.outlier_handling == OutlierHandling::IdentifyAndCountOnly,
+            effective_handling == OutlierHandling::IdentifyAndCountOnly,
         ),
         SegmentItem::new(
             "fit.outlier.eliminate",
             tr(locale, "fit.outlier.eliminate"),
             OutlierHandling::Eliminate,
-            nl.outlier_handling == OutlierHandling::Eliminate,
+            effective_handling == OutlierHandling::Eliminate,
         ),
     ]) {
         edit_fit_draft(spec, intents, |fit| fit.outlier_handling = mode);
@@ -163,6 +178,10 @@ pub(super) fn render_fit_weight_tab(
 
     super::super::ui_kit::settings_card(ui, tokens, Some("Fitting Objective / Outlier Method"), |ui| {
         let mut form = FormCtx::modal(ui, tokens, meta);
+        let rout_method = match nl.method {
+            FitMethod::RoutOutlierElimination { fdr_q_percent } => FitMethod::RoutOutlierElimination { fdr_q_percent },
+            _ => FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
+        };
         if let Some(method) = form.radio_grid(
             [
                 RadioItem::new("fit.method.ls", "Ordinary / Weighted Least Squares", FitMethod::LeastSquares)
@@ -171,11 +190,14 @@ pub(super) fn render_fit_weight_tab(
                     .with_definition(fit_method_definition(locale, FitMethod::PoissonDeviance)),
                 RadioItem::new("fit.method.robust", "Robust Regression (Cauchy M-estimator)", FitMethod::RobustCauchy)
                     .with_definition(fit_method_definition(locale, FitMethod::RobustCauchy)),
-                RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 })
-                    .with_definition(fit_method_definition(locale, FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 })),
+                RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", rout_method)
+                    .with_definition(fit_method_definition(locale, rout_method)),
             ],
             |m| std::mem::discriminant(&nl.method) == std::mem::discriminant(m),
-        ) {
+        ) && std::mem::discriminant(&nl.method) != std::mem::discriminant(&method)
+        {
+            // `effective_outlier_handling` already treats ROUT without a stored choice as Eliminate, so
+            // storing it here would only keep removing points after a switch back to least squares.
             edit_fit_draft(spec, intents, |fit| fit.method = method);
         }
 
@@ -328,5 +350,95 @@ pub(super) fn render_fit_weight_tab(
                 edit_fit_draft(spec, intents, |fit| fit.convergence_strictness = strictness);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_fit_range_tab;
+    use crate::egui_shell::fit_modal::helpers::{FitSyncCtx, sync_fit_modal_state};
+    use crate::egui_shell::fit_modal::{FitModalEguiState, FitTabCtx};
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use crate::i18n::LocalePreset;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId};
+
+    #[test]
+    fn cb_1908_editing_x_min_preserves_exact_f64_x_max_without_draft_rounding() {
+        let doc = ProjectDocument::new("CB-1908").expect("doc");
+        let res_id = SheetId::try_new("res-fit").expect("res id");
+        let exact_x_max = (3e-5_f64).log10(); // -4.522878745280337...
+        let mut nl = NonlinearFitSpec::new("four_pl");
+        nl.x_range_filter = Some((Some(-9.0), Some(exact_x_max)));
+        let spec =
+            AnalysisSpec::new(res_id.clone(), SheetId::try_new("xy-1").expect("xy id"), AnalysisKind::NonlinearRegression(Box::new(nl.clone())))
+                .expect("spec");
+        let ep = crate::dialogs_canvas::EditAnalysisParametersState::default();
+        let preset = LocalePreset::for_locale("en");
+        let mut state = FitModalEguiState::default();
+        let mut sync_intents = PendingUiIntents::default();
+        sync_fit_modal_state(
+            FitSyncCtx { result_sheet_id: &res_id, doc: &doc, ep: &ep, spec: &spec, nl: &nl, preset: &preset },
+            &mut state,
+            &mut sync_intents,
+        );
+        // Confirm x_max_draft was rounded for display (the pre-fix corruption source).
+        assert_ne!(state.x_max_draft.parse::<f64>().expect("display draft").to_bits(), exact_x_max.to_bits());
+
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let params = vec![String::from("Bottom"), String::from("Top"), String::from("LogEC50"), String::from("HillSlope")];
+        let run_frame = |state: &mut FitModalEguiState, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 520.0))),
+                events,
+                ..Default::default()
+            };
+            let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+            let tab_ctx = FitTabCtx {
+                result_sheet_id: &res_id,
+                doc: &doc,
+                spec: &spec,
+                nl: &nl,
+                param_names: &params,
+                locale_preset: &preset,
+                mutation_seq: 0,
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                render_fit_range_tab(ui, &tab_ctx, state, &tokens, &mut meta, &mut intents);
+            });
+            out.textures_delta.clear();
+            (meta, intents)
+        };
+
+        let _ = run_frame(&mut state, Vec::new());
+        let (meta, _) = run_frame(&mut state, Vec::new());
+        let pos = meta.find_by_widget_id("fit.wr.x_min").expect("x_min").clipped_rect.center();
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let _ = run_frame(&mut state, vec![egui::Event::PointerMoved(pos), click(true)]);
+        let _ = run_frame(&mut state, vec![click(false)]);
+        let (_, intents) = run_frame(
+            &mut state,
+            vec![
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+                egui::Event::Text(String::from("-8")),
+            ],
+        );
+        let updated_filter = intents
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::SetEditParamsDraft { spec } => match &spec.kind {
+                    AnalysisKind::NonlinearRegression(fit) => fit.x_range_filter,
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("expected SetEditParamsDraft intent updating x_range_filter");
+        assert_eq!(updated_filter.0, Some(-8.0));
+        assert_eq!(
+            updated_filter.1.map(f64::to_bits),
+            Some(exact_x_max.to_bits()),
+            "editing x_min must preserve exact f64 x_max bits without rounding"
+        );
     }
 }

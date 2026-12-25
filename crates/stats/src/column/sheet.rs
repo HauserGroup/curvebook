@@ -1158,8 +1158,7 @@ fn append_normality_checklist(
 ) {
     for (s, b) in summaries.iter().zip(batteries.iter()) {
         if let Some(sw) = &b.shapiro_wilk {
-            let p_str = curvebook_math::format_checklist_p_value(sw.p_value);
-            let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
+            let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", sw.p_value);
             if sw.p_value <= alpha {
                 checklist.push(checklist_item(
                     format!("Normality ({})", s.label),

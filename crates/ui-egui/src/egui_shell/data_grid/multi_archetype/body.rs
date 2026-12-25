@@ -15,7 +15,7 @@ use crate::inspect::ZLayer;
 use super::super::super::ui_kit::{TooltipSpec, show_tooltip_for_control};
 use super::super::super::{FrameInspectEntryInput, Tokens, UiIntent};
 use super::super::GridInlineEditTarget;
-use super::super::inline_edit::begin_inline_edit;
+use super::super::inline_edit::{begin_aux_inline_edit, begin_inline_edit};
 use super::super::linked_regions::open_link_popover;
 use super::super::shared::{
     AuxInlineTarget, CellTextStyle, ContextCellTarget, ContextMenuState, GridContextMenuKind, GridDragOutcome, LinkedEdgePaint, MultiGridCtx,
@@ -422,9 +422,13 @@ fn render_single_multi_x_cell(
         set_grid_focus_active(body_ui, true);
         body_ui.ctx().request_repaint();
         if is_multi_click_edit(&resp) && editable {
-            fstate.state.inline_edit = None;
-            fstate.aux.aux_edit =
-                Some((AuxInlineTarget::XCell { row, subcol }, initial_edit_text_for_cell(cell_opt.as_deref(), &app.locale_preset), true));
+            begin_aux_inline_edit(
+                body_ui,
+                mctx,
+                fstate,
+                AuxInlineTarget::XCell { row, subcol },
+                initial_edit_text_for_cell(cell_opt.as_deref(), &app.locale_preset),
+            );
         }
     }
     if !dbuf.blocked
@@ -752,10 +756,10 @@ fn handle_multi_data_cell_interactions(
                 open_link_popover(fstate.state, reg, mctx.locale);
                 body_ui.ctx().request_repaint();
             } else if !ds.frozen {
-                fstate.aux.aux_edit = None;
                 begin_inline_edit(
                     body_ui,
-                    fstate.state,
+                    mctx,
+                    fstate,
                     GridInlineEditTarget::Cell(coord),
                     initial_edit_text_for_cell(flags.cell_opt, &app.locale_preset),
                 );

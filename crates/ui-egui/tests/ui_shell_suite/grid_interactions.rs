@@ -1263,7 +1263,8 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape));
     let plate96_csv = (1..=96).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
     set_textbox(&mut driver, "import_paste.input.plate_values", &plate96_csv)?;
-    click_seq(&mut driver, &["import.subtract_blank_mean", "modal.ok"])?;
+    // Blank subtraction defaults to off with zero Blank wells (`CB-1834`); toggle on then off before commit.
+    click_seq(&mut driver, &["import.subtract_blank_mean", "import.subtract_blank_mean", "modal.ok"])?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "ImportReshape error: {:?}", driver.state().last_intent_error);
     select_sheet(&mut driver, "ds-col")?;
     driver.click_widget_id("toolbar.convert_archetype")?;
@@ -2239,6 +2240,8 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
         format!("expected B01=Compound A @ -9, got {:?}", saved_plate.wells.get(12)),
     )?;
     run.click("import_plate.btn.load_cbplate")?;
+    // Blank subtraction defaults to off (`CB-1834`); opt in explicitly after marking Blank wells A01..A04.
+    run.click("import.subtract_blank_mean")?;
     run.commit_modal_ok()?;
     let plate_sheet_id =
         run.document().data_sheets.iter().find(|d| d.title == "AUC Dose Response").map(|d| d.id.clone()).ok_or("missing mapped sheet")?;
@@ -2557,7 +2560,7 @@ fn fa_sec13_modal_keyboard_clipboard_x_spill_and_formula_bar() -> TestRes {
         ensure(app.canvas_dialogs.checkpoints.note_draft == "fresh_copy", "pasted cut text mismatch")?;
     }
 
-    // SEC-13-08 & SEC-13-14: Cmd+V on active X cell pastes X+spills Y, and rolls back atomically on invalid X.
+    // SEC-13-08 & SEC-13-14: Cmd+V on active X cell pastes X+spills Y, adds rows, and rolls back atomically on failure.
     {
         let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
         let stub = Arc::new(StubPlatformClipboardAdapter::new());
@@ -2572,11 +2575,17 @@ fn fa_sec13_modal_keyboard_clipboard_x_spill_and_formula_bar() -> TestRes {
             ensure(cell_number(sheet, row, 0) == Some(exp_y), format!("y[{row}] mismatch"))?;
         }
         let (before_doc, before_undo, before_seq) = (app.document().clone(), app.session().undo_depth(), app.mutation_seq());
-        stub.seed_text("11.0\t999.0\n22.0");
+        // More Y columns than a table can hold: fails after the extra X row was already added.
+        stub.seed_text(format!("11.0{}\n22.0", "\t999.0".repeat(curvebook_doc::MAX_DATA_SETS + 1)));
         app.grid.select_x_cell_for_sheet(&ds_id, 3, 0);
-        ensure(key_down(&mut app, "v", cmd_key_modifiers()).is_err(), "out-of-bounds X row paste must fail")?;
+        ensure(key_down(&mut app, "v", cmd_key_modifiers()).is_err(), "paste wider than a table can be must fail")?;
         ensure(app.document() == &before_doc, format!("Y partially mutated: {:?}", app.document().data_sheet(&ds_id)))?;
         ensure(app.session().undo_depth() == before_undo && app.mutation_seq() == before_seq, "session state drifted after rollback")?;
+        stub.seed_text("11.0\t999.0\n22.0");
+        ensure(key_down(&mut app, "v", cmd_key_modifiers())?.handled, "X paste past the last row must add rows")?;
+        let sheet = data_sheet(&app, ds_id.as_str())?;
+        ensure(sheet.x_or_time_cell(4, 0).map(|c| &c.value) == Some(&CellValue::Number(22.0)), "added X row mismatch")?;
+        ensure(cell_number(sheet, 3, 0) == Some(999.0), "spilled Y mismatch")?;
     }
 
     // SEC-13-10: Tab not swallowed when formula bar active but unfocused.
@@ -3084,13 +3093,7 @@ fn fa_sec15_i18n_localization_quality_and_dead_scaffolding_removed() {
     }
     assert!(catalog_len() == all_keys().count() && catalog_len() > 0 && missing_translations().is_empty());
     assert!(all_keys().all(|k| !k.starts_with("w6.cjk_rtl.")));
-    for key in [
-        "w6.view.btn.create",
-        "w6.view.status.ready",
-        "w6.view.shell.filter_template",
-        "w6.view.modal.result_viewer",
-        "w6.view.results.status_pending",
-    ] {
+    for key in ["w6.view.btn.create", "w6.view.status.ready", "w6.view.shell.filter_template", "w6.view.results.status_pending"] {
         assert!(!tr("de", key).is_empty(), "live key `{key}` missing");
     }
 }

@@ -326,6 +326,11 @@ pub struct ExportFigureState {
     pub lock_aspect_ratio: bool,
     #[serde(default)]
     pub open_folder_after_export: bool,
+    #[serde(default)]
+    pub dimension_clamp_note: Option<String>,
+    /// Whether width, height or a journal preset was set since the size was last seeded from a sheet.
+    #[serde(skip)]
+    pub size_chosen: bool,
 }
 
 impl Default for ExportFigureState {
@@ -340,8 +345,47 @@ impl Default for ExportFigureState {
             unit: default_export_unit(),
             lock_aspect_ratio: true,
             open_folder_after_export: false,
+            dimension_clamp_note: None,
+            size_chosen: false,
         }
     }
+}
+
+const EXPORT_MIN_PX: f64 = 16.0;
+const EXPORT_MAX_PX: f64 = 9600.0;
+
+fn clamp_export_dimensions(raw_w: f64, raw_h: f64, preserve_aspect: bool) -> (u32, u32, Option<String>) {
+    let mut w = if raw_w.is_finite() { raw_w } else { 1800.0 };
+    let mut h = if raw_h.is_finite() { raw_h } else { 1200.0 };
+    let mut clamped = false;
+    if preserve_aspect && w > 0.0 && h > 0.0 {
+        let max_side = w.max(h);
+        if max_side > EXPORT_MAX_PX {
+            let scale = EXPORT_MAX_PX / max_side;
+            w *= scale;
+            h *= scale;
+            clamped = true;
+        }
+        let min_side = w.min(h);
+        if min_side < EXPORT_MIN_PX {
+            let scale = EXPORT_MIN_PX / min_side;
+            if w * scale <= EXPORT_MAX_PX && h * scale <= EXPORT_MAX_PX {
+                w *= scale;
+                h *= scale;
+            }
+            clamped = true;
+        }
+    }
+    let w_clamped = w.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX) as u32;
+    let h_clamped = h.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX) as u32;
+    if !preserve_aspect
+        && (raw_w.round() < EXPORT_MIN_PX || raw_w.round() > EXPORT_MAX_PX || raw_h.round() < EXPORT_MIN_PX || raw_h.round() > EXPORT_MAX_PX)
+    {
+        clamped = true;
+    }
+    let note =
+        clamped.then(|| format!("Export dimensions scaled to {w_clamped} x {h_clamped} px to stay within the {} px limit.", EXPORT_MAX_PX as u32));
+    (w_clamped, h_clamped, note)
 }
 
 impl ExportFigureState {
@@ -364,31 +408,79 @@ impl ExportFigureState {
         f64::from(self.width_px.max(1)) / f64::from(self.height_px.max(1))
     }
 
-    /// Seed pixel dimensions from `sheet_id`'s point geometry at the current `dpi` (`CB-121`).
+    /// Seed pixel dimensions from `sheet_id`'s point geometry at the current `dpi` (`CB-121`, `CB-1866`).
     pub fn seed_from_sheet(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
         let Some(sz) = Self::sheet_size_pt(doc, sheet_id) else {
             return;
         };
         let dpi_f = f64::from(self.dpi.max(72));
-        self.width_px = ((sz.width / 72.0) * dpi_f).round().clamp_or_lo(16.0, 9600.0) as u32;
-        self.height_px = ((sz.height / 72.0) * dpi_f).round().clamp_or_lo(16.0, 9600.0) as u32;
+        let raw_w = (sz.width / 72.0) * dpi_f;
+        let raw_h = (sz.height / 72.0) * dpi_f;
+        let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, true);
+        self.width_px = w;
+        self.height_px = h;
+        self.dimension_clamp_note = note;
+        self.size_chosen = false;
+    }
+
+    /// Pixel size for `sheet_id` in a batch export opened from `reference_id`.
+    ///
+    /// A size the user chose (typed, or a journal width) applies to every sheet: with the aspect
+    /// locked each sheet gets that width and its own proportional height, otherwise exactly the
+    /// chosen width and height. An untouched size only describes `reference_id`, so each sheet then
+    /// keeps its own size at the chosen DPI.
+    #[must_use]
+    pub fn batch_dimensions_px(&self, doc: &curvebook_doc::ProjectDocument, reference_id: &SheetId, sheet_id: &SheetId) -> (u32, u32) {
+        let mut out = self.clone();
+        out.seed_from_sheet(doc, reference_id);
+        // One point of slack absorbs rounding when a DPI change rescaled the seeded size.
+        let slack = u32::from(self.dpi.max(72)).div_ceil(72);
+        let chosen = self.size_chosen || out.width_px.abs_diff(self.width_px) > slack || out.height_px.abs_diff(self.height_px) > slack;
+        out.width_px = self.width_px;
+        out.height_px = self.height_px;
+        if chosen {
+            out.set_width_preserving_aspect(self.width_px, self.target_aspect_ratio(doc, sheet_id));
+        } else {
+            out.seed_from_sheet(doc, sheet_id);
+        }
+        (out.width_px, out.height_px)
     }
 
     /// Update `width_px` and, when `lock_aspect_ratio` is active, proportionally scale `height_px`.
     pub fn set_width_preserving_aspect(&mut self, width_px: u32, aspect_ratio: f64) {
-        let w = f64::from(width_px).clamp_or_lo(16.0, 9600.0) as u32;
-        self.width_px = w;
+        self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
-            self.height_px = (f64::from(w) / aspect_ratio).round().clamp_or_lo(16.0, 9600.0) as u32;
+            let raw_w = f64::from(width_px);
+            let raw_h = raw_w / aspect_ratio;
+            let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, true);
+            self.width_px = w;
+            self.height_px = h;
+            self.dimension_clamp_note = note;
+        } else {
+            let raw_w = f64::from(width_px);
+            let (w, h, note) = clamp_export_dimensions(raw_w, f64::from(self.height_px), false);
+            self.width_px = w;
+            self.height_px = h;
+            self.dimension_clamp_note = note;
         }
     }
 
     /// Update `height_px` and, when `lock_aspect_ratio` is active, proportionally scale `width_px`.
     pub fn set_height_preserving_aspect(&mut self, height_px: u32, aspect_ratio: f64) {
-        let h = f64::from(height_px).clamp_or_lo(16.0, 9600.0) as u32;
-        self.height_px = h;
+        self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
-            self.width_px = (f64::from(h) * aspect_ratio).round().clamp_or_lo(16.0, 9600.0) as u32;
+            let raw_h = f64::from(height_px);
+            let raw_w = raw_h * aspect_ratio;
+            let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, true);
+            self.width_px = w;
+            self.height_px = h;
+            self.dimension_clamp_note = note;
+        } else {
+            let raw_h = f64::from(height_px);
+            let (w, h, note) = clamp_export_dimensions(f64::from(self.width_px), raw_h, false);
+            self.width_px = w;
+            self.height_px = h;
+            self.dimension_clamp_note = note;
         }
     }
 
@@ -779,5 +871,36 @@ mod tests {
         let out = composer.to_layout_spec();
         assert_eq!(out.style_profile, FigureStyleProfile::LegacyV1);
         assert!(!out.share_linked_grid_labels);
+    }
+
+    #[test]
+    fn cb_1866_export_dimensions_clamp_proportionally_and_surface_note() {
+        let mut doc = curvebook_doc::ProjectDocument::new("Export Aspect").expect("doc");
+        let col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col");
+        let ds = curvebook_doc::DataSheet::new("d-1", "Data", curvebook_doc::TableArchetype::Column(col)).expect("ds");
+        let mut gs = curvebook_doc::GraphSheet::new_uninitialized_for_data("g-1", &ds).expect("gs");
+        // 6 in x 4 in canvas (432 pt x 288 pt, aspect 3:2) at 2400 DPI -> raw 14400 x 9600 px.
+        gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(432.0, 288.0);
+        let gid = gs.id.clone();
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_graph_sheet(gs).expect("add gs");
+
+        let mut st = ExportFigureState { dpi: 2400, ..ExportFigureState::default() };
+        st.seed_from_sheet(&doc, &gid);
+        assert_eq!(st.width_px, 9600);
+        assert_eq!(st.height_px, 6400, "aspect ratio 3:2 must be preserved when clamping at 9600 px");
+        assert!(st.dimension_clamp_note.is_some());
+
+        // Dropping DPI to 300 clears the clamp note and restores exact 1800 x 1200 px.
+        st.dpi = 300;
+        st.seed_from_sheet(&doc, &gid);
+        assert_eq!((st.width_px, st.height_px), (1800, 1200));
+        assert!(st.dimension_clamp_note.is_none());
+
+        // Setting locked height above limit scales both sides proportionally.
+        st.set_height_preserving_aspect(8000, 1.5);
+        assert_eq!(st.width_px, 9600);
+        assert_eq!(st.height_px, 6400);
+        assert!(st.dimension_clamp_note.is_some());
     }
 }

@@ -25,7 +25,7 @@ use crate::distribution_plot::{evaluate_theoretical_distribution, populate_distr
 use crate::solver::{
     CurveParameterContrastReport, HorizontalLineComparisonReport, ModelComparisonQuestionRequest, NonlinearFitResult, SolverConfig,
     compare_models_question_cancellable, compare_vs_horizontal_line, compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags,
-    fit_nonlinear, fit_nonlinear_cancellable,
+    find_param_index, fit_nonlinear, fit_nonlinear_cancellable,
 };
 use curvebook_fit_models::dsl::CompiledDslModel;
 use curvebook_fit_models::error::{FitError, FitStatus};
@@ -240,8 +240,12 @@ pub fn execute_nonlinear_analysis_cancellable(
         let (contrast_cfg, target_params): (SolverConfig, Option<&[String]>) = match &effective_comp {
             Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params })) => {
                 let mut cfg = config.clone();
+                let param_names = model.param_names();
+                let shared_indices: Vec<usize> = shared_params.iter().filter_map(|sp| find_param_index(param_names, sp)).collect();
                 for rule in &mut cfg.parameter_rules {
-                    if shared_params.iter().any(|sp| sp.eq_ignore_ascii_case(&rule.name)) && matches!(rule.scope, ParameterScope::SharedGlobal) {
+                    if find_param_index(param_names, &rule.name).is_some_and(|idx| shared_indices.contains(&idx))
+                        && matches!(rule.scope, ParameterScope::SharedGlobal)
+                    {
                         rule.scope = ParameterScope::Local;
                     }
                 }
@@ -504,7 +508,7 @@ fn populate_nonlinear_result_sheet(
         result.scalars.push(ResultScalarEntry { key: "RSDR".to_owned(), data_set_index: None, value: rsdr, units: None });
     }
 
-    append_nonlinear_checklist(result, fit, is_robust);
+    append_nonlinear_checklist(result, fit, nl_spec, is_robust);
     if let Some(flags) = flag_outcome {
         if flags.flagged {
             result.checklist.push(ChecklistItem {

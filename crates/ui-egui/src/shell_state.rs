@@ -147,6 +147,7 @@ pub struct UiShellState {
     pub hover_command_id: Option<String>,
     pub focus_widget_id: Option<String>,
     pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
+    pub appended_cluster_columns: std::collections::BTreeMap<(SheetId, SheetId), String>,
     pub human_path_only: bool,
     pub host_draws_menu_bar: bool,
     pub host_draws_status_toast: bool,
@@ -180,6 +181,7 @@ impl Default for UiShellState {
             hover_command_id: None,
             focus_widget_id: None,
             power_wizards_by_sheet: std::collections::BTreeMap::new(),
+            appended_cluster_columns: std::collections::BTreeMap::new(),
             human_path_only: false,
             host_draws_menu_bar: false,
             host_draws_status_toast: false,
@@ -261,6 +263,7 @@ pub(crate) type QuickStatsSyncKey = (
     usize,
     Option<curvebook_tools::GridCellCoord>,
     Option<curvebook_tools::GridCellCoord>,
+    Vec<curvebook_doc::SheetCellRange>,
 );
 
 /// Incremental session rollback log captured for atomic `command.batch` execution.

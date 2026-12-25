@@ -535,6 +535,8 @@ fn pdf_opentype_shaping_emits_tj_kerning_ligature_tounicode_and_w_advance_parity
 fn pdf_bundled_font_shapes_combining_mark_and_tabular_ticks_selectably() {
     let typography = ExportTypography::bundled_only();
     if !typography.has_primary_face() {
+        curvebook_testkit::Requirement::new("CURVEBOOK_REQUIRE_EXPORT_FONTS")
+            .skip("pdf_bundled_font_shapes_combining_mark_and_tabular_ticks_selectably", "no bundled export fonts staged");
         return;
     }
     let opts = PdfExportOptions { version: PdfVersion::Pdf17, compress_streams: false, ..PdfExportOptions::default() };
@@ -568,4 +570,50 @@ fn pdf_bundled_font_shapes_combining_mark_and_tabular_ticks_selectably() {
     let cid_id =
         parsed.objects.iter().find_map(|(&id, b)| String::from_utf8_lossy(b).contains("/Subtype /CIDFontType2").then_some(id)).expect("CIDFontType2");
     assert!(extract_pdf_int(&String::from_utf8_lossy(&parsed.objects[&cid_id]), "/DW ").is_some());
+}
+
+#[test]
+fn pdf_inline_named_font_resolves_requested_face_and_warns_when_missing() {
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource, SystemFontSet, build_minimal_truetype_font, parse_markup};
+
+    let primary_bytes = build_minimal_truetype_font();
+    let georgia_bytes = build_minimal_truetype_font();
+    let runtime = SystemFontSet::from_sfnt_bytes(&[("Georgia", &georgia_bytes)]);
+    let typo = ExportTypography::from_export_faces(&[("PrimarySans", &primary_bytes)]).with_fallbacks(runtime, SystemFontSet::cleanroom_only());
+    let opts = PdfExportOptions { version: PdfVersion::Pdf17, compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+
+    // 1. Named font available in runtime dir is drawn via outlines with /ActualText and zero warnings.
+    let mut scene_found = ChartScene::new("named-found", "Named Found", 200.0, 100.0, None);
+    scene_found.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("<font=\"Georgia\">AV</font>"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let mut found_fb: Vec<ExportFallbackEvent> = Vec::new();
+    let pdf_found = render_pdf_with_typography(&scene_found, &opts, &typo, Some(&mut found_fb)).expect("render named font pdf");
+    let parsed_found = parse_pdf_strict(&pdf_found, &[b"%PDF-1.7\n"], true).expect("parse named font pdf");
+    let stream_found = String::from_utf8(parsed_found.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    assert!(stream_found.contains(" m\n"), "named non-primary font must render Georgia outlines:\n{stream_found}");
+    assert!(stream_found.contains("/ActualText <FEFF00410056>"), "outlined named font must retain /ActualText:\n{stream_found}");
+    assert!(found_fb.is_empty(), "resolved requested font must not emit fallback warnings: {found_fb:?}");
+
+    // 2. Missing named sans font (e.g. non-serif `MissingCustomSans`) must NOT silently stay in PrimarySans without warning.
+    let mut scene_missing = ChartScene::new("named-missing", "Named Missing", 200.0, 100.0, None);
+    scene_missing.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("<font=\"MissingCustomSans\">AV</font>"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let mut missing_fb: Vec<ExportFallbackEvent> = Vec::new();
+    let _pdf_missing = render_pdf_with_typography(&scene_missing, &opts, &typo, Some(&mut missing_fb)).expect("render missing font pdf");
+    assert!(
+        missing_fb.iter().any(|ev| matches!(&ev.source, FontFallbackSource::HostSystemFont { face_name } if face_name.contains("MissingCustomSans"))),
+        "missing inline font family in PDF must emit fallback warning, got: {missing_fb:?}"
+    );
 }

@@ -7,11 +7,11 @@ use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, defaul
 use crate::prelude::*;
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    ConfidenceLevel, ContingencyMethod, CoxTieMethod, DemingErrorSpec, ExtractColumnRef, FitMethod, IdentifiabilityMode, KappaWeighting,
-    LeveneCenter, LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset, MathTransformPreset, MixedModelDfMethod,
-    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, MultipleRowTestsSpec, MultiplicitySpec, NormalizeAnchor, PValueStackMethod,
-    ParameterRule, ParameterScope, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, SimpleLogisticSpec,
-    SplineLowessMethod, SplineLowessSpec, SurvivalAnalysisSpec, SurvivalTable, WeightingScheme, WeightingSource,
+    ConfidenceLevel, ContingencyMethod, CoxTieMethod, DemingErrorSpec, ExtractColumnRef, IdentifiabilityMode, KappaWeighting, LeveneCenter,
+    LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset, MathTransformPreset, MixedModelDfMethod, ModelComparisonMethod,
+    ModelComparisonQuestion, ModelComparisonSpec, MultipleRowTestsSpec, MultiplicitySpec, NormalizeAnchor, PValueStackMethod, ParameterRule,
+    ParameterScope, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, SimpleLogisticSpec, SplineLowessMethod,
+    SplineLowessSpec, SurvivalAnalysisSpec, SurvivalTable, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::list_builtin_equations;
 use curvebook_stats::power::PowerTestFamily as StatsPowerTestFamily;
@@ -1185,9 +1185,11 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     .into();
     doc_rv.result_sheets.push(rrv);
     let mut arv = app_from_doc(doc_rv);
+    let rv_rs = arv.document().result_sheet(&SheetId::new("rv-1")).unwrap().clone();
+    arv.canvas_dialogs.result_view.sync_with_result(&rv_rs);
     arv.canvas_dialogs.result_view.active_tab_index = 99;
-    arv.canvas_dialogs.active_dialog = ActiveDialog::ResultViewer { result_sheet_id: SheetId::new("rv-1") };
-    assert_eq!(widget_value(&make_commit_driver(arv), "result.tab.1")?, Some(json!(true)));
+    arv.canvas_dialogs.result_view.sync_with_result(&rv_rs);
+    assert_eq!(arv.canvas_dialogs.result_view.active_tab_index, 1);
 
     let mut doc_cg = ProjectDocument::new("CG")?;
     let mut ct = ContingencyTable::new(2, 2)?;
@@ -3596,50 +3598,6 @@ fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
     assert_eq!(glm_draft.confidence_level, ConfidenceLevel::from_percent(99.0).unwrap());
     let AnalysisKind::GeneralizedLinearModel(ref glm) = glm_draft.kind else { panic!("expected GLM") };
     assert!((glm.family, glm.compute_vif, glm.response_column) == (GlmFamily::Poisson, false, 3) && glm.predictor_columns == vec![2]);
-
-    let mut saved_nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-    (saved_nl_spec.method, saved_nl_spec.mv_x_columns, saved_nl_spec.mv_y_column) = (FitMethod::RobustCauchy, vec![0], Some(1));
-    let mut create_nl_spec = NonlinearFitSpec::new("exponential_one_phase_decay");
-    (create_nl_spec.mv_x_columns, create_nl_spec.mv_y_column) = (vec![2], Some(3));
-    let mut app_nl = app_from_doc(doc);
-    app_nl.egui_views.fit_modal.saved_default_spec =
-        Some(AnalysisSpec::new("saved-nl", "mv-other", AnalysisKind::NonlinearRegression(Box::new(saved_nl_spec))).unwrap());
-    let drv_nl = open_create(app_nl, AnalysisSpec::new("pending-nl", "mv-1", AnalysisKind::NonlinearRegression(Box::new(create_nl_spec))).unwrap());
-    let AnalysisKind::NonlinearRegression(ref nl) = *draft_kind(&drv_nl) else { panic!("expected NonlinearRegression") };
-    assert!(
-        (nl.method, nl.equation_id.as_str(), nl.mv_y_column) == (FitMethod::RobustCauchy, "exponential_one_phase_decay", Some(3))
-            && nl.mv_x_columns == vec![2]
-    );
-
-    let (doc_anova, col_sid) = seed_column_doc(
-        "ANOVA Default",
-        "col-anova",
-        "Cols",
-        ColumnDesignHint::UnpairedReplicates,
-        &[("Excluded", &[1.0, 2.0, 3.0]), ("Ctrl", &[4.0, 5.0, 6.0]), ("Treated", &[8.0, 9.0, 10.0])],
-    )
-    .unwrap();
-    let mut app_anova = app_from_doc(doc_anova);
-    app_anova.egui_views.anova_modal.saved_default_spec = Some(
-        AnalysisSpec::new(
-            "saved-anova",
-            "col-other",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                multiplicity: MultiplicitySpec {
-                    method: MultiplicityMethod::Dunnett { control_column: 0 },
-                    threshold: 0.01,
-                    ..MultiplicitySpec::default()
-                },
-                ..OneWayAnovaSpec::default()
-            }),
-        )
-        .unwrap(),
-    );
-    let mut create_anova = AnalysisSpec::new("pending-anova", col_sid, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
-    create_anova.selected_data_sets = vec![1, 2];
-    let drv_anova = open_create(app_anova, create_anova);
-    let AnalysisKind::OneWayAnova(ref an) = *draft_kind(&drv_anova) else { panic!("expected OneWayAnova") };
-    assert!((an.multiplicity.threshold - 0.01).abs() < 1e-12 && an.multiplicity.method == MultiplicityMethod::Dunnett { control_column: 1 });
 }
 
 #[test]

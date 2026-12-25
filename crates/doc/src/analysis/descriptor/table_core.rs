@@ -3,7 +3,8 @@
 use crate::TableKind;
 
 use super::table::{
-    COL_MV, COL_XY_GROUPED_MV, COL_XY_MV, CONTINGENCY_TABLES, GROUPED_MV, GROUPED_XY_COL_MV, MV_XY_COL, NESTED_ONLY, SURVIVAL_MV, XY_GROUPED_MV,
+    COL_GROUPED_MV, COL_MV, COL_XY_GROUPED_MV, COL_XY_MV, CONTINGENCY_TABLES, GROUPED_MV, GROUPED_XY_COL_MV, MV_XY_COL, NESTED_ONLY, SURVIVAL_MV,
+    XY_GROUPED_MV,
 };
 use super::types::{AnalysisDomainKind, AnalysisKindDescriptor, AnalysisKindId, AnalysisRecomputeStrategy, AnalysisUiCategory};
 
@@ -324,8 +325,8 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
         domain: AnalysisDomainKind::Stats,
         recompute_strategy: AnalysisRecomputeStrategy::Stats,
         ui_category: AnalysisUiCategory::Column,
-        compatible_table_kinds: COL_MV,
-        has_method_specific_table_rules: false,
+        compatible_table_kinds: COL_GROUPED_MV,
+        has_method_specific_table_rules: true,
         canonical_shorthand: "one_way_anova",
         shorthands: &[
             "one_way_anova",

@@ -498,7 +498,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             append_cox_profile_curves(&mut out, &cox, &extraction.x_means, &beta_hat, &extraction.profile_vectors)?;
             if let Some((red_names, red_subjects)) = &extraction.nested_subjects {
                 let red_cox = cox_ph_regression(red_subjects, red_names, *tie_method, confidence)?;
-                append_cox_nested_comparison(&mut out, &cox, &red_cox, p_fmt, confidence.alpha())?;
+                append_cox_nested_comparison(&mut out, &cox, &red_cox, &extraction.subjects, red_subjects, p_fmt, confidence.alpha())?;
             }
             if *emit_cox_snell_residuals {
                 append_cox_snell_and_covariate_tabs(&mut out, &extraction.subjects, &extraction.row_labels, &extraction.pred_names, &beta_hat, &cox)?;

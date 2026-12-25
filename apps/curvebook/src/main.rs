@@ -329,6 +329,7 @@ fn launch_application_with_env_and_reexec(
     if launch_window {
         let state_dir = (!no_prefs).then_some(app_paths.data_dir.as_path());
         reexec_before_guards(state_dir, env_get).map_err(StartupError::from)?;
+        curvebook_ui_egui::egui_shell::fonts::start_host_font_warmup();
     }
     let enable_recovery = !no_prefs && (app_paths.portable || !cfg.headless_once);
     let initial_viewport = if launch_window { ViewportMetrics::new(1280.0, 800.0, 2.0) } else { ViewportMetrics::new(400.0, 260.0, 2.0) };

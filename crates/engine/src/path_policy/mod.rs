@@ -20,11 +20,12 @@ use curvebook_format::archive::{
     open_project_unpacked_dir_with_warnings_and_fingerprint,
 };
 use curvebook_format::{
-    ArchiveKind, ArchiveManifest, FormatError, MAX_ARCHIVE_FILE_BYTES, ZipArchive, ensure_existing_archive_not_newer,
-    ensure_existing_archive_not_newer_bytes, ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in,
-    is_unpacked_project_dir, is_unpacked_project_dir_in, native_archive_zip_limits, open_archive_bytes_with_warnings,
-    open_project_bytes_with_warnings, open_project_unpacked_dir_in_with_warnings, open_project_unpacked_dir_with_warnings, save_project_bytes,
-    save_project_unpacked_dir, save_project_unpacked_dir_in, strip_project_data_for_template,
+    ArchiveKind, ArchiveManifest, FormatError, MAX_ARCHIVE_FILE_BYTES, ZipArchive, capture_unpacked_project_fingerprint,
+    capture_unpacked_project_fingerprint_in, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes,
+    ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in, is_unpacked_project_dir, is_unpacked_project_dir_in,
+    native_archive_zip_limits, open_archive_bytes_with_warnings, open_project_bytes_with_warnings, open_project_unpacked_dir_in_with_warnings,
+    open_project_unpacked_dir_with_warnings, save_project_bytes, save_project_unpacked_dir_guarded, save_project_unpacked_dir_in_guarded,
+    strip_project_data_for_template,
 };
 use curvebook_platform::{
     AtomicWriteGuard, ConfinedDir, FileFingerprint, PlatformError, WorkdirGuard, ensure_regular_file, paths_refer_to_same_file,
@@ -67,6 +68,7 @@ pub(crate) struct SavedProjectViaPolicy {
     pub(crate) bytes_len: usize,
     pub(crate) saved_path: PathBuf,
     pub(crate) saved_fingerprint: Option<FileFingerprint>,
+    pub(crate) durability_warnings: Vec<String>,
 }
 
 /// Guard inputs passed to the shared engine write choke point (`R30.1`, `CB-179`..`CB-181`).
@@ -95,63 +97,6 @@ pub(crate) struct OpenedProjectViaPolicy {
 #[must_use]
 pub fn capture_project_fingerprint(path: &Path, is_unpacked: bool) -> Option<FileFingerprint> {
     if is_unpacked { capture_unpacked_project_fingerprint(path).ok().flatten() } else { FileFingerprint::capture(path).ok().flatten() }
-}
-
-fn is_safe_unpacked_rel_path(rel: &str) -> bool {
-    let p = Path::new(rel);
-    !rel.is_empty() && !p.is_absolute() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-}
-
-fn capture_unpacked_project_fingerprint(dir: &Path) -> Result<Option<FileFingerprint>, PlatformError> {
-    let Ok(confined) = ConfinedDir::open_ambient(dir) else {
-        return Ok(None);
-    };
-    capture_unpacked_project_fingerprint_in(&confined)
-}
-
-pub(crate) fn capture_unpacked_project_fingerprint_in(dir: &ConfinedDir) -> Result<Option<FileFingerprint>, PlatformError> {
-    let manifest_rel = Path::new("manifest.json");
-    let Some(manifest_fp) = dir.capture_file_fingerprint(manifest_rel)? else {
-        return Ok(None);
-    };
-    let mut tracked_paths: Vec<String> = vec![String::from("manifest.json"), String::from("document.json")];
-    if let Ok(Some(manifest_bytes)) = dir.read_regular_file_bytes_if_exists(manifest_rel, MAX_ARCHIVE_FILE_BYTES)
-        && let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&manifest_bytes)
-    {
-        for sheet in &manifest.sheets {
-            if let Some(ref csv_path) = sheet.csv_path
-                && is_safe_unpacked_rel_path(csv_path)
-            {
-                tracked_paths.push(csv_path.clone());
-            }
-        }
-        for asset in &manifest.assets {
-            if is_safe_unpacked_rel_path(&asset.path) {
-                tracked_paths.push(asset.path.clone());
-            }
-        }
-    }
-    tracked_paths.sort();
-    tracked_paths.dedup();
-
-    let mut hasher = curvebook_platform::sha256::Sha256::new();
-    let mut total_len = 0_u64;
-    for rel in &tracked_paths {
-        hasher.update(rel.as_bytes());
-        hasher.update(&[0u8]);
-        match dir.capture_file_fingerprint(Path::new(rel))? {
-            Some(fp) => {
-                hasher.update(b"F");
-                hasher.update(&fp.len.to_le_bytes());
-                hasher.update(&fp.sha256);
-                total_len = total_len.saturating_add(fp.len);
-            }
-            None => {
-                hasher.update(b"M");
-            }
-        }
-    }
-    Ok(Some(FileFingerprint { len: total_len, modified: manifest_fp.modified, identity: manifest_fp.identity, sha256: hasher.finalize() }))
 }
 
 /// Canonical JSON parameter keys interpreted as host filesystem paths across engine commands (`AUD-13-23`).
@@ -559,6 +504,16 @@ impl ExternalPathPolicy {
         kind: WriteTargetKind,
         guard: &WriteGuardContext<'_>,
     ) -> Result<FileFingerprint, EngineError> {
+        self.write_guarded_bytes_outcome(raw_path, bytes, kind, guard).map(|outcome| outcome.fingerprint)
+    }
+
+    pub(crate) fn write_guarded_bytes_outcome(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        kind: WriteTargetKind,
+        guard: &WriteGuardContext<'_>,
+    ) -> Result<curvebook_platform::AtomicWriteOutcome, EngineError> {
         validate_raw_path(raw_path, "output path")?;
         match self.guard_for_write(raw_path)? {
             Some(workdir_guard) => {
@@ -580,7 +535,7 @@ impl ExternalPathPolicy {
                     None
                 };
                 let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint).with_preserve_os_metadata(true);
-                workdir_guard.write_atomic_guarded(raw_path, bytes, &atomic_guard).map_err(|err| map_write_platform_err(err, raw_path))
+                workdir_guard.write_atomic_guarded_outcome(raw_path, bytes, &atomic_guard).map_err(|err| map_write_platform_err(err, raw_path))
             }
             None => {
                 let resolved = PathBuf::from(raw_path);
@@ -600,7 +555,7 @@ impl ExternalPathPolicy {
                     None
                 };
                 let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint).with_preserve_os_metadata(true);
-                write_resolved_atomic_guarded(&resolved, raw_path, bytes, &atomic_guard)
+                write_resolved_atomic_guarded_outcome(&resolved, raw_path, bytes, &atomic_guard)
             }
         }
     }
@@ -781,16 +736,18 @@ impl ExternalPathPolicy {
                             .with_details(json!({ "path": raw_path })));
                     }
                     let dir = wg.create_dir_all_and_open(raw_path).map_err(|err| map_write_platform_err(err, raw_path))?;
-                    self.guard_unpacked_project_write_in(&dir, raw_path, guard)?;
-                    let bytes_len = save_project_unpacked_dir_in(doc, &dir)?;
-                    let saved_fingerprint = capture_unpacked_project_fingerprint_in(&dir).ok().flatten();
+                    let expected_fingerprint = expected_unpacked_fingerprint(dir.display_root(), guard);
+                    let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint);
+                    let saved =
+                        save_project_unpacked_dir_in_guarded(doc, &dir, &atomic_guard).map_err(|err| map_unpacked_save_format_err(err, raw_path))?;
                     let archive_bytes = pre_serialized.unwrap_or_default();
                     Ok(SavedProjectViaPolicy {
                         used_unpacked: true,
                         archive_bytes,
-                        bytes_len,
+                        bytes_len: saved.bytes_len,
                         saved_path: dir.display_root().to_path_buf(),
-                        saved_fingerprint,
+                        saved_fingerprint: saved.fingerprint,
+                        durability_warnings: saved.warnings,
                     })
                 } else {
                     if wg.is_dir(raw_path).map_err(|err| map_write_platform_err(err, raw_path))? {
@@ -812,32 +769,48 @@ impl ExternalPathPolicy {
                         None => save_project_bytes(doc)?,
                     };
                     let bytes_len = archive_bytes.len();
-                    let fp = self.write_guarded_bytes(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
+                    let outcome = self.write_guarded_bytes_outcome(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
                     Ok(SavedProjectViaPolicy {
                         used_unpacked: false,
                         archive_bytes,
                         bytes_len,
                         saved_path: display_path,
-                        saved_fingerprint: Some(fp),
+                        saved_fingerprint: Some(outcome.fingerprint),
+                        durability_warnings: outcome.durability_warning.into_iter().collect(),
                     })
                 }
             }
             None => {
                 let (resolved, use_unpacked) = self.resolve_project_save_target(raw_path, explicit_unpacked)?;
                 if use_unpacked {
-                    self.guard_unpacked_project_write(&resolved, raw_path, guard)?;
-                    let bytes_len = save_project_unpacked_dir(doc, &resolved)?;
-                    let saved_fingerprint = capture_project_fingerprint(&resolved, true);
+                    let expected_fingerprint = expected_unpacked_fingerprint(&resolved, guard);
+                    let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint);
+                    let saved = save_project_unpacked_dir_guarded(doc, &resolved, &atomic_guard)
+                        .map_err(|err| map_unpacked_save_format_err(err, raw_path))?;
                     let archive_bytes = pre_serialized.unwrap_or_default();
-                    Ok(SavedProjectViaPolicy { used_unpacked: true, archive_bytes, bytes_len, saved_path: resolved, saved_fingerprint })
+                    Ok(SavedProjectViaPolicy {
+                        used_unpacked: true,
+                        archive_bytes,
+                        bytes_len: saved.bytes_len,
+                        saved_path: resolved,
+                        saved_fingerprint: saved.fingerprint,
+                        durability_warnings: saved.warnings,
+                    })
                 } else {
                     let archive_bytes = match pre_serialized {
                         Some(bytes) => bytes,
                         None => save_project_bytes(doc)?,
                     };
                     let bytes_len = archive_bytes.len();
-                    let fp = self.write_guarded_bytes(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
-                    Ok(SavedProjectViaPolicy { used_unpacked: false, archive_bytes, bytes_len, saved_path: resolved, saved_fingerprint: Some(fp) })
+                    let outcome = self.write_guarded_bytes_outcome(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
+                    Ok(SavedProjectViaPolicy {
+                        used_unpacked: false,
+                        archive_bytes,
+                        bytes_len,
+                        saved_path: resolved,
+                        saved_fingerprint: Some(outcome.fingerprint),
+                        durability_warnings: outcome.durability_warning.into_iter().collect(),
+                    })
                 }
             }
         }
@@ -945,12 +918,12 @@ fn map_read_platform_err(err: PlatformError, raw_path: &str, label: &str) -> Eng
     }
 }
 
-fn write_resolved_atomic_guarded(
+fn write_resolved_atomic_guarded_outcome(
     resolved: &Path,
     display_path: &str,
     bytes: &[u8],
     guard: &AtomicWriteGuard,
-) -> Result<FileFingerprint, EngineError> {
+) -> Result<curvebook_platform::AtomicWriteOutcome, EngineError> {
     if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|err| {
             EngineError::with_code(ErrorCode::IoError, format!("failed to create output directory `{}`: {err}", parent.display()))
@@ -959,7 +932,23 @@ fn write_resolved_atomic_guarded(
                 .with_details(json!({ "path": display_path }))
         })?;
     }
-    curvebook_platform::fs::write_atomic_guarded(resolved, bytes, guard).map_err(|err| map_write_platform_err(err, display_path))
+    curvebook_platform::fs::write_atomic_guarded_outcome(resolved, bytes, guard).map_err(|err| map_write_platform_err(err, display_path))
+}
+
+fn expected_unpacked_fingerprint(target_path: &Path, guard: &WriteGuardContext<'_>) -> Option<FileFingerprint> {
+    if !guard.allow_overwrite_conflict && guard.active_project_path.is_some_and(|active| paths_refer_to_same_file(target_path, active)) {
+        guard.expected_fingerprint.cloned()
+    } else {
+        None
+    }
+}
+
+fn map_unpacked_save_format_err(err: FormatError, display_path: &str) -> EngineError {
+    match err {
+        FormatError::ReadOnlyTarget { .. } => read_only_target_err(display_path),
+        FormatError::ModifiedExternally { .. } => external_modification_err(display_path),
+        other => EngineError::from(other),
+    }
 }
 
 fn map_write_platform_err(err: PlatformError, display_path: &str) -> EngineError {

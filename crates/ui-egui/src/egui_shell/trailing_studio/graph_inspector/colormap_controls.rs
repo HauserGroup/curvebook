@@ -251,3 +251,116 @@ pub(super) fn render_continuous_colormap_controls(
 
     changed
 }
+
+fn scan_heatmap_cell_grid(rows: &[Vec<curvebook_doc::Cell>], record: &mut impl FnMut(f64)) {
+    for row in rows {
+        for cell in row {
+            if !cell.excluded
+                && let curvebook_doc::CellValue::Number(v) = cell.value
+            {
+                record(v);
+            }
+        }
+    }
+}
+
+fn scan_heatmap_data_sheet(ds: &curvebook_doc::DataSheet, record: &mut impl FnMut(f64)) {
+    use curvebook_doc::{CellValue, TableArchetype, VariableRole};
+
+    match &ds.archetype {
+        TableArchetype::MultipleVariables(mv) => {
+            for var in &mv.variables {
+                if matches!(var.role, VariableRole::Continuous | VariableRole::Calculated) {
+                    for cell in &var.cells {
+                        if !cell.excluded
+                            && let CellValue::Number(v) = cell.value
+                        {
+                            record(v);
+                        }
+                    }
+                }
+            }
+        }
+        TableArchetype::Xy(xy) => xy.data_sets.iter().for_each(|c| scan_heatmap_cell_grid(&c.cells, record)),
+        TableArchetype::Column(tbl) => tbl.data_sets.iter().for_each(|c| scan_heatmap_cell_grid(&c.cells, record)),
+        TableArchetype::Grouped(grp) => grp.data_sets.iter().for_each(|c| scan_heatmap_cell_grid(&c.cells, record)),
+        TableArchetype::Contingency(cont) => cont.data_sets.iter().for_each(|c| scan_heatmap_cell_grid(&c.cells, record)),
+        TableArchetype::Nested(nest) => nest.groups.iter().for_each(|g| scan_heatmap_cell_grid(&g.cells, record)),
+        TableArchetype::Survival(_) | TableArchetype::PartsOfWhole(_) => {}
+    }
+}
+
+/// Compute the drawn continuous heatmap color domain `(lo, hi)` matching `compile_heatmap` (`CB-1807`),
+/// so turning off "Auto bounds" seeds from the actual rendered value range instead of `-1..1`.
+pub(super) fn compute_drawn_heatmap_range(doc: &curvebook_doc::ProjectDocument, gs: &GraphSheet) -> (f64, f64) {
+    use curvebook_doc::{AnalysisKind, ColorScale, FigureStyleProfile, MultivariateSpec, ResultCell, ResultTabKind};
+    use curvebook_palette::{ColorRamp, ColormapId};
+
+    let (scale, explicit_ramp, explicit_center) = match gs.spec.multivariate.as_ref().map(|m| &m.color) {
+        Some(ColorChannelMapping::Continuous { scale, ramp, center, .. }) => (*scale, Some(ramp.clone()), *center),
+        _ => (ColorScale::Linear, None, None),
+    };
+    let positive_only = matches!(scale, ColorScale::Log10);
+
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut record = |v: f64| {
+        if v.is_finite() && (!positive_only || v > 0.0) {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    };
+
+    let mut extracted_corr = false;
+    if let Some(res) = doc.result_sheet(&gs.spec.primary_source_sheet_id)
+        && matches!(res.analysis.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. }))
+        && res.has_displayable_output()
+        && let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::MainSummary)
+    {
+        for row in &tab.rows {
+            for cell in row.iter().skip(1) {
+                if let ResultCell::Number { value: v, .. } = *cell {
+                    record(v);
+                }
+            }
+        }
+        extracted_corr = true;
+    }
+
+    if !extracted_corr && let Some(ds) = doc.resolve_source_data_sheet(&gs.spec.primary_source_sheet_id) {
+        scan_heatmap_data_sheet(ds, &mut record);
+    }
+
+    let fallback = if positive_only { (1.0, 100.0) } else { (0.0, 1.0) };
+    let (mut min_v, mut max_v) = if lo.is_finite() && hi.is_finite() {
+        if hi > lo {
+            (lo, hi)
+        } else if positive_only {
+            (lo * 0.5, hi * 2.0)
+        } else {
+            (lo - 1.0, hi + 1.0)
+        }
+    } else {
+        fallback
+    };
+
+    let is_diverging = match &explicit_ramp {
+        Some(ColorRamp::Named { id, .. }) => ColormapId::DIVERGING.contains(id),
+        Some(ColorRamp::Custom { .. }) => false,
+        None => min_v < 0.0 && max_v > 0.0,
+    };
+    let center = explicit_center.or_else(|| {
+        (explicit_ramp.is_none() && is_diverging && !matches!(gs.spec.figure_style.profile, FigureStyleProfile::LegacyV1)).then_some(0.0)
+    });
+    if is_diverging
+        && !positive_only
+        && let Some(c) = center
+        && c.is_finite()
+    {
+        let half = (min_v - c).abs().max((max_v - c).abs()).max(1e-6);
+        min_v = c - half;
+        max_v = c + half;
+    }
+
+    if min_v.is_finite() && max_v.is_finite() && min_v < max_v { (min_v, max_v) } else { fallback }
+}

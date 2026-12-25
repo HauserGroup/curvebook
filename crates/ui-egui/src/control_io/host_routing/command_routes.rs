@@ -7,6 +7,7 @@ use curvebook_engine::cmd;
 use serde_json::{Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::data_grid::resolve_grid_selection;
 use crate::import_state::ImportOriginKind;
 use crate::interaction::{InlineEditorTarget, KeyModifiers, build_shortcut_candidates};
 use crate::menus::{TOOLBAR_BUTTONS, is_desktop_host_routed_command};
@@ -196,11 +197,11 @@ fn resolve_project_or_sheet_route(
         "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.inspect" | "project.recalculate" | "layout.create" => {
             HostCommandRoute::engine(base_cmd, json!({}))
         }
-        "project.open" | "project.merge" | "file.open" | "file.open_unpacked_dir" | "file.openUnpackedDir" => {
+        "project.open" | "project.merge" | "file.open" | "file.open_unpacked_dir" => {
             HostCommandRoute::dialog(HostDialogOpener::WelcomeOpenProject, None, None)
         }
         "project.instantiateTemplate" => HostCommandRoute::dialog(HostDialogOpener::WelcomeFromTemplate, None, None),
-        "project.save" | "file.save" | "project.saveAs" | "file.save_as" | "file.saveAs" => {
+        "project.save" | "file.save" | "project.saveAs" | "file.save_as" => {
             let params = match session_file_path {
                 Some(path) => json!({ "path": path.to_string_lossy(), "unpacked": curvebook_format::is_unpacked_project_dir(path) }),
                 None => json!({ "return_bytes": true }),
@@ -303,7 +304,43 @@ fn first_editable_col_idx(ds: &curvebook_doc::DataSheet) -> usize {
     0
 }
 
+pub(crate) fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocument) -> Result<Value, String> {
+    let id = resolve_data_sheet_id(doc).ok_or_else(|| String::from("no data sheet available for `table.excludeCells`"))?;
+    let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
+    let total_rows = ds.archetype.row_count();
+    let total_cols = ds.archetype.column_count();
+    if total_rows == 0 || total_cols == 0 {
+        return Err(format!("data sheet `{id}` has no data cells for `table.excludeCells`"));
+    }
+    if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&id)
+        && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
+    {
+        let row = x_row.min(total_rows - 1);
+        let cur_excl = ds.x_or_time_cell(row, x_subcol).is_some_and(|c| c.excluded);
+        return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": row, "subcol": x_subcol, "excluded": !cur_excl }));
+    }
+    let fallback_col = first_editable_col_idx(ds).min(total_cols - 1);
+    let active = app.grid.active_cell_for_sheet(&id).unwrap_or_default();
+    let row = active.row.min(total_rows - 1);
+    let col = if active.col < total_cols { active.col } else { fallback_col };
+    let max_subcol = crate::grid_view::data_set_subcolumn_count(&ds.archetype, col).saturating_sub(1);
+    let subcol = active.subcol.min(max_subcol);
+
+    if let Some(selection) = resolve_grid_selection(app, ds)
+        && let Some(first) = selection.first_coord()
+    {
+        let next_excl = !ds.cell(first).is_some_and(|c| c.excluded);
+        let (target, cells) = selection.command_target();
+        return Ok(json!({ "sheet_id": id.as_str(), target: cells, "excluded": next_excl }));
+    }
+    let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
+    Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
+}
+
 fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<Value, String> {
+    if cmd == "table.excludeCells" {
+        return build_table_exclude_cells_params(app, doc);
+    }
     if cmd == "table.setXCells" {
         let id = resolve_xy_or_data_sheet_id(doc).ok_or_else(|| format!("no data sheet available for `{cmd}`"))?;
         let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
@@ -322,16 +359,6 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
         return Err(format!("data sheet `{id}` has no data cells for `{cmd}`"));
     }
 
-    if cmd == "table.excludeCells"
-        && let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&id)
-        && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
-    {
-        let row = x_row.min(total_rows - 1);
-        let cur_excl = ds.x_or_time_cell(row, x_subcol).is_some_and(|c| c.excluded);
-        return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": row, "subcol": x_subcol, "excluded": !cur_excl }));
-    }
-
-    let bounds = app.grid.selection_bounds_for_sheet(&id);
     let fallback_col = first_editable_col_idx(ds).min(total_cols - 1);
     let active = app.grid.active_cell_for_sheet(&id).unwrap_or_default();
     let row = active.row.min(total_rows - 1);
@@ -350,33 +377,11 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
             Ok(json!({ "sheet_id": id.as_str(), "edits": [{ "row": row, "col": col, "subcol": subcol, "value": existing }] }))
         }
         "table.clearCells" => {
-            if let Some(first_req) = app.grid.clipboard_target(ds).clear_cells_requests(ds).into_iter().next() {
-                Ok(first_req)
+            if let Some(selection) = resolve_grid_selection(app, ds) {
+                let (target, cells) = selection.command_target();
+                Ok(json!({ "sheet_id": id.as_str(), target: cells }))
             } else {
                 Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol }))
-            }
-        }
-        "table.excludeCells" => {
-            let probe = bounds.map_or_else(
-                || CellCoord::new(row, col, subcol),
-                |(a, _)| CellCoord::new(a.row.min(total_rows - 1), a.col.min(total_cols - 1), a.subcol),
-            );
-            let next_excl = !ds.cell(probe).is_some_and(|c| c.excluded);
-            if let Some((a, b)) = bounds {
-                let start_row = a.row.min(total_rows - 1);
-                let end_row = b.row.min(total_rows - 1);
-                let start_col = a.col.min(total_cols - 1);
-                let end_col = b.col.min(total_cols - 1);
-                Ok(json!({
-                    "sheet_id": id.as_str(),
-                    "excluded": next_excl,
-                    "range": {
-                        "start": { "row": start_row, "col": start_col, "subcol": a.subcol },
-                        "end": { "row": end_row, "col": end_col, "subcol": b.subcol }
-                    }
-                }))
-            } else {
-                Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
             }
         }
         _ => Ok(json!({ "sheet_id": id.as_str() })),
@@ -670,4 +675,44 @@ pub fn match_routed_host_shortcut(app: &UiApp, key: &str, modifiers: KeyModifier
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_engine::Session;
+    use curvebook_tools::GridCellCoord;
+
+    use super::resolve_host_command_route;
+    use crate::UiApp;
+    use crate::control_io::host_routing::HostCommandRoute;
+
+    #[test]
+    fn native_menu_exclude_cells_honors_discontiguous_selection_cb1876() {
+        let mut doc = ProjectDocument::default();
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4).expect("column table");
+        for r in 0..4 {
+            col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        doc.add_data_sheet(DataSheet::new("d1", "Data 1", TableArchetype::Column(col)).expect("sheet")).expect("add");
+        doc.select_in_navigator(&SheetId::new("d1")).expect("select");
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.sync_views();
+
+        app.grid.set_selected_coords_for_sheet(&SheetId::new("d1"), vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 0, 0)]);
+
+        let route = resolve_host_command_route(&app, None, "table.excludeCells").expect("route");
+        let HostCommandRoute::EngineCommand { engine_command_id, params } = route else {
+            panic!("expected engine command route for table.excludeCells");
+        };
+        assert_eq!(engine_command_id, "table.excludeCells");
+        assert!(params.get("cells").is_some(), "discontiguous selection must emit `cells`, got {params}");
+        assert!(params.get("range").is_none(), "discontiguous selection must not emit bounding `range`");
+
+        app.execute_command(&engine_command_id, params).expect("execute excludeCells");
+        let ds = app.document().data_sheet(&SheetId::new("d1")).expect("d1");
+        assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded), "row 0 must be excluded");
+        assert!(!ds.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| c.excluded), "unselected row 1 must NOT be excluded");
+        assert!(ds.cell(CellCoord::new(2, 0, 0)).is_some_and(|c| c.excluded), "row 2 must be excluded");
+    }
 }

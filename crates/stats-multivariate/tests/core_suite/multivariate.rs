@@ -895,3 +895,93 @@ fn pca_extra_matrices_rejects_empty_and_horn_parallel_analysis_handles_tall_wide
     assert_eq!(th_wide.len(), 4);
     assert!(th_wide.iter().all(|v| v.is_finite() && *v >= 0.0));
 }
+
+#[test]
+fn cb1878_kmeans_assignments_records_exact_1based_source_rows_when_incomplete_rows_dropped() {
+    use curvebook_doc::{MultipleVariablesTable, ResultCell, VariableRole};
+
+    let mut mv = MultipleVariablesTable::new(2, 6).unwrap();
+    mv.variables[0].title = String::from("X");
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[1].title = String::from("Y");
+    mv.variables[1].role = VariableRole::Continuous;
+    // Duplicate row titles (`ctrl`, `ctrl`, `ctrl`) with missing value in row index 1 (row 2).
+    mv.row_titles = vec!["ctrl".into(), "ctrl".into(), "ctrl".into(), "trt".into(), "trt".into(), "trt".into()];
+    let x_vals = [Some(1.0), None, Some(1.2), Some(10.0), Some(10.4), Some(10.8)];
+    let y_vals = [Some(2.0), Some(2.1), Some(2.2), Some(20.0), Some(20.3), Some(20.6)];
+    for r in 0..6 {
+        mv.variables[0].cells[r] = x_vals[r].map_or_else(Cell::empty, Cell::number);
+        mv.variables[1].cells[r] = y_vals[r].map_or_else(Cell::empty, Cell::number);
+    }
+    let ds = DataSheet::new("mv-cb1878", "MV Cluster Source Rows", TableArchetype::MultipleVariables(mv)).unwrap();
+    let res = run_kind(
+        &ds,
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            distance: ClusterDistance::Euclidean,
+            linkage: ClusterLinkage::Ward,
+            k_means_k: Some(2),
+            k_sweep_max: None,
+            consensus_optimal_k: false,
+            kmeans_algorithm: Default::default(),
+            cluster_direction: Default::default(),
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+    )
+    .unwrap();
+    let tab = tab_by_id(&res, "kmeans-assignments");
+    assert_eq!(tab.column_headers.get(2).map(String::as_str), Some("Source row"));
+    assert_eq!(tab.rows.len(), 5);
+    let src_rows: Vec<i64> = tab
+        .rows
+        .iter()
+        .map(|row| match row.get(2) {
+            Some(ResultCell::Integer(n)) => *n,
+            other => panic!("expected integer Source row cell, got {other:?}"),
+        })
+        .collect();
+    // Row 2 (0-based index 1) was omitted; remaining rows retain exact 1-based positions 1, 3, 4, 5, 6.
+    assert_eq!(src_rows, vec![1, 3, 4, 5, 6]);
+    assert_eq!(tab.row_labels, vec!["ctrl", "ctrl", "trt", "trt", "trt"]);
+}
+
+#[test]
+fn cb1930_manova_rejects_constant_response_despite_floating_point_mean_rounding() {
+    use curvebook_stats_multivariate::manova::one_way_manova;
+
+    // Groups of 3, 3, and 20 with a constant second response (0.7, 0.1, 0.3, 0.5, 37.2):
+    // rounding error in Neumaier mean differences must never fabricate a non-singular E matrix.
+    let mut labels = Vec::with_capacity(26);
+    labels.extend(std::iter::repeat_n(String::from("A"), 3));
+    labels.extend(std::iter::repeat_n(String::from("B"), 3));
+    labels.extend(std::iter::repeat_n(String::from("C"), 20));
+    let y1: Vec<f64> = (0..26).map(|i| 10.0 + ((i * 7 + 3) % 11) as f64 * 0.4).collect();
+    let names = vec![String::from("Y1"), String::from("ConstY2")];
+
+    for &c in &[0.7_f64, 0.1, 0.3, 0.5, 37.2, 1e8, 1e-12] {
+        let obs: Vec<Vec<f64>> = y1.iter().map(|&v| vec![v, c]).collect();
+        let err = one_way_manova(&labels, &obs, &names, None).expect_err(&format!("constant {c} must fail"));
+        assert!(matches!(err, StatsError::ZeroVariance { .. }), "constant {c}: expected ZeroVariance, got {err:?}");
+    }
+
+    // Piecewise-constant per group (0.1 / 0.2 / 0.3) also has mathematically zero error SSCP E[1][1].
+    let obs_piecewise: Vec<Vec<f64>> = labels
+        .iter()
+        .zip(&y1)
+        .map(|(g, &v)| {
+            let c = match g.as_str() {
+                "A" => 0.1,
+                "B" => 0.2,
+                _ => 0.3,
+            };
+            vec![v, c]
+        })
+        .collect();
+    let err_pw = one_way_manova(&labels, &obs_piecewise, &names, None).expect_err("piecewise constant within groups must fail");
+    assert!(matches!(err_pw, StatsError::ZeroVariance { .. }), "piecewise constant: expected ZeroVariance, got {err_pw:?}");
+
+    // Legitimate high-offset response (1e8 + real within-group spread) must still succeed.
+    let obs_shifted: Vec<Vec<f64>> = y1.iter().enumerate().map(|(i, &v)| vec![v, 1e8 + ((i * 5 + 1) % 7) as f64]).collect();
+    let ok = one_way_manova(&labels, &obs_shifted, &names, None).expect("shifted non-constant response should succeed");
+    assert!(ok.pillai.p_value.is_finite());
+}

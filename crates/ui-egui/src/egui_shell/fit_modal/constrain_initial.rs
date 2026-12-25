@@ -17,7 +17,7 @@ use super::super::ui_kit::{
 use super::super::widgets::dropdown;
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens};
 use super::InitialGuessCache;
-use super::helpers::{edit_fit_draft, extract_fit_data_points, format_fit_number, parse_fit_number, update_param_rule};
+use super::helpers::{default_param_rule_for_model, edit_fit_draft, extract_fit_data_points, format_fit_number, parse_fit_number, update_param_rule};
 use super::{FitModalEguiState, FitTabCtx};
 
 pub(super) fn render_fit_constrain_tab(
@@ -43,10 +43,7 @@ pub(super) fn render_fit_constrain_tab(
 
     for p in param_names {
         let existing_idx = nl.parameter_rules.iter().position(|r| r.name == *p);
-        let rule = existing_idx.map_or_else(
-            || ParameterRule { name: p.clone(), scope: ParameterScope::Local, initial_override: None, lower_bound: None, upper_bound: None },
-            |i| nl.parameter_rules[i].clone(),
-        );
+        let rule = existing_idx.map_or_else(|| default_param_rule_for_model(nl, p), |i| nl.parameter_rules[i].clone());
         form.ui.group(|ui| {
             let mut grp = FormCtx::modal(ui, tokens, form.meta);
             grp.horizontal(|hdr| {

@@ -91,6 +91,21 @@ fn run_guide_batch(case: &GuideBatchCase) {
     (case.verify)(tmp.path());
 }
 
+fn scalar_value(val: &serde_json::Value, predicate: impl Fn(&str) -> bool) -> Option<f64> {
+    val["scalars"].as_array()?.iter().find_map(|entry| {
+        let key = entry["key"].as_str()?;
+        predicate(key).then(|| entry["value"].as_f64()).flatten()
+    })
+}
+
+fn pairwise_entry<'a>(val: &'a serde_json::Value, a: &str, b: &str) -> Option<&'a serde_json::Value> {
+    val["pairwise_comparisons"].as_array()?.iter().find(|cmp| {
+        let la = cmp["label_a"].as_str().unwrap_or("");
+        let lb = cmp["label_b"].as_str().unwrap_or("");
+        (la == a && lb == b) || (la == b && lb == a)
+    })
+}
+
 #[test]
 fn r12_2_guide2_one_way_anova_tukey_and_exports() {
     run_guide_batch(&GuideBatchCase {
@@ -101,14 +116,39 @@ fn r12_2_guide2_one_way_anova_tukey_and_exports() {
         manifest_name: "anova-workflow.json",
         verify: |dir| {
             let csv = fs::read_to_string(dir.join("anova-tukey-results.csv")).unwrap();
-            assert!(csv.contains("Tukey") || csv.contains("Vehicle"), "unexpected ANOVA CSV:\n{csv}");
+            assert!(
+                csv.contains("Vehicle") && csv.contains("Low Dose") && csv.contains("High Dose") && csv.contains("Tukey"),
+                "unexpected ANOVA CSV:\n{csv}"
+            );
             let json_text = fs::read_to_string(dir.join("anova-tukey-results.json")).unwrap();
             let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
-            assert!(val.is_object() && (json_text.contains("Tukey") || json_text.contains("ANOVA")));
-            assert!(fs::read_to_string(dir.join("anova-methods.md")).unwrap().to_ascii_lowercase().contains("anova"));
-            assert!(fs::read_to_string(dir.join("anova-figure.svg")).unwrap().contains("<svg"));
-            assert!(fs::read(dir.join("anova-figure.pdf")).unwrap().starts_with(b"%PDF-"));
-            assert!(dir.join("anova-study.curvebook").is_file());
+            assert_eq!(val["status"], serde_json::json!("UpToDate"), "ANOVA result must be UpToDate");
+            let omnibus_w = scalar_value(&val, |k| k == "Welch W" || k == "F")
+                .unwrap_or_else(|| panic!("missing omnibus F/Welch W scalar in {}", val["scalars"]));
+            assert!(omnibus_w > 400.0 && omnibus_w < 650.0, "expected omnibus W/F near 468.71, got {omnibus_w}");
+            let omnibus_p = scalar_value(&val, |k| k == "P value" || k == "Welch P value")
+                .unwrap_or_else(|| panic!("missing omnibus P scalar in {}", val["scalars"]));
+            assert!(omnibus_p < 1e-8, "expected omnibus P < 1e-8, got {omnibus_p}");
+            for (a, b, expected_diff) in
+                [("Vehicle", "Low Dose", 4.666_667_f64), ("Vehicle", "High Dose", 14.4_f64), ("Low Dose", "High Dose", 9.733_333_f64)]
+            {
+                let cmp = pairwise_entry(&val, a, b).unwrap_or_else(|| panic!("missing Tukey pair {a} vs {b} in {}", val["pairwise_comparisons"]));
+                assert_eq!(cmp["significant"], serde_json::json!(true), "{a} vs {b}: {cmp}");
+                let adj_p = cmp["raw_p_or_q"].as_f64().expect("raw_p_or_q");
+                assert!(adj_p < 1e-4, "{a} vs {b} raw_p_or_q={adj_p}");
+                let diff = cmp["estimate_diff"].as_f64().expect("estimate_diff");
+                assert!((diff.abs() - expected_diff).abs() < 1e-2, "{a} vs {b} diff={diff} expected {expected_diff}");
+            }
+            let methods = fs::read_to_string(dir.join("anova-methods.md")).unwrap();
+            assert!(methods.to_ascii_lowercase().contains("anova") && methods.contains("Tukey"), "methods:\n{methods}");
+            let svg = fs::read_to_string(dir.join("anova-figure.svg")).unwrap();
+            assert!(svg.contains("<svg") && svg.contains("Cytokine Dose Screen"), "SVG missing title");
+            let pdf = fs::read(dir.join("anova-figure.pdf")).unwrap();
+            assert!(pdf.starts_with(b"%PDF-") && pdf.windows(5).any(|w| w == b"%%EOF"));
+            let opened = curvebook_format::open_project_file(&dir.join("anova-study.curvebook")).unwrap();
+            assert_eq!(opened.data_sheets.len(), 1);
+            assert_eq!(opened.result_sheets.len(), 4);
+            assert_eq!(opened.graph_sheets.len(), 1);
         },
     });
 }
@@ -124,17 +164,48 @@ fn r12_2_guide3_dose_response_4pl_5pl_rout_ec50() {
         verify: |dir| {
             let json_text = fs::read_to_string(dir.join("ic50-fit.json")).unwrap();
             let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
-            assert!(val.is_object() && (json_text.contains("LogIC50") || json_text.contains("IC50")));
+            assert_eq!(val["status"], serde_json::json!("UpToDate"), "fit result must be UpToDate");
+            let log_ic50 =
+                scalar_value(&val, |k| k.eq_ignore_ascii_case("LogIC50")).unwrap_or_else(|| panic!("missing LogIC50 scalar in {}", val["scalars"]));
+            assert!((-7.2..=-6.8).contains(&log_ic50), "expected LogIC50 near -7.0, got {log_ic50}");
+            let top = scalar_value(&val, |k| k.eq_ignore_ascii_case("Top")).unwrap_or_else(|| panic!("missing Top scalar in {}", val["scalars"]));
+            assert!((94.0..=102.0).contains(&top), "expected Top near 98, got {top}");
+            let bottom =
+                scalar_value(&val, |k| k.eq_ignore_ascii_case("Bottom")).unwrap_or_else(|| panic!("missing Bottom scalar in {}", val["scalars"]));
+            assert!((2.0..=8.0).contains(&bottom), "expected Bottom near 4.5, got {bottom}");
+            let r2 = scalar_value(&val, |k| k == "R²" || k.eq_ignore_ascii_case("R2") || k == "R_squared")
+                .unwrap_or_else(|| panic!("missing R² scalar in {}", val["scalars"]));
+            assert!(r2 > 0.99, "expected R² > 0.99 after ROUT outlier removal, got {r2}");
+            assert!(
+                val["eliminated_outliers"].as_array().is_some_and(|arr| !arr.is_empty()),
+                "ROUT must flag the 98.5 spike at X=-7: {}",
+                val["eliminated_outliers"]
+            );
             let interp_tab = val["tabs"]
                 .as_array()
                 .expect("fit JSON tabs array")
                 .iter()
                 .find(|t| t["id"].as_str() == Some("nonlinear_interpolated") || t["title"].as_str() == Some("Interpolated unknowns"))
                 .expect("missing Interpolated unknowns tab");
-            assert_eq!(interp_tab["rows"].as_array().map(Vec::len), Some(4));
-            assert!(!fs::read_to_string(dir.join("ic50-methods.md")).unwrap().trim().is_empty());
-            assert!(fs::read_to_string(dir.join("ic50-curve.svg")).unwrap().contains("<svg"));
-            assert!(dir.join("dose-response.curvebook").is_file());
+            let interp_rows = interp_tab["rows"].as_array().expect("interpolated rows");
+            assert_eq!(interp_rows.len(), 4);
+            for (idx, row) in interp_rows.iter().enumerate() {
+                let interp_x = row
+                    .as_array()
+                    .and_then(|cells| cells.get(1))
+                    .and_then(|cell| cell.get("Number"))
+                    .and_then(|num| num.get("value"))
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or_else(|| panic!("interpolated unknown row {idx} missing numeric X: {row}"));
+                assert!((-8.5..=-6.5).contains(&interp_x), "interpolated unknown row {idx} X={interp_x} outside [-8.5, -6.5]: {row}");
+            }
+            let methods = fs::read_to_string(dir.join("ic50-methods.md")).unwrap();
+            assert!(methods.contains("ROUT") && methods.contains("four parameters"), "unexpected fit methods:\n{methods}");
+            let svg = fs::read_to_string(dir.join("ic50-curve.svg")).unwrap();
+            assert!(svg.contains("<svg") && svg.contains("Dose-Response 4PL Inhibition"));
+            let opened = curvebook_format::open_project_file(&dir.join("dose-response.curvebook")).unwrap();
+            assert_eq!(opened.result_sheets.len(), 2);
+            assert_eq!(opened.graph_sheets.len(), 1);
         },
     });
 }
@@ -149,19 +220,34 @@ fn r12_2_guide4_kaplan_meier_survival_log_rank_and_hr() {
         manifest_name: "survival-workflow.json",
         verify: |dir| {
             let csv = fs::read_to_string(dir.join("km-survival.csv")).unwrap();
-            assert!(csv.contains("Control") || csv.contains("Median") || csv.contains("Log-rank"));
-            let control_vs_drug_a = csv.lines().find(|l| l.contains("Control") && l.contains("Drug A")).expect("missing Control vs Drug A row");
             assert!(
-                control_vs_drug_a.contains("0.055") || control_vs_drug_a.contains("No") || control_vs_drug_a.contains("ns"),
-                "{control_vs_drug_a}"
+                csv.contains("Control") && csv.contains("Drug A") && csv.contains("Combination") && csv.contains("Log-rank"),
+                "unexpected KM CSV:\n{csv}"
             );
             let json_text = fs::read_to_string(dir.join("km-survival.json")).unwrap();
             let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
-            assert!(val.is_object() && (json_text.to_ascii_lowercase().contains("survival") || json_text.contains("Log-rank")));
-            assert!(fs::read_to_string(dir.join("km-methods.md")).unwrap().to_ascii_lowercase().contains("kaplan"));
-            assert!(fs::read_to_string(dir.join("km-survival.svg")).unwrap().contains("<svg"));
-            assert!(fs::read(dir.join("km-survival.pdf")).unwrap().starts_with(b"%PDF-"));
-            assert!(dir.join("survival-study.curvebook").is_file());
+            assert_eq!(val["status"], serde_json::json!("UpToDate"), "KM result must be UpToDate");
+            let log_rank_p = scalar_value(&val, |k| k == "LogRank_P" || k == "Log-rank P value" || k == "P value" || k.contains("LogRank_P"))
+                .unwrap_or_else(|| panic!("missing log-rank P scalar in {}", val["scalars"]));
+            assert!(log_rank_p < 0.01, "expected omnibus log-rank P < 0.01, got {log_rank_p}");
+            let ctrl_vs_drug =
+                pairwise_entry(&val, "Control", "Drug A").unwrap_or_else(|| panic!("missing Control vs Drug A in {}", val["pairwise_comparisons"]));
+            assert_eq!(ctrl_vs_drug["significant"], serde_json::json!(false), "Control vs Drug A must be non-significant: {ctrl_vs_drug}");
+            let ctrl_drug_p = ctrl_vs_drug["raw_p_or_q"].as_f64().expect("Control vs Drug A raw_p_or_q");
+            assert!((0.05..=0.25).contains(&ctrl_drug_p), "unexpected Control vs Drug A raw_p_or_q={ctrl_drug_p}");
+            let ctrl_vs_combo = pairwise_entry(&val, "Control", "Combination")
+                .unwrap_or_else(|| panic!("missing Control vs Combination in {}", val["pairwise_comparisons"]));
+            assert_eq!(ctrl_vs_combo["significant"], serde_json::json!(true), "Control vs Combination must be significant: {ctrl_vs_combo}");
+            let methods = fs::read_to_string(dir.join("km-methods.md")).unwrap();
+            assert!(methods.to_ascii_lowercase().contains("kaplan") && methods.to_ascii_lowercase().contains("log-rank"));
+            let svg = fs::read_to_string(dir.join("km-survival.svg")).unwrap();
+            assert!(svg.contains("<svg") && svg.contains("Kaplan-Meier Survival"));
+            let pdf = fs::read(dir.join("km-survival.pdf")).unwrap();
+            assert!(pdf.starts_with(b"%PDF-") && pdf.windows(5).any(|w| w == b"%%EOF"));
+            let opened = curvebook_format::open_project_file(&dir.join("survival-study.curvebook")).unwrap();
+            assert_eq!(opened.data_sheets.len(), 1);
+            assert_eq!(opened.result_sheets.len(), 1);
+            assert_eq!(opened.graph_sheets.len(), 1);
         },
     });
 }
@@ -175,10 +261,19 @@ fn r12_2_guide5_publication_figure_two_panel_layout() {
         recipe_anchor: "{#publication-figure}",
         manifest_name: "publication-figure.json",
         verify: |dir| {
-            assert!(fs::read_to_string(dir.join("figure-1.svg")).unwrap().contains("<svg"));
-            assert!(fs::read(dir.join("figure-1.pdf")).unwrap().starts_with(b"%PDF-"));
-            assert!(fs::read(dir.join("figure-1.png")).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
-            assert!(dir.join("figure-1.curvebook").is_file());
+            let svg = fs::read_to_string(dir.join("figure-1.svg")).unwrap();
+            assert!(svg.contains("<svg") && svg.contains("</svg>") && svg.len() > 2_000, "figure-1.svg unexpectedly tiny ({} bytes)", svg.len());
+            let pdf = fs::read(dir.join("figure-1.pdf")).unwrap();
+            assert!(pdf.starts_with(b"%PDF-") && pdf.windows(5).any(|w| w == b"%%EOF"));
+            let png = fs::read(dir.join("figure-1.png")).unwrap();
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 24);
+            let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+            let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+            assert!(width >= 100 && height >= 100, "unexpected figure-1.png dims {width}x{height}");
+            let opened = curvebook_format::open_project_file(&dir.join("figure-1.curvebook")).unwrap();
+            assert_eq!(opened.data_sheets.len(), 2);
+            assert_eq!(opened.graph_sheets.len(), 2);
+            assert_eq!(opened.layout_sheets.len(), 1);
         },
     });
 }

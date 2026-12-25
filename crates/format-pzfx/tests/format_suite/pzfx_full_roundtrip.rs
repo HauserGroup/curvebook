@@ -872,9 +872,19 @@ fn pzfx_roundtrip_preserves_xformat_time_with_empty_title_and_distinct_unit_labe
     assert_eq!(xy1.x_mode, XColumnMode::DateOrElapsedTime { unit_label: String::from("Elapsed (min)") });
 
     let exp = export_pzfx_bytes(&first.document).unwrap();
+    // `t-adv-time` carries imported `<XAdvancedColumn>` `x_time_display` metadata (which `.pzfx`
+    // export drops and discloses per CB-1758), while neither table triggers a distinct-unit fold.
     assert!(
-        exp.warnings.iter().all(|w| w.kind == PzfxExportWarningKind::InsufficientCorpusCoverage && w.message.contains("x_format:time")),
-        "expected only x_format:time coverage warnings, got {:?}",
+        exp.preflight.dropped.iter().flat_map(|g| g.items.iter()).all(|item| item.contains("X time-display formatting metadata")),
+        "expected only XAdvancedColumn x_time_display drop note, got {:?}",
+        exp.preflight.dropped
+    );
+    assert!(
+        exp.warnings
+            .iter()
+            .filter(|w| w.kind != PzfxExportWarningKind::DroppedContent)
+            .all(|w| { w.kind == PzfxExportWarningKind::InsufficientCorpusCoverage && w.message.contains("x_format:time") }),
+        "expected only x_format:time non-dropped warnings, got {:?}",
         exp.warnings
     );
     let re = import_pzfx_bytes(&exp.bytes).unwrap();

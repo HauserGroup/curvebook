@@ -557,7 +557,7 @@ fn render_why_default_section(
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
 ) {
-    let rationales = curvebook_doc::default_rationales_for_kind(&rs.analysis.kind);
+    let rationales = curvebook_doc::default_rationales_for_result(rs);
     if rationales.is_empty() {
         return;
     }
@@ -915,5 +915,61 @@ mod tests {
             assert_eq!(checklist_badge(ChecklistStatus::Warn, &tokens).color, tokens.warning);
             assert_eq!(checklist_badge(ChecklistStatus::Info, &tokens).color, tokens.text_muted);
         }
+    }
+
+    #[test]
+    fn cb_1723_rationales_follow_executed_method_not_analysis_family() {
+        use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+
+        // Classical RM ANOVA + unadjusted Fisher LSD must NOT include REML+KR or FWER rationales.
+        let mut rm_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+        rm_spec.mixed_effects_reml = false;
+        rm_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() };
+        let spec = AnalysisSpec::new("res-rm", "ds-1", AnalysisKind::OneWayAnova(rm_spec)).expect("spec");
+        let rs_classical = ResultSheet::new(spec).expect("rs");
+        let ids: Vec<&str> = curvebook_doc::default_rationales_for_result(&rs_classical).into_iter().map(|r| r.id).collect();
+        assert!(!ids.contains(&"reml_kenward_roger"), "classical RM ANOVA must not cite REML+KR: {ids:?}");
+        assert!(!ids.contains(&"fwer_follow_ups"), "unadjusted Fisher LSD must not cite FWER control: {ids:?}");
+        assert!(ids.contains(&"numeric_p_values"));
+        assert!(ids.contains(&"confidence_95"));
+
+        // Executed mixed-effects REML + Tukey HSD (with REML & Adjusted P tabs) DOES include both REML+KR and FWER rationales.
+        let mut reml_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+        reml_spec.mixed_effects_reml = true;
+        reml_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() };
+        let spec2 = AnalysisSpec::new("res-reml", "ds-1", AnalysisKind::OneWayAnova(reml_spec)).expect("spec");
+        let mut rs_reml = ResultSheet::new(spec2).expect("rs");
+        rs_reml.tabs.push(curvebook_doc::ResultTab {
+            id: String::from("mixed-reml"),
+            title: String::from("Mixed-effects (REML) variance components"),
+            kind: curvebook_doc::ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Estimate")],
+            row_labels: vec![String::from("Subject variance")],
+            rows: vec![vec![curvebook_doc::ResultCell::Number { value: 1.0, prefix: None, units: None }]],
+            footnotes: Vec::new(),
+        });
+        rs_reml.tabs.push(curvebook_doc::ResultTab {
+            id: String::from("mc"),
+            title: String::from("Multiple comparisons"),
+            kind: curvebook_doc::ResultTabKind::MultipleComparisons,
+            column_headers: vec![String::from("Comparison"), String::from("Adjusted P")],
+            row_labels: vec![String::from("A vs B")],
+            rows: vec![vec![
+                curvebook_doc::ResultCell::Text(String::from("A vs B")),
+                curvebook_doc::ResultCell::PValue { raw: 0.02, formatted: String::from("0.0200"), stars: String::from("*") },
+            ]],
+            footnotes: Vec::new(),
+        });
+        let ids2: Vec<&str> = curvebook_doc::default_rationales_for_result(&rs_reml).into_iter().map(|r| r.id).collect();
+        assert!(ids2.contains(&"reml_kenward_roger"), "REML+KR should be included: {ids2:?}");
+        assert!(ids2.contains(&"fwer_follow_ups"), "Tukey HSD should include FWER rationale: {ids2:?}");
+
+        // 99% confidence level must omit the 95% confidence rationale.
+        let mut spec99 =
+            AnalysisSpec::new("res-99", "ds-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))).expect("spec");
+        spec99.confidence_level = curvebook_doc::ConfidenceLevel::PERCENT_99;
+        let rs99 = ResultSheet::new(spec99).expect("rs");
+        let ids99: Vec<&str> = curvebook_doc::default_rationales_for_result(&rs99).into_iter().map(|r| r.id).collect();
+        assert!(!ids99.contains(&"confidence_95"), "99% CI analysis must not cite 95% CI rationale: {ids99:?}");
     }
 }

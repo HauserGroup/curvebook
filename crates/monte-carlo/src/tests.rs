@@ -273,8 +273,17 @@ fn summarize_distribution_and_result_sheet_handle_extreme_scales_without_underfl
         builtin_fallback: None,
     }];
     let samples = vec![vec![-1.5e308, 1.5e308]];
-    let counts =
-        crate::MonteCarloCounts { requested: 2, completed: 2, retained: 2, excluded_flagged: 0, failed: 0, missing_scalar: 0, hits: 2, not_hits: 0 };
+    let counts = crate::MonteCarloCounts {
+        requested: 2,
+        completed: 2,
+        retained: 2,
+        retained_flagged: 0,
+        excluded_flagged: 0,
+        failed: 0,
+        missing_scalar: 0,
+        hits: 2,
+        not_hits: 0,
+    };
     let sheet = crate::report::build_monte_carlo_result_sheet(crate::report::MonteCarloSummaryInput {
         existing: &existing,
         mc: &mc,
@@ -282,6 +291,7 @@ fn summarize_distribution_and_result_sheet_handle_extreme_scales_without_underfl
         tracked: &tracked,
         exclude_flagged: false,
         counts: &counts,
+        first_failure_message: None,
         all_samples: &samples,
         hit_samples: &samples,
         not_hit_samples: &[Vec::new()],
@@ -424,6 +434,7 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
         },
     ];
     let vals = crate::chain::extract_tracked_values(&scratch, Some(&sim_ds), &tracked);
+    // oracle: exact closed-form moments for [2, 4, 6, 8, 20]: mean = 8, s = sqrt(200 / 4) = sqrt(50) = 7.0710678118654755, median = 6
     assert!((vals[0].unwrap() - 8.0).abs() < 1e-12);
     assert!((vals[1].unwrap() - 7.071_067_811_865_475_5).abs() < 1e-10);
     assert!((vals[2].unwrap() - 6.0).abs() < 1e-12);
@@ -432,8 +443,17 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
     let mc = MonteCarloSpec::default();
     let spec = AnalysisSpec::new("mc-par", "sim-cache", AnalysisKind::MonteCarloSimulation(mc.clone())).unwrap();
     let existing = ResultSheet::new(spec).unwrap();
-    let counts =
-        crate::MonteCarloCounts { requested: 4, completed: 4, retained: 4, excluded_flagged: 0, failed: 0, missing_scalar: 0, hits: 2, not_hits: 2 };
+    let counts = crate::MonteCarloCounts {
+        requested: 4,
+        completed: 4,
+        retained: 4,
+        retained_flagged: 0,
+        excluded_flagged: 0,
+        failed: 0,
+        missing_scalar: 0,
+        hits: 2,
+        not_hits: 2,
+    };
     let single_tracked = vec![tracked[0].clone()];
     let sheet = crate::report::build_monte_carlo_result_sheet(crate::report::MonteCarloSummaryInput {
         existing: &existing,
@@ -442,6 +462,7 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
         tracked: &single_tracked,
         exclude_flagged: false,
         counts: &counts,
+        first_failure_message: None,
         all_samples: &[vec![1.0, 2.0, 5.0, 6.0]],
         hit_samples: &[vec![5.0, 6.0]],
         not_hit_samples: &[vec![1.0, 2.0]],
@@ -456,4 +477,340 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
     assert!((sheet.lookup_scalar("Mean (Not Hits Mean)", None).unwrap() - 1.5).abs() < 1e-12);
     let all_tab = sheet.tabs.iter().find(|t| t.id == "mc-summary-all").unwrap();
     assert_eq!(all_tab.rows[0][1].as_f64().unwrap(), 3.5);
+}
+
+#[test]
+fn column_table_multivariate_pca_preserves_row_pairing_in_bootstrap() {
+    let mut doc = ProjectDocument::new("mc-pca-col").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap();
+    for r in 0..10 {
+        let x = (r + 1) as f64;
+        col.data_sets[0].cells[r][0] = Cell::number(x);
+        col.data_sets[1].cells[r][0] = Cell::number(2.0 * x);
+    }
+    let ds = DataSheet::new("ds-pca", "PCA Col", TableArchetype::Column(col)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let pca_spec = AnalysisSpec::new(
+        "res-pca",
+        "ds-pca",
+        AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Pca {
+            standardize: true,
+            parallel_analysis_seed: None,
+            pcr_outcome_column: None,
+            retention_rule: curvebook_doc::PcaRetentionRule::default(),
+            emit_extra_matrices: false,
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(pca_spec).unwrap()).unwrap();
+
+    let ctx = infer_bootstrap_design_context(&doc, &[SheetId::new("res-pca")]);
+    assert!(ctx.column_paired, "Multivariate PCA on Column table must preserve row pairing");
+
+    for seed in 1..=50_u64 {
+        let resampled = crate::resample::bootstrap_resample_datasheet(&ds, ctx, seed, None).unwrap();
+        let TableArchetype::Column(rc) = &resampled.archetype else { panic!("expected Column") };
+        for r in 0..10 {
+            let x = rc.data_sets[0].cells[r][0].active_number().unwrap();
+            let y = rc.data_sets[1].cells[r][0].active_number().unwrap();
+            assert!((y - 2.0 * x).abs() < 1e-12, "row {r} pairing broken for seed {seed}: x={x}, y={y}");
+        }
+    }
+
+    // RowStatistics, MultipleRowTTests, and RowTotal FractionOfTotal also require row pairing;
+    // DescriptiveStats stays column-independent.
+    let rs_spec = AnalysisSpec::new("res-rowstats", "ds-pca", AnalysisKind::RowStatistics(curvebook_doc::RowStatisticsSpec::default())).unwrap();
+    let fot_spec = AnalysisSpec::new(
+        "res-fot-row",
+        "ds-pca",
+        AnalysisKind::FractionOfTotal(curvebook_doc::FractionOfTotalSpec { denominator: FractionDenominator::RowTotal, ..Default::default() }),
+    )
+    .unwrap();
+    let desc_spec = AnalysisSpec::new("res-desc", "ds-pca", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    doc.add_result_sheet(ResultSheet::new(rs_spec).unwrap()).unwrap();
+    doc.add_result_sheet(ResultSheet::new(fot_spec).unwrap()).unwrap();
+    doc.add_result_sheet(ResultSheet::new(desc_spec).unwrap()).unwrap();
+
+    assert!(infer_bootstrap_design_context(&doc, &[SheetId::new("res-rowstats")]).column_paired);
+    assert!(infer_bootstrap_design_context(&doc, &[SheetId::new("res-fot-row")]).column_paired);
+    assert!(!infer_bootstrap_design_context(&doc, &[SheetId::new("res-desc")]).column_paired);
+}
+
+#[test]
+fn bootstrap_xy_mv_and_survival_skip_trailing_blank_rows() {
+    let design = BootstrapDesignContext { column_paired: false, grouped_rm: RepeatedMeasuresDesign::None };
+
+    // XY table with 5 filled rows + 7 trailing blank rows.
+    let mut xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 12).unwrap();
+    for r in 0..5 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number(((r + 1) * 10) as f64);
+    }
+    let xy_ds = DataSheet::new("xy-blank", "XY Blank", TableArchetype::Xy(xy)).unwrap();
+    for seed in 1..=100_u64 {
+        let boot = crate::resample::bootstrap_resample_datasheet(&xy_ds, design, seed, None).unwrap();
+        let TableArchetype::Xy(bxy) = &boot.archetype else { panic!("expected XY") };
+        for r in 0..5 {
+            let xv = bxy.x_cells[r][0].active_number().expect("active X in row 0..5");
+            let yv = bxy.data_sets[0].cells[r][0].active_number().expect("active Y in row 0..5");
+            assert!((yv - 10.0 * xv).abs() < 1e-12);
+        }
+        for r in 5..12 {
+            assert!(bxy.x_cells[r][0].is_empty(), "trailing XY blank row {r} must stay blank");
+            assert!(bxy.data_sets[0].cells[r][0].is_empty(), "trailing XY blank Y row {r} must stay blank");
+        }
+    }
+
+    // MultipleVariables table with 5 filled rows + 7 trailing blank rows.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 12).unwrap();
+    for r in 0..5 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv.variables[1].cells[r] = Cell::number(((r + 1) * 3) as f64);
+    }
+    let mv_ds = DataSheet::new("mv-blank", "MV Blank", TableArchetype::MultipleVariables(mv)).unwrap();
+    for seed in 1..=100_u64 {
+        let boot = crate::resample::bootstrap_resample_datasheet(&mv_ds, design, seed, None).unwrap();
+        let TableArchetype::MultipleVariables(bmv) = &boot.archetype else { panic!("expected MV") };
+        for r in 0..5 {
+            let a = bmv.variables[0].cells[r].active_number().expect("active MV col0");
+            let b = bmv.variables[1].cells[r].active_number().expect("active MV col1");
+            assert!((b - 3.0 * a).abs() < 1e-12);
+        }
+        for r in 5..12 {
+            assert!(bmv.variables[0].cells[r].is_empty(), "trailing MV blank row {r} must stay blank");
+            assert!(bmv.variables[1].cells[r].is_empty(), "trailing MV blank row {r} must stay blank");
+        }
+    }
+
+    // Survival table with 5 filled rows + 7 trailing blank rows.
+    let mut surv = curvebook_doc::SurvivalTable::new(1, 12).unwrap();
+    for r in 0..5 {
+        surv.times[r] = Cell::number(((r + 1) * 5) as f64);
+        surv.cohorts[0].cells[r][0] = Cell::number(1.0);
+    }
+    let surv_ds = DataSheet::new("surv-blank", "Surv Blank", TableArchetype::Survival(surv)).unwrap();
+    for seed in 1..=100_u64 {
+        let boot = crate::resample::bootstrap_resample_datasheet(&surv_ds, design, seed, None).unwrap();
+        let TableArchetype::Survival(bs) = &boot.archetype else { panic!("expected Survival") };
+        for r in 0..5 {
+            assert!(bs.times[r].active_number().is_some(), "active Survival row {r} must stay filled");
+            assert_eq!(bs.cohorts[0].cells[r][0].active_number(), Some(1.0));
+        }
+        for r in 5..12 {
+            assert!(bs.times[r].is_empty(), "trailing Survival blank row {r} must stay blank");
+            assert!(bs.cohorts[0].cells[r][0].is_empty(), "trailing Survival blank cohort row {r} must stay blank");
+        }
+    }
+}
+
+#[test]
+fn parts_of_whole_bootstrap_rejects_fractions_and_percentages_before_first_iteration() {
+    for bad_slices in [[0.4, 0.3, 0.2, 0.1], [12.5, 37.5, 25.0, 25.0]] {
+        let mut pow = curvebook_doc::PartsOfWholeTable::new(1, 4).unwrap();
+        for (r, v) in bad_slices.into_iter().enumerate() {
+            pow.data_sets[0].cells[r][0] = Cell::number(v);
+        }
+        let ds = DataSheet::new("pow-frac", "Fractions", TableArchetype::PartsOfWhole(pow)).unwrap();
+        let mut doc = ProjectDocument::new("pow-test").unwrap();
+        doc.add_data_sheet(ds.clone()).unwrap();
+        let mc = MonteCarloSpec {
+            seed: 1,
+            iterations: 50,
+            downstream_result_sheet_id: None,
+            tracked_scalars: Vec::new(),
+            hit_rules: Vec::new(),
+            exclude_flagged_fits: false,
+        };
+        let existing = mc_result_sheet(&ds.id, mc);
+        let cancelled = AtomicBool::new(true);
+        let res = run_monte_carlo_with_executor(&doc, &existing, &ds, Some(&cancelled), stub_descriptive_executor);
+        assert!(
+            matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("non-integer")),
+            "expected upfront non-integer rejection for {bad_slices:?}, got {res:?}"
+        );
+    }
+
+    // Integer counts succeed cleanly.
+    let mut pow_ok = curvebook_doc::PartsOfWholeTable::new(1, 4).unwrap();
+    for (r, v) in [40.0, 30.0, 20.0, 10.0].into_iter().enumerate() {
+        pow_ok.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let ds_ok = DataSheet::new("pow-int", "Counts", TableArchetype::PartsOfWhole(pow_ok)).unwrap();
+    let mut doc_ok = ProjectDocument::new("pow-ok").unwrap();
+    doc_ok.add_data_sheet(ds_ok.clone()).unwrap();
+    let mc_ok = MonteCarloSpec {
+        seed: 1,
+        iterations: 10,
+        downstream_result_sheet_id: None,
+        tracked_scalars: Vec::new(),
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing_ok = mc_result_sheet(&ds_ok.id, mc_ok);
+    let out = run_monte_carlo_with_executor(&doc_ok, &existing_ok, &ds_ok, None, stub_descriptive_executor).unwrap();
+    assert_eq!(out.status, ResultStatus::UpToDate);
+}
+
+#[test]
+fn zero_retained_iterations_reports_failed_status_empty_hit_rate_and_first_error() {
+    let (doc, source_ds, down_id) = fixture_with_downstream();
+
+    // Case A: misspelled tracked scalar key -> 0 retained -> Failed status, empty hit rate.
+    let mc_missing = MonteCarloSpec {
+        seed: 7,
+        iterations: 10,
+        downstream_result_sheet_id: Some(down_id.clone()),
+        tracked_scalars: vec![MonteCarloTrackedScalar {
+            label: String::from("TypoMean"),
+            result_sheet_id: Some(down_id.clone()),
+            parameter_key: String::from("NonExistentKey"),
+            data_set_index: Some(0),
+        }],
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing_missing = mc_result_sheet(&source_ds.id, mc_missing);
+    let res_missing = run_monte_carlo_with_executor(&doc, &existing_missing, &source_ds, None, stub_descriptive_executor).unwrap();
+    assert!(
+        matches!(res_missing.status, ResultStatus::Failed { ref message, .. } if message.contains("NonExistentKey")),
+        "expected Failed status naming missing scalar, got {:?}",
+        res_missing.status
+    );
+    assert!(res_missing.lookup_scalar("HitRate", None).is_none());
+    assert!(res_missing.lookup_scalar("HitRatePercent", None).is_none());
+    let overview = res_missing.tabs.iter().find(|t| t.id == "mc-overview").unwrap();
+    let prop_idx = overview.row_labels.iter().position(|l| l == "Hit rate (proportion)").unwrap();
+    let pct_idx = overview.row_labels.iter().position(|l| l == "Hit rate (%)").unwrap();
+    assert_eq!(overview.rows[prop_idx][0], curvebook_doc::ResultCell::Empty);
+    assert_eq!(overview.rows[pct_idx][0], curvebook_doc::ResultCell::Empty);
+
+    // Case B: downstream executor returns Failed error -> first failure message preserved.
+    let mc_fail = MonteCarloSpec {
+        seed: 7,
+        iterations: 5,
+        downstream_result_sheet_id: Some(down_id.clone()),
+        tracked_scalars: tracked_mean(1, &down_id),
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing_fail = mc_result_sheet(&source_ds.id, mc_fail);
+    let res_fail = run_monte_carlo_with_executor(&doc, &existing_fail, &source_ds, None, |_scratch, _cid, _cancel| {
+        Err(MonteCarloSheetError::Failed(String::from("singular Jacobian matrix")))
+    })
+    .unwrap();
+    assert!(
+        matches!(res_fail.status, ResultStatus::Failed { ref message, .. } if message.contains("singular Jacobian matrix")),
+        "expected Failed status preserving first error, got {:?}",
+        res_fail.status
+    );
+    assert!(
+        res_fail.checklist.iter().any(|c| c.assumption == "Iteration completion rate" && c.explanation.contains("singular Jacobian matrix")),
+        "checklist must report first failure message"
+    );
+}
+
+#[test]
+fn single_value_table_omits_simulated_sd_and_never_fabricates_zero() {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+    col.data_sets[0].cells[0][0] = Cell::number(42.0);
+    let ds = DataSheet::new("ds-one", "Single", TableArchetype::Column(col)).unwrap();
+    let mut doc = ProjectDocument::new("mc-one").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    // Direct extraction of BuiltinSimSummary::Sd on 1-value table returns None, never Some(0.0).
+    let sd_only = vec![crate::ResolvedTrackedScalar {
+        label: String::from("Simulated SD"),
+        target_sheet_id: None,
+        parameter_key: String::from("Simulated SD"),
+        data_set_index: None,
+        builtin_fallback: Some(crate::BuiltinSimSummary::Sd),
+    }];
+    let extracted = crate::chain::extract_tracked_values(&doc, Some(&ds), &sd_only);
+    assert_eq!(extracted, vec![None], "undefined SD for n=1 must be None, not Some(0.0)");
+
+    // Full Monte Carlo without downstream sheet omits Simulated SD for a 1-value table and succeeds.
+    let mc = MonteCarloSpec {
+        seed: 11,
+        iterations: 10,
+        downstream_result_sheet_id: None,
+        tracked_scalars: Vec::new(),
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing = mc_result_sheet(&ds.id, mc);
+    let res = run_monte_carlo_with_executor(&doc, &existing, &ds, None, stub_descriptive_executor).unwrap();
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    let summary_all = res.tabs.iter().find(|t| t.id == "mc-summary-all").unwrap();
+    assert!(!summary_all.row_labels.iter().any(|l| l == "Simulated SD"), "1-value table must omit Simulated SD");
+    assert_eq!(res.lookup_scalar("Simulated Mean (All Mean)", None), Some(42.0));
+}
+
+#[test]
+fn retained_flagged_fits_are_counted_in_overview_scalars_and_checklist() {
+    let mut doc = ProjectDocument::new("mc-flagged").unwrap();
+    let mut xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 5).unwrap();
+    for r in 0..5 {
+        xy.x_cells[r][0] = Cell::number(r as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+    }
+    let src_id = SheetId::new("xy-src");
+    let source_ds = DataSheet::new(src_id.clone(), "XY", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(source_ds.clone()).unwrap();
+
+    let fit_id = SheetId::new("res-nl");
+    let fit_spec = AnalysisSpec::new(
+        fit_id.clone(),
+        src_id.clone(),
+        AnalysisKind::NonlinearRegression(Box::new(curvebook_doc::NonlinearFitSpec::new("one_phase_decay"))),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(fit_spec).unwrap()).unwrap();
+
+    let mc = MonteCarloSpec {
+        seed: 3,
+        iterations: 10,
+        downstream_result_sheet_id: Some(fit_id.clone()),
+        tracked_scalars: vec![MonteCarloTrackedScalar {
+            label: String::from("K"),
+            result_sheet_id: Some(fit_id.clone()),
+            parameter_key: String::from("K"),
+            data_set_index: Some(0),
+        }],
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing = mc_result_sheet(&src_id, mc);
+    let mut call_num = 0_usize;
+    let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, None, |scratch, cid, _cancel| {
+        call_num += 1;
+        if let Some(rs) = scratch.result_sheet_mut(cid) {
+            rs.scalars = vec![ResultScalarEntry { key: String::from("K"), data_set_index: Some(0), value: 1.0, units: None }];
+            rs.fitted_curves = vec![curvebook_doc::FittedCurveOverlay {
+                data_set_index: 0,
+                equation_id: String::from("one_phase_decay"),
+                converged: true,
+                ambiguous: call_num.is_multiple_of(2),
+                points: Vec::new(),
+            }]
+            .into();
+            rs.status = ResultStatus::UpToDate;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })
+    .unwrap();
+
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    assert_eq!(res.lookup_scalar("RetainedIterations", None), Some(10.0));
+    assert_eq!(res.lookup_scalar("RetainedFlaggedIterations", None), Some(5.0));
+    assert_eq!(res.lookup_scalar("ExcludedIterations", None), Some(0.0));
+    let overview = res.tabs.iter().find(|t| t.id == "mc-overview").unwrap();
+    let row_idx = overview.row_labels.iter().position(|l| l == "Retained flagged iterations (Flagged/Ambiguous/Unconverged)").unwrap();
+    assert_eq!(overview.rows[row_idx][0].as_f64(), Some(5.0));
+    assert!(
+        res.checklist.iter().any(|c| c.assumption == "Retained flagged fits" && c.status == ChecklistStatus::Warn),
+        "checklist must warn when retained flagged fits > 0"
+    );
 }

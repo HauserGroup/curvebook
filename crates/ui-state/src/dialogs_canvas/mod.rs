@@ -101,9 +101,6 @@ pub enum ActiveDialog {
     ChangeDataAnalyzed {
         result_sheet_id: SheetId,
     },
-    ResultViewer {
-        result_sheet_id: SheetId,
-    },
     ConstantHookPicker {
         target_sheet_id: SheetId,
     },
@@ -528,7 +525,6 @@ impl<P> CanvasDialogState<P> {
             | ActiveDialog::Cite
             | ActiveDialog::ImportWarnings
             | ActiveDialog::CommandPalette
-            | ActiveDialog::ResultViewer { .. }
             | ActiveDialog::DuplicateAnalysisPrompt { .. }
             | ActiveDialog::ImportProjectMode { .. }
             | ActiveDialog::ExportAllTablesExistingFiles { .. }

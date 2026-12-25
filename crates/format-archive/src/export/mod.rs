@@ -7,6 +7,7 @@
 mod data;
 mod preflight;
 mod richtext;
+mod xy_x;
 
 pub use preflight::preflight_archive_export;
 
@@ -327,7 +328,7 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
     sheet_obj.insert(String::from("rowTitlesWidth"), json!(70));
     let dt_units = match &ds.archetype {
         TableArchetype::Xy(xy) => match &xy.x_mode {
-            XColumnMode::DateOrElapsedTime { unit_label } => normalize_datetime_unit(unit_label),
+            XColumnMode::DateOrElapsedTime { unit_label } => normalize_datetime_unit(unit_label).unwrap_or("Minutes"),
             _ => "Minutes",
         },
         _ => "Minutes",

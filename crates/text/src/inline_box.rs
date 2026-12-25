@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::markup::RichText;
 use crate::metrics::{RICH_TEXT_LINE_HEIGHT_MULT, effective_span_scale, is_invisible_ignorable_char, script_baseline_offset_pt};
+use crate::shaping::ot_shape::ExportSpanStyle;
 use crate::shaping::{ExportTypography, FontFamilyKind};
 
 /// An inline object anchored at UTF-8 `byte_index` inside a [`RichText`] paragraph.
@@ -118,6 +119,7 @@ pub fn measure_rich_text_with_inline_boxes(
         let y_offset = script_baseline_offset_pt(span.script, base_size);
         let (asc_em, desc_em) = typography.primary_vertical_em(span.weight, span.slope);
         let family = span.font_family.as_deref().map_or(FontFamilyKind::UiSans, FontFamilyKind::from_family_name);
+        let span_style = ExportSpanStyle { requested_family: span.font_family.as_deref(), family, weight: span.weight, slope: span.slope };
         let span_asc = (-y_offset + asc_em * glyph_size).max(0.0);
         let span_desc = (y_offset + desc_em * glyph_size).max(0.0);
 
@@ -129,7 +131,7 @@ pub fn measure_rich_text_with_inline_boxes(
                 if let Some(seg) = span.text.get(seg_start..rel_idx)
                     && !seg.is_empty()
                 {
-                    let adv = glyph_size * typography.measure_span_line_em(family, span.weight, span.slope, seg, &mut no_fallbacks);
+                    let adv = glyph_size * typography.measure_span_line_em(span_style, seg, &mut no_fallbacks);
                     if let Some(w) = line_widths.get_mut(cur_line) {
                         *w += adv;
                     }
@@ -166,7 +168,7 @@ pub fn measure_rich_text_with_inline_boxes(
             && !tail.is_empty()
             && tail.chars().any(|ch| ch != '\r' && !is_invisible_ignorable_char(ch))
         {
-            let adv = glyph_size * typography.measure_span_line_em(family, span.weight, span.slope, tail, &mut no_fallbacks);
+            let adv = glyph_size * typography.measure_span_line_em(span_style, tail, &mut no_fallbacks);
             if let Some(w) = line_widths.get_mut(cur_line) {
                 *w += adv;
             }

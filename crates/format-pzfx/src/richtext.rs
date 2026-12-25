@@ -274,6 +274,36 @@ pub(crate) fn pzfx_element_to_markup(el: &XmlElement) -> String {
     }
 }
 
+/// Return `true` when `el` contains any descendant `<SUP>` or `<SUB>` element (case-insensitive)
+/// holding non-empty text (after Symbol-font decoding and whitespace trimming; `CB-1753`).
+#[must_use]
+pub(crate) fn pzfx_element_has_nonempty_script(el: &XmlElement) -> bool {
+    element_has_nonempty_script_rec(el, false, 0)
+}
+
+fn element_has_nonempty_script_rec(el: &XmlElement, in_script: bool, depth: usize) -> bool {
+    if depth >= MAX_RICHTEXT_DEPTH {
+        return false;
+    }
+    for node in &el.children {
+        match node {
+            XmlNode::Text(raw) => {
+                if in_script && !raw.trim().is_empty() {
+                    return true;
+                }
+            }
+            XmlNode::Element(child) => {
+                let local = child.local_name();
+                let child_in_script = in_script || local.eq_ignore_ascii_case("sup") || local.eq_ignore_ascii_case("sub");
+                if element_has_nonempty_script_rec(child, child_in_script, depth + 1) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Convert a `.pzfx` XML rich-text element into unstyled Unicode plain text (decoding
 /// `<Font Face="Symbol">` runs and converting `<br/>` to `\n`).
 #[must_use]
@@ -730,6 +760,88 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
         tokens.push(MarkupToken::Text(text_buf));
     }
     Some(tokens)
+}
+
+/// Inspect how the `.pzfx` importer will read a CurveBook inline-markup string after export via
+/// [`write_pzfx_markup_element`]: returns `(importer_plain_text, has_nonempty_script)` (`CB-1753`).
+#[must_use]
+pub(crate) fn pzfx_exported_importer_text_view(input: &str) -> (Cow<'_, str>, bool) {
+    let Some(tokens) = tokenize_balanced_inline_markup(input) else {
+        return (Cow::Borrowed(input), false);
+    };
+    let mut plain = String::with_capacity(input.len());
+    let mut script_depth = 0_usize;
+    let mut has_nonempty_script = false;
+    for token in tokens {
+        match token {
+            MarkupToken::Open(tag) => {
+                if tag == "SUP" || tag == "SUB" {
+                    script_depth = script_depth.saturating_add(1);
+                }
+            }
+            MarkupToken::Close(tag) => {
+                if tag == "SUP" || tag == "SUB" {
+                    script_depth = script_depth.saturating_sub(1);
+                }
+            }
+            MarkupToken::Text(t) => {
+                if script_depth > 0 && !t.trim().is_empty() {
+                    has_nonempty_script = true;
+                }
+                plain.push_str(&t);
+            }
+        }
+    }
+    (Cow::Owned(plain), has_nonempty_script)
+}
+
+/// Return `true` when `input` contains balanced CurveBook inline formatting tags that `.pzfx`
+/// export drops to plain text (such as `<u>`, `<color=...>`, `<font=...>`, `<scale=...>`,
+/// `<align=...>`, or `<size=...>`; `CB-1758`).
+#[must_use]
+pub(crate) fn has_pzfx_unsupported_inline_markup(input: &str) -> bool {
+    if !input.contains('<') {
+        return false;
+    }
+    let mut stack: Vec<InlineTagKind> = Vec::new();
+    let mut saw_dropped_tag = false;
+    let bytes = input.as_bytes();
+    let mut pos = 0_usize;
+    while pos < bytes.len() {
+        let Some(rest) = input.get(pos..) else {
+            return false;
+        };
+        if let Some(after_slash) = rest.strip_prefix('\\')
+            && let Some(next_ch) = after_slash.chars().next()
+            && matches!(next_ch, '\\' | '<' | '&' | '^' | '_' | '*' | '$')
+        {
+            pos += 1 + next_ch.len_utf8();
+            continue;
+        }
+        if let Some((parsed_tag, tag_len)) = parse_curvebook_inline_tag(rest) {
+            let (kind, is_close, pzfx_tag) = classify_curvebook_inline_tag(parsed_tag);
+            if is_close {
+                let Some(open) = stack.pop() else {
+                    return false;
+                };
+                if open != kind {
+                    return false;
+                }
+            } else {
+                stack.push(kind);
+                if pzfx_tag.is_none() {
+                    saw_dropped_tag = true;
+                }
+            }
+            pos += tag_len;
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            return false;
+        };
+        pos += ch.len_utf8();
+    }
+    saw_dropped_tag && stack.is_empty()
 }
 
 // ---------------------------------------------------------------------------

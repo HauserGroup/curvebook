@@ -49,6 +49,44 @@ impl Default for CsvOptions {
     }
 }
 
+/// Recognize an optional spreadsheet `sep=<char>` directive on line 1 (with optional UTF-8 BOM
+/// and optional surrounding quotes such as `"sep=;"`), returning `(Some(delim), rest)` (`CB-1777`).
+pub(super) fn strip_sep_directive(input: &str) -> (Option<char>, &str) {
+    let body = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    let (first_line, rest) = if let Some(idx) = body.find(['\r', '\n']) {
+        let line = body.get(..idx).unwrap_or("");
+        let after = body.get(idx..).unwrap_or("");
+        let tail = if let Some(s) = after.strip_prefix("\r\n") {
+            s
+        } else if let Some(s) = after.strip_prefix('\n') {
+            s
+        } else {
+            after.strip_prefix('\r').unwrap_or(after)
+        };
+        (line, tail)
+    } else {
+        (body, "")
+    };
+    let unwrapped = first_line.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(first_line);
+    let Some(prefix) = unwrapped.get(..4) else {
+        return (None, input);
+    };
+    if !prefix.eq_ignore_ascii_case("sep=") {
+        return (None, input);
+    }
+    let Some(rem) = unwrapped.get(4..) else {
+        return (None, input);
+    };
+    let mut chars = rem.chars();
+    let Some(delim) = chars.next() else {
+        return (None, input);
+    };
+    if chars.next().is_some() || delim.is_ascii_alphanumeric() || matches!(delim, '"' | '\r' | '\n') {
+        return (None, input);
+    }
+    (Some(delim), rest)
+}
+
 impl CsvOptions {
     /// Standard comma-separated RFC-4180 options with `.` decimals.
     #[must_use]
@@ -82,6 +120,14 @@ impl CsvOptions {
     #[must_use]
     pub fn detect(input: &str) -> Self {
         let sample = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+        if let (Some(sep), rest) = strip_sep_directive(sample) {
+            let mut opts = Self { delimiter: sep, ..Self::csv() };
+            let sample_tokens = collect_detection_tokens(rest, sep);
+            let (decimal, thousands) = infer_number_separators(sample_tokens.iter().map(String::as_str), sep);
+            opts.decimal_separator = decimal;
+            opts.thousands_separator = thousands;
+            return opts;
+        }
         let lines = detect_sample_lines(sample);
         if lines.is_empty() {
             return Self::csv();
@@ -473,21 +519,6 @@ fn strip_csv_formula_guard_cell(cell: &mut Cell) {
     }
 }
 
-fn can_export_excluded_text_unquoted(safe: &str, opts: &CsvOptions) -> bool {
-    if safe.is_empty()
-        || safe != safe.trim()
-        || safe.contains(opts.delimiter)
-        || safe.contains(opts.quote_char)
-        || safe.contains('\n')
-        || safe.contains('\r')
-        || is_delimited_missing_sentinel(safe, &default_missing_sentinels())
-    {
-        return false;
-    }
-    let candidate = format!("{safe}*");
-    parse_cell_token(&candidate, opts) == Cell::excluded_text(safe.to_owned())
-}
-
 /// Neutralize spreadsheet formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) on text
 /// exported into CSV/TSV cells and labels while leaving finite numbers untouched, borrowing the
 /// input without allocating when no prefix is needed.
@@ -804,21 +835,10 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
             CellValue::Text(raw) => {
                 let safe = neutralize_csv_formula_cow(raw, self.neutralize_formulas);
                 if cell.excluded && self.opts.parse_asterisk_exclusions {
-                    if can_export_excluded_text_unquoted(&safe, self.opts) {
-                        self.write_sep();
-                        if needs_csv_quotes("*", self.opts) {
-                            self.scratch.clear();
-                            self.scratch.push_str(&safe);
-                            self.scratch.push('*');
-                            push_quoted_csv_field(&mut self.out, &self.scratch, self.opts.quote_char);
-                        } else {
-                            self.out.push_str(&safe);
-                            self.out.push_char('*');
-                        }
-                    } else {
-                        let encoded = encode_quoted_excluded_text(&safe);
-                        self.write_field(&encoded, true);
-                    }
+                    // Always emit quoted `[excluded]:...` for excluded text so `MultipleVariables`
+                    // categorical/label `LiteralText` re-imports preserve the excluded flag (`CB-1770`).
+                    let encoded = encode_quoted_excluded_text(&safe);
+                    self.write_field(&encoded, true);
                 } else if self.opts.parse_asterisk_exclusions
                     && let Some(escaped) = escape_quoted_active_text(&safe)
                 {

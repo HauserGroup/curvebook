@@ -461,9 +461,6 @@ fn text_layout_context_matches_stateless_shaping_and_caches_outlines() {
 
 #[test]
 fn crafted_gsub_aliasing_explosion_completes_within_step_budget() {
-    use curvebook_text::opentype::{TAG_TNUM, substitute_single};
-    use read_fonts::types::GlyphId;
-
     // Build a crafted SFNT with an aliased GSUB table:
     // 500 `tnum` FeatureRecords pointing to 1 Feature containing 500 lookup indices pointing to
     // 1 SingleSubst Lookup containing 500 subtable offsets pointing to 1 Format1 subtable (500^3 = 1.25e8 iterations if unbounded).
@@ -543,11 +540,12 @@ fn crafted_gsub_aliasing_explosion_completes_within_step_budget() {
             (*b"post", build_post_v3()),
         ],
     );
-    let ttf = curvebook_text::metrics::TrueTypeFont::parse(&sfnt).expect("valid crafted SFNT");
+    let fonts = SystemFontSet::from_sfnt_bytes(&[("CraftedGsub", &sfnt)]);
+    let style = UiTextStyle { tabular_nums: true, ..UiTextStyle::ui_sans(12.0) };
 
     let t0 = std::time::Instant::now();
-    let res = substitute_single(&ttf, TAG_TNUM, GlyphId::from(1u16));
+    let shaped = fonts.shape_line(&style, "0", 96);
     let elapsed = t0.elapsed();
-    assert_eq!(res, None);
-    assert!(elapsed < std::time::Duration::from_millis(200), "bounded GSUB probe took {elapsed:?} on aliased explosion");
+    assert_eq!(shaped.glyphs.len(), 1);
+    assert!(elapsed < std::time::Duration::from_millis(200), "bounded GSUB shaping took {elapsed:?} on aliased explosion");
 }

@@ -535,3 +535,169 @@ fn import_row_exclusion_predicate_supports_unicode_headers_aggregates_and_indepe
     let excluded_cnt = (0..30).filter(|&r| target_rng.cell(Cc::new(r, 0, 0)).unwrap().excluded).count();
     assert!(excluded_cnt > 0 && excluded_cnt < 30, "expected mixed independent gauss() draws, got {excluded_cnt}/30 excluded");
 }
+
+#[test]
+fn dot_decimal_paste_under_comma_locale_overrides_with_warning_while_ambiguous_keeps_locale() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+
+    let make_sheet =
+        || DataSheet::new("d1", "Paste", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 1).unwrap())).unwrap();
+    let spec = clip(Ifs::default(), Ips::default());
+
+    // 1. Unambiguous dot-decimal block under comma-decimal locale: must parse as dot decimals with a warning,
+    //    NOT multiply 3-decimal tokens by 1000 and turn the rest into text.
+    let mut ds_dot = make_sheet();
+    let rep_dot = apply_import_link_pipeline(
+        &mut ds_dot,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: "1.234\t0.567\t12.34\t2.5\t1.250", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(!rep_dot.warnings.is_empty(), "expected warning when dot-decimal data overrides comma-decimal locale");
+    for (col, exp) in [1.234, 0.567, 12.34, 2.5, 1.25].into_iter().enumerate() {
+        assert_eq!(ds_dot.cell(Cc::new(0, col, 0)).unwrap(), &Cell::number(exp), "col {col}");
+    }
+
+    // 2. Ambiguous block (only 3-digit dot groups) preserves comma-decimal thousands rule without warning.
+    let mut ds_amb = make_sheet();
+    let rep_amb = apply_import_link_pipeline(
+        &mut ds_amb,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: "1.234\t5.678", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(rep_amb.warnings.is_empty());
+    assert_eq!(ds_amb.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(1234.0));
+    assert_eq!(ds_amb.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(5678.0));
+
+    // 3. Mixed block with explicit comma decimals keeps comma-decimal locale without warning.
+    let mut ds_mix = make_sheet();
+    let rep_mix = apply_import_link_pipeline(
+        &mut ds_mix,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: "1.23\t4,56", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(rep_mix.warnings.is_empty());
+    assert_eq!(ds_mix.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("1.23"));
+    assert_eq!(ds_mix.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(4.56));
+
+    // 4. Quoted multiline text, excluded numbers/text, and European multi-group thousands roundtrip cleanly.
+    let mut ds_quoted = make_sheet();
+    apply_import_link_pipeline(
+        &mut ds_quoted,
+        &clip(Ifs { parse_asterisk_exclusions: true, ..Default::default() }, Ips::default()),
+        ImportSourcePayload::DelimitedText {
+            text: "\"a\"\"b\nc\"\t12.345.678\t\"9,5*\"\n9.000\t1,25\tctrl*",
+            delimiter: '\t',
+            decimal_separator: ',',
+        },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ds_quoted.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("a\"b\nc"));
+    assert_eq!(ds_quoted.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(12_345_678.0));
+    assert_eq!(ds_quoted.cell(Cc::new(0, 2, 0)).unwrap(), &Cell::excluded_number(9.5));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 0, 0)).unwrap(), &Cell::number(9000.0));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(1.25));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 2, 0)).unwrap(), &Cell::excluded_text("ctrl"));
+}
+
+#[test]
+fn reshape_wrap_by_columns_raw_headers_append_rows_and_blank_line_resilience() {
+    // 1. CB-1675: ByRows drops blank lines, keeps interior missing cells, and matches shared helper.
+    let mut wrap_dst = col_dst("cb1675-wrap", 3, 1);
+    let wrap_spec =
+        clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 3, wrap_after_rows: None }, ..Default::default() });
+    csv(&mut wrap_dst, &wrap_spec, "1,2,3\n\n4,5,6\n").unwrap();
+    assert_eq!(th::as_col(&wrap_dst).row_count(), 2);
+    assert_eq!(wrap_dst.cell(Cc::new(1, 0, 0)).unwrap().active_number(), Some(4.0));
+    assert_eq!(wrap_dst.cell(Cc::new(1, 2, 0)).unwrap().active_number(), Some(6.0));
+
+    let mut interior_dst = col_dst("cb1675-int", 2, 1);
+    let wrap2_spec =
+        clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 2, wrap_after_rows: None }, ..Default::default() });
+    csv(&mut interior_dst, &wrap2_spec, "1,,3,4\n").unwrap();
+    assert_eq!(interior_dst.cell(Cc::new(0, 0, 0)).unwrap().active_number(), Some(1.0));
+    assert!(interior_dst.cell(Cc::new(0, 1, 0)).unwrap().is_empty());
+    assert_eq!(interior_dst.cell(Cc::new(1, 0, 0)).unwrap().active_number(), Some(3.0));
+    assert_eq!(interior_dst.cell(Cc::new(1, 1, 0)).unwrap().active_number(), Some(4.0));
+
+    let wrapped_strings =
+        super::wrap_grid_rows_preserving_interior_blanks(vec![vec!["1", "", "3", "4"], vec!["", ""], vec!["5", "6"]], 2, |s| s.trim().is_empty());
+    assert_eq!(wrapped_strings, vec![vec!["1", ""], vec!["3", "4"], vec!["5", "6"]]);
+
+    // 2. CB-1676: ByColumns pads short rows with empty cells before stacking.
+    let mut by_col_dst = col_dst("cb1676", 2, 1);
+    let by_col_spec = clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByColumns { values_per_col: Some(3) }, ..Default::default() });
+    csv(&mut by_col_dst, &by_col_spec, "1,2\n3\n5,6\n").unwrap();
+    assert_eq!(by_col_dst.cell(Cc::new(0, 1, 0)).unwrap().active_number(), Some(2.0));
+    assert!(by_col_dst.cell(Cc::new(1, 1, 0)).unwrap().is_empty());
+    assert_eq!(by_col_dst.cell(Cc::new(2, 1, 0)).unwrap().active_number(), Some(6.0));
+
+    // 3. CB-1677: Column titles from delimited imports stay verbatim ("0.10", "007", "NA", "Drug*").
+    let mut hdr_dst = col_dst("cb1677", 4, 1);
+    let hdr_spec = clip(Ifs { parse_asterisk_exclusions: true, ..Default::default() }, Ips { propagate_title_header: true, ..Default::default() });
+    csv(&mut hdr_dst, &hdr_spec, "0.10,007,NA,Drug*\n1,2,3,4\n").unwrap();
+    let titles: Vec<&str> = th::as_col(&hdr_dst).data_sets.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(titles, vec!["0.10", "007", "NA", "Drug*"]);
+
+    // 4. CB-1681: AppendRows starts after the last non-empty row (5 filled of 12 -> starts at row 5).
+    let mut app_dst = col_dst("cb1681", 1, 12);
+    for r in 0..5 {
+        app_dst.set_cell(Cc::new(r, 0, 0), Cell::number((r + 1) as f64)).unwrap();
+    }
+    let app_spec = clip(Ifs::default(), Ips { mode: PlacementMode::AppendRows, ..Default::default() });
+    let rep = csv(&mut app_dst, &app_spec, "100\n200\n").unwrap();
+    assert_eq!(rep.target_range.start.row, 5);
+    assert_eq!(app_dst.cell(Cc::new(5, 0, 0)).unwrap().active_number(), Some(100.0));
+    assert_eq!(app_dst.cell(Cc::new(6, 0, 0)).unwrap().active_number(), Some(200.0));
+
+    // 5. CB-1683: Blank lines do not break unstack_group_column or baseline transforms.
+    let mut uns_dst = col_dst("cb1683-uns", 2, 1);
+    let uns_spec = clip(Ifs { unstack_group_column: Some(1), ..Default::default() }, Ips { propagate_title_header: true, ..Default::default() });
+    csv(&mut uns_dst, &uns_spec, "1,A\n\n2,B\n").unwrap();
+    assert_eq!(uns_dst.cell(Cc::new(0, 0, 0)).unwrap().active_number(), Some(1.0));
+    assert_eq!(uns_dst.cell(Cc::new(0, 1, 0)).unwrap().active_number(), Some(2.0));
+
+    let mut base_dst = col_dst("cb1683-base", 2, 1);
+    let base_spec = clip(Ifs { baseline: Some((0, BaselineOperation::Difference)), ..Default::default() }, Ips::default());
+    csv(&mut base_dst, &base_spec, "10,15\n\n20,27\n").unwrap();
+    assert_eq!(th::as_col(&base_dst).row_count(), 2);
+    assert_eq!(base_dst.cell(Cc::new(0, 1, 0)).unwrap().active_number(), Some(5.0));
+    assert_eq!(base_dst.cell(Cc::new(1, 1, 0)).unwrap().active_number(), Some(7.0));
+}
+
+#[test]
+fn wrapping_rows_keeps_missing_values_and_drops_only_blank_lines() {
+    let wrap = |after| Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 3, wrap_after_rows: after }, ..Default::default() };
+    let import = |placement: Ips, text: &str| {
+        let mut dst = col_dst("wrap", 3, 1);
+        csv(&mut dst, &clip(Ifs::default(), placement), text).unwrap();
+        let col = th::as_col(&dst);
+        (0..col.row_count())
+            .map(|r| (0..col.data_sets.len()).map(|c| col.data_sets[c].cells[r][0].active_number()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let n = Some;
+    let expected: Vec<Vec<Option<f64>>> = vec![vec![n(1.0), n(2.0), None], vec![n(4.0), n(5.0), n(6.0)]];
+    // One value per line: a missing value holds its place whether it is spelled out or left empty.
+    for text in ["1\n2\nNA\n4\n5\n6\n", "1\n2\n\n4\n5\n6\n", "1\n2\nNA\n4\n5\n6\n\n\n"] {
+        assert_eq!(import(wrap(None), text), expected, "{text:?}");
+        assert_eq!(import(wrap(Some(2)), text), expected, "{text:?} with wrap_after_rows");
+    }
+    // Several values per line: a wholly missing plate row stays, a blank separator line does not.
+    let plate: Vec<Vec<Option<f64>>> = vec![vec![n(1.0), n(2.0), n(3.0)], vec![None, None, None], vec![n(7.0), n(8.0), n(9.0)]];
+    assert_eq!(import(wrap(None), "1,2,3\nNA,NA,NA\n\n7,8,9\n"), plate);
+
+    // The wizard preview wraps raw strings with the shared helper and must agree.
+    let lines = ["1", "2", "", "4", "5", "6", ""].map(|v| vec![v]).to_vec();
+    assert_eq!(super::wrap_grid_rows_preserving_interior_blanks(lines, 3, |s| s.is_empty()), vec![vec!["1", "2", ""], vec!["4", "5", "6"]]);
+}

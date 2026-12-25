@@ -26,7 +26,22 @@ use self::tx::{
     write_unpacked_tx_commit_marker,
 };
 use super::io::{LoadedArchive, build_unpacked_archive_entries};
-use super::{ASSETS_DIR, ArchiveKind, MANIFEST_PATH, SHEETS_DIR, native_archive_zip_limits, validate_tracked_subpath};
+use super::{
+    ASSETS_DIR, ArchiveKind, ArchiveManifest, DOCUMENT_PATH, MANIFEST_PATH, MAX_MANIFEST_BYTES, SHEETS_DIR, native_archive_zip_limits,
+    validate_tracked_subpath,
+};
+
+/// Result of a guarded unpacked `.curvebook.d/` save, carrying both the project byte total and the
+/// post-save [`FileFingerprint`] captured before releasing the per-project write lock (`CB-1594`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpackedSaveOutcome {
+    /// Byte total of the project entries the directory now holds (excluding `.git` or user files).
+    pub bytes_len: usize,
+    /// Combined [`FileFingerprint`] captured under the write lock immediately after commit.
+    pub fingerprint: Option<FileFingerprint>,
+    /// Problems met after the project was already committed; the save itself succeeded.
+    pub warnings: Vec<String>,
+}
 
 pub(in crate::archive) const UNPACKED_TX_DIR: &str = ".curvebook.tx";
 pub(in crate::archive) const UNPACKED_TX_NEXT_DIR: &str = "next";
@@ -118,6 +133,26 @@ pub fn save_project_unpacked_dir_in(doc: &ProjectDocument, root: &ConfinedDir) -
     save_project_unpacked_dir_in_with_hook(doc, root, |_| Ok(()))
 }
 
+/// Write `doc` transactionally to an unpacked `.curvebook.d/` directory while enforcing `guard`
+/// (read-only target and expected-fingerprint conflict checks) and capturing the resulting
+/// [`FileFingerprint`] strictly inside the per-project write lock (`CB-1594`). Once the files are
+/// committed the save succeeds; an unreadable fingerprint is `None` plus an entry in `warnings`.
+pub fn save_project_unpacked_dir_guarded(doc: &ProjectDocument, dir: &Path, guard: &AtomicWriteGuard) -> Result<UnpackedSaveOutcome, FormatError> {
+    let root = ConfinedDir::create_ambient_dir_all_and_open(dir).map_err(FormatError::from)?;
+    save_project_unpacked_dir_in_guarded(doc, &root, guard)
+}
+
+/// Write `doc` transactionally into an already-open anchored [`ConfinedDir`] while enforcing
+/// `guard` (read-only target and expected-fingerprint conflict checks) and capturing the resulting
+/// [`FileFingerprint`] strictly inside the per-project write lock (`CB-1594`).
+pub fn save_project_unpacked_dir_in_guarded(
+    doc: &ProjectDocument,
+    root: &ConfinedDir,
+    guard: &AtomicWriteGuard,
+) -> Result<UnpackedSaveOutcome, FormatError> {
+    save_project_unpacked_dir_in_driven_with_rollback(doc, root, Some(guard), true, |_| MidCommitDirective::Proceed, confined_restore_file)
+}
+
 /// Write `doc` transactionally into an anchored [`ConfinedDir`], invoking `before_commit(rel)`
 /// before each entry's anchored rename.
 pub fn save_project_unpacked_dir_in_with_hook<F>(doc: &ProjectDocument, root: &ConfinedDir, mut before_commit: F) -> Result<usize, FormatError>
@@ -127,12 +162,15 @@ where
     save_project_unpacked_dir_in_driven_with_rollback(
         doc,
         root,
+        None,
+        false,
         |rel| match before_commit(rel) {
             Ok(()) => MidCommitDirective::Proceed,
             Err(err) => MidCommitDirective::FailRollback(err),
         },
         confined_restore_file,
     )
+    .map(|outcome| outcome.bytes_len)
 }
 
 pub(in crate::archive) enum MidCommitDirective {
@@ -161,7 +199,8 @@ where
     F: FnMut(&str) -> MidCommitDirective,
 {
     let root = ConfinedDir::create_ambient_dir_all_and_open(dir).map_err(FormatError::from)?;
-    save_project_unpacked_dir_in_driven_with_rollback(doc, &root, on_commit_entry, confined_restore_file)
+    save_project_unpacked_dir_in_driven_with_rollback(doc, &root, None, false, on_commit_entry, confined_restore_file)
+        .map(|outcome| outcome.bytes_len)
 }
 
 #[cfg(test)]
@@ -176,9 +215,10 @@ where
     R: FnMut(&Path, &[u8]) -> Result<(), FormatError>,
 {
     let root = ConfinedDir::create_ambient_dir_all_and_open(dir).map_err(FormatError::from)?;
-    save_project_unpacked_dir_in_driven_with_rollback(doc, &root, on_commit_entry, |parent, name, bytes| {
+    save_project_unpacked_dir_in_driven_with_rollback(doc, &root, None, false, on_commit_entry, |parent, name, bytes| {
         restore_file(&parent.display_root().join(name), bytes)
     })
+    .map(|outcome| outcome.bytes_len)
 }
 
 pub(super) fn confined_restore_file(parent: &ConfinedDir, target_name: &str, bytes: &[u8]) -> Result<(), FormatError> {
@@ -187,12 +227,14 @@ pub(super) fn confined_restore_file(parent: &ConfinedDir, target_name: &str, byt
     Ok(())
 }
 
-fn save_project_unpacked_dir_in_driven_with_rollback<F, R>(
+pub(in crate::archive) fn save_project_unpacked_dir_in_driven_with_rollback<F, R>(
     doc: &ProjectDocument,
     root: &ConfinedDir,
+    write_guard: Option<&AtomicWriteGuard>,
+    capture_fingerprint: bool,
     mut on_commit_entry: F,
     restore_file: R,
-) -> Result<usize, FormatError>
+) -> Result<UnpackedSaveOutcome, FormatError>
 where
     F: FnMut(&str) -> MidCommitDirective,
     R: FnMut(&ConfinedDir, &str, &[u8]) -> Result<(), FormatError>,
@@ -203,6 +245,21 @@ where
     let project_bytes = entries.iter().map(|entry| entry.bytes.len()).sum::<usize>();
     let _write_lock = curvebook_platform::acquire_path_write_lock(root.display_root())?;
     let preflight_cache = preflight_unpacked_save(root, &entries)?;
+    if let Some(guard) = write_guard {
+        if guard.refuse_readonly {
+            for name in [MANIFEST_PATH, DOCUMENT_PATH] {
+                if root.is_readonly_if_exists(Path::new(name)).map_err(FormatError::from)? == Some(true) {
+                    return Err(FormatError::ReadOnlyTarget { path: root.display_root().display().to_string() });
+                }
+            }
+        }
+        if let Some(expected) = guard.expected_fingerprint.as_ref()
+            && let Some(actual) = capture_unpacked_project_fingerprint_in(root).map_err(FormatError::from)?
+            && !expected.matches_on_disk(&actual)
+        {
+            return Err(FormatError::ModifiedExternally { path: root.display_root().display().to_string() });
+        }
+    }
     let tx_reconciled = reconcile_pending_unpacked_tx(root)?;
     let cached_root = if tx_reconciled { None } else { preflight_cache };
 
@@ -214,7 +271,7 @@ where
 
     let has_stale_to_prune = prior_state.prior_tracked_paths.iter().any(|rel| !expected_paths.contains(rel) && validate_tracked_subpath(rel));
     if writes.is_empty() && !has_stale_to_prune {
-        return Ok(project_bytes);
+        return Ok(saved_unpacked_outcome(root, project_bytes, capture_fingerprint, Vec::new()));
     }
 
     let mut tx_guard = begin_unpacked_delta_tx(root, &entries, &writes, &prior_state)?;
@@ -254,8 +311,27 @@ where
     prune_stale_unpacked_files(root, &prior_state.prior_tracked_paths, &expected_paths)?;
     sync_unpacked_target_dirs(root)?;
     tx_guard.finish()?;
-    root.sync_all().map_err(FormatError::from)?;
-    Ok(project_bytes)
+    let warnings = match root.sync_all() {
+        Ok(()) => Vec::new(),
+        Err(err) => vec![format!("The project was saved, but the folder could not be flushed to disk: {err}")],
+    };
+    Ok(saved_unpacked_outcome(root, project_bytes, capture_fingerprint, warnings))
+}
+
+/// Outcome of a save whose files are already in place. Problems from here on are warnings: an error
+/// would make the caller treat a committed project as unsaved and refuse the next save.
+fn saved_unpacked_outcome(root: &ConfinedDir, bytes_len: usize, capture_fingerprint: bool, mut warnings: Vec<String>) -> UnpackedSaveOutcome {
+    let fingerprint = if capture_fingerprint {
+        capture_unpacked_project_fingerprint_in(root).unwrap_or_else(|err| {
+            warnings.push(format!(
+                "The project was saved, but its files could not be read back, so changes made by other programs will not be detected before the next save: {err}"
+            ));
+            None
+        })
+    } else {
+        None
+    };
+    UnpackedSaveOutcome { bytes_len, fingerprint, warnings }
 }
 
 /// Read and validate an unpacked `.curvebook.d/` project directory, enforcing strict relative-path
@@ -478,6 +554,69 @@ pub(super) fn read_contained_file_with_fingerprint(
         .ok_or_else(|| FormatError::MissingArchiveEntry { path: rel.to_owned() })
 }
 
+fn is_safe_unpacked_rel_path(rel: &str) -> bool {
+    let p = Path::new(rel);
+    !rel.is_empty() && !p.is_absolute() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Capture the combined on-disk [`FileFingerprint`] for an unpacked `.curvebook.d/` directory
+/// (tracking `manifest.json`, `document.json`, and all safe manifest-tracked sheet/asset entries).
+pub fn capture_unpacked_project_fingerprint(dir: &Path) -> Result<Option<FileFingerprint>, PlatformError> {
+    let Ok(confined) = ConfinedDir::open_ambient(dir) else {
+        return Ok(None);
+    };
+    capture_unpacked_project_fingerprint_in(&confined)
+}
+
+/// Capture the combined on-disk [`FileFingerprint`] for an anchored unpacked `.curvebook.d/`
+/// [`ConfinedDir`] (tracking `manifest.json`, `document.json`, and all safe manifest-tracked
+/// sheet/asset entries).
+pub fn capture_unpacked_project_fingerprint_in(root: &ConfinedDir) -> Result<Option<FileFingerprint>, PlatformError> {
+    let manifest_rel = Path::new(MANIFEST_PATH);
+    let Some(manifest_fp) = root.capture_file_fingerprint(manifest_rel)? else {
+        return Ok(None);
+    };
+    let mut tracked_paths: Vec<String> = vec![String::from(MANIFEST_PATH), String::from(DOCUMENT_PATH)];
+    let manifest_cap = usize::try_from(MAX_MANIFEST_BYTES).unwrap_or(usize::MAX);
+    if let Ok(Some(manifest_bytes)) = root.read_regular_file_bytes_if_exists(manifest_rel, manifest_cap)
+        && let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&manifest_bytes)
+    {
+        for sheet in &manifest.sheets {
+            if let Some(ref csv_path) = sheet.csv_path
+                && is_safe_unpacked_rel_path(csv_path)
+            {
+                tracked_paths.push(csv_path.clone());
+            }
+        }
+        for asset in &manifest.assets {
+            if is_safe_unpacked_rel_path(&asset.path) {
+                tracked_paths.push(asset.path.clone());
+            }
+        }
+    }
+    tracked_paths.sort();
+    tracked_paths.dedup();
+
+    let mut hasher = curvebook_platform::sha256::Sha256::new();
+    let mut total_len = 0_u64;
+    for rel in &tracked_paths {
+        hasher.update(rel.as_bytes());
+        hasher.update(&[0u8]);
+        match root.capture_file_fingerprint(Path::new(rel))? {
+            Some(fp) => {
+                hasher.update(b"F");
+                hasher.update(&fp.len.to_le_bytes());
+                hasher.update(&fp.sha256);
+                total_len = total_len.saturating_add(fp.len);
+            }
+            None => {
+                hasher.update(b"M");
+            }
+        }
+    }
+    Ok(Some(FileFingerprint { len: total_len, modified: manifest_fp.modified, identity: manifest_fp.identity, sha256: hasher.finalize() }))
+}
+
 pub(super) fn combine_unpacked_entry_fingerprints(entry_fps: &BTreeMap<String, FileFingerprint>) -> Option<FileFingerprint> {
     let manifest_fp = entry_fps.get(MANIFEST_PATH)?;
     let mut hasher = curvebook_platform::sha256::Sha256::new();
@@ -569,6 +708,82 @@ mod guard_tests {
 
             symlink(&outside_dir, root_dir.join("assets")).unwrap();
             assert!(matches!(check_subdir_symlinks_contained(&confined, "assets"), Err(FormatError::UnsafePath { .. })));
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn guarded_unpacked_save_checks_fingerprint_and_readonly_under_lock_and_captures_post_save_fp() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        use curvebook_doc::ProjectDocument;
+        use curvebook_platform::{AtomicWriteGuard, acquire_path_write_lock};
+
+        use super::{capture_unpacked_project_fingerprint, open_project_unpacked_dir, save_project_unpacked_dir_guarded};
+
+        let base = std::env::temp_dir().join(format!("cb_unpacked_guarded_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let proj_dir = base.join("proj.curvebook.d");
+
+        let doc_v1 = ProjectDocument::new("Version 1").unwrap();
+        let out_v1 = save_project_unpacked_dir_guarded(&doc_v1, &proj_dir, &AtomicWriteGuard::default()).expect("initial guarded save");
+        let fp_v1 = out_v1.fingerprint.expect("initial save must capture fingerprint under lock");
+        assert_eq!(capture_unpacked_project_fingerprint(&proj_dir).unwrap(), Some(fp_v1.clone()));
+
+        // No-op re-save with matching fingerprint still returns the fingerprint captured under lock.
+        let noop_guard = AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1.clone()));
+        let out_noop = save_project_unpacked_dir_guarded(&doc_v1, &proj_dir, &noop_guard).expect("no-op guarded save");
+        assert_eq!(out_noop.fingerprint, Some(fp_v1.clone()));
+
+        // Hold the write lock while a concurrent writer calls `save_project_unpacked_dir_guarded`,
+        // mutate the unpacked folder on disk before releasing the lock, and verify the waiting
+        // writer observes `ModifiedExternally` instead of overwriting the external change (`CB-1594`).
+        let lock = acquire_path_write_lock(&proj_dir).expect("acquire test write lock");
+        let started = Arc::new(AtomicBool::new(false));
+        let started_bg = Arc::clone(&started);
+        let dir_bg = proj_dir.clone();
+        let doc_a = ProjectDocument::new("Writer A").unwrap();
+        let guard_a = AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1));
+        let handle = std::thread::spawn(move || {
+            started_bg.store(true, Ordering::SeqCst);
+            save_project_unpacked_dir_guarded(&doc_a, &dir_bg, &guard_a)
+        });
+        while !started.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(40));
+
+        // Simulate external modification while holding the lock.
+        let doc_ext = ProjectDocument::new("External Checkout").unwrap();
+        let ext_entries = super::super::io::build_unpacked_archive_entries(&doc_ext, super::super::ArchiveKind::Project).unwrap();
+        for entry in &ext_entries {
+            let dest = proj_dir.join(&entry.path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&dest, &entry.bytes).unwrap();
+        }
+        drop(lock);
+
+        let res = handle.join().expect("writer thread joined");
+        assert!(matches!(res, Err(FormatError::ModifiedExternally { .. })), "expected ModifiedExternally under lock, got {res:?}");
+        let on_disk = open_project_unpacked_dir(&proj_dir).expect("external project remains intact");
+        assert_eq!(on_disk.title, "External Checkout");
+
+        // Read-only `manifest.json` must be refused under lock with `ReadOnlyTarget`.
+        let manifest_path = proj_dir.join("manifest.json");
+        let mut perms = std::fs::metadata(&manifest_path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&manifest_path, perms).unwrap();
+        let ro_res = save_project_unpacked_dir_guarded(&doc_v1, &proj_dir, &AtomicWriteGuard::default());
+        assert!(matches!(ro_res, Err(FormatError::ReadOnlyTarget { .. })), "expected ReadOnlyTarget, got {ro_res:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644));
         }
 
         let _ = std::fs::remove_dir_all(&base);

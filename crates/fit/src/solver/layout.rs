@@ -9,7 +9,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp, parse_column_title_numeric_hook};
+use curvebook_doc::{
+    ColumnTitleNumericHook, ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp, parse_column_title_numeric_hook_with_unit,
+    resolve_column_title_hooks,
+};
 use curvebook_math::linalg::DenseMatrix;
 
 use curvebook_fit_models::dsl::MAX_DSL_PARAMETERS;
@@ -108,16 +111,64 @@ pub(in crate::solver) struct RelationalEdge {
 
 #[inline]
 pub(in crate::solver) fn strict_above(x: f64) -> f64 {
-    let bump = (1e-12 * x.abs()).max(1e-12);
-    let cand = x + bump;
+    let cand = if x != 0.0 { x + 1e-12 * x.abs() } else { x.next_up() };
     if cand > x && cand.is_finite() { cand } else { x.next_up() }
 }
 
 #[inline]
 pub(in crate::solver) fn strict_below(x: f64) -> f64 {
-    let bump = (1e-12 * x.abs()).max(1e-12);
-    let cand = x - bump;
+    let cand = if x != 0.0 { x - 1e-12 * x.abs() } else { x.next_down() };
     if cand < x && cand.is_finite() { cand } else { x.next_down() }
+}
+
+/// Resolve a requested parameter name against a model's canonical parameter list.
+///
+/// Exact case-sensitive matches always take precedence so equations with case-distinct
+/// parameters (such as logistic growth's `K` and `k`) never collide. Falls back to an
+/// ASCII case-insensitive match only when it identifies a single unique parameter.
+pub(crate) fn find_param_index(param_names: &[String], requested: &str) -> Option<usize> {
+    if let Some(pos) = param_names.iter().position(|p| p == requested) {
+        return Some(pos);
+    }
+    let mut ci_match: Option<usize> = None;
+    for (idx, p) in param_names.iter().enumerate() {
+        if p.eq_ignore_ascii_case(requested) {
+            if ci_match.is_some() {
+                return None;
+            }
+            ci_match = Some(idx);
+        }
+    }
+    ci_match
+}
+
+/// Find the rule matching canonical parameter `canonical_name` in `rules`, preserving
+/// case-sensitive distinctions whenever `param_names` contains case-folding siblings.
+pub(crate) fn find_rule_for_param<'a>(rules: &'a [ParameterRule], param_names: &[String], canonical_name: &str) -> Option<&'a ParameterRule> {
+    if let Some(exact) = rules.iter().find(|r| r.name == canonical_name) {
+        return Some(exact);
+    }
+    let has_case_sibling = param_names.iter().filter(|p| p.eq_ignore_ascii_case(canonical_name)).count() > 1;
+    if has_case_sibling {
+        return None;
+    }
+    rules.iter().find(|r| r.name.eq_ignore_ascii_case(canonical_name))
+}
+
+/// Mutable counterpart to [`find_rule_for_param`].
+pub(crate) fn find_rule_for_param_mut<'a>(
+    rules: &'a mut [ParameterRule],
+    param_names: &[String],
+    canonical_name: &str,
+) -> Option<&'a mut ParameterRule> {
+    if let Some(pos) = rules.iter().position(|r| r.name == canonical_name) {
+        return rules.get_mut(pos);
+    }
+    let has_case_sibling = param_names.iter().filter(|p| p.eq_ignore_ascii_case(canonical_name)).count() > 1;
+    if has_case_sibling {
+        return None;
+    }
+    rules.iter_mut().find(|r| r.name.eq_ignore_ascii_case(canonical_name))
 }
 
 #[inline]
@@ -207,8 +258,8 @@ impl ParameterLayout {
         let mut fixed_constants = Vec::new();
 
         for (p_idx, pname) in param_names.iter().enumerate() {
-            let explicit_rule = rules.iter().find(|r| r.name.eq_ignore_ascii_case(pname));
-            let rule = explicit_rule.or_else(|| default_rules.iter().find(|r| r.name.eq_ignore_ascii_case(pname)));
+            let explicit_rule = find_rule_for_param(rules, param_names, pname);
+            let rule = explicit_rule.or_else(|| find_rule_for_param(&default_rules, param_names, pname));
             let def_b = default_bounds.get(p_idx).copied().unwrap_or((None, None));
             let lb = rule.and_then(|r| r.lower_bound).or(def_b.0);
             let ub = rule.and_then(|r| r.upper_bound).or(def_b.1);
@@ -262,13 +313,16 @@ impl ParameterLayout {
                     bind_per_dataset_constants(&init_ctx, pairs, &mut bindings, &mut free_slots, &mut fixed_constants)?;
                 }
                 Some(ParameterScope::ColumnTitleConstant) => {
-                    for (ds_row, ds) in bindings.iter_mut().zip(datasets.iter()) {
-                        let val =
-                            ds.column_title_value.or_else(|| parse_column_title_numeric_hook(&ds.label).ok()).filter(|v| v.is_finite()).ok_or_else(
-                                || FitError::HookResolutionError {
-                                    message: format!("Column title `{}` for `{pname}` has no finite numeric constant", ds.label),
-                                },
-                            )?;
+                    let resolved_vals = if let Some(overrides) = override_column_titles
+                        && datasets.len() == 1
+                        && let Some(&v) = overrides.get(ds_ordinal_offset)
+                        && v.is_finite()
+                    {
+                        vec![v]
+                    } else {
+                        resolve_dataset_column_title_constants(datasets, pname)?
+                    };
+                    for ((ds_row, ds), val) in bindings.iter_mut().zip(datasets.iter()).zip(resolved_vals) {
                         set_binding(ds_row, p_idx, ParamBinding::Fixed(val));
                         let label = if n_datasets > 1 { per_dataset_parameter_key(pname, ds.data_set_index) } else { pname.clone() };
                         fixed_constants.push((label, val, vec![ParameterNote::Hooked]));
@@ -457,7 +511,12 @@ impl ParameterLayout {
             let req_min = self.parent_min_bound(&theta, j);
             if let Some(th_j) = theta.get_mut(j) {
                 if *th_j < req_min {
-                    let bump = if req_min.abs() > 1e-6 { 0.05 * req_min.abs() } else { 1e-2 };
+                    let scale = req_min.abs().max(th_j.abs());
+                    let bump = if scale >= f64::MIN_POSITIVE {
+                        0.05 * scale
+                    } else {
+                        slot.upper.filter(|&u| u > req_min).map_or(1e-2, |u| 0.5 * (u - req_min))
+                    };
                     let target = req_min + bump;
                     *th_j = match slot.upper {
                         Some(u) => target.min(u).max(req_min),
@@ -777,23 +836,23 @@ struct ParamBindCtx<'a> {
 }
 
 fn validate_rules_and_mandatory_constants(model: &dyn ParametricModel, param_names: &[String], rules: &[ParameterRule]) -> Result<(), FitError> {
-    let mut seen_rule_names: Vec<&str> = Vec::with_capacity(rules.len());
+    let mut seen_param_indices: Vec<usize> = Vec::with_capacity(rules.len());
     for rule in rules {
-        if !param_names.iter().any(|p| p.eq_ignore_ascii_case(&rule.name)) {
+        let Some(p_idx) = find_param_index(param_names, &rule.name) else {
             return Err(FitError::InvalidParameter {
                 name: "parameter_rules",
                 reason: format!("Unknown parameter rule `{}` (expected one of: {})", rule.name, param_names.join(", ")),
             });
-        }
-        if seen_rule_names.iter().any(|prev| prev.eq_ignore_ascii_case(&rule.name)) {
+        };
+        if seen_param_indices.contains(&p_idx) {
             return Err(FitError::InvalidParameter { name: "parameter_rules", reason: format!("Duplicate parameter rule for `{}`", rule.name) });
         }
-        seen_rule_names.push(&rule.name);
+        seen_param_indices.push(p_idx);
     }
 
     // Validate mandatory constant parameters declared by the model (e.g. DSL `[Constraints]` prompts).
     for req_name in model.mandatory_constant_params() {
-        let explicit = rules.iter().find(|r| r.name.eq_ignore_ascii_case(req_name));
+        let explicit = find_rule_for_param(rules, param_names, req_name);
         let is_bound_const = explicit.is_some_and(|r| {
             matches!(
                 r.scope,
@@ -942,13 +1001,13 @@ fn collect_relational_edges(
                 reason: format!("Relational constraint margin must be finite and >= 0 (got {})", rc.margin),
             });
         }
-        let Some(p_lhs) = param_names.iter().position(|p| p.eq_ignore_ascii_case(&rc.lhs_param)) else {
+        let Some(p_lhs) = find_param_index(param_names, &rc.lhs_param) else {
             return Err(FitError::InvalidParameter {
                 name: "relational_constraints",
                 reason: format!("Unknown parameter `{}` in relational constraint", rc.lhs_param),
             });
         };
-        let Some(p_rhs) = param_names.iter().position(|p| p.eq_ignore_ascii_case(&rc.rhs_param)) else {
+        let Some(p_rhs) = find_param_index(param_names, &rc.rhs_param) else {
             return Err(FitError::InvalidParameter {
                 name: "relational_constraints",
                 reason: format!("Unknown parameter `{}` in relational constraint", rc.rhs_param),
@@ -1157,12 +1216,38 @@ pub(in crate::solver) fn model_dataset_index(model: &dyn ParametricModel, ds_loc
     if model.uses_sheet_dataset_index() { data_set_index } else { ds_local_idx }
 }
 
+fn parse_dataset_title_hook(ds: &DatasetSeries) -> Option<ColumnTitleNumericHook> {
+    if let Ok(hook) = parse_column_title_numeric_hook_with_unit(&ds.label) {
+        if let Some(override_val) = ds.column_title_value
+            && override_val.is_finite()
+            && (override_val - hook.value).abs() > 1e-12 * hook.value.abs().max(1.0)
+        {
+            return Some(ColumnTitleNumericHook { value: override_val, unit: None });
+        }
+        return Some(hook);
+    }
+    ds.column_title_value.filter(|v| v.is_finite()).map(|value| ColumnTitleNumericHook { value, unit: None })
+}
+
+fn resolve_dataset_column_title_constants(datasets: &[DatasetSeries], pname: &str) -> Result<Vec<f64>, FitError> {
+    let mut parsed: Vec<(&str, ColumnTitleNumericHook)> = Vec::with_capacity(datasets.len());
+    for ds in datasets {
+        let Some(hook) = parse_dataset_title_hook(ds) else {
+            return Err(FitError::HookResolutionError {
+                message: format!("Column title `{}` for `{pname}` has no finite numeric constant", ds.label),
+            });
+        };
+        parsed.push((ds.label.as_str(), hook));
+    }
+    resolve_column_title_hooks(&parsed)
+        .map(|(vals, _)| vals)
+        .map_err(|err| FitError::HookResolutionError { message: format!("Column title units for `{pname}`: {err}") })
+}
+
 pub(in crate::solver) fn collect_column_title_values(datasets: &[DatasetSeries]) -> Vec<f64> {
-    datasets
-        .iter()
-        .filter_map(|d| d.column_title_value.or_else(|| parse_column_title_numeric_hook(&d.label).ok()))
-        .filter(|v| v.is_finite())
-        .collect()
+    let parsed: Vec<(&str, ColumnTitleNumericHook)> =
+        datasets.iter().filter_map(|ds| parse_dataset_title_hook(ds).map(|h| (ds.label.as_str(), h))).collect();
+    if let Ok((vals, _)) = resolve_column_title_hooks(&parsed) { vals } else { parsed.into_iter().map(|(_, h)| h.value).collect() }
 }
 
 pub(in crate::solver) fn uses_shared_global(rules: &[ParameterRule]) -> bool {

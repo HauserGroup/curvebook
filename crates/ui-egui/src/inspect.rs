@@ -280,7 +280,6 @@ pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
         ActiveDialog::DuplicateAnalysisPrompt { .. } => String::from("duplicate_analysis_prompt"),
         ActiveDialog::EditAnalysisParameters { .. } => String::from("edit_analysis_parameters"),
         ActiveDialog::ChangeDataAnalyzed { .. } => String::from("change_data_analyzed"),
-        ActiveDialog::ResultViewer { .. } => String::from("result_viewer"),
         ActiveDialog::ConstantHookPicker { .. } => String::from("constant_hook_picker"),
         ActiveDialog::ChangeGraphType { .. } => String::from("change_graph_type"),
         ActiveDialog::PairwiseComparisons { .. } => String::from("pairwise_comparisons"),

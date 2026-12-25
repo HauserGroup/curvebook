@@ -353,23 +353,23 @@ fn disabled_menu_items_report_real_disabled_reason_in_ui_inspect() -> TestRes {
             );
         }
     }
-    if let Some(menus) = &change_snap.menus {
-        for m in menus {
-            for w in &m.items {
-                if !w.enabled {
-                    assert_ne!(
-                        w.disabled_reason.as_deref(),
-                        Some("modal dialog is active"),
-                        "ui.inspect menu item `{}` leaked hardcoded modal reason",
-                        w.widget_id
-                    );
-                    assert_ne!(
-                        w.disabled_reason.as_deref(),
-                        Some("unavailable"),
-                        "ui.inspect menu item `{}` leaked generic unavailable reason",
-                        w.widget_id
-                    );
-                }
+    let menus = change_snap.menus.as_ref().ok_or("CB-1983: expected menus in ui.inspect snapshot")?;
+    assert!(!menus.is_empty(), "CB-1983: ui.inspect snapshot menus must not be empty");
+    for m in menus {
+        for w in &m.items {
+            if !w.enabled {
+                assert_ne!(
+                    w.disabled_reason.as_deref(),
+                    Some("modal dialog is active"),
+                    "ui.inspect menu item `{}` leaked hardcoded modal reason",
+                    w.widget_id
+                );
+                assert_ne!(
+                    w.disabled_reason.as_deref(),
+                    Some("unavailable"),
+                    "ui.inspect menu item `{}` leaked generic unavailable reason",
+                    w.widget_id
+                );
             }
         }
     }
@@ -616,10 +616,10 @@ fn language_menu_popup_english_first_collapses_draft_locales_until_expanded() ->
 }
 
 #[test]
+#[ignore = "manual screenshot capture helper; set CB_CAPTURE_MENU_SHOTS_DIR and run with -- --ignored (CB-1979)"]
 fn capture_optional_menu_screenshots() -> TestRes {
-    let Ok(dir) = std::env::var("CB_CAPTURE_MENU_SHOTS_DIR") else {
-        return Ok(());
-    };
+    let dir = std::env::var("CB_CAPTURE_MENU_SHOTS_DIR")
+        .map_err(|_| String::from("set CB_CAPTURE_MENU_SHOTS_DIR when running manual screenshot capture"))?;
     let prefix = std::env::var("CB_SHOT_PREFIX").unwrap_or_else(|_| String::from("shot"));
     let out_dir = PathBuf::from(dir);
 

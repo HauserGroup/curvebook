@@ -730,3 +730,32 @@ pub(super) fn build_folders(entries: &[NavigatorEntry], mode: NavigatorNestingMo
     }
     folders
 }
+
+/// Resolve the final 0-based section index for dropping `drag_id` before `target_id` in `doc`.
+///
+/// Always indexes against the full, unfiltered section sheet list in `doc` (never a search-filtered
+/// Navigator slice) and adjusts downward moves (`drag_idx < target_idx => target_idx - 1`) because
+/// `sheet.reorder` interprets `index` as the final 0-based position after removing `drag_id`
+/// (`CB-1890`). Returns `None` if either sheet is missing, equal, or in different sections.
+#[must_use]
+pub fn full_section_reorder_index(doc: &ProjectDocument, drag_id: &SheetId, target_id: &SheetId) -> Option<usize> {
+    if drag_id == target_id {
+        return None;
+    }
+    let section = doc.sheet_section(drag_id)?;
+    if doc.sheet_section(target_id)? != section {
+        return None;
+    }
+    let (drag_idx, target_idx) = match section {
+        SheetSection::Data => (doc.data_sheets.iter().position(|s| &s.id == drag_id)?, doc.data_sheets.iter().position(|s| &s.id == target_id)?),
+        SheetSection::Info => (doc.info_sheets.iter().position(|s| &s.id == drag_id)?, doc.info_sheets.iter().position(|s| &s.id == target_id)?),
+        SheetSection::Analyses => {
+            (doc.result_sheets.iter().position(|s| &s.id == drag_id)?, doc.result_sheets.iter().position(|s| &s.id == target_id)?)
+        }
+        SheetSection::Graphs => (doc.graph_sheets.iter().position(|s| &s.id == drag_id)?, doc.graph_sheets.iter().position(|s| &s.id == target_id)?),
+        SheetSection::Layouts => {
+            (doc.layout_sheets.iter().position(|s| &s.id == drag_id)?, doc.layout_sheets.iter().position(|s| &s.id == target_id)?)
+        }
+    };
+    Some(if drag_idx < target_idx { target_idx.saturating_sub(1) } else { target_idx })
+}

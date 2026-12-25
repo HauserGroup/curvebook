@@ -1015,8 +1015,8 @@ pub fn finalize_result_sheet(out: &mut ResultSheet, kind: &AnalysisKind) {
     attach_stated_null_and_assumptions(out, kind);
 }
 
-fn attach_stated_null_and_assumptions(out: &mut ResultSheet, kind: &AnalysisKind) {
-    let Some(spec) = curvebook_doc::test_assumptions_for_kind(kind) else {
+fn attach_stated_null_and_assumptions(out: &mut ResultSheet, _kind: &AnalysisKind) {
+    let Some(spec) = curvebook_doc::test_assumptions_for_result(out) else {
         return;
     };
     const TITLE: &str = "Null hypothesis and supporting assumptions";
@@ -1048,6 +1048,8 @@ fn attach_positive_dependence_note(out: &mut ResultSheet, kind: &AnalysisKind) {
         }
     }
 }
+
+pub use curvebook_math::{format_checklist_p_clause, format_p_clause_from_str};
 
 #[cfg(test)]
 mod tests {

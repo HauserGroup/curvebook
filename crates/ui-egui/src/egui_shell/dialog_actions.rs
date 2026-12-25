@@ -12,8 +12,7 @@ use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, AnalyzeDuplicateChoice};
 use crate::interaction::{clear_modal_text_buffers, close_active_modal, sync_edit_params_text_buffers};
 use crate::modal_predicates::{
-    evaluate_dialog_button_for_app, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r2_assume_gaussian_allowed,
-    sync_format_points_fallback_targets,
+    evaluate_dialog_button_for_app, r1_sphericity_or_reml_control, r2_assume_gaussian_allowed, sync_format_points_fallback_targets,
 };
 
 fn bad_input(msg: impl Into<String>) -> EngineError {
@@ -125,9 +124,8 @@ fn commit_manage_vars_ok_action(app: &mut UiApp) -> Result<Value, EngineError> {
             Ok::<(), EngineError>(())
         })?;
     }
-    app.egui_views.manage_vars_modal.session_undo_depth = None;
-    app.egui_views.manage_vars_modal.session_mutation_seq = None;
-    app.egui_views.manage_vars_modal.staged_title_unit_drafts.clear();
+    app.egui_views.manage_vars_modal.target_sheet_id = None;
+    app.egui_views.manage_vars_modal.clear_transient_drafts();
     app.grid.variables_dialog.recode_mappings.clear();
     app.grid.variables_dialog.open = false;
     Ok(json!({ "action": "ok", "closed": true, "command_count": count }))
@@ -311,20 +309,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     let intent = app.canvas_dialogs.exclude_with_reason.commit_intent().map_err(bad_input)?;
                     commit_single_intent(app, Some(intent), true)
                 }
-                ActiveDialog::Print { .. } => {
-                    let submit = app.canvas_dialogs.print.submit_to_os;
-                    let out = app.execute_print_dialog_spool(submit).map_err(bad_input)?;
-                    app.canvas_dialogs.close_dialog();
-                    clear_modal_text_buffers(app);
-                    Ok(json!({
-                        "action": act,
-                        "printed": submit,
-                        "spooled": true,
-                        "submitted_to_os": submit,
-                        "page_count": out.page_count,
-                        "last_status": app.canvas_dialogs.print.last_status,
-                    }))
-                }
+                ActiveDialog::Print { .. } => super::app_modals::commit_print_dialog_ok_action(app, act),
                 ActiveDialog::RandomizeGroups => commit_single_intent(app, app.canvas_dialogs.randomize_groups.commit_intent(), true),
                 ActiveDialog::RandomSampleRows { .. } => commit_single_intent(app, app.canvas_dialogs.random_sample_rows.commit_intent(), true),
                 ActiveDialog::SimulateDistributions => commit_single_intent(app, app.canvas_dialogs.simulate_distributions.commit_intent(), true),
@@ -357,8 +342,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     app.interaction.text_field_buffers.remove("checkpoints.note");
                     Ok(outcome.payload)
                 }
-                ActiveDialog::ResultViewer { .. }
-                | ActiveDialog::About
+                ActiveDialog::About
                 | ActiveDialog::Cite
                 | ActiveDialog::ImportWarnings
                 | ActiveDialog::ImportProjectMode { .. }
@@ -1327,7 +1311,9 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
         }
         "edit.paired_or_matched" => {
             if !ep.paired_or_matched {
-                let gate = r1_paired_or_matched_allowed(app.document(), ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+                let src = ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
+                let sel = ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+                let gate = crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(app.document(), src, sel);
                 if !gate.enabled {
                     return Err(disabled_err(
                         gate.disabled_reason.unwrap_or_else(|| String::from("Matched / Repeated Measures requires equal N >= 2")),

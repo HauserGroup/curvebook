@@ -210,11 +210,14 @@ fn exhaustive_stats_summary_mode_matrix_matches_runtime_verdicts() {
         let kinds = representative_stats_kinds(row.procedure);
         assert!(!kinds.is_empty());
         for &table_kind in row.table_kinds {
+            let matching_kinds: Vec<&AnalysisKind> =
+                kinds.iter().filter(|k| SummaryModeProcedure::from_analysis_kind(k, table_kind) == Some(row.procedure)).collect();
+            assert!(!matching_kinds.is_empty(), "no representative kind matched {:?} on {table_kind:?}", row.procedure);
             for mode in SUMMARY_SUBCOLUMN_MODES {
                 let expected = row.support_for(mode).expect("every summary mode has a verdict");
                 let sheet = make_summary_sheet(table_kind, mode);
 
-                for kind in &kinds {
+                for &kind in &matching_kinds {
                     let mut spec = AnalysisSpec::new("res-m", sheet.id.as_str(), kind.clone()).unwrap();
                     if matches!(kind, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { .. }, .. })) {
                         spec.selected_data_sets = vec![0];

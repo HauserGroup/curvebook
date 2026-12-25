@@ -418,3 +418,26 @@ fn rd_lo_abs_preserves_magnitude_and_enforces_positive_floor() {
     assert_eq!(rd_lo_abs(-1e-320), 1e-300);
     assert!(rd_lo_abs(0.0) > 0.0);
 }
+
+#[test]
+fn baptista_pike_finds_outermost_accepted_root_across_non_monotone_jumps() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let alpha = conf.alpha();
+
+    // CB-1583: non-monotone probability-ordering p(OR) produces an accepted outer island [6.5506, 6.5685]
+    // below an inner crossing at 7.2357 for [[35, 26], [1, 35]].
+    let (lo1, hi1) = baptista_pike_or_ci(35, 26, 1, 35, conf).expect("[[35,26],[1,35]] CI");
+    assert!(lo1 < 6.56, "expected lower bound near 6.5506 (outermost accepted OR), got {lo1}");
+    assert!(noncentral_hypergeom_p(35, 61, 36, 36, 6.56).unwrap() >= alpha);
+    assert!(noncentral_hypergeom_p(35, 61, 36, 36, lo1 * (1.0 - 1e-5)).unwrap() < alpha);
+    assert!(noncentral_hypergeom_p(35, 61, 36, 36, lo1 * (1.0 + 1e-5)).unwrap() >= alpha);
+    assert!(noncentral_hypergeom_p(35, 61, 36, 36, hi1 * (1.0 + 1e-5)).unwrap() < alpha);
+
+    // CB-1583: [[2, 23], [24, 24]] has an outer accepted island [0.43578, 0.43628] above the inner crossing at 0.41206.
+    let (lo2, hi2) = baptista_pike_or_ci(2, 23, 24, 24, conf).expect("[[2,23],[24,24]] CI");
+    assert!(hi2 > 0.436, "expected upper bound near 0.43628 (outermost accepted OR), got {hi2}");
+    assert!(noncentral_hypergeom_p(2, 25, 48, 26, 0.436).unwrap() >= alpha);
+    assert!(noncentral_hypergeom_p(2, 25, 48, 26, hi2 * (1.0 - 1e-5)).unwrap() >= alpha);
+    assert!(noncentral_hypergeom_p(2, 25, 48, 26, hi2 * (1.0 + 1e-5)).unwrap() < alpha);
+    assert!(noncentral_hypergeom_p(2, 25, 48, 26, lo2 * (1.0 - 1e-5)).unwrap() < alpha);
+}

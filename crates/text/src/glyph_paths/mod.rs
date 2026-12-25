@@ -24,10 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::markup::{RichSpan, RichText, SpanSlope, SpanWeight, TextDirection};
 use crate::metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, measure_text_pt_with_typography_and_ctx,
-    reorder_rich_text_bidi, rich_contains_rtl, script_baseline_offset_pt,
+    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, is_invisible_ignorable_char, is_shaping_join_control,
+    measure_text_pt_with_typography_and_ctx, reorder_rich_text_bidi, rich_contains_rtl, script_baseline_offset_pt,
 };
-use crate::shaping::ot_shape::{ExportFaceTier, GidOutlineRequest, OtRunOptions, cluster_char, shape_sfnt_run_into};
+use crate::shaping::ot_shape::{ExportFaceTier, ExportSpanStyle, GidOutlineRequest, OtRunOptions, cluster_char, shape_sfnt_run_into};
 use crate::shaping::{
     ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, LoadedFontFace, TextLayoutContext, record_fallback_event,
     with_thread_layout_ctx,
@@ -266,9 +266,12 @@ fn outline_visual_rich_text_rotated_inner(
             }
             let glyph_origin_y = line_y + y_offset;
             let stripped;
-            let clean_seg = if line_seg.chars().any(|ch| ch == '\r' || crate::metrics::is_invisible_ignorable_char(ch)) {
+            // Preserve ZWNJ/ZWJ (`is_shaping_join_control`) through OpenType shaping so Persian/Arabic
+            // letter joining matches the screen path (`CB-1794`).
+            let strip_before_shape = |ch: char| ch == '\r' || (is_invisible_ignorable_char(ch) && !is_shaping_join_control(ch));
+            let clean_seg = if line_seg.chars().any(strip_before_shape) {
                 let (gx, gy) = rotate_point(pen_x, glyph_origin_y, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
-                for ch in line_seg.chars().filter(|&ch| ch == '\r' || crate::metrics::is_invisible_ignorable_char(ch)) {
+                for ch in line_seg.chars().filter(|&ch| strip_before_shape(ch)) {
                     out.push(PositionedGlyphOutline {
                         codepoint: ch,
                         origin_x_pt: gx,
@@ -283,13 +286,14 @@ fn outline_visual_rich_text_rotated_inner(
                         underlined: false,
                     });
                 }
-                stripped = line_seg.chars().filter(|&ch| ch != '\r' && !crate::metrics::is_invisible_ignorable_char(ch)).collect::<String>();
+                stripped = line_seg.chars().filter(|&ch| !strip_before_shape(ch)).collect::<String>();
                 stripped.as_str()
             } else {
                 line_seg
             };
 
-            resolver.typography.itemize_export_runs_into(family, span.weight, span.slope, clean_seg, &mut resolver.layout_ctx.export_run_scratch);
+            let span_style = ExportSpanStyle { requested_family: span.font_family.as_deref(), family, weight: span.weight, slope: span.slope };
+            resolver.typography.itemize_export_runs_into(span_style, clean_seg, &mut resolver.layout_ctx.export_run_scratch);
             let run_count = resolver.layout_ctx.export_run_scratch.len();
             for run_idx in 0..run_count {
                 let Some(&(start, end, tier_opt)) = resolver.layout_ctx.export_run_scratch.get(run_idx) else {
@@ -417,6 +421,25 @@ impl ExportTypographyResolver<'_, '_, '_> {
             let glyph_x = *state.pen_x + ot.x_offset_em * state.glyph_size;
             let glyph_y = state.glyph_origin_y - ot.y_offset_em * state.glyph_size;
 
+            if is_shaping_join_control(ch) {
+                let (rot_x, rot_y) =
+                    rotate_point(*state.pen_x, state.glyph_origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+                state.out.push(PositionedGlyphOutline {
+                    codepoint: ch,
+                    origin_x_pt: rot_x,
+                    origin_y_pt: rot_y,
+                    advance_x_pt: 0.0,
+                    color: state.span.color,
+                    commands: Vec::new(),
+                    font_cache_id: 0,
+                    glyph_id: 0,
+                    font_size_pt: state.glyph_size,
+                    synthetic_slant: false,
+                    underlined: false,
+                });
+                continue;
+            }
+
             if ch.is_whitespace() {
                 *state.last_base = None;
                 let advance = state.glyph_size * ot.x_advance_em;
@@ -461,7 +484,7 @@ impl ExportTypographyResolver<'_, '_, '_> {
                 None
             };
             if let Some(mut commands) = outlined {
-                self.typography.record_tier_fallback_char(tier, face, ch, &mut self.fallbacks);
+                self.typography.record_tier_fallback_char(tier, face, state.span.font_family.as_deref(), ch, &mut self.fallbacks);
                 let is_mark = is_combining_mark(ch);
                 let advance = if is_mark { 0.0 } else { state.glyph_size * ot.x_advance_em };
                 if !is_mark {
@@ -513,6 +536,24 @@ impl ExportTypographyResolver<'_, '_, '_> {
         last_base: &mut Option<BaseGlyphPlacement>,
         out: &mut Vec<PositionedGlyphOutline>,
     ) -> f64 {
+        if is_shaping_join_control(ch) {
+            let (rot_x, rot_y) =
+                rotate_point(placement.pen_x, placement.origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+            out.push(PositionedGlyphOutline {
+                codepoint: ch,
+                origin_x_pt: rot_x,
+                origin_y_pt: rot_y,
+                advance_x_pt: 0.0,
+                color: span.color,
+                commands: Vec::new(),
+                font_cache_id: 0,
+                glyph_id: 0,
+                font_size_pt: placement.size_pt,
+                synthetic_slant: false,
+                underlined: false,
+            });
+            return 0.0;
+        }
         if is_combining_mark(ch) {
             let mut resolved = self.resolve_combining_mark(ch, placement, span, last_base.as_mut());
             if rot.active && !resolved.commands.is_empty() {
@@ -538,10 +579,10 @@ impl ExportTypographyResolver<'_, '_, '_> {
 
         let mut resolved = if ch.is_whitespace() {
             *last_base = None;
-            let adv_em = self.resolve_whitespace_advance_em(ch, span.weight, span.slope, placement.family);
+            let adv_em = self.resolve_whitespace_advance_em(ch, span.font_family.as_deref(), span.weight, span.slope, placement.family);
             ResolvedGlyph { commands: Vec::new(), advance_em: adv_em, font_cache_id: 0, glyph_id: 0, synthetic_slant: false }
         } else {
-            let res = self.build_glyph_commands(ch, placement, span.weight, span.slope);
+            let res = self.build_glyph_commands(ch, placement, span.font_family.as_deref(), span.weight, span.slope);
             *last_base = Some(BaseGlyphPlacement {
                 pen_x: placement.pen_x,
                 origin_y: placement.origin_y,
@@ -588,6 +629,17 @@ impl ExportTypographyResolver<'_, '_, '_> {
             self.typography.outline_primary_char(span.weight, span.slope, ch, placement.pen_x, placement.origin_y, placement.size_pt)
             && !outlined.commands.is_empty()
         {
+            if let Some(req) = span.font_family.as_deref()
+                && !self.typography.primary_face_satisfies_family(Some(req), span.weight, span.slope)
+                && let Some(events) = self.fallbacks.as_deref_mut()
+            {
+                let fallback_name = self.typography.primary_face_name(span.weight, span.slope).unwrap_or("default export font");
+                record_fallback_event(
+                    events,
+                    FontFallbackSource::HostSystemFont { face_name: format!("{fallback_name} (requested font '{}' not found)", req.trim()) },
+                    ch,
+                );
+            }
             return ResolvedCombiningMark {
                 commands: outlined.commands,
                 anchor_x: placement.pen_x,
@@ -655,15 +707,40 @@ impl ExportTypographyResolver<'_, '_, '_> {
         ResolvedCombiningMark { commands: cmds, anchor_x: cr_x, anchor_y: cr_y, font_cache_id: 0, glyph_id: 0, synthetic_slant: false }
     }
 
-    fn resolve_whitespace_advance_em(&self, ch: char, weight: SpanWeight, slope: SpanSlope, family: FontFamilyKind) -> f64 {
+    fn resolve_whitespace_advance_em(
+        &self,
+        ch: char,
+        requested_family: Option<&str>,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        family: FontFamilyKind,
+    ) -> f64 {
         if ch == '\t' {
-            return 4.0 * self.resolve_whitespace_advance_em(' ', weight, slope, family);
+            return 4.0 * self.resolve_whitespace_advance_em(' ', requested_family, weight, slope, family);
         }
-        self.typography.resolve_advance_em(family, weight, slope, ch).0
+        self.typography.resolve_advance_em_for_family(requested_family, family, weight, slope, ch).0
     }
 
-    fn build_glyph_commands(&mut self, ch: char, placement: GlyphPlacement, weight: SpanWeight, slope: SpanSlope) -> ResolvedGlyph {
+    fn build_glyph_commands(
+        &mut self,
+        ch: char,
+        placement: GlyphPlacement,
+        requested_family: Option<&str>,
+        weight: SpanWeight,
+        slope: SpanSlope,
+    ) -> ResolvedGlyph {
         if let Some(outlined) = self.typography.outline_primary_char(weight, slope, ch, placement.pen_x, placement.origin_y, placement.size_pt) {
+            if let Some(req) = requested_family
+                && !self.typography.primary_face_satisfies_family(Some(req), weight, slope)
+                && let Some(events) = self.fallbacks.as_deref_mut()
+            {
+                let fallback_name = self.typography.primary_face_name(weight, slope).unwrap_or("default export font");
+                record_fallback_event(
+                    events,
+                    FontFallbackSource::HostSystemFont { face_name: format!("{fallback_name} (requested font '{}' not found)", req.trim()) },
+                    ch,
+                );
+            }
             return ResolvedGlyph {
                 commands: outlined.commands,
                 advance_em: outlined.advance_em,

@@ -191,17 +191,18 @@ fn unreachable_or_fallback(col: usize) -> String {
 
 /// Rewrite column references in `formula` according to simultaneous `(old_title, new_title)` renames.
 ///
-/// Matches column names using exact trimmed case-sensitive lookup (consistent with
-/// `MultipleVariablesTable::find_variable`), preserving string literals, partial substrings,
-/// function names, window keywords, and `Info(...)` metadata lookups untouched.
+/// Matches column names using exact trimmed lookup first and falls back to a unique ASCII
+/// case-insensitive match when no exact match exists (consistent with formula column resolution),
+/// preserving string literals, partial substrings, function names, window keywords, and
+/// `Info(...)` metadata lookups untouched.
 ///
 /// Returns `Some(rewritten)` if at least one column reference was updated, or `None` if no
 /// references matched or `formula` could not be parsed.
 #[must_use]
 pub fn rewrite_formula_column_refs(formula: &str, renames: &[(&str, &str)]) -> Option<String> {
     let pairs: Vec<(&str, &str)> =
-        renames.iter().map(|(old, new)| (old.trim(), new.trim())).filter(|(old, new)| !old.is_empty() && !new.is_empty() && old != new).collect();
-    if pairs.is_empty() {
+        renames.iter().map(|(old, new)| (old.trim(), new.trim())).filter(|(old, new)| !old.is_empty() && !new.is_empty()).collect();
+    if !pairs.iter().any(|(old, new)| old != new) {
         return None;
     }
     let (_, collected) = parse_formula_internal(formula, true).ok()?;
@@ -211,9 +212,17 @@ pub fn rewrite_formula_column_refs(formula: &str, renames: &[(&str, &str)]) -> O
             continue;
         }
         let needle = span.name.trim();
-        let Some(&(_, new_title)) = pairs.iter().find(|&&(old, _)| old == needle) else {
+        let matched = pairs.iter().find(|&&(old, _)| old == needle).or_else(|| {
+            let mut ci = pairs.iter().filter(|&&(old, _)| old.eq_ignore_ascii_case(needle));
+            let first = ci.next()?;
+            if ci.next().is_some() { None } else { Some(first) }
+        });
+        let Some(&(old_title, new_title)) = matched else {
             continue;
         };
+        if old_title == new_title {
+            continue;
+        }
         let replacement = format_col_ref_replacement(span.kind, new_title);
         edits.push((span.start, span.end, replacement));
     }

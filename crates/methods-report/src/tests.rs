@@ -169,7 +169,7 @@ fn methods_report_outputs_stay_byte_identical() {
         }
     };
     let digest = dual_fnv1a(corpus.as_bytes());
-    assert_eq!(digest, (77_362, 16_982_877_394_643_375_806, 12_527_040_766_211_463_826));
+    assert_eq!(digest, (78_196, 13_681_006_416_222_897_835, 192_740_393_741_942_209));
 }
 
 #[test]
@@ -352,7 +352,11 @@ fn methods_report_opt_in_significance_stars_controls_preamble_and_pvalue_cells()
 
     for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
         let full_default = generate_methods_report_with_scope(&doc, &SheetId::new("res-default"), fmt, ReportScope::FullReport)?;
-        assert!(full_default.contains("exact P values"), "{fmt:?} default FullReport must use continuous-evidence prose:\n{full_default}");
+        assert!(
+            full_default.contains("confidence intervals and P values"),
+            "{fmt:?} default FullReport must use continuous-evidence prose:\n{full_default}"
+        );
+        assert!(!full_default.contains("exact P values"), "{fmt:?} default FullReport must not claim all P values are exact:\n{full_default}");
         assert!(
             !full_default.contains("nominal significance threshold") && !full_default.contains("significance stars at"),
             "{fmt:?} default FullReport must omit nominal alpha and star legend:\n{full_default}"
@@ -364,7 +368,9 @@ fn methods_report_opt_in_significance_stars_controls_preamble_and_pvalue_cells()
 
         let methods_default = generate_methods_report_with_scope(&doc, &SheetId::new("res-default"), fmt, ReportScope::Methods)?;
         assert!(
-            methods_default.contains("exact P values") && !methods_default.contains("nominal significance threshold"),
+            methods_default.contains("confidence intervals and P values")
+                && !methods_default.contains("exact P values")
+                && !methods_default.contains("nominal significance threshold"),
             "{fmt:?} default Methods:\n{methods_default}"
         );
 
@@ -1114,6 +1120,69 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     let md_dem = generate_methods_report(&doc, &SheetId::new("r-dem"), ReportFormat::Markdown)?;
     assert!(md_dem.contains("Dahlberg") && md_dem.contains("SD_X = 0.75") && md_dem.contains("lambda = 9"), "{md_dem}");
 
+    // CB-1531: Multi-dataset Deming duplicate-pair repeatability lists each dataset's SD_X, SD_Y, lambda.
+    let spec_dem2 = AnalysisSpec::new(
+        "r-dem2",
+        "ds-xy",
+        AnalysisKind::LinearRegression(LinearRegressionSpec {
+            deming_model_ii: true,
+            deming_error_from_duplicates: true,
+            ..LinearRegressionSpec::default()
+        }),
+    )?;
+    let mut rs_dem2 = ResultSheet::new(spec_dem2)?;
+    rs_dem2.status = ResultStatus::UpToDate;
+    for (ds_i, (sx, sy, l)) in [(0_usize, (0.75, 0.25, 9.0)), (1_usize, (0.5, 1.0, 0.25))] {
+        rs_dem2.scalars.push(ResultScalarEntry { key: String::from("DemingRepeatabilitySdX"), value: sx, units: None, data_set_index: Some(ds_i) });
+        rs_dem2.scalars.push(ResultScalarEntry { key: String::from("DemingRepeatabilitySdY"), value: sy, units: None, data_set_index: Some(ds_i) });
+        rs_dem2.scalars.push(ResultScalarEntry { key: String::from("DemingLambda"), value: l, units: None, data_set_index: Some(ds_i) });
+    }
+    doc.add_result_sheet(rs_dem2)?;
+    let md_dem2 = generate_methods_report(&doc, &SheetId::new("r-dem2"), ReportFormat::Markdown)?;
+    assert!(
+        md_dem2.contains("data set 1: SD_X = 0.75, SD_Y = 0.25, lambda = 9") && md_dem2.contains("data set 2: SD_X = 0.5, SD_Y = 1, lambda = 0.25"),
+        "expected per-dataset Deming repeatability parameters: {md_dem2}"
+    );
+
+    // CB-1555: Grouped factorial ANOVA with 2 filled rows, 1 blank third row, 3 columns, and
+    // Dunnett { control_column: 2 } with control_factor = None:
+    // - Uncomputed sheet must omit guessed control clause (never name BlankRowC).
+    // - Computed sheet must report the actual resolved column control `Col3`, never `BlankRowC`.
+    let mut gt_ctrl = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 3)?;
+    gt_ctrl.row_titles = vec![String::from("RowA"), String::from("RowB"), String::from("BlankRowC")];
+    gt_ctrl.data_sets[0].title = String::from("Col1");
+    gt_ctrl.data_sets[1].title = String::from("Col2");
+    gt_ctrl.data_sets[2].title = String::from("Col3");
+    for r in 0..2 {
+        for c in 0..3 {
+            gt_ctrl.data_sets[c].cells[r][0] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0);
+            gt_ctrl.data_sets[c].cells[r][1] = Cell::number(10.5 + (r as f64) * 2.0 + (c as f64) * 3.0);
+        }
+    }
+    let ds_grp_ctrl = DataSheet::new("ds-grp-ctrl", "Grouped Ctrl", TableArchetype::Grouped(gt_ctrl))?;
+    doc.add_data_sheet(ds_grp_ctrl.clone())?;
+    let spec_fac_none = AnalysisSpec::new(
+        "r-fac-none",
+        "ds-grp-ctrl",
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            control_factor: None,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 2 }, ..MultiplicitySpec::default() },
+            ..curvebook_doc::FactorialAnovaSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_fac_none.clone())?)?;
+    let md_fac_none = generate_methods_report(&doc, &SheetId::new("r-fac-none"), ReportFormat::Markdown)?;
+    assert!(!md_fac_none.contains("BlankRowC"), "must not misidentify BlankRowC when uncomputed: {md_fac_none}");
+    assert!(!md_fac_none.contains("Control row-factor level"), "must omit guessed control clause when uncomputed: {md_fac_none}");
+    let spec_fac_run = AnalysisSpec::new("r-fac-run", "ds-grp-ctrl", spec_fac_none.kind.clone())?;
+    doc.add_result_sheet(curvebook_stats::run_analysis(&ds_grp_ctrl, &spec_fac_run)?)?;
+    let md_fac_run = generate_methods_report(&doc, &SheetId::new("r-fac-run"), ReportFormat::Markdown)?;
+    assert!(!md_fac_run.contains("BlankRowC"), "computed report must not misidentify BlankRowC: {md_fac_run}");
+    assert!(
+        md_fac_run.contains("Control column-factor level for post-hoc comparisons: `Col3`."),
+        "computed report must name resolved column control Col3: {md_fac_run}"
+    );
+
     // 3. Contingency Clopper-Pearson diagnostic CIs.
     use curvebook_doc::ContingencySpec;
     let spec_cp = AnalysisSpec::new(
@@ -1159,5 +1228,169 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     let md_dc = generate_methods_report(&doc, &SheetId::new("r-dc"), ReportFormat::Markdown)?;
     assert!(!md_dc.contains("independent X column"), "must not claim X column on non-XY table: {md_dc}");
 
+    Ok(())
+}
+
+#[test]
+fn methods_report_wave2_custom_dsl_plot_only_lsd_bf_contingency_and_p_method() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        ChecklistItem, ChecklistStatus, ColumnDesignHint, ColumnTable, ContingencyMethod, ContingencySpec, ContingencyTable, DataSheet,
+        MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ProjectDocument, ResultSheet, ResultStatus,
+        RuntimePValueMethod, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec, XyTable,
+    };
+
+    let mut doc = ProjectDocument::new("Wave2 Methods")?;
+    let xy = DataSheet::new("xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4)?))?;
+    let col_presum = DataSheet::new(
+        "col-pre",
+        "PreSum",
+        TableArchetype::Column(ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSdN, 3, 1)?),
+    )?;
+    let ct23 = DataSheet::new("ct23", "CT23", TableArchetype::Contingency(ContingencyTable::new(3, 2)?))?;
+    doc.add_data_sheet(xy)?;
+    doc.add_data_sheet(col_presum)?;
+    doc.add_data_sheet(ct23)?;
+
+    // CB-1686: custom_dsl with built-in equation_id must be named as custom, never 4PL.
+    let mut nl_custom = NonlinearFitSpec::new("log_inhibitor_vs_response_4pl");
+    nl_custom.custom_dsl = Some(String::from("Y = A*X + B"));
+    let mut rs_custom = ResultSheet::new(AnalysisSpec::new("r-custom", "xy", AnalysisKind::NonlinearRegression(Box::new(nl_custom)))?)?;
+    rs_custom.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(rs_custom)?;
+    let txt_custom = generate_methods_report(&doc, &SheetId::new("r-custom"), ReportFormat::PlainText)?;
+    assert!(txt_custom.contains("Custom equation (custom_dsl)") && txt_custom.contains("Y = A*X + B"), "{txt_custom}");
+    assert!(!txt_custom.contains("four-parameter"), "must not name replaced builtin in methods text: {txt_custom}");
+
+    // CB-1857: plot_function_only describes plotted curve without fitting.
+    let mut nl_plot = NonlinearFitSpec::new("michaelis_menten");
+    nl_plot.plot_function_only = true;
+    let rs_plot = ResultSheet::new(AnalysisSpec::new("r-plot", "xy", AnalysisKind::NonlinearRegression(Box::new(nl_plot)))?)?;
+    doc.add_result_sheet(rs_plot)?;
+    let md_plot = generate_methods_report(&doc, &SheetId::new("r-plot"), ReportFormat::Markdown)?;
+    assert!(md_plot.contains("without fitting to data") && md_plot.contains("no parameters were estimated"), "{md_plot}");
+    assert!(!md_plot.contains("Data were fitted"), "{md_plot}");
+
+    // CB-1858: Fisher's LSD must not claim familywise alpha control.
+    let spec_lsd = AnalysisSpec::new(
+        "r-lsd",
+        "col-pre",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::WelchAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_lsd)?)?;
+    let md_lsd = generate_methods_report(&doc, &SheetId::new("r-lsd"), ReportFormat::Markdown)?;
+    assert!(md_lsd.contains("without multiplicity correction") && !md_lsd.contains("familywise alpha"), "{md_lsd}");
+
+    // CB-1859: Ordinary ANOVA on pre-summarized Mean/SD/N must not claim Brown-Forsythe ran.
+    let mut rs_bf = ResultSheet::new(AnalysisSpec::new(
+        "r-bf",
+        "col-pre",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..OneWayAnovaSpec::default() }),
+    )?)?;
+    rs_bf.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(rs_bf)?;
+    let md_bf = generate_methods_report(&doc, &SheetId::new("r-bf"), ReportFormat::Markdown)?;
+    assert!(!md_bf.contains("Brown-Forsythe"), "pre-summarized ordinary ANOVA must not claim BF ran: {md_bf}");
+
+    // CB-1856: Mann-Whitney reports exact vs asymptotic P-value method.
+    let mut rs_mw = ResultSheet::new(AnalysisSpec::new(
+        "r-mw",
+        "col-pre",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..TwoGroupSpec::default() }),
+    )?)?;
+    rs_mw.status = ResultStatus::UpToDate;
+    rs_mw.p_value_method = Some(RuntimePValueMethod::AsymptoticNormal);
+    doc.add_result_sheet(rs_mw)?;
+    let md_mw = generate_methods_report(&doc, &SheetId::new("r-mw"), ReportFormat::Markdown)?;
+    assert!(md_mw.contains("asymptotic normal P-value approximation") && !md_mw.contains("exact P values"), "{md_mw}");
+
+    // CB-1860: 2x3 Fisher fallback must not claim N > 1,000,000, and 2x3 chi-square omits Yates.
+    let mut rs_f23 = ResultSheet::new(AnalysisSpec::new(
+        "r-f23",
+        "ct23",
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..ContingencySpec::default() }),
+    )?)?;
+    rs_f23.status = ResultStatus::UpToDate;
+    rs_f23.p_value_method = Some(RuntimePValueMethod::AsymptoticChiSquare);
+    rs_f23.checklist.push(ChecklistItem {
+        assumption: String::from("Fisher exact large-N fallback"),
+        status: ChecklistStatus::Info,
+        diagnostic_metric: Some(String::from("N = 60000 > 50,000")),
+        explanation: String::from(
+            "Total count N exceeds 50,000 for an R x C table; Fisher's exact test automatically fell back to asymptotic Pearson chi-square.",
+        ),
+        remediation: None,
+    });
+    doc.add_result_sheet(rs_f23)?;
+    let md_f23 = generate_methods_report(&doc, &SheetId::new("r-f23"), ReportFormat::Markdown)?;
+    assert!(md_f23.contains("N > 50,000") && !md_f23.contains("1,000,000"), "{md_f23}");
+
+    let rs_yates = ResultSheet::new(AnalysisSpec::new(
+        "r-yates",
+        "ct23",
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::PearsonChiSquare { yates_continuity: true },
+            ..ContingencySpec::default()
+        }),
+    )?)?;
+    doc.add_result_sheet(rs_yates)?;
+    let md_yates = generate_methods_report(&doc, &SheetId::new("r-yates"), ReportFormat::Markdown)?;
+    assert!(!md_yates.contains("Yates"), "2x3 chi-square must not mention Yates: {md_yates}");
+
+    Ok(())
+}
+
+#[test]
+fn drawn_only_curve_reports_the_values_it_was_drawn_with() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{NonlinearFitSpec, ParameterRule, ParameterScope, ResultScalarEntry, ResultStatus, SubcolumnMode, XyTable};
+
+    let rule =
+        |name: &str, scope, init, lo, hi| ParameterRule { name: String::from(name), scope, initial_override: init, lower_bound: lo, upper_bound: hi };
+    let mut doc = ProjectDocument::new("Drawn")?;
+    doc.add_data_sheet(DataSheet::new("xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4)?))?)?;
+    let mut add = |id: &str, rules: Vec<ParameterRule>, scalars: &[(&str, f64)]| -> Result<[String; 2], Box<dyn std::error::Error>> {
+        let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl.plot_function_only = true;
+        nl.parameter_rules = rules;
+        let mut rs = ResultSheet::new(AnalysisSpec::new(id, "xy", AnalysisKind::NonlinearRegression(Box::new(nl)))?)?;
+        rs.status = ResultStatus::UpToDate;
+        rs.scalars =
+            scalars.iter().map(|&(key, value)| ResultScalarEntry { key: String::from(key), data_set_index: Some(0), value, units: None }).collect();
+        doc.add_result_sheet(rs)?;
+        let sheet = SheetId::new(id);
+        Ok([
+            generate_methods_report(&doc, &sheet, ReportFormat::PlainText)?,
+            generate_methods_report_with_scope(&doc, &sheet, ReportFormat::PlainText, ReportScope::Methods)?,
+        ])
+    };
+
+    let typed = add(
+        "typed",
+        vec![
+            rule("Top", ParameterScope::Local, Some(100.0), None, None),
+            rule("Bottom", ParameterScope::SharedGlobal, Some(7.5), Some(0.0), Some(20.0)),
+            rule("HillSlope", ParameterScope::Constant(1.25), None, None, None),
+            rule("LogEC50", ParameterScope::Local, Some(-30.0), Some(-12.0), None),
+        ],
+        &[],
+    )?;
+    for text in &typed {
+        for value in ["100", "7.5", "1.25", "-12"] {
+            assert!(text.contains(value), "missing {value}: {text}");
+        }
+        assert!(!text.contains("fitted independently") && !text.contains("-30") && !text.contains("automatic"), "{text}");
+    }
+
+    let auto = add("auto", vec![rule("Top", ParameterScope::Constant(95.0), None, None, None)], &[("Bottom", 3.25)])?;
+    for text in &auto {
+        assert!(!text.contains("user-specified") && text.contains("automatic start value"), "{text}");
+        assert!(text.contains("95") && text.contains("3.25"), "{text}");
+        for name in ["Bottom", "LogEC50", "HillSlope"] {
+            assert!(text.contains(name), "missing {name}: {text}");
+        }
+    }
     Ok(())
 }

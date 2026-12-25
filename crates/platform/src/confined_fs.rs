@@ -598,7 +598,23 @@ impl ConfinedDir {
     /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
     /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
     pub fn write_atomic_guarded(&self, rel: &Path, bytes: &[u8], guard: &AtomicWriteGuard) -> Result<FileFingerprint, PlatformError> {
-        self.write_atomic_guarded_with_hook(rel, bytes, guard, |_| Ok(()))
+        self.write_atomic_guarded_outcome(rel, bytes, guard).map(|outcome| outcome.fingerprint)
+    }
+
+    /// Atomically write `bytes` to `rel` strictly beneath this handle while enforcing `guard`,
+    /// returning both the post-write [`FileFingerprint`] and any post-rename durability warning
+    /// (`CB-1661`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_outcome(
+        &self,
+        rel: &Path,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError> {
+        self.write_atomic_guarded_with_hook_outcome(rel, bytes, guard, |_| Ok(()))
     }
 
     /// Atomically write `bytes` to `rel` strictly beneath this handle, invoking `before_rename`
@@ -617,10 +633,32 @@ impl ConfinedDir {
     where
         F: FnOnce(&Path) -> Result<(), std::io::Error>,
     {
+        self.write_atomic_guarded_with_hook_outcome(rel, bytes, guard, before_rename).map(|outcome| outcome.fingerprint)
+    }
+
+    /// Atomically write `bytes` to `rel` strictly beneath this handle, invoking `before_rename`
+    /// after staging/`sync_all` and before the anchored rename, returning [`crate::fs::AtomicWriteOutcome`]
+    /// with any post-rename durability warning (`CB-1661`) and preserving macOS OS metadata when
+    /// requested (`CB-1668`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_with_hook_outcome<F>(
+        &self,
+        rel: &Path,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+        before_rename: F,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError>
+    where
+        F: FnOnce(&Path) -> Result<(), std::io::Error>,
+    {
         let clean = validate_relative_subpath(rel, &self.display_root, false)?;
         let (parent_dir, target_name, existing_perms, existing_len) = self.resolve_anchored_write_parent(&clean, guard.refuse_readonly)?;
         let target_name_path = Path::new(&target_name);
         let display_target = parent_dir.display_root.join(target_name_path);
+        let had_existing = existing_perms.is_some();
 
         // Fast-fail on length mismatch before staging a sibling temp file; the single authoritative
         // content digest check runs under `_write_lock` immediately before rename.
@@ -633,6 +671,9 @@ impl ConfinedDir {
 
         let staged = parent_dir.write_staged_sibling(&target_name, "tmp", bytes, existing_perms)?;
         let staged_display = staged.display_path();
+        if had_existing && guard.preserve_os_metadata {
+            crate::fs::preserve_macos_metadata_best_effort(&display_target, &staged_display);
+        }
 
         before_rename(&staged_display)
             .map_err(|err| PlatformError::Io { context: format!("pre-rename hook for `{}`", display_target.display()), message: err.to_string() })?;
@@ -661,17 +702,16 @@ impl ConfinedDir {
         }
 
         staged.persist_to(&target_name)?;
-        parent_dir.sync_all()?;
-
-        let post_meta =
-            parent_dir.dir.symlink_metadata(target_name_path).map_err(|err| parent_dir.map_err(&err, "inspect saved file", target_name_path))?;
+        let dir_sync_result = parent_dir.sync_all();
+        let post_meta_result =
+            parent_dir.dir.symlink_metadata(target_name_path).map_err(|err| parent_dir.map_err(&err, "inspect saved file", target_name_path));
         drop(_write_lock);
 
         if should_run_auto_sweep(&parent_dir.display_root) {
             let stem = sanitize_sibling_stem(target_name_path);
             let _ = parent_dir.sweep_stale_temp_files_inner(Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
         }
-        Ok(fingerprint_from_cap_meta_and_bytes(&post_meta, bytes))
+        Ok(crate::fs::finalize_after_rename_outcome(&display_target, bytes, dir_sync_result, post_meta_result, fingerprint_from_cap_meta_and_bytes))
     }
 
     /// Create a hard link at `dst` pointing to `src` strictly within this directory handle.

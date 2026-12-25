@@ -7,15 +7,24 @@ fn rewrites_bracketed_bare_and_col_refs_preserving_literals_and_info() {
         ("[Dose] / [Weight]", Some("[Dose (mg/kg)] / [Weight]")),
         ("= [ Dose ] / [Weight]", Some("= [Dose (mg/kg)] / [Weight]")),
         ("Dose / Weight", Some("[Dose (mg/kg)] / Weight")),
+        ("dose * 2", Some("[Dose (mg/kg)] * 2")),
         ("col(\"Dose\") + col('Weight')", Some("col(\"Dose (mg/kg)\") + col('Weight')")),
         (
             "IF([Dose] > 0, \"[Dose] ok\", '[Dose]') + [Dose2] + [dose] + Info([Dose])",
-            Some("IF([Dose (mg/kg)] > 0, \"[Dose] ok\", '[Dose]') + [Dose2] + [dose] + Info([Dose])"),
+            Some("IF([Dose (mg/kg)] > 0, \"[Dose] ok\", '[Dose]') + [Dose2] + [Dose (mg/kg)] + Info([Dose])"),
         ),
-        ("\"[Dose]\" + [Dose_2] + [dose]", None),
+        ("\"[Dose]\" + [Dose_2] + Info([Dose])", None),
     ] {
         assert_eq!(rewrite_formula_column_refs(src, &map).as_deref(), exp);
     }
+
+    // Exact-match precedence: when an unchanged sibling `dose` is also present, `[dose]` is preserved.
+    let map_with_sibling = [("Dose", "Conc"), ("dose", "dose")];
+    assert_eq!(rewrite_formula_column_refs("[Dose] + [dose]", &map_with_sibling).as_deref(), Some("[Conc] + [dose]"));
+
+    // Ambiguous case-insensitive fallback: when two distinct renames differ only by case, `dOsE` is not rewritten.
+    let map_ambiguous = [("Dose", "ConcA"), ("DOSE", "ConcB")];
+    assert_eq!(rewrite_formula_column_refs("[Dose] + [DOSE] + [dOsE]", &map_ambiguous).as_deref(), Some("[ConcA] + [ConcB] + [dOsE]"));
 }
 
 #[test]

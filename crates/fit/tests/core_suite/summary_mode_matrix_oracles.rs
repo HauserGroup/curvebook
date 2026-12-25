@@ -135,7 +135,7 @@ fn exhaustive_fit_summary_mode_matrix_matches_runtime_verdicts() {
                         }
                         SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates) => {
                             assert!(
-                                matches!(outcome, Err(FitError::RequiresRawReplicates)),
+                                matches!(outcome, Err(FitError::RequiresRawReplicates { .. })),
                                 "expected RequiresRawReplicates for {:?} on {table_kind:?}/{mode:?}, got {outcome:?}",
                                 row.procedure
                             );

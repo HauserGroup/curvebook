@@ -80,7 +80,14 @@ fn checked_two_sample_or_total_counts(ctx: &ResolvedContext, n1: usize, n2_expli
             let n2_min = min_group2_integer_n(ctx);
             let mut n2 = match n2_explicit.or(ctx.fixed_n2) {
                 Some(n2v) => f64_to_checked_usize("sample_size_group2", n2v.ceil())?,
-                None => f64_to_checked_usize("sample_size", ((n1 as f64) * ctx.allocation_ratio).ceil())?,
+                None => {
+                    // CB-1587: Snap near-integer products (e.g. 100 * 1.1 = 110.00000000000001)
+                    // before ceiling so binary float representation noise does not add +1 subject.
+                    let raw = (n1 as f64) * ctx.allocation_ratio;
+                    let rounded = raw.round();
+                    let snapped = if (raw - rounded).abs() <= 1e-12 * raw.abs().max(1.0) { rounded } else { raw.ceil() };
+                    f64_to_checked_usize("sample_size", snapped)?
+                }
             };
             n2 = n2.max(n2_min);
             if matches!(ctx.family, PowerTestFamily::TwoSampleUnpairedT) && n1.saturating_add(n2) <= 2 {
@@ -933,11 +940,11 @@ fn append_design_analysis_summary_rows(sum_row_labels: &mut Vec<String>, sum_row
                 sum_rows.push(vec![num_cell(pt.assumed_true_effect)]);
                 sum_row_labels.push(String::from("Design standard error (s)"));
                 sum_rows.push(vec![num_cell(pt.standard_error)]);
-                sum_row_labels.push(String::from("Design-analysis power (at assumed D)"));
+                sum_row_labels.push(String::from("Design-analysis power (two-sided, at assumed D)"));
                 sum_rows.push(vec![num_cell(pt.power)]);
-                sum_row_labels.push(String::from("Type S error rate"));
+                sum_row_labels.push(String::from("Type S error rate (two-sided)"));
                 sum_rows.push(vec![pt.type_s.map_or_else(|| ResultCell::Text(String::from("Undefined")), num_cell)]);
-                sum_row_labels.push(String::from("Exaggeration ratio (Type M)"));
+                sum_row_labels.push(String::from("Exaggeration ratio (Type M, two-sided)"));
                 sum_rows.push(vec![pt.exaggeration.map_or_else(|| ResultCell::Text(String::from("Undefined")), num_cell)]);
             }
         }
@@ -949,7 +956,7 @@ fn append_design_analysis_tabs(res: &mut ResultSheet, summary: &DesignAnalysisSu
         let range_headers = vec![
             String::from("Assumed true effect (D)"),
             String::from("Design SE (s)"),
-            String::from("Power"),
+            String::from("Power (two-sided)"),
             String::from("Type S error rate"),
             String::from("Exaggeration ratio (Type M)"),
         ];
@@ -965,20 +972,24 @@ fn append_design_analysis_tabs(res: &mut ResultSheet, summary: &DesignAnalysisSu
                 pt.exaggeration.map_or_else(|| ResultCell::Text(String::from("Undefined")), num_cell),
             ]);
         }
-        res.tabs.push(build_tab(
+        let mut range_tab = build_tab(
             "design-analysis-range",
-            "Design Analysis — Assumed Effect Range",
+            "Design Analysis — Assumed Effect Range (two-sided)",
             ResultTabKind::MultipleComparisons,
             range_headers,
             range_labels,
             range_rows,
+        );
+        range_tab.footnotes.push(String::from(
+            "Gelman & Carlin (2014) design analysis evaluates power, Type S error, and exaggeration ratio under a two-sided rejection threshold (|t| > t_{1 - alpha/2, df}), even when the primary power analysis is one-sided.",
         ));
+        res.tabs.push(range_tab);
     }
     if !summary.curve_sweep.is_empty() {
         let sweep_headers = vec![
             String::from("Sample size (N)"),
             String::from("Total N"),
-            String::from("Power"),
+            String::from("Power (two-sided)"),
             String::from("Type S error rate"),
             String::from("Exaggeration ratio (Type M)"),
             String::from("Design SE (s)"),
@@ -996,14 +1007,18 @@ fn append_design_analysis_tabs(res: &mut ResultSheet, summary: &DesignAnalysisSu
                 num_cell(pt.standard_error),
             ]);
         }
-        res.tabs.push(build_tab(
+        let mut sweep_tab = build_tab(
             "design-analysis-curve",
-            "Design Analysis — Type S & Exaggeration Curve",
+            "Design Analysis — Type S & Exaggeration Curve (two-sided)",
             ResultTabKind::CurveCoordinates,
             sweep_headers,
             sweep_labels,
             sweep_rows,
+        );
+        sweep_tab.footnotes.push(String::from(
+            "Gelman & Carlin (2014) design analysis uses the two-sided rejection threshold (|t| > t_{1 - alpha/2, df}) required to define Type S error, regardless of one-sided primary power settings.",
         ));
+        res.tabs.push(sweep_tab);
     }
 }
 
@@ -1090,5 +1105,43 @@ mod tests {
             }
             other => panic!("expected TwoProportions spec, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn allocation_ratio_snaps_near_integers_and_one_sided_design_analysis_labels_two_sided() {
+        // CB-1587: 100 * 1.1 = 110.00000000000001 and 100 * 0.07 = 7.000000000000001 must not ceil to 111 / 8.
+        let mut ctx = dummy_ctx(PowerTestFamily::TwoSampleUnpairedT, ResolvedEffect::UnpairedT { d: 0.5, raw_scale_sd: None, welch_sds: None });
+        ctx.allocation_ratio = 1.1;
+        assert_eq!(super::checked_two_sample_or_total_counts(&ctx, 100, None).unwrap(), (Some(110), 210));
+        ctx.allocation_ratio = 0.07;
+        assert_eq!(super::checked_two_sample_or_total_counts(&ctx, 100, None).unwrap(), (Some(7), 107));
+        ctx.allocation_ratio = 1.155;
+        assert_eq!(super::checked_two_sample_or_total_counts(&ctx, 100, None).unwrap(), (Some(116), 216));
+
+        // CB-1588: One-sided power analysis with design analysis explicitly labels design-analysis power as two-sided.
+        let doc_power = curvebook_doc::PowerAnalysisSpec {
+            family: curvebook_doc::PowerTestFamily::TwoSampleUnpairedT,
+            solve_target: curvebook_doc::PowerSolveTarget::Power,
+            tail_mode: curvebook_doc::PowerTailMode::OneSided(super::OneSidedDirection::Greater),
+            sample_size: Some(30.0),
+            effect: curvebook_doc::PowerEffectSpec::Standardized(0.5),
+            assumed_true_effect: Some(0.5),
+            assumed_true_effect_range: Some([0.3, 0.7]),
+            ..curvebook_doc::PowerAnalysisSpec::default()
+        };
+        let spec = curvebook_doc::AnalysisSpec::new(
+            curvebook_doc::SheetId::new("pw-1s-da"),
+            curvebook_doc::SheetId::new("ds-1"),
+            curvebook_doc::AnalysisKind::PowerAnalysis(doc_power.clone()),
+        )
+        .unwrap();
+        let col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 1, 2).unwrap();
+        let ds = curvebook_doc::DataSheet::new("ds-1", "D", curvebook_doc::TableArchetype::Column(col)).unwrap();
+        let rs = super::run_power_analysis(&ds, &spec, &doc_power).unwrap();
+        let sum_tab = rs.tabs.iter().find(|t| t.id == "power-summary").expect("power-summary");
+        assert!(sum_tab.row_labels.iter().any(|l| l == "Design-analysis power (two-sided, at assumed D)"), "labels={:?}", sum_tab.row_labels);
+        let range_tab = rs.tabs.iter().find(|t| t.id == "design-analysis-range").expect("design-analysis-range");
+        assert!(range_tab.column_headers.iter().any(|h| h == "Power (two-sided)"));
+        assert!(range_tab.footnotes.iter().any(|f| f.contains("two-sided rejection threshold")));
     }
 }

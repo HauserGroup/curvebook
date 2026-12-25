@@ -232,3 +232,75 @@ fn r_4_5_2_noisy_oracles_exponential_growth_hill_mixed_inhibition_and_lq_surviva
         ],
     );
 }
+
+#[test]
+fn column_title_constant_converts_mixed_concentration_units_and_rejects_incompatible_units() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ChecklistStatus, FitMethod, NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope, ResultStatus,
+        SheetId,
+    };
+    use curvebook_fit::{FitError, HookContext, execute_nonlinear_analysis};
+
+    use crate::common::{cell_num, exec_nl, nl_fast, rule_shared_bounds, tab_row, xy_sheet, xy_sheet_single};
+
+    // Competitive inhibition: V = Vmax * S / (Km * (1 + I / Ki) + S), with Vmax=100, Km=10, Ki=50 (in nM).
+    let s_vals = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+    let make_curve = |inhib_nm: f64| -> Vec<f64> { s_vals.iter().map(|&s| 100.0 * s / (10.0 * (1.0 + inhib_nm / 50.0) + s)).collect() };
+    let c0 = make_curve(0.0);
+    let c1 = make_curve(100.0);
+    let c2 = make_curve(1000.0); // 1 uM = 1000 nM
+
+    let mixed_sheet = xy_sheet("xy-mix-units", "Competitive Mixed Units", &s_vals, &[("0 nM", &c0), ("100 nM", &c1), ("1 uM", &c2)]);
+    let nl = NonlinearFitSpec {
+        parameter_rules: vec![
+            rule_shared_bounds("Vmax", Some(90.0), Some(1e-6), None),
+            rule_shared_bounds("Km", Some(8.0), Some(1e-6), None),
+            rule_shared_bounds("Ki", Some(40.0), Some(1e-6), None),
+            ParameterRule {
+                name: "I".to_owned(),
+                scope: ParameterScope::ColumnTitleConstant,
+                initial_override: None,
+                lower_bound: None,
+                upper_bound: None,
+            },
+        ],
+        ..nl_fast("competitive_inhibition")
+    };
+    let res = exec_nl(&mixed_sheet, nl.clone());
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    let ki = cell_num(&tab_row(&res, "nonlinear_parameters", "Ki")[0]);
+    assert!((ki - 50.0).abs() < 1e-4, "expected Ki = 50 nM after converting 1 uM -> 1000 nM, got {ki}");
+
+    // Unitless "0" vehicle control alongside "100 nM" and "1 uM" must also convert cleanly to nM.
+    let zero_veh_sheet = xy_sheet("xy-zero-veh", "Vehicle Zero", &s_vals, &[("0", &c0), ("100 nM", &c1), ("1 uM", &c2)]);
+    let res_veh = exec_nl(&zero_veh_sheet, nl.clone());
+    let ki_veh = cell_num(&tab_row(&res_veh, "nonlinear_parameters", "Ki")[0]);
+    assert!((ki_veh - 50.0).abs() < 1e-4, "expected Ki = 50 nM with unitless 0, got {ki_veh}");
+
+    // Words around the concentration describe the column and are not units.
+    let named_sheet = xy_sheet("xy-named", "Named Inhibitors", &s_vals, &[("0 vehicle", &c0), ("100 nM DrugA", &c1), ("1 uM DrugB", &c2)]);
+    let ki_named = cell_num(&tab_row(&exec_nl(&named_sheet, nl.clone()), "nonlinear_parameters", "Ki")[0]);
+    assert!((ki_named - 50.0).abs() < 1e-4, "expected Ki = 50 nM with descriptive titles, got {ki_named}");
+
+    // Incompatible units ("100 nM" vs "1 mg/mL") must fail closed with HookResolutionError.
+    let bad_sheet = xy_sheet("xy-bad-units", "Incompatible Units", &s_vals, &[("0 nM", &c0), ("100 nM", &c1), ("1 mg/mL", &c2)]);
+    let spec = AnalysisSpec::new(SheetId::new("ana-bad-u"), bad_sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+    let err = execute_nonlinear_analysis(&spec, &nl, &bad_sheet, &HookContext::default()).unwrap_err();
+    assert!(matches!(err, FitError::HookResolutionError { .. }), "expected HookResolutionError, got {err:?}");
+
+    // CB-1732: requesting ROUT outlier elimination under RobustCauchy or PoissonDeviance must emit a Warn checklist note.
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let ys = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
+    let lin_sheet = xy_sheet_single("xy-rout-warn", "OutlierWarn", "Y", &xs, &ys);
+    for method in [FitMethod::RobustCauchy, FitMethod::PoissonDeviance] {
+        let mut nl_warn = nl_fast("straight_line");
+        nl_warn.method = method;
+        nl_warn.outlier_handling = OutlierHandling::Eliminate;
+        let rs = exec_nl(&lin_sheet, nl_warn);
+        assert!(
+            rs.checklist.iter().any(|c| c.assumption == "ROUT outlier handling" && c.status == ChecklistStatus::Warn),
+            "expected ROUT outlier handling warning for {method:?}: {:?}",
+            rs.checklist
+        );
+    }
+}

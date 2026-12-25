@@ -395,8 +395,10 @@ pub(super) struct ParsedWorksheet {
     /// Formula cells without a usable stored result (missing `<v>`/`<is>`, or empty non-string cache), imported as empty.
     pub(super) uncached_formula_cells: BoundedDiagnosticCounter<MAX_UNCACHED_FORMULA_EXAMPLES>,
     pub(super) error_cells: BoundedDiagnosticCounter<1>,
+    error_cell_coords: HashSet<(usize, usize)>,
     coerced_numeric_cells: BoundedDiagnosticCounter<1>,
     date_time_cells: Vec<(usize, usize, XlsxDateFormatKind)>,
+    hidden_data_rows: BTreeSet<usize>,
 }
 
 impl ParsedWorksheet {

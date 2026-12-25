@@ -37,7 +37,9 @@ impl ImportState {
     /// Assemble the full [`ImportLinkSpec`] across Stages 1–3.
     #[must_use]
     pub fn to_link_spec(&self, doc: Option<&ProjectDocument>) -> ImportLinkSpec {
-        ImportLinkSpec { source: self.build_link_source(doc), filter: self.filter.clone(), placement: self.placement.clone() }
+        let mut placement = self.placement.clone();
+        placement.propagate_title_header = self.has_header_row();
+        ImportLinkSpec { source: self.build_link_source(doc), filter: self.filter.clone(), placement }
     }
 
     /// Determine the provenance border badge color that will surround the placed region.
@@ -120,7 +122,7 @@ impl ImportState {
 
         let merge = self.destination == SpreadsheetImportDestination::AddToCurrentProject;
         obj.insert(String::from("merge"), json!(merge));
-        obj.insert(String::from("has_header"), json!(self.header_rows > 0 || self.placement.propagate_title_header));
+        obj.insert(String::from("has_header"), json!(self.has_header_row()));
         obj.insert(String::from("header_rows"), json!(self.header_rows));
         obj.insert(String::from("has_row_titles"), json!(self.has_row_titles));
         obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
@@ -183,12 +185,17 @@ impl ImportState {
         map.insert(String::from("title"), json!(default_title));
         map.insert(String::from("delimiter"), json!(delim));
         map.insert(String::from("decimal_separator"), json!(dec));
-        map.insert(String::from("has_header"), json!(header_rows > 0 || self.placement.propagate_title_header));
+        map.insert(String::from("has_header"), json!(self.has_header_row()));
         map.insert(String::from("header_rows"), json!(header_rows));
         map.insert(String::from("has_row_titles"), json!(self.has_row_titles));
         if let Some(kind) = self.target_kind {
             map.insert(String::from("archetype"), json!(kind.as_wire_name()));
         }
+        // `table.importCsv`'s engine wire schema (`ImportFilterSchema`) rejects `missing_sentinels`
+        // and `filter_pattern`; strip them here (the wizard already applies them during preview/prep,
+        // while live links pass the full `ImportFilterSpec` via `table.pasteLink`).
+        filter.missing_sentinels.clear();
+        filter.filter_pattern = None;
         map.insert(String::from("filter"), json!(filter));
         if let Some(col) = split_col {
             map.insert(String::from("split_by_column"), json!(col));
@@ -219,6 +226,9 @@ impl ImportState {
 
         let delimiter = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
         let decimal_separator = if self.decimal_separator == ',' { "," } else { "." };
+        let mut paste_filter = self.filter.clone();
+        paste_filter.missing_sentinels.clear();
+        paste_filter.filter_pattern = None;
         ToolCommandIntent {
             command_id: String::from("table.paste"),
             params: json!({
@@ -229,9 +239,9 @@ impl ImportState {
                 "anchor": self.placement.anchor,
                 "mode": self.placement.mode,
                 "transpose": self.placement.transpose,
-                "propagate_title_header": self.placement.propagate_title_header,
+                "propagate_title_header": self.has_header_row(),
                 "skip_contiguous_blanks": self.placement.skip_contiguous_blanks,
-                "filter": self.filter,
+                "filter": paste_filter,
             }),
         }
     }

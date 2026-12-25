@@ -15,6 +15,8 @@ const REL_STYLES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/
 
 /// Printable width inside US Letter (8.5 in) with 1 in left/right margins (`6.5 in = 9,360 dxa`).
 const CONTENT_WIDTH_TWIPS: u32 = 9_360;
+/// Maximum number of columns Microsoft Word allows inside a single `<w:tbl>` (`CB-1778`).
+const MAX_WORD_TABLE_COLS: usize = 63;
 /// Preferred minimum column width in twips (`0.5 in = 720 dxa`) when column count permits.
 const MIN_TABLE_COL_TWIPS: u32 = 720;
 /// Maximum figure width inside US Letter (8.5 in) with 1 in left/right margins (`6.5 in`).
@@ -263,7 +265,36 @@ fn write_native_table(w: &mut OoxmlXmlWriter, table: &DocxTable) -> Result<(), F
             reason: format!("DOCX table column count {col_count} exceeds maximum printable width {CONTENT_WIDTH_TWIPS} twips"),
         });
     }
+    if col_count <= MAX_WORD_TABLE_COLS {
+        return write_single_native_table(w, table, col_count);
+    }
 
+    // Split wide tables into <= 63-column chunks so Microsoft Word can open them without repair (`CB-1778`),
+    // repeating column 0 on continuation chunks to preserve row labels.
+    let mut start_col = 0_usize;
+    while start_col < col_count {
+        let repeat_col0 = start_col > 0;
+        let max_slice = if repeat_col0 { MAX_WORD_TABLE_COLS - 1 } else { MAX_WORD_TABLE_COLS };
+        let end_col = start_col.saturating_add(max_slice).min(col_count);
+        let col_indices: Vec<usize> =
+            if repeat_col0 { std::iter::once(0).chain(start_col..end_col).collect() } else { (start_col..end_col).collect() };
+        let label = format!("Columns {}–{} of {col_count}", start_col + 1, end_col);
+        write_paragraph_runs(w, Some("Caption"), &[DocxTextRun::Italic(label)])?;
+        let chunk_headers = if table.headers.is_empty() {
+            Vec::new()
+        } else {
+            col_indices.iter().map(|&idx| table.headers.get(idx).cloned().unwrap_or_default()).collect()
+        };
+        let chunk_rows: Vec<Vec<String>> =
+            table.rows.iter().map(|row| col_indices.iter().map(|&idx| row.get(idx).cloned().unwrap_or_default()).collect()).collect();
+        let chunk_table = DocxTable { subtitle: None, headers: chunk_headers, rows: chunk_rows };
+        write_single_native_table(w, &chunk_table, col_indices.len())?;
+        start_col = end_col;
+    }
+    Ok(())
+}
+
+fn write_single_native_table(w: &mut OoxmlXmlWriter, table: &DocxTable, col_count: usize) -> Result<(), FormatError> {
     let col_widths = compute_column_widths(table, col_count);
     let col_right_align = detect_numeric_columns(table, col_count);
     let compact = col_count >= 6;

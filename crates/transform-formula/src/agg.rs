@@ -12,7 +12,7 @@ use curvebook_transform_core::TransformError;
 
 use crate::parser::{BinaryOp, Expr, UnaryOp, VarRef, WindowSpec};
 
-fn is_condition_ast(expr: &Expr) -> bool {
+pub(crate) fn is_condition_ast(expr: &Expr) -> bool {
     match expr {
         Expr::Binary { op, .. } => {
             matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::And | BinaryOp::Or)
@@ -459,19 +459,21 @@ pub(super) struct MomentsAgg {
     pub(super) count: usize,
     sum: sum::NeumaierSum,
     pub(super) mean: f64,
+    min: f64,
+    max: f64,
     scale: f64,
     m2_scaled: f64,
 }
 
 impl MomentsAgg {
     pub(super) const fn empty() -> Self {
-        Self { count: 0, sum: sum::NeumaierSum::new(), mean: 0.0, scale: 0.0, m2_scaled: 0.0 }
+        Self { count: 0, sum: sum::NeumaierSum::new(), mean: 0.0, min: f64::INFINITY, max: f64::NEG_INFINITY, scale: 0.0, m2_scaled: 0.0 }
     }
 
     pub(super) fn single(x: f64) -> Self {
         let mut s = sum::NeumaierSum::new();
         s.add(x);
-        Self { count: 1, sum: s, mean: x, scale: 0.0, m2_scaled: 0.0 }
+        Self { count: 1, sum: s, mean: x, min: x, max: x, scale: 0.0, m2_scaled: 0.0 }
     }
 
     pub(super) fn combine(a: Self, b: Self) -> Self {
@@ -484,6 +486,11 @@ impl MomentsAgg {
         let count = a.count + b.count;
         let mut s = a.sum;
         s.merge(b.sum);
+        let min = a.min.min(b.min);
+        let max = a.max.max(b.max);
+        if min == max {
+            return Self { count, sum: s, mean: min, min, max, scale: 0.0, m2_scaled: 0.0 };
+        }
         #[allow(clippy::cast_precision_loss)]
         let na = a.count as f64;
         #[allow(clippy::cast_precision_loss)]
@@ -496,7 +503,7 @@ impl MomentsAgg {
         let raw_delta = b.mean - a.mean;
         let ref_mag = a.scale.max(b.scale).max(if raw_delta.is_finite() { raw_delta.abs() } else { a.mean.abs().max(b.mean.abs()) });
         if ref_mag == 0.0 {
-            return Self { count, sum: s, mean, scale: 0.0, m2_scaled: 0.0 };
+            return Self { count, sum: s, mean, min, max, scale: 0.0, m2_scaled: 0.0 };
         }
         let new_scale = if ref_mag > 1e130 || ref_mag < 1e-140 {
             #[allow(clippy::cast_possible_truncation)]
@@ -510,7 +517,7 @@ impl MomentsAgg {
         let delta_s = if raw_delta.is_finite() { raw_delta / new_scale } else { (b.mean / new_scale) - (a.mean / new_scale) };
         let weight = na * (nb / n_f);
         let m2_scaled = a.m2_scaled * (fa * fa) + b.m2_scaled * (fb * fb) + delta_s * delta_s * weight;
-        Self { count, sum: s, mean, scale: new_scale, m2_scaled }
+        Self { count, sum: s, mean, min, max, scale: new_scale, m2_scaled }
     }
 
     pub(super) fn sum_val(self, empty_as_zero: bool) -> FormulaValue {

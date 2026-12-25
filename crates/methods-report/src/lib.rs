@@ -12,6 +12,7 @@
 mod accounting;
 mod describe;
 mod describe_groups;
+mod describe_model_comparison;
 mod describe_models;
 mod describe_regression;
 mod render;
@@ -981,14 +982,14 @@ fn build_analysis_lead_runs(
         _ if full_report => vec![
             plain(format!("Analyses were conducted in {software_tag} reporting ")),
             pct_math(conf_pct),
-            plain(" confidence intervals and exact P values, using stored P-value formatting rule "),
+            plain(" confidence intervals and P values, using stored P-value formatting rule "),
             plain(p_format_label(spec.p_value_format)),
             plain(format!(".{summary_fmt_note}")),
         ],
         _ => vec![
             plain(format!("Statistical analyses were performed in {software_tag} reporting ")),
             pct_math(conf_pct),
-            plain(" confidence intervals and exact P values."),
+            plain(" confidence intervals and P values."),
         ],
     }
 }

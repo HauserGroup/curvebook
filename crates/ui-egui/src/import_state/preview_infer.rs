@@ -308,7 +308,7 @@ pub(super) fn extract_xlsx_preview_grid_from_sheet(ds: &DataSheet) -> Vec<Vec<Ce
     grid
 }
 
-pub(super) fn detect_delimited_header_rows(text: &str, opts: &CsvOptions) -> usize {
+pub(crate) fn detect_delimited_header_rows(text: &str, opts: &CsvOptions) -> usize {
     let Ok(prefix) = slice_delimited_preview_prefix(text, opts.delimiter, opts.quote_char, 16, MAX_PREVIEW_PARSE_BYTES) else {
         return 1;
     };

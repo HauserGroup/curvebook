@@ -119,23 +119,26 @@ impl CommandPaletteState {
     /// Return fuzzy-filtered and relevance-sorted commands from both Engine and UI catalogs.
     #[must_use]
     pub fn matches(&self) -> Vec<CommandPaletteEntry> {
-        self.collect_matches(None, None, None)
+        self.collect_matches(None, None, None, true)
     }
 
     /// Return fuzzy-filtered and relevance-sorted commands with `enabled` evaluated for `session`.
     #[must_use]
     pub fn matches_for_session(&self, session: &Session) -> Vec<CommandPaletteEntry> {
-        self.collect_matches(Some(session), None, None)
+        self.collect_matches(Some(session), None, None, true)
     }
 
     /// Return fuzzy-filtered and relevance-sorted commands using live shortcuts from `shortcuts`.
     #[must_use]
     pub fn matches_with_shortcuts(&self, session: Option<&Session>, shortcuts: &ShortcutRegistry) -> Vec<CommandPaletteEntry> {
-        self.collect_matches(session, Some(shortcuts), None)
+        self.collect_matches(session, Some(shortcuts), None, true)
     }
 
     /// Return fuzzy-filtered and relevance-sorted commands using live `shortcuts` and localized
     /// `menu_labels` overrides (scoring both menu labels and spec labels).
+    ///
+    /// Skips unused `params_doc` schema stringification because the live palette UI does not
+    /// display parameter docs (`CB-1894`).
     #[must_use]
     pub(crate) fn matches_with_menu_labels(
         &self,
@@ -144,7 +147,7 @@ impl CommandPaletteState {
         menu_labels: &HashMap<&'static str, &'static str>,
         locale: &str,
     ) -> Vec<CommandPaletteEntry> {
-        self.collect_matches(session, Some(shortcuts), Some((menu_labels, locale)))
+        self.collect_matches(session, Some(shortcuts), Some((menu_labels, locale)), false)
     }
 
     /// Format visible command palette rows surfacing `summary` and active `beginner` guidance.
@@ -156,13 +159,13 @@ impl CommandPaletteState {
     /// Format localized visible command palette rows surfacing `summary` and active `beginner` guidance.
     #[must_use]
     pub fn preview_rows_for_locale(&self, session: Option<&Session>, locale: &str, max_rows: usize) -> Vec<String> {
-        self.format_preview_rows(&self.collect_matches(session, None, None), locale, max_rows)
+        self.format_preview_rows(&self.collect_matches(session, None, None, false), locale, max_rows)
     }
 
     /// Format localized visible command palette rows using live shortcuts from `shortcuts`.
     #[must_use]
     pub fn preview_rows_with_shortcuts(&self, session: Option<&Session>, shortcuts: &ShortcutRegistry, locale: &str, max_rows: usize) -> Vec<String> {
-        self.format_preview_rows(&self.collect_matches(session, Some(shortcuts), None), locale, max_rows)
+        self.format_preview_rows(&self.collect_matches(session, Some(shortcuts), None, false), locale, max_rows)
     }
 
     fn format_preview_rows(&self, hits: &[CommandPaletteEntry], locale: &str, max_rows: usize) -> Vec<String> {
@@ -223,6 +226,7 @@ impl CommandPaletteState {
         session: Option<&Session>,
         shortcuts: Option<&ShortcutRegistry>,
         menu_labels: Option<(&HashMap<&'static str, &'static str>, &str)>,
+        include_params_doc: bool,
     ) -> Vec<CommandPaletteEntry> {
         let mut results = Vec::new();
         for spec in cmd::registry().specs() {
@@ -237,8 +241,7 @@ impl CommandPaletteState {
                 origin: CommandOrigin::Engine,
             };
             if let Some(entry) = self.try_build_entry(shortcuts, candidate, spec.menu_path, menu_labels, || {
-                let schema = (spec.input_schema)();
-                format_schema_params_doc(&schema, spec.summary)
+                if include_params_doc { cached_engine_params_doc(spec) } else { String::new() }
             }) {
                 results.push(entry);
             }
@@ -255,7 +258,9 @@ impl CommandPaletteState {
                 enabled: session.is_none_or(|s| ui_command_enabled_for_doc(s.document(), spec.id)),
                 origin: CommandOrigin::Ui,
             };
-            if let Some(entry) = self.try_build_entry(shortcuts, candidate, menu_path, menu_labels, || spec.params_doc.to_owned()) {
+            if let Some(entry) = self.try_build_entry(shortcuts, candidate, menu_path, menu_labels, || {
+                if include_params_doc { spec.params_doc.to_owned() } else { String::new() }
+            }) {
                 results.push(entry);
             }
         }
@@ -302,6 +307,23 @@ impl CommandPaletteState {
         let params = build_default_params(entry.id, session);
         Some(ToolCommandIntent::new(entry.id, params))
     }
+}
+
+fn cached_engine_params_doc(spec: &curvebook_engine::cmd::CommandSpec) -> String {
+    static CACHE: std::sync::OnceLock<HashMap<&'static str, String>> = std::sync::OnceLock::new();
+    let map = CACHE.get_or_init(|| {
+        cmd::registry()
+            .specs()
+            .map(|s| {
+                let schema = (s.input_schema)();
+                (s.id, format_schema_params_doc(&schema, s.summary))
+            })
+            .collect()
+    });
+    map.get(spec.id).cloned().unwrap_or_else(|| {
+        let schema = (spec.input_schema)();
+        format_schema_params_doc(&schema, spec.summary)
+    })
 }
 
 fn format_schema_params_doc(schema: &Value, fallback: &str) -> String {
@@ -436,4 +458,27 @@ fn score_command(query: &str, spec: &PaletteCandidate<'_>, resolved_label: &str,
         }
     }
     match_multi_field(query, &fields).map(|(score, _)| score)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::CommandPaletteState;
+    use crate::menus::ShortcutRegistry;
+
+    #[test]
+    fn live_palette_matches_skip_unused_params_doc_while_public_matches_populate_it_cb1894() {
+        let palette = CommandPaletteState { query: String::from("graph.setAxes"), ..Default::default() };
+        let shortcuts = ShortcutRegistry::new();
+        let labels = HashMap::new();
+
+        let gui_hits = palette.matches_with_menu_labels(None, &shortcuts, &labels, "en");
+        let gui_hit = gui_hits.iter().find(|e| e.id == "graph.setAxes").expect("graph.setAxes in gui matches");
+        assert!(gui_hit.params_doc.is_empty(), "live GUI palette must skip unused schema params_doc");
+
+        let api_hits = palette.matches();
+        let api_hit = api_hits.iter().find(|e| e.id == "graph.setAxes").expect("graph.setAxes in api matches");
+        assert!(api_hit.params_doc.contains("sheet_id"), "public matches() keeps cached params_doc");
+    }
 }

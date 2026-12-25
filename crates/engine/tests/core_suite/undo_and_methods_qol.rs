@@ -956,3 +956,136 @@ fn sp8_3_methods_report_surfaces_stated_null_and_uncheckable_assumptions() {
         assert!(report.contains("Uncheckable design assumptions"), "{fmt:?} missing uncheckable assumptions:\n{report}");
     }
 }
+
+#[test]
+fn deleting_tracked_analysis_removes_simulation_scalar_and_hit_rule_instead_of_rebinding() {
+    // CB-1556: deleting analysis B while downstream analysis A survives must remove B's tracked
+    // scalar and its hit rule (remapping surviving hit rule indices) with a warning, never
+    // redirecting B's scalar onto A.
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar, ResultSheet};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 4 }));
+    for (r, v) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d1", "row": r, "col": 0, "value": v }));
+    }
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-a", "source_sheet_id": "d1", "kind": "descriptive" }));
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-b", "source_sheet_id": "d1", "kind": "descriptive" }));
+
+    {
+        let mut doc = s.document().clone();
+        let mc_spec = MonteCarloSpec {
+            downstream_result_sheet_id: Some(SheetId::new("res-a")),
+            tracked_scalars: vec![
+                MonteCarloTrackedScalar {
+                    label: String::from("B mean"),
+                    parameter_key: String::from("Mean"),
+                    data_set_index: Some(0),
+                    result_sheet_id: Some(SheetId::new("res-b")),
+                },
+                MonteCarloTrackedScalar {
+                    label: String::from("A mean"),
+                    parameter_key: String::from("Mean"),
+                    data_set_index: Some(0),
+                    result_sheet_id: Some(SheetId::new("res-a")),
+                },
+            ],
+            hit_rules: vec![
+                MonteCarloHitRule { scalar_index: 0, op: MonteCarloHitOp::GreaterThan, threshold: 1.0, upper_threshold: None },
+                MonteCarloHitRule { scalar_index: 1, op: MonteCarloHitOp::GreaterThan, threshold: 2.0, upper_threshold: None },
+            ],
+            iterations: 10,
+            ..Default::default()
+        };
+        let rs = ResultSheet::new(AnalysisSpec::new("res-mc", "d1", AnalysisKind::MonteCarloSimulation(mc_spec)).unwrap()).unwrap();
+        doc.add_result_sheet(rs).unwrap();
+        s = Session::from_document(doc);
+    }
+
+    let del = ok_cmd(&mut s, "sheet.delete", json!({ "sheet_id": "res-b" }));
+    assert!(
+        del.warnings.iter().any(|w| w.contains("B mean") && w.contains("res-mc")),
+        "deleting tracked analysis must warn about removed tracked scalar; got {:?}",
+        del.warnings
+    );
+    let AnalysisKind::MonteCarloSimulation(mc) = &s.document().result_sheet(&SheetId::new("res-mc")).unwrap().analysis.kind else {
+        panic!("expected MonteCarloSimulation");
+    };
+    assert_eq!(mc.downstream_result_sheet_id, Some(SheetId::new("res-a")));
+    assert_eq!(mc.tracked_scalars.len(), 1, "tracked scalar from deleted sheet B must be removed, not rebound to A");
+    assert_eq!(mc.tracked_scalars[0].label, "A mean");
+    assert_eq!(mc.hit_rules.len(), 1, "hit rule targeting deleted scalar B must be removed");
+    assert!((mc.hit_rules[0].threshold - 2.0).abs() < 1e-12);
+    assert_eq!(mc.hit_rules[0].scalar_index, 0, "surviving hit rule index must shift from 1 to 0");
+}
+
+#[test]
+fn undoing_cell_edit_restores_point_formatting_pruned_on_downstream_filtered_graph() {
+    // CB-1645: editing a cell that shrinks a downstream filtered transform prunes point_overrides
+    // on a graph of that transform; undo must restore the pruned point formatting too.
+    use curvebook_doc::PointStyleOverride;
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "cols": 2, "rows": 5 }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "mv1", "titles": ["A", "B"] }));
+    for r in 0..5 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 0, "value": (r + 1) as f64 }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": r, "col": 1, "value": ((r + 1) * 10) as f64 }));
+    }
+    ok_cmd(
+        &mut s,
+        "transform.run",
+        json!({ "sheet_id": "tx-filt", "source_sheet_id": "mv1", "kind": "select_and_transform", "filter_formula": "[A] > 0" }),
+    );
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gr-filt", "data_sheet_id": "tx-filt" }));
+    {
+        let mut doc = s.document().clone();
+        doc.graph_sheet_mut(&SheetId::new("gr-filt")).unwrap().spec.point_overrides.push(PointStyleOverride {
+            series_index: 0,
+            point_index: 4,
+            subcol: None,
+            fill_color: Some(curvebook_palette::Rgba8::rgb(255, 0, 0)),
+            ..Default::default()
+        });
+        s = Session::from_document(doc);
+    }
+    assert_eq!(s.document().graph_sheet(&SheetId::new("gr-filt")).unwrap().spec.point_overrides.len(), 1);
+
+    // Setting row 0 col 0 to -1 shrinks filtered output to 4 rows and prunes point_index 4.
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv1", "row": 0, "col": 0, "value": -1.0 }));
+    assert!(
+        s.document().graph_sheet(&SheetId::new("gr-filt")).unwrap().spec.point_overrides.is_empty(),
+        "shrinking filtered rows to 4 should prune point override at index 4"
+    );
+
+    // Undo must restore both row 0's value and the fifth point's formatting override.
+    assert!(s.undo().unwrap());
+    let overrides = &s.document().graph_sheet(&SheetId::new("gr-filt")).unwrap().spec.point_overrides;
+    assert_eq!(overrides.len(), 1, "undo must restore point formatting pruned on downstream filtered graph");
+    assert_eq!(overrides[0].point_index, 4);
+}
+
+#[test]
+fn mv_variable_rename_succeeds_when_formula_uses_different_letter_case() {
+    // CB-1655: column `Dose` with formula `dose * 2` can be renamed to `Conc` and rewrites cleanly.
+    use curvebook_doc::{CellCoord, TableArchetype, VariableSource};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv-case", "kind": "multiple_variables", "cols": 2, "rows": 3 }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "mv-case", "titles": ["Dose", "Double"] }));
+    for (r, v) in [1.0, 2.0, 5.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "mv-case", "row": r, "col": 0, "value": v }));
+    }
+    ok_cmd(&mut s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-case", "col": 1, "formula": "dose * 2" }));
+    assert_eq!(s.document().data_sheet(&SheetId::new("mv-case")).unwrap().cell(CellCoord::new(2, 1, 0)).unwrap().active_number(), Some(10.0));
+
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "mv-case", "col": 0, "title": "Conc" }));
+    let ds = s.document().data_sheet(&SheetId::new("mv-case")).unwrap();
+    let TableArchetype::MultipleVariables(mv) = &ds.archetype else { panic!("expected MV") };
+    assert_eq!(mv.variables[0].title, "Conc");
+    match &mv.variables[1].source {
+        VariableSource::Calculated { formula } => assert!(formula.contains("Conc"), "expected formula to reference Conc, got `{formula}`"),
+        other => panic!("expected calculated variable, got {other:?}"),
+    }
+    assert_eq!(ds.cell(CellCoord::new(2, 1, 0)).unwrap().active_number(), Some(10.0));
+}

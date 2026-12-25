@@ -173,8 +173,8 @@ pub struct ResultsViewEguiState {
     pub compare_horizontal_cached: Option<HorizontalLineReadout>,
     /// Sheet whose standalone nonlinear banner `Why?` popover is open.
     pub standalone_banner_why_open: Option<SheetId>,
-    /// Sheets dismissed while running standalone `render_results_view_for_sheet`.
-    pub standalone_dismissed_banners: BTreeSet<SheetId>,
+    /// `(sheet_id, message_key)` pairs dismissed while running standalone `render_results_view_for_sheet`.
+    pub standalone_dismissed_banners: BTreeSet<(SheetId, String)>,
     /// Sheet whose multi-source `View source data` chooser popup is open (`R10.41`).
     pub source_picker_open_sheet: Option<SheetId>,
     /// Sheet whose multi-graph `View graph` chooser popup is open (`R10.41`).

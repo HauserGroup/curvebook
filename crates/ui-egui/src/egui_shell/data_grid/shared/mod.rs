@@ -5,7 +5,7 @@ mod drag_selection;
 mod formatting;
 mod geometry;
 
-use curvebook_doc::{DataSheet, SheetId};
+use curvebook_doc::{DataSheet, SheetCellRange, SheetId};
 use curvebook_tools::GridCellCoord;
 use egui::Pos2;
 
@@ -45,6 +45,7 @@ pub(super) const CELL_PAD_X_PT: f32 = 4.0;
 pub(super) struct SelectionFastLookup<'a> {
     pub(super) active: Option<GridCellCoord>,
     rect_bounds: Option<(usize, usize, usize, usize)>,
+    multi_ranges: Option<&'a [SheetCellRange]>,
     discontig_coords: Option<&'a [GridCellCoord]>,
     discontig_col_subcols: Option<&'a [(usize, usize)]>,
 }
@@ -71,18 +72,23 @@ impl<'a> SelectionFastLookup<'a> {
                     None
                 }
             };
-            return Self { active: Some(active), rect_bounds, discontig_coords: None, discontig_col_subcols: None };
+            return Self { active: Some(active), rect_bounds, multi_ranges: None, discontig_coords: None, discontig_col_subcols: None };
         }
         if !app.grid.selection_belongs_to(sheet_id) {
-            return Self { active: None, rect_bounds: None, discontig_coords: None, discontig_col_subcols: None };
+            return Self { active: None, rect_bounds: None, multi_ranges: None, discontig_coords: None, discontig_col_subcols: None };
         }
         let active = app.grid.active_cell_for_sheet(sheet_id);
+        let ranges = app.grid.selected_ranges_for_sheet(sheet_id);
+        if !ranges.is_empty() {
+            return Self { active, rect_bounds: None, multi_ranges: Some(ranges), discontig_coords: None, discontig_col_subcols: None };
+        }
         let coords = app.grid.selected_coords_for_sheet(sheet_id);
         if app.grid.has_discontiguous_selection_for_sheet(sheet_id) {
             let col_subcols = app.grid.selected_col_subcols_for_sheet(sheet_id);
             return Self {
                 active,
                 rect_bounds: None,
+                multi_ranges: None,
                 discontig_coords: Some(coords),
                 discontig_col_subcols: (!col_subcols.is_empty()).then_some(col_subcols),
             };
@@ -102,10 +108,20 @@ impl<'a> SelectionFastLookup<'a> {
         } else {
             None
         };
-        Self { active, rect_bounds, discontig_coords: None, discontig_col_subcols: None }
+        Self { active, rect_bounds, multi_ranges: None, discontig_coords: None, discontig_col_subcols: None }
     }
 
     pub(super) fn contains(&self, coord: GridCellCoord, flat_data_col: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return ranges.iter().any(|r| {
+                coord.row >= r.start.row
+                    && coord.row <= r.end.row
+                    && coord.col >= r.start.col
+                    && coord.col <= r.end.col
+                    && coord.subcol >= r.start.subcol
+                    && coord.subcol <= r.end.subcol
+            });
+        }
         if let Some(coords) = self.discontig_coords {
             return coords.binary_search(&coord).is_ok();
         }
@@ -127,10 +143,13 @@ impl<'a> SelectionFastLookup<'a> {
     }
 
     pub(super) fn has_discontiguous(&self) -> bool {
-        self.discontig_coords.is_some()
+        self.discontig_coords.is_some() || self.multi_ranges.is_some()
     }
 
     pub(super) fn contains_row(&self, row: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return ranges.iter().any(|r| row >= r.start.row && row <= r.end.row);
+        }
         if let Some((r0, r1, _, _)) = self.rect_bounds {
             return (r0..=r1).contains(&row);
         }
@@ -146,6 +165,11 @@ impl<'a> SelectionFastLookup<'a> {
     }
 
     pub(super) fn contains_flat_col(&self, geom: &MultiGridGeom, flat_data_col: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return geom.flat_data_to_coord(flat_data_col).is_some_and(|(col, subcol)| {
+                ranges.iter().any(|r| col >= r.start.col && col <= r.end.col && subcol >= r.start.subcol && subcol <= r.end.subcol)
+            });
+        }
         if let Some((_, _, f0, f1)) = self.rect_bounds {
             return (f0..=f1).contains(&flat_data_col);
         }
@@ -159,6 +183,9 @@ impl<'a> SelectionFastLookup<'a> {
     }
 
     pub(super) fn contains_col(&self, geom: &MultiGridGeom, col: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return ranges.iter().any(|r| col >= r.start.col && col <= r.end.col);
+        }
         let (start_all, span_subs) = geom.col_span_flat(col);
         let col_f0 = start_all.saturating_sub(geom.x_subcols);
         let col_f1 = col_f0 + span_subs.saturating_sub(1);

@@ -1,11 +1,36 @@
 //! Analysis specification column and hook remapping for table conversions and column insertions.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BaselineKind, CurveContrastFamily, FormulaTerm, GlmWeightSpec, HookSource, ModelFormulaSpec, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NormalizeAnchor, ParameterScope, SheetId, SimulationMode, SurvivalAnalysisSpec, TransformAnalysisSpec,
+    AnalysisKind, AnalysisSpec, BaselineKind, CurveContrastFamily, DataSheet, FormulaTerm, GlmWeightSpec, HookSource, ModelFormulaSpec,
+    MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NormalizeAnchor, ParameterScope, SheetId, SimulationMode, SurvivalAnalysisSpec,
+    TableArchetype, TableKind, TransformAnalysisSpec, VariableRole,
 };
 
 use super::col_plan::{ColMapTarget, ConversionColPlan};
+use super::remap_rows::resolve_factorial_multiplicity_target_factor;
+
+/// Optional source-table metadata used when remapping analyses that resolve factor/default indices
+/// against the pre-edit table shape (`CB-1641`, `CB-1644`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SourceRemapMeta {
+    pub(crate) row_count: Option<usize>,
+    pub(crate) mv_numeric_cols: Vec<usize>,
+}
+
+impl SourceRemapMeta {
+    pub(crate) fn from_data_sheet(ds: &DataSheet) -> Self {
+        let mv_numeric_cols = match &ds.archetype {
+            TableArchetype::MultipleVariables(mv) => mv
+                .variables
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| (!matches!(v.role, VariableRole::Categorical | VariableRole::Label)).then_some(i))
+                .collect(),
+            _ => Vec::new(),
+        };
+        Self { row_count: Some(ds.archetype.row_count()), mv_numeric_cols }
+    }
+}
 
 fn hook_references_sheet(hook: &HookSource, target_sheet_id: &SheetId) -> bool {
     matches!(hook, HookSource::ColumnTitleValue { data_sheet_id, .. } if data_sheet_id == target_sheet_id)
@@ -38,6 +63,7 @@ pub(crate) fn remap_analysis_spec_for_conversion(
     spec: &mut AnalysisSpec,
     target_sheet_id: &SheetId,
     plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut err: Option<String> = None;
@@ -56,26 +82,89 @@ pub(crate) fn remap_analysis_spec_for_conversion(
         ));
     }
     let selected_is_empty = spec.selected_data_sets.is_empty();
-    match plan.map_selected_data_sets(&spec.selected_data_sets) {
-        Ok((new_sel, sel_note)) => {
-            spec.selected_data_sets = new_sel;
-            if let Some(note) = sel_note {
-                warnings.push(format!("Result sheet `{}`: {note}", spec.effective_title()));
+    let materialized_two_group_default = materialize_shifted_two_group_defaults(spec, plan, source_meta);
+    if !materialized_two_group_default {
+        match plan.map_selected_data_sets(&spec.selected_data_sets) {
+            Ok((new_sel, sel_note)) => {
+                spec.selected_data_sets = new_sel;
+                if let Some(note) = sel_note {
+                    warnings.push(format!("Result sheet `{}`: {note}", spec.effective_title()));
+                }
             }
-        }
-        Err(reason) => {
-            spec.selected_data_sets = vec![plan.oob_index()];
-            if err.is_none() {
-                err = Some(reason);
+            Err(reason) => {
+                spec.selected_data_sets = vec![plan.oob_index()];
+                if err.is_none() {
+                    err = Some(reason);
+                }
             }
         }
     }
-    remap_analysis_kind_columns(&mut spec.kind, plan, selected_is_empty, &mut err);
+    remap_analysis_kind_columns(&mut spec.kind, plan, source_meta, selected_is_empty, &mut err);
     if let Some(reason) = err {
         spec.selected_data_sets = vec![plan.oob_index()];
         return Err(reason);
     }
     Ok(())
+}
+
+const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -> bool {
+    use curvebook_doc::TwoGroupMethod;
+    match method {
+        TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. } => true,
+        TwoGroupMethod::UnpairedT
+        | TwoGroupMethod::WelchT
+        | TwoGroupMethod::PairedT
+        | TwoGroupMethod::RatioPairedT
+        | TwoGroupMethod::LognormalUnpairedT
+        | TwoGroupMethod::LognormalWelchT
+        | TwoGroupMethod::MannWhitneyU
+        | TwoGroupMethod::BrunnerMunzel
+        | TwoGroupMethod::WilcoxonSignedRank
+        | TwoGroupMethod::KolmogorovSmirnov
+        | TwoGroupMethod::PairedSignTest
+        | TwoGroupMethod::ShiftFunction
+        | TwoGroupMethod::YuenT
+        | TwoGroupMethod::PairedYuenT => false,
+    }
+}
+
+/// When a wide `TwoGroupComparison` has an empty `selected_data_sets` (which implicitly selects
+/// the first 1 or 2 data columns) and a column edit shifts those columns, materialize the mapped
+/// column indices so the test keeps comparing the original groups (`CB-1644`).
+fn materialize_shifted_two_group_defaults(spec: &mut AnalysisSpec, plan: &ConversionColPlan, source_meta: &SourceRemapMeta) -> bool {
+    if !spec.selected_data_sets.is_empty() || plan.x_injected_at_col0 {
+        return false;
+    }
+    let AnalysisKind::TwoGroupComparison(tg) = &spec.kind else {
+        return false;
+    };
+    if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() {
+        return false;
+    }
+    let required = if two_group_method_is_one_sample(tg.method) { 1 } else { 2 };
+    let default_cols: Vec<usize> = match plan.target_table_kind {
+        TableKind::Column => {
+            if plan.cols.len() < required {
+                return false;
+            }
+            (0..required).collect()
+        }
+        TableKind::MultipleVariables => {
+            if source_meta.mv_numeric_cols.len() < required {
+                return false;
+            }
+            source_meta.mv_numeric_cols.iter().take(required).copied().collect()
+        }
+        _ => return false,
+    };
+    let Ok(mapped) = plan.map_col_list(&default_cols, "TwoGroupComparison default columns") else {
+        return false;
+    };
+    if mapped != default_cols && mapped.len() == required {
+        spec.selected_data_sets = mapped;
+        return true;
+    }
+    false
 }
 
 fn remap_hook_col_title(
@@ -306,7 +395,13 @@ fn remap_multivariate_kind_columns(spec: &mut MultivariateSpec, plan: &Conversio
     }
 }
 
-fn remap_analysis_kind_columns(kind: &mut AnalysisKind, plan: &ConversionColPlan, selected_is_empty: bool, err: &mut Option<String>) {
+fn remap_analysis_kind_columns(
+    kind: &mut AnalysisKind,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    selected_is_empty: bool,
+    err: &mut Option<String>,
+) {
     match kind {
         AnalysisKind::Transform(spec) => remap_transform_kind_columns(spec, plan, err),
         AnalysisKind::OneWayAnova(spec) => remap_multiplicity_columns(&mut spec.multiplicity, "OneWayAnova multiplicity columns", plan, err),
@@ -343,7 +438,38 @@ fn remap_analysis_kind_columns(kind: &mut AnalysisKind, plan: &ConversionColPlan
                 if let Some(f) = spec.formula.as_mut() {
                     remap_model_formula_columns(f, "FactorialAnova formula column", plan, err);
                 }
-            } else if spec.control_factor != Some(0) {
+            } else if !spec.three_way && plan.target_table_kind == TableKind::Grouped {
+                let old_cols = plan.cols.len();
+                let new_cols = plan.converted_col_count;
+                let radices = [source_meta.row_count.unwrap_or(0), old_cols];
+                let targets_col_factor = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &radices) == Some(1);
+                if targets_col_factor {
+                    remap_multiplicity_columns(&mut spec.multiplicity, "FactorialAnova multiplicity columns", plan, err);
+                }
+                if !spec.preselected_pairs.is_empty() && plan.preserves_cell_shape && old_cols > 0 {
+                    let mut remapped_pairs = Vec::with_capacity(spec.preselected_pairs.len());
+                    for &(a, b) in &spec.preselected_pairs {
+                        let map_cell = |flat: usize| -> Result<usize, String> {
+                            let row = flat / old_cols;
+                            let col = flat % old_cols;
+                            let new_col = plan.map_one(col, "FactorialAnova preselected_pairs")?;
+                            row.checked_mul(new_cols)
+                                .and_then(|base| base.checked_add(new_col))
+                                .ok_or_else(|| String::from("FactorialAnova preselected_pairs index overflow"))
+                        };
+                        match (map_cell(a), map_cell(b)) {
+                            (Ok(na), Ok(nb)) => remapped_pairs.push((na, nb)),
+                            (Err(reason), _) | (_, Err(reason)) => {
+                                if err.is_none() {
+                                    *err = Some(reason);
+                                }
+                                remapped_pairs.push((plan.oob_index(), plan.oob_index()));
+                            }
+                        }
+                    }
+                    spec.preselected_pairs = remapped_pairs;
+                }
+            } else if !spec.three_way && spec.control_factor != Some(0) {
                 remap_multiplicity_columns(&mut spec.multiplicity, "FactorialAnova multiplicity columns", plan, err);
             }
         }

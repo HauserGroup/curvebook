@@ -120,9 +120,9 @@ pub(super) fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_p
     let ps1_path = stage_dir.join("open_preview.ps1");
     curvebook_platform::write_atomic(&ps1_path, PS_OPEN_PREVIEW.as_bytes())
         .map_err(|err| format!("failed to stage PowerShell preview launcher: {err}"))?;
-    Ok(OsCommandCandidate {
-        program: String::from("powershell"),
-        args: vec![
+    Ok(OsCommandCandidate::from_args(
+        "powershell",
+        vec![
             String::from("-NoProfile"),
             String::from("-NonInteractive"),
             String::from("-ExecutionPolicy"),
@@ -132,7 +132,7 @@ pub(super) fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_p
             String::from("-PdfPath"),
             pdf_path.to_string_lossy().into_owned(),
         ],
-    })
+    ))
 }
 
 /// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open host print preview when enabled.
@@ -309,32 +309,73 @@ pub(super) fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) type XdgPortalAsyncLaunch = (OsAdapterStatus, std::thread::JoinHandle<Option<OsAdapterStatus>>);
 
+#[cfg(all(unix, not(target_os = "macos")))]
+fn launch_xdg_open_print_preview(stage_dir: &mut Option<StageDirGuard>, pdf_path: &std::path::Path, title: &str) -> Result<OsAdapterStatus, String> {
+    let candidate = OsCommandCandidate::from_args("xdg-open", vec![pdf_path.to_string_lossy().into_owned()]);
+    // Use `discard_output()` so detached viewers launched by `xdg-open` do not inherit captured
+    // pipes (preventing idle-timeout kills and post-close SIGPIPE).
+    match run_candidate_with_stdio(&candidate, None, ProcessBounds::default(), false)? {
+        CandidateOutcome::Completed(_output) => {
+            if let Some(guard) = stage_dir.as_mut() {
+                guard.disarm();
+            }
+            Ok(OsAdapterStatus::submitted(candidate.program, format!("opened print preview `{title}.pdf`")))
+        }
+        CandidateOutcome::NotFound => {
+            Ok(OsAdapterStatus::unavailable(candidate.program, format!("OS print preview launcher not found after staging `{title}.pdf`")))
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn launch_xdg_print_portal_async_with_fallback<A, F>(
+    mut adapter: A,
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+    fallback: F,
+) -> Result<Option<XdgPortalAsyncLaunch>, String>
+where
+    A: XdgPrintPortalAdapter + Send + 'static,
+    F: FnOnce(&mut Option<StageDirGuard>, &std::path::Path, &str) -> Option<OsAdapterStatus> + Send + 'static,
+{
+    let Some((actual_handle, predicted_path)) = initiate_xdg_print_portal_request(&mut adapter, pdf_path, title) else {
+        return Ok(None);
+    };
+    let owned_stage_dir = stage_dir.take();
+    let worker_pdf_path = pdf_path.to_path_buf();
+    let worker_title = title.to_owned();
+    let handle = std::thread::Builder::new()
+        .name(String::from("cb-xdg-print-portal"))
+        .spawn(move || {
+            // Keep the staged PDF directory alive until the portal finishes (or fallback disarms it).
+            let mut stage_guard = owned_stage_dir;
+            let portal_status = adapter
+                .await_response(&actual_handle, &predicted_path)
+                .and_then(|response_code| xdg_portal_status_from_response_code(response_code, &worker_title));
+            if let Some(status) = portal_status {
+                return Some(status);
+            }
+            fallback(&mut stage_guard, &worker_pdf_path, &worker_title)
+        })
+        .map_err(|err| format!("failed to spawn XDG print portal worker thread: {err}"))?;
+    let status = OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`"));
+    Ok(Some((status, handle)))
+}
+
 /// Submit the XDG Print Portal request and offload the blocking `Request.Response` wait onto a
 /// background worker thread so the main UI loop never freezes while the system print dialog is
 /// open.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn launch_xdg_print_portal_async_with<A: XdgPrintPortalAdapter + Send + 'static>(
-    mut adapter: A,
+    adapter: A,
     stage_dir: &mut Option<StageDirGuard>,
     pdf_path: &std::path::Path,
     title: &str,
 ) -> Result<Option<XdgPortalAsyncLaunch>, String> {
-    let Some((actual_handle, predicted_path)) = initiate_xdg_print_portal_request(&mut adapter, pdf_path, title) else {
-        return Ok(None);
-    };
-    let owned_stage_dir = stage_dir.take();
-    let worker_title = title.to_owned();
-    let handle = std::thread::Builder::new()
-        .name(String::from("cb-xdg-print-portal"))
-        .spawn(move || {
-            // Keep the staged PDF directory alive until the portal finishes, then clean up on drop.
-            let _stage_guard = owned_stage_dir;
-            let response_code = adapter.await_response(&actual_handle, &predicted_path)?;
-            xdg_portal_status_from_response_code(response_code, &worker_title)
-        })
-        .map_err(|err| format!("failed to spawn XDG print portal worker thread: {err}"))?;
-    let status = OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`"));
-    Ok(Some((status, handle)))
+    launch_xdg_print_portal_async_with_fallback(adapter, stage_dir, pdf_path, title, |guard, path, title| {
+        launch_xdg_open_print_preview(guard, path, title).ok()
+    })
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -386,12 +427,12 @@ fn open_os_print_dialog_impl(
     #[cfg(target_os = "macos")]
     let candidate = {
         let path_str = pdf_path.to_string_lossy().into_owned();
-        OsCommandCandidate { program: String::from("/usr/bin/open"), args: vec![String::from("-a"), String::from("Preview"), path_str] }
+        OsCommandCandidate::from_args("/usr/bin/open", vec![String::from("-a"), String::from("Preview"), path_str])
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let candidate = {
         let path_str = pdf_path.to_string_lossy().into_owned();
-        OsCommandCandidate { program: String::from("xdg-open"), args: vec![path_str] }
+        OsCommandCandidate::from_args("xdg-open", vec![path_str])
     };
     #[cfg(target_os = "windows")]
     let candidate = build_windows_preview_candidate(&stage_root, &pdf_path)?;
@@ -488,7 +529,7 @@ pub(super) fn os_print_candidates(printer: Option<&str>, copies: u16) -> Vec<OsC
         lp_args.push(String::from("-n"));
         lp_args.push(copies_str.clone());
     }
-    let lp = OsCommandCandidate { program: String::from("lp"), args: lp_args };
+    let lp = OsCommandCandidate::from_args("lp", lp_args);
 
     let mut lpr_args: Vec<String> = Vec::new();
     if let Some(p) = printer {
@@ -499,7 +540,7 @@ pub(super) fn os_print_candidates(printer: Option<&str>, copies: u16) -> Vec<OsC
         lpr_args.push(String::from("-#"));
         lpr_args.push(copies_str);
     }
-    let lpr = OsCommandCandidate { program: String::from("lpr"), args: lpr_args };
+    let lpr = OsCommandCandidate::from_args("lpr", lpr_args);
 
     #[cfg(target_os = "windows")]
     {

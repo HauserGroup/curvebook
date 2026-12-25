@@ -11,15 +11,131 @@ use crate::inspect::ZLayer;
 
 use super::super::{FrameInspectEntryInput, PendingUiIntents, UiIntent};
 use super::shared::{
-    AuxInlineTarget, MultiGridAuxState, MultiGridCtx, MultiGridFrameState, MultiGridGeom, ParsedInlineCell, parse_inline_cell_with_exclusion,
-    pending_commit_key, pressed_key_event_modifiers, push_select_x_if_needed, record_meta_if_enabled,
+    AuxInlineTarget, MultiGridAuxState, MultiGridCtx, MultiGridFrameState, MultiGridGeom, ParsedInlineCell, initial_edit_text_for_cell,
+    parse_inline_cell_with_exclusion, pending_commit_key, pressed_key_event_modifiers, push_select_x_if_needed, record_meta_if_enabled,
 };
 use super::shortcuts::{extract_multiline_or_tab_x_input, push_x_cell_text_paste_intents, step_cell_horiz};
-use super::{ColumnGridEguiState, GridInlineEditBuffer, GridInlineEditTarget};
+use super::{DataGridScrollTarget, GridInlineEditBuffer, GridInlineEditTarget};
 
-pub(super) fn begin_inline_edit(ui: &Ui, state: &mut ColumnGridEguiState, target: GridInlineEditTarget, initial: String) {
-    state.inline_edit = Some(GridInlineEditBuffer { target, draft: initial, focused_once: false });
+/// Commit any currently open standard or auxiliary inline edit on `fstate` before replacing it
+/// so a scrolled-away or interrupted edit never silently drops its draft (`CB-1825`).
+pub(super) fn flush_open_inline_edits(mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>) {
+    if let Some(prev) = fstate.state.inline_edit.take() {
+        commit_and_remember_draft(mctx, fstate, &prev);
+    }
+    if let Some((prev_target, prev_draft, _)) = fstate.aux.aux_edit.take() {
+        commit_aux_inline_edit(mctx.app, mctx.ds, fstate.aux, &prev_target, prev_draft, fstate.intents);
+    }
+}
+
+/// Emit the commit for `edit` and keep its draft, so a host that refuses the commit can reopen the
+/// editor with exactly what the user typed.
+fn commit_and_remember_draft(mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, edit: &GridInlineEditBuffer) {
+    commit_standard_inline_edit(mctx.app, mctx.ds, edit.target, edit.draft.clone(), fstate.intents);
+    fstate.state.last_committed_edit = Some(edit.clone());
+}
+
+/// Scroll position that shows the edited cell or title, or `None` when no scrolling can show it.
+fn scroll_target_for_standard(geom: &MultiGridGeom, target: &GridInlineEditTarget) -> Option<DataGridScrollTarget> {
+    match *target {
+        GridInlineEditTarget::Cell(c) => (c.row < geom.row_count && c.col < geom.col_count).then_some(DataGridScrollTarget::Cell(c)),
+        GridInlineEditTarget::ColumnTitle { col } => (col < geom.col_count).then_some(DataGridScrollTarget::ColumnTitle { col }),
+        GridInlineEditTarget::RowTitle { row } => (row < geom.row_count && geom.row_title_w > 0.0).then_some(DataGridScrollTarget::RowTitle { row }),
+    }
+}
+
+/// Auxiliary-editor counterpart of [`scroll_target_for_standard`].
+fn scroll_target_for_aux(geom: &MultiGridGeom, scroll_offset: Vec2, target: &AuxInlineTarget) -> Option<DataGridScrollTarget> {
+    const X_COL: usize = crate::egui_shell::sheet_find_bar::X_OR_TIME_COL_SENTINEL;
+    match *target {
+        AuxInlineTarget::XCell { row, subcol } => {
+            (row < geom.row_count && subcol < geom.x_subcols).then_some(DataGridScrollTarget::Cell(GridCellCoord::new(row, X_COL, subcol)))
+        }
+        AuxInlineTarget::XTitle { subcol } => (subcol < geom.x_subcols).then_some(DataGridScrollTarget::ColumnTitle { col: X_COL }),
+        AuxInlineTarget::SubcolumnTitle { col, subcol } => {
+            // Name the first fully visible row so that only the horizontal position changes.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let top_row = (scroll_offset.y / geom.row_h).ceil().max(0.0) as usize;
+            (col < geom.col_count && geom.h_tier2 > 0.0).then_some(DataGridScrollTarget::Cell(GridCellCoord::new(top_row, col, subcol)))
+        }
+    }
+}
+
+pub(super) fn begin_inline_edit(
+    ui: &Ui,
+    mctx: &MultiGridCtx<'_>,
+    fstate: &mut MultiGridFrameState<'_>,
+    target: GridInlineEditTarget,
+    initial: String,
+) {
+    flush_open_inline_edits(mctx, fstate);
+    fstate.state.last_committed_edit = None;
+    if !rect_for_standard_target(mctx.geom, fstate.state.scroll_offset_pt, &target).is_some_and(|r| r.is_positive())
+        && let Some(scroll_to) = scroll_target_for_standard(mctx.geom, &target)
+    {
+        fstate.state.scroll_to_target(scroll_to);
+    }
+    fstate.state.inline_edit = Some(GridInlineEditBuffer { target, draft: initial, focused_once: false });
     ui.ctx().request_repaint();
+}
+
+pub(super) fn begin_aux_inline_edit(
+    ui: &Ui,
+    mctx: &MultiGridCtx<'_>,
+    fstate: &mut MultiGridFrameState<'_>,
+    target: AuxInlineTarget,
+    initial: String,
+) {
+    flush_open_inline_edits(mctx, fstate);
+    let scroll_offset = fstate.state.scroll_offset_pt;
+    if !rect_for_aux_target(mctx.geom, scroll_offset, &target).is_some_and(|r| r.is_positive())
+        && let Some(scroll_to) = scroll_target_for_aux(mctx.geom, scroll_offset, &target)
+    {
+        fstate.state.scroll_to_target(scroll_to);
+    }
+    fstate.aux.aux_edit = Some((target, initial, true));
+    ui.ctx().request_repaint();
+}
+
+/// Extract any open standard or auxiliary (`XCell`/`XTitle`/`SubcolumnTitle`) data-grid inline
+/// edit into pending intents and close the editor cleanly (`CB-1831`).
+pub fn take_active_grid_inline_edit_intents(app: &mut UiApp, ctx: Option<&egui::Context>) -> PendingUiIntents {
+    let mut intents = PendingUiIntents::new();
+    if app.inline_editor.active {
+        let mut editor = std::mem::take(&mut app.inline_editor);
+        let commit_intent = editor.take_commit_intent(app);
+        app.inline_editor = editor;
+        app.grid.tool.editing_buffer = None;
+        if let Some(intent) = commit_intent {
+            intents.push_engine(intent.command_id, intent.params);
+        }
+    }
+    let Some(ds) = app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).cloned() else {
+        app.egui_views.column_grid.inline_edit = None;
+        return intents;
+    };
+    if let Some(edit) = app.egui_views.column_grid.inline_edit.take() {
+        commit_standard_inline_edit(app, &ds, edit.target, edit.draft, &mut intents);
+        if let Some(egui_ctx) = ctx {
+            egui_ctx.data_mut(|d| d.remove::<bool>(pending_commit_key(&ds.id)));
+        }
+    }
+    if let Some(egui_ctx) = ctx {
+        for pane_salt in ["primary", "secondary"] {
+            let aux_id = Id::unique(("r15_4_multi_grid_aux", pane_salt, ds.id.as_str()));
+            let aux_opt = egui_ctx.data(|d| d.get_temp::<MultiGridAuxState>(aux_id));
+            if let Some(mut aux) = aux_opt
+                && let Some((target, draft, _)) = aux.aux_edit.take()
+            {
+                commit_aux_inline_edit(app, &ds, &mut aux, &target, draft, &mut intents);
+                egui_ctx.data_mut(|d| {
+                    d.remove::<bool>(pending_aux_commit_key(&ds.id));
+                    d.insert_temp(aux_id, aux);
+                });
+            }
+        }
+    }
+    intents
 }
 
 fn pending_aux_commit_key(sheet_id: &curvebook_doc::SheetId) -> Id {
@@ -158,11 +274,34 @@ fn run_inline_editor_shell(
 
 fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, scroll_offset: Vec2) -> bool {
     let Some(mut edit) = fstate.state.inline_edit.take() else { return false };
-    let Some(rect) = rect_for_standard_target(mctx.geom, scroll_offset, &edit.target) else { return false };
-    if !rect.is_positive() {
-        fstate.state.inline_edit = Some(edit);
+    let rect_opt = rect_for_standard_target(mctx.geom, scroll_offset, &edit.target);
+    let Some(rect) = rect_opt.filter(|r| r.is_positive()) else {
+        if ui.ctx().will_discard() {
+            fstate.state.inline_edit = Some(edit);
+        } else if !edit.focused_once
+            && let Some(scroll_to) = scroll_target_for_standard(mctx.geom, &edit.target)
+        {
+            // The user has not seen this editor yet: bring it into view instead of committing the
+            // first keystroke on its own.
+            fstate.state.scroll_to_target(scroll_to);
+            fstate.state.inline_edit = Some(edit);
+            ui.ctx().request_repaint();
+        } else {
+            // Commit and close when the edited cell scrolls out of view so it neither blocks grid
+            // shortcuts nor loses its draft when another cell is edited (`CB-1825`).
+            let wid = match &edit.target {
+                GridInlineEditTarget::Cell(c) => format!("grid.cell.{}.{}.{}", c.row, c.col, c.subcol),
+                GridInlineEditTarget::ColumnTitle { col } => format!("grid.col_title.{col}"),
+                GridInlineEditTarget::RowTitle { row } => format!("grid.row_title.{row}"),
+            };
+            let te_id = ui.make_persistent_id(("multi_std_inline", mctx.ds.id.as_str(), &wid));
+            commit_and_remember_draft(mctx, fstate, &edit);
+            ui.data_mut(|d| d.remove::<bool>(pending_commit_key(&mctx.ds.id)));
+            ui.memory_mut(|m| m.surrender_focus(te_id));
+            ui.ctx().request_repaint();
+        }
         return false;
-    }
+    };
     let wid = match &edit.target {
         GridInlineEditTarget::Cell(c) => format!("grid.cell.{}.{}.{}", c.row, c.col, c.subcol),
         GridInlineEditTarget::ColumnTitle { col } => format!("grid.col_title.{col}"),
@@ -182,7 +321,7 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
     match run_inline_editor_shell(ui, mctx, fstate, spec, &mut edit.draft) {
         InlineEditOutcome::Cancel => true,
         InlineEditOutcome::Commit { enter, tab, retry_discard } => {
-            commit_standard_inline_edit(mctx.app, mctx.ds, edit.target, edit.draft.clone(), fstate.intents);
+            commit_and_remember_draft(mctx, fstate, &edit);
             if let GridInlineEditTarget::Cell(coord) = edit.target {
                 if let Some(mods) = enter
                     && mctx.geom.row_count > 0
@@ -219,11 +358,28 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
 
 fn render_aux_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, scroll_offset: Vec2) -> bool {
     let Some((target, mut draft, just_focused)) = fstate.aux.aux_edit.take() else { return false };
-    let Some(rect) = rect_for_aux_target(mctx.geom, scroll_offset, &target) else { return false };
-    if !rect.is_positive() {
-        fstate.aux.aux_edit = Some((target, draft, just_focused));
+    let rect_opt = rect_for_aux_target(mctx.geom, scroll_offset, &target);
+    let Some(rect) = rect_opt.filter(|r| r.is_positive()) else {
+        if ui.ctx().will_discard() {
+            fstate.aux.aux_edit = Some((target, draft, just_focused));
+        } else if just_focused && let Some(scroll_to) = scroll_target_for_aux(mctx.geom, scroll_offset, &target) {
+            fstate.state.scroll_to_target(scroll_to);
+            fstate.aux.aux_edit = Some((target, draft, just_focused));
+            ui.ctx().request_repaint();
+        } else {
+            let wid = match &target {
+                AuxInlineTarget::XCell { row, subcol } => format!("grid.xcell.{row}.{subcol}"),
+                AuxInlineTarget::XTitle { subcol } => format!("grid.x_title.{subcol}"),
+                AuxInlineTarget::SubcolumnTitle { col, subcol } => format!("grid.subcol_title.{col}.{subcol}"),
+            };
+            let te_id = ui.make_persistent_id(("multi_aux_inline", mctx.ds.id.as_str(), &wid));
+            commit_aux_inline_edit(mctx.app, mctx.ds, fstate.aux, &target, draft, fstate.intents);
+            ui.data_mut(|d| d.remove::<bool>(pending_aux_commit_key(&mctx.ds.id)));
+            ui.memory_mut(|m| m.surrender_focus(te_id));
+            ui.ctx().request_repaint();
+        }
         return false;
-    }
+    };
     let wid = match &target {
         AuxInlineTarget::XCell { row, subcol } => format!("grid.xcell.{row}.{subcol}"),
         AuxInlineTarget::XTitle { subcol } => format!("grid.x_title.{subcol}"),
@@ -386,8 +542,19 @@ fn current_subcolumn_title(arch: &curvebook_doc::TableArchetype, col: usize, sub
 pub fn commit_standard_inline_edit(app: &UiApp, ds: &DataSheet, target: GridInlineEditTarget, draft: String, intents: &mut PendingUiIntents) {
     match target {
         GridInlineEditTarget::Cell(coord) => {
-            let parsed = parse_inline_cell_with_exclusion(app, &draft, ds.column_parse_mode(coord.col));
-            if cell_value_matches_parsed(ds.cell(curvebook_doc::CellCoord::new(coord.row, coord.col, coord.subcol)), &parsed) {
+            let cur_cell = ds.cell(curvebook_doc::CellCoord::new(coord.row, coord.col, coord.subcol));
+            if draft == initial_edit_text_for_cell(cur_cell, &app.locale_preset) {
+                return;
+            }
+            let mode = ds.column_parse_mode(coord.col);
+            let mut parsed = parse_inline_cell_with_exclusion(app, &draft, mode);
+            if mode == curvebook_doc::CellParseMode::LiteralText
+                && cur_cell.is_some_and(|c| c.excluded)
+                && !matches!(parsed.value, serde_json::Value::Null)
+            {
+                parsed.excluded = true;
+            }
+            if cell_value_matches_parsed(cur_cell, &parsed) {
                 return;
             }
             intents.push_engine(
@@ -439,20 +606,23 @@ fn commit_aux_inline_edit(
             if draft.contains('\t') || draft.contains('\n') || draft.contains('\r') {
                 push_x_cell_text_paste_intents(app, ds, row, subcol, &draft, intents);
             } else {
-                let parsed = parse_inline_cell_with_exclusion(app, &draft, curvebook_doc::CellParseMode::Numeric);
-                if !cell_value_matches_parsed(ds.archetype.x_or_time_cell(row, subcol), &parsed) {
-                    intents.push_engine(
-                        "table.setXCells",
-                        json!({
-                            "sheet_id": ds.id.as_str(),
-                            "row": row,
-                            "subcol": subcol,
-                            "value": parsed.value,
-                            "excluded": parsed.excluded,
-                            "decimal_separator": app.locale_preset.decimal_separator.to_string(),
-                            "parse_asterisk_exclusion": false,
-                        }),
-                    );
+                let cur_cell = ds.archetype.x_or_time_cell(row, subcol);
+                if draft != initial_edit_text_for_cell(cur_cell, &app.locale_preset) {
+                    let parsed = parse_inline_cell_with_exclusion(app, &draft, curvebook_doc::CellParseMode::Numeric);
+                    if !cell_value_matches_parsed(cur_cell, &parsed) {
+                        intents.push_engine(
+                            "table.setXCells",
+                            json!({
+                                "sheet_id": ds.id.as_str(),
+                                "row": row,
+                                "subcol": subcol,
+                                "value": parsed.value,
+                                "excluded": parsed.excluded,
+                                "decimal_separator": app.locale_preset.decimal_separator.to_string(),
+                                "parse_asterisk_exclusion": false,
+                            }),
+                        );
+                    }
                 }
             }
             let selecting_y_grid = intents

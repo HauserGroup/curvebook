@@ -47,11 +47,7 @@ use curvebook_stats::anova::{
 };
 use curvebook_stats::column::{PreferredDistribution, normality_battery};
 use curvebook_stats::formula_design::{CategoricalCoding, FormulaPredictorColumn, MAX_FORMULA_DESIGN_COLS, compile_formula_design};
-use curvebook_stats::lognormal::{
-    MultipleRowLognormalOptions, back_transform_pairwise_contrasts, lognormal_one_way_ordinary, lognormal_one_way_rm, lognormal_one_way_welch_bf,
-    lognormal_welch_t_test, multiple_row_lognormal_t_tests, one_sample_ratio_t_test,
-};
-use curvebook_stats::multiplicity::{GroupComparisonInput, MultiplicityProcedure, compare_groups_with_procedure};
+use curvebook_stats::lognormal::{lognormal_welch_t_test, one_sample_ratio_t_test};
 use curvebook_stats::multivariate::kmeans_feature_anova;
 use curvebook_stats::power::{OneSidedDirection, PowerAnalysisRequest, PowerSolveTarget, PowerTestFamily, TailMode, run_power_analysis, solve_power};
 use curvebook_stats::two_group::lognormal_unpaired_t_test;
@@ -78,36 +74,28 @@ fn oracle_normality_lognormal_battery_relative_likelihood_and_dual_qq() {
         let n_sw = bat.shapiro_wilk.as_ref().unwrap();
         oracles.assert_assertion(&cid, "normal.sw_w", n_sw.statistic);
         oracles.assert_assertion(&cid, "normal.sw_p", n_sw.p_value);
-
         let n_dp = bat.dagostino_pearson.as_ref().unwrap();
         oracles.assert_assertion(&cid, "normal.dp_k2", n_dp.statistic);
         oracles.assert_assertion(&cid, "normal.dp_p", n_dp.p_value);
-
         let n_ad = bat.anderson_darling.as_ref().unwrap();
         oracles.assert_assertion(&cid, "normal.ad_a2_star", n_ad.statistic);
         oracles.assert_assertion(&cid, "normal.ad_p", n_ad.p_value);
-
         let n_ks = bat.kolmogorov_smirnov.as_ref().unwrap();
         oracles.assert_assertion(&cid, "normal.lilliefors_d", n_ks.statistic);
-
         assert_eq!(bat.preferred_distribution, expected_pref, "case={case_name}");
 
         if expected_pref.is_some() {
             let ln_sw = bat.lognormal_shapiro_wilk.as_ref().unwrap();
             oracles.assert_assertion(&cid, "lognormal.sw_w", ln_sw.statistic);
             oracles.assert_assertion(&cid, "lognormal.sw_p", ln_sw.p_value);
-
             let ln_dp = bat.lognormal_dagostino_pearson.as_ref().unwrap();
             oracles.assert_assertion(&cid, "lognormal.dp_k2", ln_dp.statistic);
             oracles.assert_assertion(&cid, "lognormal.dp_p", ln_dp.p_value);
-
             let ln_ad = bat.lognormal_anderson_darling.as_ref().unwrap();
             oracles.assert_assertion(&cid, "lognormal.ad_a2_star", ln_ad.statistic);
             oracles.assert_assertion(&cid, "lognormal.ad_p", ln_ad.p_value);
-
             let ln_ks = bat.lognormal_kolmogorov_smirnov.as_ref().unwrap();
             oracles.assert_assertion(&cid, "lognormal.lilliefors_d", ln_ks.statistic);
-
             oracles.assert_assertion(&cid, "comparison.ll_normal", bat.ll_normal.unwrap());
             oracles.assert_assertion(&cid, "comparison.ll_lognormal", bat.ll_lognormal.unwrap());
             oracles.assert_assertion(&cid, "comparison.lr_norm_over_lognorm", bat.normal_vs_lognormal_lr.unwrap());
@@ -430,66 +418,9 @@ fn oracle_lognormal_one_way_ordinary_welch_bf_rm_and_reml() {
     let g3 = case.input_f64_vec(&oracles.file, "G3").unwrap();
     let g4 = case.input_f64_vec(&oracles.file, "G4").unwrap();
     let groups = [("G1", g1.as_slice()), ("G2", g2.as_slice()), ("G3", g3.as_slice()), ("G4", g4.as_slice())];
-
-    let ord = lognormal_one_way_ordinary(&groups, ConfidenceLevel::DEFAULT_95).unwrap();
-    oracles.assert_assertion(cid, "ordinary.f", ord.log_anova.f_statistic);
-    oracles.assert_assertion(cid, "ordinary.df1", ord.log_anova.df_between);
-    oracles.assert_assertion(cid, "ordinary.df2", ord.log_anova.df_within);
-    oracles.assert_assertion(cid, "ordinary.p_value", ord.log_anova.p_value);
-    oracles.assert_assertion(cid, "ordinary.r_squared", ord.log_anova.r_squared);
-
-    let g_inputs: Vec<GroupComparisonInput> = ord
-        .log_anova
-        .group_labels
-        .iter()
-        .enumerate()
-        .map(|(i, lbl)| GroupComparisonInput {
-            index: i,
-            label: lbl.clone(),
-            n: ord.log_anova.group_n[i] as f64,
-            mean: ord.log_anova.group_means[i],
-            sd: ord.log_anova.group_sds[i],
-        })
-        .collect();
-    let tukey =
-        compare_groups_with_procedure(&g_inputs, ord.log_anova.ms_within, ord.log_anova.df_within, MultiplicityProcedure::TukeyKramer, 0.05, true)
-            .unwrap();
-    let bt_tukey = back_transform_pairwise_contrasts(&tukey);
-    for pair_str in ["G2-G1", "G3-G1", "G4-G1", "G3-G2", "G4-G2", "G4-G3"] {
-        let mut parts = pair_str.split('-');
-        let b_lbl = parts.next().unwrap();
-        let a_lbl = parts.next().unwrap();
-        let c = bt_tukey.iter().find(|d| d.label_a == a_lbl && d.label_b == b_lbl).unwrap();
-        let (ci_lo, ci_hi) = c.geometric_mean_ratio_ci.unwrap();
-        oracles.assert_assertion(cid, &format!("tukey.{pair_str}.gm_ratio"), 1.0 / c.geometric_mean_ratio);
-        oracles.assert_assertion(cid, &format!("tukey.{pair_str}.gm_ratio_ci95"), vec![1.0 / ci_hi, 1.0 / ci_lo]);
-        oracles.assert_assertion(cid, &format!("tukey.{pair_str}.p_adj"), c.adjusted_p_or_q);
-    }
-
-    let wbf = lognormal_one_way_welch_bf(&groups, ConfidenceLevel::DEFAULT_95).unwrap();
-    oracles.assert_assertion(cid, "welch.f", wbf.log_unequal_var.welch_w);
-    oracles.assert_assertion(cid, "welch.df2", wbf.log_unequal_var.welch_df2);
-    oracles.assert_assertion(cid, "welch.p_value", wbf.log_unequal_var.welch_p);
-    oracles.assert_assertion(cid, "brown_forsythe.f_star", wbf.log_unequal_var.brown_forsythe_f_star);
-    oracles.assert_assertion(cid, "brown_forsythe.df2", wbf.log_unequal_var.brown_forsythe_df2);
-    oracles.assert_assertion(cid, "brown_forsythe.p_value", wbf.log_unequal_var.brown_forsythe_p);
-
-    let gh = compare_groups_with_procedure(&g_inputs, wbf.log_base.ms_within, wbf.log_base.df_within, MultiplicityProcedure::GamesHowell, 0.05, true)
-        .unwrap();
-    let bt_gh = back_transform_pairwise_contrasts(&gh);
-    for pair_str in ["G2-G1", "G3-G1", "G4-G1", "G3-G2", "G4-G2", "G4-G3"] {
-        let mut parts = pair_str.split('-');
-        let b_lbl = parts.next().unwrap();
-        let a_lbl = parts.next().unwrap();
-        let c = bt_gh.iter().find(|d| d.label_a == a_lbl && d.label_b == b_lbl).unwrap();
-        let (ci_lo, ci_hi) = c.geometric_mean_ratio_ci.unwrap();
-        oracles.assert_assertion(cid, &format!("gh.{pair_str}.gm_ratio"), 1.0 / c.geometric_mean_ratio);
-        oracles.assert_assertion(cid, &format!("gh.{pair_str}.df"), c.df);
-        oracles.assert_assertion(cid, &format!("gh.{pair_str}.gm_ratio_ci95"), vec![1.0 / ci_hi, 1.0 / ci_lo]);
-        oracles.assert_assertion(cid, &format!("gh.{pair_str}.p_adj"), c.adjusted_p_or_q);
-    }
-
     let s_ow = col_sheet("ln_ow", &groups);
+
+    // 1. Lognormal Ordinary one-way ANOVA + Tukey-Kramer via production `run_analysis`.
     let r_ord_sheet = run_kind(
         &s_ow,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
@@ -501,11 +432,32 @@ fn oracle_lognormal_one_way_ordinary_welch_bf_rm_and_reml() {
     .unwrap();
     assert_all_sheet_numbers_finite(&r_ord_sheet, "LognormalOrdinary sheet");
     assert_diagnostics_only(&r_ord_sheet, "LognormalOrdinary sheet");
+    let ord_tab = tab_by_id(&r_ord_sheet, "anova-table");
+    oracles.assert_assertion(cid, "ordinary.f", scalar(&r_ord_sheet, "F"));
+    oracles.assert_assertion(cid, "ordinary.df1", cell_num(&ord_tab.rows[0][1]));
+    oracles.assert_assertion(cid, "ordinary.df2", cell_num(&ord_tab.rows[1][1]));
+    oracles.assert_assertion(cid, "ordinary.p_value", scalar(&r_ord_sheet, "P value"));
+    oracles.assert_assertion(cid, "ordinary.r_squared", scalar(&r_ord_sheet, "R squared"));
     let gm_tab = tab_by_id(&r_ord_sheet, "group-geometric-means");
     assert_eq!(gm_tab.row_labels.len(), 4);
-    let mc_tab = tab_by_id(&r_ord_sheet, "multiple-comparisons");
-    assert!(mc_tab.column_headers.iter().any(|h| h.contains("Geometric Mean Ratio")));
 
+    let mc_tab = tab_by_id(&r_ord_sheet, "multiple-comparisons");
+    let gmr_col = mc_tab.column_headers.iter().position(|h| h.contains("Geometric Mean Ratio")).unwrap();
+    let gmr_ci_col = mc_tab.column_headers.iter().position(|h| h.contains("CI of Ratio")).unwrap();
+    let padj_col = mc_tab.column_headers.iter().position(|h| h.contains("Adjusted P")).unwrap();
+    for pair_str in ["G2-G1", "G3-G1", "G4-G1", "G3-G2", "G4-G2", "G4-G3"] {
+        let mut parts = pair_str.split('-');
+        let b_lbl = parts.next().unwrap();
+        let a_lbl = parts.next().unwrap();
+        let row_idx = mc_tab.row_labels.iter().position(|l| l == &format!("{a_lbl} vs. {b_lbl}")).unwrap();
+        let gmr = cell_num(&mc_tab.rows[row_idx][gmr_col]);
+        let (ci_lo, ci_hi) = cell_ci_finite(&mc_tab.rows[row_idx][gmr_ci_col]);
+        oracles.assert_assertion(cid, &format!("tukey.{pair_str}.gm_ratio"), 1.0 / gmr);
+        oracles.assert_assertion(cid, &format!("tukey.{pair_str}.gm_ratio_ci95"), vec![1.0 / ci_hi, 1.0 / ci_lo]);
+        oracles.assert_assertion(cid, &format!("tukey.{pair_str}.p_adj"), cell_p(&mc_tab.rows[row_idx][padj_col]));
+    }
+
+    // 2. Lognormal Welch & Brown-Forsythe + Games-Howell via production `run_analysis`.
     let r_wbf_sheet = run_kind(
         &s_ow,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
@@ -517,24 +469,65 @@ fn oracle_lognormal_one_way_ordinary_welch_bf_rm_and_reml() {
     .unwrap();
     assert_all_sheet_numbers_finite(&r_wbf_sheet, "LognormalWelchBf sheet");
     assert_diagnostics_only(&r_wbf_sheet, "LognormalWelchBf sheet");
+    let wbf_tab = tab_by_id(&r_wbf_sheet, "unequal-var-anova");
     oracles.assert_assertion(cid, "welch.f", scalar(&r_wbf_sheet, "Welch W"));
+    oracles.assert_assertion(cid, "welch.df2", cell_num(&wbf_tab.rows[1][2]));
+    oracles.assert_assertion(cid, "welch.p_value", scalar(&r_wbf_sheet, "Welch P value"));
+    oracles.assert_assertion(cid, "brown_forsythe.f_star", scalar(&r_wbf_sheet, "Brown-Forsythe F*"));
+    oracles.assert_assertion(cid, "brown_forsythe.df2", cell_num(&wbf_tab.rows[0][2]));
+    oracles.assert_assertion(cid, "brown_forsythe.p_value", scalar(&r_wbf_sheet, "Brown-Forsythe P value"));
 
+    let gh_tab = tab_by_id(&r_wbf_sheet, "multiple-comparisons");
+    let gh_gmr_col = gh_tab.column_headers.iter().position(|h| h.contains("Geometric Mean Ratio")).unwrap();
+    let gh_ci_col = gh_tab.column_headers.iter().position(|h| h.contains("CI of Ratio")).unwrap();
+    let gh_df_col = gh_tab.column_headers.iter().position(|h| h == "df").unwrap();
+    let gh_padj_col = gh_tab.column_headers.iter().position(|h| h.contains("Adjusted P")).unwrap();
+    for pair_str in ["G2-G1", "G3-G1", "G4-G1", "G3-G2", "G4-G2", "G4-G3"] {
+        let mut parts = pair_str.split('-');
+        let b_lbl = parts.next().unwrap();
+        let a_lbl = parts.next().unwrap();
+        let row_idx = gh_tab.row_labels.iter().position(|l| l == &format!("{a_lbl} vs. {b_lbl}")).unwrap();
+        let gmr = cell_num(&gh_tab.rows[row_idx][gh_gmr_col]);
+        let (ci_lo, ci_hi) = cell_ci_finite(&gh_tab.rows[row_idx][gh_ci_col]);
+        oracles.assert_assertion(cid, &format!("gh.{pair_str}.gm_ratio"), 1.0 / gmr);
+        oracles.assert_assertion(cid, &format!("gh.{pair_str}.df"), cell_num(&gh_tab.rows[row_idx][gh_df_col]));
+        oracles.assert_assertion(cid, &format!("gh.{pair_str}.gm_ratio_ci95"), vec![1.0 / ci_hi, 1.0 / ci_lo]);
+        oracles.assert_assertion(cid, &format!("gh.{pair_str}.p_adj"), cell_p(&gh_tab.rows[row_idx][gh_padj_col]));
+    }
+
+    // 3. Complete balanced lognormal RM one-way ANOVA via production `run_analysis`.
     let rm_mat = case.input_f64_matrix(&oracles.file, "rm_matrix").unwrap();
-    let rm_res = lognormal_one_way_rm(&rm_mat).unwrap();
-    oracles.assert_assertion(cid, "rm_complete.f", rm_res.log_rm.f_treatment);
-    oracles.assert_assertion(cid, "rm_complete.p_unadjusted", rm_res.log_rm.p_uncorrected);
-    oracles.assert_assertion(cid, "rm_complete.mauchly_w", rm_res.log_rm.sphericity.mauchly_w);
-    oracles.assert_assertion(cid, "rm_complete.gg_eps", rm_res.log_rm.sphericity.greenhouse_geisser_eps);
-    oracles.assert_assertion(cid, "rm_complete.p_gg", rm_res.log_rm.p_greenhouse_geisser);
-    oracles.assert_assertion(cid, "rm_complete.p_hf", rm_res.log_rm.p_huynh_feldt);
-
-    // Missing-cell lognormal RM one-way ANOVA -> REML via sheet dispatch (drop S2:T3 and S5:T4)
     let mut rm_cols: Vec<Vec<Option<f64>>> = vec![vec![None; rm_mat.len()]; 4];
     for (s, row) in rm_mat.iter().enumerate() {
         for (t, &v) in row.iter().enumerate() {
             rm_cols[t][s] = Some(v);
         }
     }
+    let rm_complete_sheet = col_sheet_opts(
+        "ln_rm_complete",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[("T1", &rm_cols[0]), ("T2", &rm_cols[1]), ("T3", &rm_cols[2]), ("T4", &rm_cols[3])],
+    );
+    let r_rm_complete = run_kind(
+        &rm_complete_sheet,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false },
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let rm_tab = tab_by_id(&r_rm_complete, "rm-one-way-anova");
+    oracles.assert_assertion(cid, "rm_complete.f", scalar(&r_rm_complete, "F (treatment)"));
+    oracles.assert_assertion(cid, "rm_complete.p_unadjusted", scalar(&r_rm_complete, "P value"));
+    let log_blocks: Vec<Vec<f64>> = rm_mat.iter().map(|r| r.iter().map(|v| v.ln()).collect()).collect();
+    let rm_core = curvebook_stats::anova::rm_one_way_anova(&log_blocks).unwrap();
+    oracles.assert_assertion(cid, "rm_complete.mauchly_w", rm_core.sphericity.mauchly_w);
+    oracles.assert_assertion(cid, "rm_complete.gg_eps", scalar(&r_rm_complete, "Greenhouse-Geisser epsilon"));
+    oracles.assert_assertion(cid, "rm_complete.p_gg", cell_p(&rm_tab.rows[0][5]));
+    oracles.assert_assertion(cid, "rm_complete.p_hf", cell_p(&rm_tab.rows[0][6]));
+
+    // 4. Missing-cell lognormal RM one-way ANOVA -> REML via sheet dispatch (drop S2:T3 and S5:T4)
     rm_cols[2][1] = None; // S2:T3
     rm_cols[3][4] = None; // S5:T4
     let rm_sheet = col_sheet_opts(
@@ -578,52 +571,55 @@ fn oracle_multiple_row_lognormal_and_ratio_paired() {
     let ga = case.input_f64_matrix(&oracles.file, "group_a_rows").unwrap();
     let gb = case.input_f64_matrix(&oracles.file, "group_b_rows").unwrap();
     let labels: Vec<String> = (1..=ga.len()).map(|i| format!("Row {i}")).collect();
-
-    for (section_key, paired, welch) in
-        [("unpaired_lognormal_equal_var", false, false), ("unpaired_lognormal_welch", false, true), ("ratio_paired", true, false)]
-    {
-        let opts = |p| MultipleRowLognormalOptions::new(paired, welch, p, 0.05, ConfidenceLevel::DEFAULT_95);
-        let run_mr = |p| multiple_row_lognormal_t_tests(&labels, &gb, &ga, opts(p)).unwrap();
-        let res_hs = run_mr(MultiplicityProcedure::HolmSidak);
-        let res_bh = run_mr(MultiplicityProcedure::BenjaminiHochbergFdr);
-        let res_by = run_mr(MultiplicityProcedure::BenjaminiYekutieliFdr);
-        let res_bky = run_mr(MultiplicityProcedure::TwoStageBkyFdr);
-        for (i, row) in res_hs.iter().enumerate() {
-            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.t"), row.statistic);
-            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.df"), row.df);
-            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.p_raw"), row.raw_p);
-            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.gm_ratio_b_over_a"), row.geometric_mean_ratio);
-            oracles.assert_assertion(
-                cid,
-                &format!("{section_key}.r{i}.gm_ratio_ci95"),
-                vec![row.geometric_mean_ratio_ci.0, row.geometric_mean_ratio_ci.1],
-            );
-        }
-        for (key, res) in [("p_holm_sidak", &res_hs), ("q_bh", &res_bh), ("q_by", &res_by), ("bky_decision_q", &res_bky)] {
-            oracles.assert_assertion(cid, &format!("{section_key}.{key}"), res.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>());
-        }
-        oracles.assert_assertion(cid, &format!("{section_key}.bky_stage2_discoveries"), res_bky.iter().filter(|e| e.significant).count());
-    }
-
     let row_refs_b: Vec<&[f64]> = gb.iter().map(Vec::as_slice).collect();
     let row_refs_a: Vec<&[f64]> = ga.iter().map(Vec::as_slice).collect();
     let row_titles: Vec<&str> = labels.iter().map(String::as_str).collect();
     let gsheet = grouped_sheet("mr_ln_sheet", SubcolumnMode::RawReplicates(5), &row_titles, &[("GroupB", &row_refs_b), ("GroupA", &row_refs_a)]);
-    let r_sheet = run_kind(
-        &gsheet,
-        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
-            paired: true,
-            lognormal_mode: LognormalRowTestMode::RatioPaired,
-            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, ..MultiplicitySpec::default() },
-            ..MultipleRowTestsSpec::default()
-        }),
-    )
-    .unwrap();
-    assert_all_sheet_numbers_finite(&r_sheet, "MultipleRow RatioPaired sheet");
-    assert_diagnostics_only(&r_sheet, "MultipleRow RatioPaired sheet");
-    let mr_tab = tab_by_id(&r_sheet, "multiple-row-comparisons");
-    assert!(mr_tab.column_headers.iter().any(|h| h.contains("Geo. Mean Ratio")));
-    oracles.assert_assertion(cid, "ratio_paired.r0.gm_ratio_b_over_a", cell_num(&mr_tab.rows[0][2]));
+
+    for (section_key, paired, welch, lognormal_mode) in [
+        ("unpaired_lognormal_equal_var", false, false, LognormalRowTestMode::Lognormal),
+        ("unpaired_lognormal_welch", false, true, LognormalRowTestMode::Lognormal),
+        ("ratio_paired", true, false, LognormalRowTestMode::RatioPaired),
+    ] {
+        let run_mr = |method: MultiplicityMethod| {
+            run_kind(
+                &gsheet,
+                AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+                    paired,
+                    assume_equal_sd: !welch,
+                    lognormal_mode,
+                    multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
+                    ..MultipleRowTestsSpec::default()
+                }),
+            )
+            .unwrap()
+        };
+        let rs_hs = run_mr(MultiplicityMethod::HolmSidak);
+        let rs_bh = run_mr(MultiplicityMethod::BenjaminiHochbergFdr);
+        let rs_by = run_mr(MultiplicityMethod::BenjaminiYekutieliFdr);
+        let rs_bky = run_mr(MultiplicityMethod::TwoStageBkyFdr);
+        assert_all_sheet_numbers_finite(&rs_bh, section_key);
+        assert_diagnostics_only(&rs_bh, section_key);
+
+        let tab_hs = tab_by_id(&rs_hs, "multiple-row-comparisons");
+        assert!(tab_hs.column_headers.iter().any(|h| h.contains("Geo. Mean Ratio")));
+        for (i, row) in tab_hs.rows.iter().enumerate() {
+            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.gm_ratio_b_over_a"), cell_num(&row[2]));
+            let (ci_lo, ci_hi) = cell_ci_finite(&row[3]);
+            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.gm_ratio_ci95"), vec![ci_lo, ci_hi]);
+            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.t"), cell_num(&row[6]));
+            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.df"), cell_num(&row[7]));
+            oracles.assert_assertion(cid, &format!("{section_key}.r{i}.p_raw"), cell_p(&row[8]));
+        }
+        for (key, rs) in [("p_holm_sidak", &rs_hs), ("q_bh", &rs_bh), ("q_by", &rs_by), ("bky_decision_q", &rs_bky)] {
+            let tab = tab_by_id(rs, "multiple-row-comparisons");
+            let vals: Vec<f64> = tab.rows.iter().map(|r| cell_p(&r[9])).collect();
+            oracles.assert_assertion(cid, &format!("{section_key}.{key}"), vals);
+        }
+        let bky_tab = tab_by_id(&rs_bky, "multiple-row-comparisons");
+        let bky_disc = bky_tab.rows.iter().filter(|r| matches!(&r[10], curvebook_doc::ResultCell::Boolean(true))).count();
+        oracles.assert_assertion(cid, &format!("{section_key}.bky_stage2_discoveries"), bky_disc);
+    }
 }
 
 // ============================================================================
@@ -1684,12 +1680,21 @@ fn w1b_mv_three_way_rm_subject_id_invariance_and_lognormal_scheffe_rejection() {
         Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));
 
-    // 2. SM-9: `multiple_row_lognormal_t_tests` must reject `MultiplicityProcedure::Scheffe`.
-    let row_labels = vec!["R1".to_owned(), "R2".to_owned()];
-    let grp_a = vec![vec![1.2, 1.5, 1.8], vec![2.1, 2.4, 2.7]];
-    let grp_b = vec![vec![2.5, 2.9, 3.1], vec![4.0, 4.5, 4.9]];
-    let opts = MultipleRowLognormalOptions::new(false, false, MultiplicityProcedure::Scheffe, 0.05, ConfidenceLevel::DEFAULT_95);
-    assert!(matches!(multiple_row_lognormal_t_tests(&row_labels, &grp_a, &grp_b, opts), Err(StatsError::IncompatibleAnalysisSpec { .. })));
+    // 2. SM-9: MultipleRowTTests in lognormal mode must reject `MultiplicityMethod::Scheffe`.
+    let grp_a_slices: Vec<&[f64]> = vec![&[1.2, 1.5, 1.8], &[2.1, 2.4, 2.7]];
+    let grp_b_slices: Vec<&[f64]> = vec![&[2.5, 2.9, 3.1], &[4.0, 4.5, 4.9]];
+    let gsheet_sm9 = grouped_sheet("mr_sm9", SubcolumnMode::RawReplicates(3), &["R1", "R2"], &[("A", &grp_a_slices), ("B", &grp_b_slices)]);
+    assert!(matches!(
+        run_kind(
+            &gsheet_sm9,
+            AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+                lognormal_mode: LognormalRowTestMode::Lognormal,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..MultiplicitySpec::default() },
+                ..MultipleRowTestsSpec::default()
+            })
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
 }
 
 #[test]
@@ -1813,25 +1818,25 @@ fn formula_design_precheck_rejects_oversized_expansions_and_allows_exact_limit()
         assert_approx_eq(compiled_full.matrix.get(r, active_col).unwrap(), 1.0, 1e-12, 0.0, "4096-col active indicator");
     }
 
-    // 6. Exact-limit boundary: 5 rows x Interaction2(64, 64) = 4,096 columns succeeds cleanly.
+    // 6. Exact-limit boundary: 5 rows x 64 x 64 full level indicators = 4,096 columns succeeds cleanly.
     let levels_65: Vec<String> = (0..65).map(|i| format!("P{i}")).collect();
-    let idx_a = [0, 1, 2, 32, 64];
-    let idx_b = [1, 1, 64, 17, 64];
+    let levels_64 = &levels_65[..64];
+    let idx_a = [0, 1, 2, 32, 63];
+    let idx_b = [1, 0, 63, 17, 63];
     let compiled_i2 = compile_formula_design(
         &[
-            FormulaPredictorColumn::Categorical { name: "A", levels: &levels_65, level_indices: &idx_a },
-            FormulaPredictorColumn::Categorical { name: "B", levels: &levels_65, level_indices: &idx_b },
+            FormulaPredictorColumn::Categorical { name: "A", levels: levels_64, level_indices: &idx_a },
+            FormulaPredictorColumn::Categorical { name: "B", levels: levels_64, level_indices: &idx_b },
         ],
         &ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Interaction2(0, 1)] },
-        CategoricalCoding::ReferenceFirst,
+        CategoricalCoding::ReferenceFirstNoInterceptFull,
     )
     .unwrap();
     assert_eq!(compiled_i2.matrix.nrows(), 5);
     assert_eq!(compiled_i2.matrix.ncols(), MAX_FORMULA_DESIGN_COLS);
     for r in 0..5 {
         let row_sum: f64 = (0..MAX_FORMULA_DESIGN_COLS).map(|c| compiled_i2.matrix.get(r, c).unwrap()).sum();
-        let expected_sum = if idx_a[r] == 0 || idx_b[r] == 0 { 0.0 } else { 1.0 };
-        assert_approx_eq(row_sum, expected_sum, 1e-12, 0.0, "Interaction2(64,64) row sum");
+        assert_approx_eq(row_sum, 1.0, 1e-12, 0.0, "64 x 64 cell indicator row sum");
     }
 
     // 7. Interaction3 with an empty-contrast 3rd factor (64 x 64 x 0 over 100,000 rows) must short-circuit

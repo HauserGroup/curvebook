@@ -949,3 +949,91 @@ fn ar1_and_random_intercept_reml_preserve_kr_and_satterthwaite_at_extreme_scales
         }
     }
 }
+
+#[test]
+fn ar1_covariance_rejects_multiple_within_subject_factors() {
+    use curvebook_doc::{FactorialAnovaSpec, GroupedTable, RepeatedMeasuresDesign, ResidualCovariance, SubcolumnMode, ThreeWayColumnGrouping};
+    use curvebook_stats_core::error::StatsError;
+
+    let mut g2 = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 3).unwrap();
+    for r in 0..3 {
+        for c in 0..2 {
+            for s in 0..4 {
+                g2.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) + (c as f64) * 2.0 + (s as f64) * 0.5);
+            }
+        }
+    }
+    let sh2 = DataSheet::new("ar1-2w-both", "AR1 2-way Both", TableArchetype::Grouped(g2)).unwrap();
+    let err2 = run_kind(
+        &sh2,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
+            residual_covariance: ResidualCovariance::Ar1,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .expect_err("AR(1) must reject BothFactorsMatched 2-way RM");
+    assert!(matches!(err2, StatsError::IncompatibleAnalysisSpec { .. }), "got {err2:?}");
+
+    let mut g3 = GroupedTable::new(SubcolumnMode::RawReplicates(4), 4, 3).unwrap();
+    g3.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: String::from("Drug"),
+        factor_1_levels: [String::from("A"), String::from("B")],
+        factor_2_name: String::from("Dose"),
+        factor_2_levels: [String::from("Low"), String::from("High")],
+    });
+    for r in 0..3 {
+        for c in 0..4 {
+            for s in 0..4 {
+                g3.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) + (c as f64) + (s as f64) * 0.5);
+            }
+        }
+    }
+    let sh3 = DataSheet::new("ar1-3w-two", "AR1 3-way Two RM", TableArchetype::Grouped(g3)).unwrap();
+    let err3 = run_kind(
+        &sh3,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
+            three_way_rm_factors: Some([false, true, true]),
+            residual_covariance: ResidualCovariance::Ar1,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .expect_err("AR(1) must reject 3-way RM with >1 within-subject factor");
+    assert!(matches!(err3, StatsError::IncompatibleAnalysisSpec { .. }), "got {err3:?}");
+}
+
+#[test]
+fn rm_reml_unequal_group_sizes_reports_unbalanced_checklist() {
+    use curvebook_doc::{FactorialAnovaSpec, GroupedTable, RepeatedMeasuresDesign, ResidualCovariance, SubcolumnMode};
+
+    // Group A has 3 complete subjects, Group B has 5 complete subjects (unequal group sizes, no within-subject missingness).
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(5), 2, 3).unwrap();
+    g.data_sets[0].title = String::from("GroupA");
+    g.data_sets[1].title = String::from("GroupB");
+    for r in 0..3 {
+        for s in 0..3 {
+            g.data_sets[0].cells[r][s] = Cell::number(10.0 + (r as f64) * 1.5 + (s as f64) * 0.6);
+        }
+        for s in 0..5 {
+            g.data_sets[1].cells[r][s] = Cell::number(14.0 + (r as f64) * 1.8 + (s as f64) * 0.5);
+        }
+    }
+    let sh = DataSheet::new("rm-unbal-grp", "RM Unbalanced Groups", TableArchetype::Grouped(g)).unwrap();
+    let rs = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            residual_covariance: ResidualCovariance::CompoundSymmetry,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let cl = rs.checklist.iter().find(|c| c.assumption == "Cell balance & sums of squares").expect("Cell balance checklist item");
+    assert!(
+        !cl.explanation.contains("Balanced cell sizes"),
+        "unequal group sizes (3 vs 5 subjects) must not be labeled balanced: {}",
+        cl.explanation
+    );
+}

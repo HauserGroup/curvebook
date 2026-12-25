@@ -347,4 +347,21 @@ fn curve_calculus_validates_parametric_summary_y_and_populates_observation_accou
     assert_eq!(acc.ignored_non_numeric_cells, 1);
     assert_eq!(acc.omitted_excluded, 1);
     assert_eq!(acc.omitted_non_numeric, 1);
+
+    // CB-1549: 10 X values in triplicate with 1 replicate excluded -> 29 observations analyzed, 1 omitted_excluded.
+    let mut xy_trip = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 10).unwrap();
+    for r in 0..10 {
+        xy_trip.set_x_cell(r, Cell::number(r as f64)).unwrap();
+        for s in 0..3 {
+            xy_trip.data_sets[0].cells[r][s] = Cell::number(((r + 1) * (r + 1)) as f64 + s as f64 * 0.1);
+        }
+    }
+    xy_trip.data_sets[0].cells[5][2].excluded = true;
+    let trip_sheet = DataSheet::new("calc-trip", "Calc Trip", TableArchetype::Xy(xy_trip)).unwrap();
+    let an_trip = AnalysisSpec::new("an-calc-trip", trip_sheet.id.clone(), AnalysisKind::CurveCalculus(spec)).unwrap();
+    let res_trip = execute_curve_calculus_cancellable(&trip_sheet, &an_trip, &spec, &ctx, None).unwrap();
+    let acc_trip = res_trip.observation_accounting.expect("triplicate observation_accounting");
+    assert_eq!(acc_trip.analyzed, 29);
+    assert_eq!(acc_trip.excluded_cells, 1);
+    assert_eq!(acc_trip.omitted_excluded, 1);
 }

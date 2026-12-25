@@ -468,6 +468,14 @@ fn format_screenshot_result(raw: Value) -> Result<ToolCallResult, ToolCallError>
     let meta_val = Value::Object(metadata);
     let meta_text = serde_json::to_string_pretty(&meta_val).unwrap_or_default();
 
+    let saved_to_path = obj.get("path").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty());
+
+    // `CB-1669`: when `path` was requested and written to disk, skip the inline byte limit and
+    // return the file path + metadata cleanly without failing on a large inline base64 payload.
+    if saved_to_path {
+        return Ok(ToolCallResult { content: vec![ContentBlock::Text { text: meta_text }], is_error: false, structured_content: Some(meta_val) });
+    }
+
     if let Some(data) = b64_opt {
         let estimated_raw_bytes = data.trim().len().div_ceil(4).saturating_mul(3);
         if estimated_raw_bytes > MAX_INLINE_EXPORT_BYTES {
@@ -492,12 +500,6 @@ fn format_screenshot_result(raw: Value) -> Result<ToolCallResult, ToolCallError>
             return Ok(errors::result_from_payload(&payload));
         }
         return Ok(result);
-    }
-
-    // When the live backend wrote the PNG directly to `path` and omitted inline base64 to respect
-    // the 16 MiB control-frame budget (`AUD-13-12`), return metadata cleanly without failing.
-    if obj.get("path").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty()) {
-        return Ok(ToolCallResult { content: vec![ContentBlock::Text { text: meta_text }], is_error: false, structured_content: Some(meta_val) });
     }
 
     Ok(errors::result_from_payload(

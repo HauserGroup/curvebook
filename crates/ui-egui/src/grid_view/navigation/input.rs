@@ -22,7 +22,7 @@ pub(super) fn single_step(row: usize, flat_col: usize, total_rows: usize, total_
     }
 }
 
-pub(super) fn jump_boundary_step(
+pub(crate) fn jump_boundary_step(
     sheet: &DataSheet,
     row: usize,
     flat_col: usize,
@@ -86,6 +86,91 @@ pub(crate) struct TypeTextXCellInput<'a> {
     pub(crate) commit_enter: bool,
 }
 
+/// Engine commands, in order, that paste multi-line or multi-column text at an X/Time cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct XPastePlan {
+    /// Commands to run as one undo step; the last one is always `table.setXCells`.
+    pub commands: Vec<(&'static str, Value)>,
+    /// Whether columns to the right of X spill into the Y data sets.
+    pub multi_col_spill: bool,
+}
+
+/// Plan a paste of `text` with its top-left token at X/Time cell `(x_row, x_subcol)` of `ds`:
+/// add the rows the X values need, spill further columns into Y, then write the X values.
+///
+/// # Errors
+/// Returns an error when the text is larger than 16 MiB or would reach past `MAX_ROWS`.
+pub fn plan_x_column_paste(
+    ds: &DataSheet,
+    x_row: usize,
+    x_subcol: usize,
+    text: &str,
+    preset: &crate::i18n::LocalePreset,
+) -> Result<XPastePlan, curvebook_engine::EngineError> {
+    const MAX_X_PASTE_BYTES: usize = 16 * 1024 * 1024;
+    let too_large = |msg: String| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::BadInput, msg);
+    if text.len() > MAX_X_PASTE_BYTES {
+        return Err(too_large(format!("X-column paste payload ({} bytes) exceeds maximum allowed size ({MAX_X_PASTE_BYTES} bytes)", text.len())));
+    }
+    let reached_row = x_row.saturating_add(text.lines().count());
+    if reached_row > curvebook_doc::MAX_ROWS {
+        return Err(too_large(format!("X-column paste would reach row {reached_row} exceeding MAX_ROWS ({})", curvebook_doc::MAX_ROWS)));
+    }
+    let x_subcol_count = match &ds.archetype {
+        TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
+        _ => 1,
+    };
+    let avail_x_cols = x_subcol_count.saturating_sub(x_subcol);
+    let mut x_values: Vec<(usize, usize, Value)> = Vec::new();
+    let mut y_lines = Vec::new();
+    let mut multi_col_spill = false;
+    for (dr, line) in text.lines().enumerate() {
+        let mut tokens = line.split('\t');
+        for (dc, token) in tokens.by_ref().take(avail_x_cols).enumerate() {
+            x_values.push((x_row + dr, x_subcol + dc, parse_grid_scalar_value(token, preset)));
+        }
+        let rest: Vec<&str> = tokens.collect();
+        multi_col_spill |= !rest.is_empty();
+        y_lines.push(rest.join("\t"));
+    }
+
+    let sheet_id = ds.id.as_str();
+    let decimal_separator = if preset.decimal_separator == ',' { "," } else { "." };
+    let mut commands = Vec::new();
+    let row_count = ds.archetype.row_count();
+    let rows_needed = x_values.iter().filter(|(_, _, value)| !value.is_null()).map(|(row, _, _)| row + 1).max().unwrap_or(0);
+    if rows_needed > row_count {
+        commands.push(("table.insertRows", json!({ "sheet_id": sheet_id, "count": rows_needed - row_count })));
+    }
+    if multi_col_spill {
+        commands.push((
+            "table.paste",
+            json!({
+                "sheet_id": sheet_id,
+                "text": y_lines.join("\n"),
+                "start_row": x_row,
+                "start_col": 0,
+                "start_subcol": 0,
+                "delimiter": "\t",
+                "decimal_separator": decimal_separator,
+            }),
+        ));
+    }
+    // Blank X values below the last row have nothing to clear.
+    let rows_available = row_count.max(rows_needed);
+    let edits: Vec<Value> = x_values
+        .into_iter()
+        .filter(|(row, _, _)| *row < rows_available)
+        .map(|(row, subcol, value)| json!({ "row": row, "subcol": subcol, "value": value, "decimal_separator": decimal_separator }))
+        .collect();
+    commands.push(if edits.is_empty() {
+        ("table.setXCells", json!({ "sheet_id": sheet_id, "start_row": x_row, "subcol": x_subcol, "values": [] }))
+    } else {
+        ("table.setXCells", json!({ "sheet_id": sheet_id, "edits": edits }))
+    });
+    Ok(XPastePlan { commands, multi_col_spill })
+}
+
 /// Paste delimited/scalar text starting at `(x_row, x_subcol)` in the active X/Time column,
 /// spilling multi-column TSV into Y columns atomically on failure.
 pub(crate) fn paste_text_into_active_x_cell(
@@ -129,96 +214,30 @@ pub(crate) fn apply_type_text_to_x_cell(app: &mut crate::UiApp, input: TypeTextX
     }
 
     if text.contains('\n') || text.contains('\t') {
-        const MAX_X_PASTE_BYTES: usize = 16 * 1024 * 1024;
-        if text.len() > MAX_X_PASTE_BYTES {
+        let Some(ds) = app.document().data_sheet(sheet_id) else {
             return Err(curvebook_engine::EngineError::with_code(
-                curvebook_doc::ErrorCode::BadInput,
-                format!("X-column paste payload ({} bytes) exceeds maximum allowed size ({MAX_X_PASTE_BYTES} bytes)", text.len()),
+                curvebook_doc::ErrorCode::NotFound,
+                format!("data sheet `{}` not found", sheet_id.as_str()),
             ));
-        }
-        let line_count = text.lines().count();
-        if x_row.saturating_add(line_count) > curvebook_doc::MAX_ROWS {
-            return Err(curvebook_engine::EngineError::with_code(
-                curvebook_doc::ErrorCode::BadInput,
-                format!("X-column paste would reach row {} exceeding MAX_ROWS ({})", x_row.saturating_add(line_count), curvebook_doc::MAX_ROWS),
-            ));
-        }
-        let preset = app.locale_preset.clone();
-        let x_subcol_count = app.document().data_sheet(sheet_id).map_or(1, |ds| match &ds.archetype {
-            TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
-            _ => 1,
-        });
-        let avail_x_cols = x_subcol_count.saturating_sub(x_subcol);
-        let mut x_edits = Vec::new();
-        let mut y_lines = Vec::new();
-        let mut has_y_cols = false;
-
-        for (dr, line) in text.lines().enumerate() {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let cols: Vec<&str> = line.split('\t').collect();
-            for (dc, token) in cols.iter().take(avail_x_cols).enumerate() {
-                x_edits.push(json!({
-                    "row": x_row + dr,
-                    "subcol": x_subcol + dc,
-                    "value": parse_grid_scalar_value(token, &preset),
-                    "decimal_separator": preset.decimal_separator.to_string(),
-                }));
+        };
+        let XPastePlan { commands, multi_col_spill } = plan_x_column_paste(ds, x_row, x_subcol, text, &app.locale_preset)?;
+        let payload = app.execute_atomic_group(|app| {
+            let mut payload = Value::Null;
+            for (command_id, params) in commands {
+                payload = app.execute_command(command_id, params)?.payload;
             }
-            if cols.len() > avail_x_cols {
-                has_y_cols = true;
-                y_lines.push(cols[avail_x_cols..].join("\t"));
-            } else {
-                y_lines.push(String::new());
-            }
-        }
-
-        let dec = if preset.decimal_separator == ',' { "," } else { "." };
-        let out = app.execute_atomic_group(|app| {
-            if has_y_cols {
-                let _ = app.execute_command(
-                    "table.paste",
-                    json!({
-                        "sheet_id": sheet_id.as_str(),
-                        "text": y_lines.join("\n"),
-                        "start_row": x_row,
-                        "start_col": 0,
-                        "start_subcol": 0,
-                        "delimiter": "\t",
-                        "decimal_separator": dec,
-                    }),
-                )?;
-            }
-
-            if x_edits.is_empty() {
-                app.execute_command(
-                    "table.setXCells",
-                    json!({
-                        "sheet_id": sheet_id.as_str(),
-                        "start_row": x_row,
-                        "subcol": x_subcol,
-                        "values": [],
-                    }),
-                )
-            } else {
-                app.execute_command(
-                    "table.setXCells",
-                    json!({
-                        "sheet_id": sheet_id.as_str(),
-                        "edits": x_edits,
-                    }),
-                )
-            }
+            Ok::<_, curvebook_engine::EngineError>(payload)
         })?;
         app.grid.select_x_cell_for_sheet(sheet_id, x_row, x_subcol);
         app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(json!({
             "pasted": true,
             "x_col": true,
-            "multi_col_spill": has_y_cols,
+            "multi_col_spill": multi_col_spill,
             "sheet_id": sheet_id.as_str(),
             "row": x_row,
             "subcol": x_subcol,
-            "payload": out.payload,
+            "payload": payload,
         }));
     }
 
@@ -389,6 +408,11 @@ fn prepare_clear_selected_cells(ds: &DataSheet, grid: &GridViewState) -> ClearSe
                 return ClearSelectionPlan::LinkBlocked;
             }
         }
+        GridClipboardTarget::Ranges(ranges) => {
+            if ranges.iter().any(|range| first_overlapping_linked_cell(ds, *range)) {
+                return ClearSelectionPlan::LinkBlocked;
+            }
+        }
         GridClipboardTarget::Cells(coords) => {
             if coords.iter().any(|coord| linked_region_for_cell_subcol(ds, coord.row, coord.col, coord.subcol).is_some()) {
                 return ClearSelectionPlan::LinkBlocked;
@@ -532,5 +556,43 @@ mod tests {
             },
         );
         assert!(err.is_err(), "multi-line X paste exceeding MAX_ROWS must fail before allocating");
+    }
+
+    fn paste_into_x(app: &mut crate::UiApp, x_row: usize, text: &str) {
+        let sheet_id = SheetId::new("xy-1");
+        apply_type_text_to_x_cell(
+            app,
+            TypeTextXCellInput { sheet_id: &sheet_id, wid: None, x_row, x_subcol: 0, text, clear_existing: true, commit_enter: false },
+        )
+        .expect("paste into X");
+    }
+
+    fn xy_app(rows: usize) -> crate::UiApp {
+        let mut doc = ProjectDocument::new("X Paste").unwrap();
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, rows).unwrap())).unwrap()).unwrap();
+        crate::UiApp::from_session(Session::from_document(doc))
+    }
+
+    fn x_values(app: &crate::UiApp) -> Vec<Option<f64>> {
+        let ds = app.document().data_sheet(&SheetId::new("xy-1")).unwrap();
+        (0..ds.archetype.row_count()).map(|r| ds.x_or_time_cell(r, 0).and_then(curvebook_doc::Cell::active_number)).collect()
+    }
+
+    #[test]
+    fn x_only_paste_longer_than_the_table_adds_rows() {
+        let mut app = xy_app(4);
+        paste_into_x(&mut app, 0, "1\n2\n3\n4\n5\n");
+        assert_eq!(x_values(&app), (1..=5).map(|v| Some(f64::from(v))).collect::<Vec<_>>());
+        app.execute_command("edit.undo", serde_json::json!({})).unwrap();
+        assert_eq!(x_values(&app), vec![None; 4], "one undo removes the whole paste");
+    }
+
+    #[test]
+    fn x_and_y_paste_longer_than_the_table_adds_rows() {
+        let mut app = xy_app(2);
+        paste_into_x(&mut app, 1, "1\t10\n2\t20\n3\t30");
+        assert_eq!(x_values(&app), vec![None, Some(1.0), Some(2.0), Some(3.0)]);
+        let ds = app.document().data_sheet(&SheetId::new("xy-1")).unwrap();
+        assert_eq!(ds.cell(CellCoord::new(3, 0, 0)).and_then(curvebook_doc::Cell::active_number), Some(30.0));
     }
 }

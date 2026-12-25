@@ -101,10 +101,17 @@ pub enum NavigatorTreeNode {
     Sheet(SheetId),
 }
 
+/// Edge of the hovered navigator row where a dragged sheet will land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropEdge {
+    Above,
+    Below,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DragDropOutcome {
     None,
-    ReorderCandidate { section: SheetSection, target_index: usize },
+    ReorderCandidate { section: SheetSection, target_index: usize, edge: DropEdge },
     RetargetCompatible,
     RetargetIncompatible,
 }
@@ -449,11 +456,7 @@ pub(super) fn handle_navigator_keyboard(
 ) {
     let tree_item_has_egui_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
     let blocked_by_text_input = ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus;
-    if !ctx_in.enabled
-        || blocked_by_text_input
-        || !(ctx_in.focused || state.nav_pointer_hovered || tree_item_has_egui_focus)
-        || visible_nodes.is_empty()
-    {
+    if !ctx_in.enabled || blocked_by_text_input || !(ctx_in.focused || tree_item_has_egui_focus) || visible_nodes.is_empty() {
         return;
     }
     let down = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowDown);

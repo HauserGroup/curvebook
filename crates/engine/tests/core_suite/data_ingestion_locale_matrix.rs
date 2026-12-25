@@ -378,10 +378,16 @@ fn ingestion_matrix_typed_edit_clipboard_import_csv_and_paste_link_equivalence()
                 }
                 Locale::EnUs => {
                     // `table.setCell` passes `thousands_separator = None` when `decimal_separator == '.'`,
-                    // so `"1,234.56"` is stored as text instead of `1234.56` (unlike `de-DE` where `.`
-                    // thousands are stripped). Tracked as a strict xfail under CB-125 so the suite
-                    // turns red the moment `en-US` typed-edit thousands parsing is unified.
-                    assert_strict_xfail(XfailEntry::new("CB-125", "table.setCell en-US comma thousands separator parsing"), || res);
+                    // so single-comma `"10,000"` stays text while multi-group / decimal-bearing tokens
+                    // parse as numbers. Tracked under CB-1956 with exact present-value checks so any
+                    // other corruption fails immediately and the suite turns red once fixed.
+                    let snap = snapshot_column_sheet(ds(&s, "typed"));
+                    assert_eq!(snap.cells[0][1], Cell::number(1234.56));
+                    assert_eq!(snap.cells[1][1], Cell::text("10,000"));
+                    assert_eq!(snap.cells[3][0], Cell::number(1234.5));
+                    assert_eq!(snap.cells[3][1], Cell::number(-2500.25));
+                    assert_eq!(snap.cells[5][3], Cell::number(1_000_000.0));
+                    assert_strict_xfail(XfailEntry::new("CB-1956", "table.setCell en-US comma thousands separator parsing"), || res);
                 }
             }
         }
@@ -637,8 +643,8 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
         let snap = snapshot_column_sheet(ds(&s, "tidy-col"));
         // `table.importTidyLong` sets `thousands_separator: None`, so thousands-grouped values
         // (`1,234.56` in en-US, `1.234,56` in de-DE) are not parsed as numbers.
-        // Narrow the CB-125 strict xfail probe exclusively to the thousands-grouped cells so
-        // any unrelated cell regression fails immediately as a hard assertion.
+        // Narrow the CB-1956 strict xfail probe exclusively to the thousands-grouped cells and pin
+        // their exact present values so any other regression fails immediately as a hard assertion.
         const THOUSANDS_CELLS: &[(usize, usize)] = &[(0, 1), (1, 1), (2, 0), (2, 1), (3, 1)];
         assert_eq!(snap.headers, expected_headers, "tidy-long [{tag}] headers must match +/-/=/@");
         assert_eq!(snap.cells.len(), expected_cells.len(), "tidy-long [{tag}] row count mismatch");
@@ -650,7 +656,23 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
                 }
             }
         }
-        assert_strict_xfail(XfailEntry::new("CB-125", "table.importTidyLong thousands separator parsing"), || {
+        match locale {
+            Locale::EnUs => {
+                assert_eq!(snap.cells[0][1], Cell::number(1234.56));
+                assert_eq!(snap.cells[1][1], Cell::text("10,000"));
+                assert_eq!(snap.cells[2][0], Cell::number(1234.5));
+                assert_eq!(snap.cells[2][1], Cell::number(-2500.25));
+                assert_eq!(snap.cells[3][1], Cell::number(1_000_000.0));
+            }
+            Locale::DeDe => {
+                assert_eq!(snap.cells[0][1], Cell::number(1234.56));
+                assert_eq!(snap.cells[1][1], Cell::number(10.0));
+                assert_eq!(snap.cells[2][0], Cell::number(1234.5));
+                assert_eq!(snap.cells[2][1], Cell::number(-2500.25));
+                assert_eq!(snap.cells[3][1], Cell::number(1_000_000.0));
+            }
+        }
+        assert_strict_xfail(XfailEntry::new("CB-1956", "table.importTidyLong thousands separator parsing"), || {
             for &(r, c) in THOUSANDS_CELLS {
                 if !cells_equal(&snap.cells[r][c], &expected_cells[r][c]) {
                     return Err(format!(
@@ -661,9 +683,10 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
             }
             Ok(())
         });
-        // `pivot_tidy_to_column` aligns paired observations on identical row indices (CB-115 / R30.6),
-        // but does not copy `replicate_col` labels into `ColumnTable.row_titles`.
-        assert_strict_xfail(XfailEntry::new("CB-115", "table.importTidyLong populate ColumnTable.row_titles from replicate_col"), || {
+        // `pivot_tidy_to_column` aligns paired observations on identical row indices (R30.6),
+        // but does not copy `replicate_col` labels into `ColumnTable.row_titles` (`CB-1956`).
+        assert_eq!(snap.subjects, vec!["", "", "", ""], "tidy-long [{tag}] expected blank row_titles, got {:?}", snap.subjects);
+        assert_strict_xfail(XfailEntry::new("CB-1956", "table.importTidyLong populate ColumnTable.row_titles from replicate_col"), || {
             if snap.subjects == expected_subjects.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>() {
                 Ok(())
             } else {
@@ -911,20 +934,12 @@ fn ingestion_matrix_cb125_locale_disambiguation_across_paths() {
             json!({ "sheet_id": "c", "path": path.to_string_lossy(), "archetype": "Column", "delimiter": delim, "decimal_separator": locale.decimal_sep(), "has_header": true }),
         );
         let snap_c = snapshot_column_sheet(ds(&s_csv, "c"));
-        let csv_check = if cells_equal(&snap_c.cells[0][0], &Cell::number(exp_a)) && cells_equal(&snap_c.cells[1][0], &Cell::number(exp_b)) {
-            Ok(())
-        } else {
-            Err(format!("importCsv [{tag}] got ({:?}, {:?}), expected ({exp_a}, {exp_b})", snap_c.cells[0][0], snap_c.cells[1][0]))
-        };
-        match locale {
-            Locale::EnUs => csv_check.unwrap_or_else(|e| panic!("{e}")),
-            Locale::DeDe => {
-                // `table.importCsv` only adopts `thousands_separator` from `CsvOptions::detect(&text)`;
-                // when `100.000` / `1.234` outnumber `0,5`, detection picks dot decimal so explicit
-                // `decimal_separator: ","` falls back to `thousands_separator = None` and parses `100.000` as `100.0`.
-                assert_strict_xfail(XfailEntry::new("CB-125", "table.importCsv [de-DE] explicit decimal_separator=',' with 100.000"), || csv_check);
-            }
-        }
+        assert!(
+            cells_equal(&snap_c.cells[0][0], &Cell::number(exp_a)) && cells_equal(&snap_c.cells[1][0], &Cell::number(exp_b)),
+            "importCsv [{tag}] got ({:?}, {:?}), expected ({exp_a}, {exp_b})",
+            snap_c.cells[0][0],
+            snap_c.cells[1][0]
+        );
 
         let mut s_link = Session::new();
         ok_cmd(&mut s_link, "sheet.createData", json!({ "sheet_id": "l", "title": "L", "kind": "column", "cols": 1, "rows": 3 }));

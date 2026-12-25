@@ -7,9 +7,9 @@ use serde_json::json;
 
 use crate::i18n::tr;
 use crate::modal_predicates::{
-    ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled,
-    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method, r2_trimmed_or_robust_raw_allowed,
-    source_table_shape,
+    ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed_for_selection, r1_sphericity_or_reml_control,
+    r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method,
+    r2_trimmed_or_robust_raw_allowed, source_table_shape,
 };
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
@@ -26,8 +26,9 @@ pub(super) fn render_tab_experimental_design(
 ) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
+    let selected_cols = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
     let assume_en = r2_assume_gaussian_allowed(rc.doc, src_id);
-    let paired_en = r1_paired_or_matched_allowed(rc.doc, src_id);
+    let paired_en = r1_paired_or_matched_allowed_for_selection(rc.doc, src_id, selected_cols);
 
     let wide = form.ui.available_width() >= 500.0;
     if wide {
@@ -374,14 +375,10 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     } else {
         r1_sphericity_or_reml_control(parametric_rm)
     };
-    let gg_checked = matches!(
-        rc.anova.method,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true }
-    );
-    let assume_sph_checked = matches!(
-        rc.anova.method,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-    ) && !reml_active;
+    let is_rm_method = matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. });
+    let eff_sphericity = rc.anova.effective_sphericity_correction();
+    let gg_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
+    let assume_sph_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::None && !reml_active;
 
     form.section_title_with_tooltip(
         "Repeated-Measures Sphericity & Mixed-Effects REML",
@@ -396,8 +393,8 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
     }
-    if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", assume_sph_checked, &sph_en) && gg_checked {
-        intents.push(UiIntent::StatParams(StatParamsIntent::ToggleGeisserGreenhouse));
+    if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", assume_sph_checked, &sph_en) && !assume_sph_checked {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SetGeisserGreenhouse { enabled: false }));
     }
     if form.modal_checkbox_with_definition(
         "edit.rm.mixed_effects_reml",

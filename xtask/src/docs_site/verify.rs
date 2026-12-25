@@ -369,6 +369,10 @@ fn check_unrendered_markup(rel_path: &str, text: &str) -> Result<(), String> {
     if let Some(m) = ["[!NOTE]", "[!TIP]", "[!IMPORTANT]", "[!WARNING]", "[!CAUTION]"].into_iter().find(|m| text.contains(m)) {
         return Err(format!("{rel_path}: unrendered GitHub callout marker `{m}` leaked outside <code>/<pre>"));
     }
+    let lower = text.to_ascii_lowercase();
+    if let Some(m) = ["&lt;details", "&lt;/details&gt;", "&lt;summary", "&lt;/summary&gt;"].into_iter().find(|m| lower.contains(m)) {
+        return Err(format!("{rel_path}: unrendered HTML tag `{m}` leaked outside <code>/<pre>"));
+    }
     Ok(())
 }
 

@@ -394,3 +394,32 @@ fn gaussian_kde_profile_survives_subnormal_and_near_overflow_scales() {
         }
     }
 }
+
+#[test]
+fn bca_median_is_sign_symmetric_and_handles_boundary_ties_while_rejecting_constant() {
+    let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2000, seed: 42 };
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // CB-1604: Symmetric data 1..=9 and its negation must produce mirror-image BCa CIs.
+    let pos: Vec<f64> = (1..=9).map(|i| i as f64).collect();
+    let neg: Vec<f64> = pos.iter().map(|&v| -v).collect();
+    let ci_pos = bootstrap_one_sample_median(&pos, conf, spec).expect("BCa median on 1..=9");
+    let ci_neg = bootstrap_one_sample_median(&neg, conf, spec).expect("BCa median on -(1..=9)");
+    assert!((ci_pos.lower + ci_neg.upper).abs() < 1e-12, "sign-flip asymmetry: pos={ci_pos:?}, neg={ci_neg:?}");
+    assert!((ci_pos.upper + ci_neg.lower).abs() < 1e-12, "sign-flip asymmetry: pos={ci_pos:?}, neg={ci_neg:?}");
+    // For symmetric 1..=9 around median 5, the interval must also be centered near 5.
+    assert!(((ci_pos.lower + ci_pos.upper) * 0.5 - 5.0).abs() <= 0.5, "lopsided median CI on symmetric 1..=9: [{}, {}]", ci_pos.lower, ci_pos.upper);
+
+    // CB-1604: Median equal to minimum (1,1,1,1,5,6,7) has non-constant bootstrap distribution and must succeed.
+    let boundary = [1.0, 1.0, 1.0, 1.0, 5.0, 6.0, 7.0];
+    let neg_boundary: Vec<f64> = boundary.iter().map(|&v| -v).collect();
+    let ci_b = bootstrap_one_sample_median(&boundary, conf, spec).expect("BCa median when median equals min");
+    let ci_nb = bootstrap_one_sample_median(&neg_boundary, conf, spec).expect("BCa median on negated boundary");
+    assert!(ci_b.lower >= 1.0 && ci_b.upper <= 7.0 && ci_b.lower <= ci_b.upper);
+    assert!((ci_b.lower + ci_nb.upper).abs() < 1e-12 && (ci_b.upper + ci_nb.lower).abs() < 1e-12);
+
+    // Truly constant data still returns ZeroVariance.
+    let constant = [3.0, 3.0, 3.0, 3.0, 3.0];
+    let err = bootstrap_one_sample_median(&constant, conf, spec).expect_err("constant data must return ZeroVariance");
+    assert!(matches!(err, StatsError::ZeroVariance { .. }));
+}

@@ -6,7 +6,6 @@
 
 use crate::prelude::*;
 use curvebook_format::{CsvOptions, import_csv_to_datasheet};
-use curvebook_tools::grid::parse_tsv_clipboard_for_sheet;
 use curvebook_ui_egui::egui_shell::color32_to_rgba8;
 use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditTarget, commit_standard_inline_edit};
 use curvebook_ui_egui::egui_shell::ui_kit::placeholder_text_color;
@@ -141,13 +140,8 @@ fn inline_edit_paste_and_import_never_coerce_text_or_categorical_columns() -> Te
         ensure(stored == &expected, format!("numeric inline edit row {r} `{raw}` expected {expected:?}, got {stored:?}"))?;
     }
 
-    // 2. Clipboard TSV paste via `table.paste` AND `parse_tsv_clipboard_for_sheet` across mixed roles.
+    // 2. Clipboard TSV paste via `table.paste` across mixed roles.
     let paste_tsv = "MARCH1\tNa\t1e2\nOCT4\tNA\t45.6*\nSEPT2\tN/A\t*12.5\n2024-01-02\tnan\tNA\n*tag\t1e2\t1.5\n*tag\t*tag\t3.0";
-    let ds_snap = app.document().data_sheet(&sid).unwrap().clone();
-    let parsed_clip = parse_tsv_clipboard_for_sheet(&ds_snap, 0, paste_tsv, '.', true).map_err(|e| e.to_string())?;
-    ensure(parsed_clip[0] == vec![Cell::text("MARCH1"), Cell::text("Na"), Cell::number(100.0)], format!("clip row 0: {:?}", parsed_clip[0]))?;
-    ensure(parsed_clip[1] == vec![Cell::text("OCT4"), Cell::text("NA"), Cell::excluded_number(45.6)], format!("clip row 1: {:?}", parsed_clip[1]))?;
-    ensure(parsed_clip[5] == vec![Cell::text("*tag"), Cell::text("*tag"), Cell::number(3.0)], format!("clip row 5: {:?}", parsed_clip[5]))?;
 
     exec(
         &mut app,
@@ -547,10 +541,9 @@ fn switching_mv_role_to_continuous_reparses_numeric_text_without_coercing_tokens
 }
 
 #[test]
+#[ignore = "manual screenshot capture helper; set CURVEBOOK_R36_8_DUMP_DIR and run with -- --ignored (CB-1979)"]
 fn capture_data_table_integrity_screenshots_when_env_set() -> Result<(), Box<dyn std::error::Error>> {
-    let Ok(out_dir) = std::env::var("CURVEBOOK_R36_8_DUMP_DIR") else {
-        return Ok(());
-    };
+    let out_dir = std::env::var("CURVEBOOK_R36_8_DUMP_DIR").map_err(|_| "set CURVEBOOK_R36_8_DUMP_DIR when running manual screenshot capture")?;
     let dir = std::path::PathBuf::from(out_dir);
     std::fs::create_dir_all(&dir)?;
 
@@ -571,5 +564,86 @@ fn capture_data_table_integrity_screenshots_when_env_set() -> Result<(), Box<dyn
         let (col_png, _, _) = app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
         std::fs::write(dir.join(format!("col_{slug}.png")), col_png)?;
     }
+    Ok(())
+}
+
+#[test]
+fn display_decimals_stay_per_column_and_inline_edit_flushes_before_commands_cb1811_cb1831() -> TestRes {
+    let mut app = UiApp::new();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-a", "title": "A", "kind": "column", "cols": 2, "rows": 2, "auto_graph": false }))?;
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-b", "title": "B", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }))?;
+    exec(&mut app, "table.setCell", json!({ "sheet_id": "ds-a", "row": 0, "col": 0, "value": 1.23456 }))?;
+    exec(&mut app, "table.setCell", json!({ "sheet_id": "ds-a", "row": 0, "col": 1, "value": 9.87654 }))?;
+    exec(&mut app, "table.setCell", json!({ "sheet_id": "ds-b", "row": 0, "col": 0, "value": 4.56789 }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-a" }))?;
+    // Set display decimals ONLY on column 0 of ds-a.
+    exec(&mut app, "table.setDisplayDecimals", json!({ "sheet_id": "ds-a", "col": 0, "decimals": 2 }))?;
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.state_mut().views.trailing_collapsed_rail = false;
+    // Select col 0 -> inspector reports 2 decimals.
+    driver.state_mut().app.grid.select_single_for_sheet(&SheetId::new("ds-a"), GridCellCoord::new(0, 0, 0));
+    driver.run_settled();
+    ensure(driver.state().views.trailing_studio.table_decimals == Some(2), "col 0 must show 2 decimals")?;
+
+    // Switch to col 1 -> inspector must revert to Auto (None), NOT inherit 2 (`CB-1811`).
+    driver.state_mut().app.grid.select_single_for_sheet(&SheetId::new("ds-a"), GridCellCoord::new(0, 1, 0));
+    driver.run_settled();
+    ensure(driver.state().views.trailing_studio.table_decimals.is_none(), "col 1 must stay Auto (None)")?;
+
+    // Switch to table B -> must also be Auto (None).
+    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "ds-b" }))?;
+    driver.state_mut().app.grid.select_single_for_sheet(&SheetId::new("ds-b"), GridCellCoord::new(0, 0, 0));
+    driver.run_settled();
+    ensure(driver.state().views.trailing_studio.table_decimals.is_none(), "table B must stay Auto (None)")?;
+
+    // Active egui grid inline edit is flushed by `take_active_grid_inline_edit_intents` (`CB-1831`).
+    driver.state_mut().app.egui_views.column_grid.inline_edit = Some(curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer {
+        target: curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget::Cell(GridCellCoord::new(1, 0, 0)),
+        draft: String::from("42.25"),
+        focused_once: true,
+    });
+    let mut intents = curvebook_ui_egui::egui_shell::data_grid::take_active_grid_inline_edit_intents(&mut driver.state_mut().app, None);
+    let _ = intents.commit_all_if_settled(&mut driver.state_mut().app, false);
+    let ds_b = driver.state().app.document().data_sheet(&SheetId::new("ds-b")).ok_or("missing ds-b")?;
+    ensure(
+        ds_b.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()) == Some(42.25),
+        "flushing active grid inline edit must commit typed value to document",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn plate_blank_toggle_keeps_hand_assigned_roles_and_never_auto_blanks_row_a_cb1833_cb1834() -> TestRes {
+    let app = UiApp::new();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.state_mut().intents.push_ui("ui.import.reshape.open", json!({ "mode": "plate_96" }));
+    let _ = commit_shell_intents(&mut driver);
+
+    // Assign custom hand-edited roles with zero Blank wells.
+    let custom_roles: Vec<serde_json::Value> = (0..96)
+        .map(|idx| json!({ "role": "treatment", "group_name": format!("Drug{}", idx / 12), "dilution_x": (idx % 12 + 1) as f64, "replicate": 1 }))
+        .collect();
+    driver.state_mut().app.grid.import_reshape.plate_roles = custom_roles.clone();
+    sync_app_to_driver(&mut driver);
+
+    // Ticking "Subtract blank well mean" must preserve all 96 custom roles and surface a status error (`CB-1833`).
+    driver.click_widget_id("import.subtract_blank_mean")?;
+    let ir = &driver.state().app.grid.import_reshape;
+    ensure(ir.subtract_blank_mean, "subtract_blank_mean must be toggled on")?;
+    ensure(ir.plate_roles == custom_roles, "ticking subtract_blank_mean must preserve hand-assigned plate_roles")?;
+    ensure(
+        matches!(ir.plate_status_message, Some((curvebook_ui_egui::import_state::PlateStatusKind::Error, ref msg)) if msg.contains("Blank")),
+        format!("expected warning/error asking for Blank wells, got {:?}", ir.plate_status_message),
+    )?;
+
+    // Pasting plate values while `subtract_blank_mean == true` and roles uninitialized must NOT mark row A as Blank (`CB-1834`).
+    driver.state_mut().app.grid.import_reshape.plate_roles.clear();
+    let vals = (1..=96).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+    driver.state_mut().intents.push(UiIntent::SetImportReshapePlateValuesText { text: vals, ensure_default_roles: true });
+    let _ = commit_shell_intents(&mut driver);
+    let roles_after = &driver.state().app.grid.import_reshape.plate_roles;
+    ensure(roles_after.len() == 96, "expected 96 initialized roles")?;
+    ensure(!roles_after.iter().any(|r| r.as_str() == Some("Blank")), "default plate initialization must never silently assign Row A as Blank")?;
     Ok(())
 }

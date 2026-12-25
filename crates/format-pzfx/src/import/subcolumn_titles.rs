@@ -39,6 +39,22 @@ impl ParsedSubColumnTitles {
         self.by_subcol = (0..subcols).map(|s| by_col.iter().map(|col| col.get(s).cloned().unwrap_or_default()).collect()).collect();
     }
 
+    /// Give each Y column its shared titles, whose `+Error` / `Lower` hints decide the subcolumn order.
+    pub(super) fn fill_missing_titles(&self, parsed_y: &mut [ParsedYColumn], expected_subcols: usize) {
+        for (c_idx, col) in parsed_y.iter_mut().enumerate() {
+            col.sub_titles.resize(col.sub_titles.len().max(expected_subcols), None);
+            for (s_idx, slot) in col.sub_titles.iter_mut().enumerate() {
+                if slot.as_deref().is_none_or(str::is_empty) {
+                    *slot = self.title_for(c_idx, s_idx).map(str::to_owned);
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_per_column(&self) -> bool {
+        self.own_set
+    }
+
     pub(super) fn title_for(&self, col_idx: usize, subcol_idx: usize) -> Option<&str> {
         let row = self.by_subcol.get(subcol_idx)?;
         let title = if self.own_set { row.get(col_idx) } else { row.first() }?;

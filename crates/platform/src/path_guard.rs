@@ -289,6 +289,23 @@ impl WorkdirGuard {
     }
 
     /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
+    /// returning both the post-write [`FileFingerprint`] and any post-rename durability warning
+    /// (`CB-1661`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_outcome(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.write_atomic_guarded_outcome(&rel, bytes, guard)
+    }
+
+    /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
     /// invoking `before_rename` after staging and before the anchored rename.
     ///
     /// # Errors
@@ -306,6 +323,26 @@ impl WorkdirGuard {
     {
         let rel = self.relative_path(raw_path)?;
         self.root_dir.write_atomic_guarded_with_hook(&rel, bytes, guard, before_rename)
+    }
+
+    /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
+    /// invoking `before_rename` and returning [`crate::fs::AtomicWriteOutcome`] (`CB-1661`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_with_hook_outcome<F>(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+        before_rename: F,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError>
+    where
+        F: FnOnce(&Path) -> Result<(), std::io::Error>,
+    {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.write_atomic_guarded_with_hook_outcome(&rel, bytes, guard, before_rename)
     }
 }
 

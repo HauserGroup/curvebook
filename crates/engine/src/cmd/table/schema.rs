@@ -266,19 +266,26 @@ pub(super) fn resolve_decimal_char(
     Ok('.')
 }
 
-pub(super) fn infer_decimal_char(sample_text: &str, delimiter: char) -> char {
+pub(super) fn infer_number_separators_for_delimiter(sample_text: &str, delimiter: char) -> (char, Option<char>) {
     if delimiter == '\t' {
-        return CsvOptions::detect_tsv(sample_text).decimal_separator;
+        let detected = CsvOptions::detect_tsv(sample_text);
+        return (detected.decimal_separator, detected.thousands_separator);
     }
     if delimiter == ',' {
-        return '.';
+        let detected = CsvOptions::detect(sample_text);
+        let thousands = (detected.delimiter == ',' && detected.decimal_separator == '.').then_some(detected.thousands_separator).flatten();
+        return ('.', thousands);
     }
     let detected = CsvOptions::detect(sample_text);
     if detected.delimiter == delimiter {
-        return detected.decimal_separator;
+        return (detected.decimal_separator, detected.thousands_separator);
     }
-    let tokens: Vec<&str> = sample_text.lines().take(32).flat_map(|line| line.split(delimiter)).collect();
-    curvebook_doc::infer_number_separators(tokens, delimiter).0
+    let tokens: Vec<&str> = sample_text.lines().take(32).flat_map(|line| line.split(delimiter)).map(|tok| tok.trim().trim_matches('"')).collect();
+    curvebook_doc::infer_number_separators(tokens, delimiter)
+}
+
+pub(super) fn infer_decimal_char(sample_text: &str, delimiter: char) -> char {
+    infer_number_separators_for_delimiter(sample_text, delimiter).0
 }
 
 pub(super) fn parse_placement_mode(raw: &str) -> Result<PlacementMode, EngineError> {

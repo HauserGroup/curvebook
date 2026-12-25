@@ -1,6 +1,6 @@
 //! Reshape preview computation, tidy-long pivoting, filtering, unstacking, and row predicates.
 
-use curvebook_doc::{Cell, CellValue, ImportFilterSpec, TableKind, default_column_label, infer_number_separators};
+use curvebook_doc::{Cell, CellValue, ImportFilterSpec, TableKind, default_column_label, resolve_delimited_number_separators};
 use curvebook_format::{CsvOptions, collapse_merged_header_rows, parse_delimited_records};
 use curvebook_transform::{TargetArchetypeKind, pivot_tidy_long_to_datasheet};
 
@@ -77,8 +77,9 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
     } else {
         Vec::new()
     };
-    let (_, detected_thousands) = infer_number_separators(records.iter().flatten().map(String::as_str), delim);
-    let thousands_sep = crate::i18n::effective_thousands_separator(dec, detected_thousands);
+    let resolved_sep = resolve_delimited_number_separators(records.iter().flatten().map(String::as_str), delim, dec);
+    let eff_dec = resolved_sep.decimal_separator;
+    let thousands_sep = resolved_sep.thousands_separator;
     let target_ds = state
         .target_existing_sheet
         .then(|| state.target_sheet_id.as_ref().or(app.document().active_sheet_id.as_ref()).and_then(|id| app.document().data_sheet(id)))
@@ -105,7 +106,7 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
                 } else {
                     curvebook_doc::CellParseMode::Numeric
                 };
-                Cell::parse_import_token_with_mode(tok, dec, thousands_sep, state.filter.parse_asterisk_exclusions, mode)
+                Cell::parse_import_token_with_mode(tok, eff_dec, thousands_sep, state.filter.parse_asterisk_exclusions, mode)
             })
             .collect();
         raw_data_rows.push(raw_cols);

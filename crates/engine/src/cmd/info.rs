@@ -129,17 +129,16 @@ pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParam
         Some(ctx.cancelled),
         &mut session.recalc_fingerprints,
     )?;
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "info.setConstant",
         "updated info constant",
         json!({
             "sheet_id": info_id.as_str(),
             "name": name,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(link_warnings))
+    );
+    recalc.attach_to_outcome(&mut outcome, link_warnings);
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -195,18 +194,17 @@ pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstan
         &mut session.recalc_fingerprints,
     )?;
 
-    Ok(CommandOutcome {
-        command_id: String::from("info.removeConstant"),
-        mutated: true,
-        message: String::from("removed info constant"),
-        payload: json!({
+    let mut outcome = CommandOutcome::mutated(
+        "info.removeConstant",
+        "removed info constant",
+        json!({
             "sheet_id": info_id.as_str(),
             "name": name,
             "removed": true,
-            "recalculated_sheets": recalc.recalculated_sheets,
         }),
-        warnings: link_warnings,
-    })
+    );
+    recalc.attach_to_outcome(&mut outcome, link_warnings);
+    Ok(outcome)
 }
 
 /// Registered command specifications for the `info` group.

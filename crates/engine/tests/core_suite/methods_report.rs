@@ -177,7 +177,7 @@ fn t_test_and_anova_reports_all_formats_and_preserve_stored_numbers() {
             tex.contains("\\section*{")
                 && tex.contains("\\subsection*{Statistical and Mathematical Methods}")
                 && tex.contains("95\\%")
-                && tex.contains("exact P values")
+                && tex.contains("confidence intervals and P values")
                 && !tex.contains("$p < \\alpha$")
                 && tex.contains("\\begin{tabular}")
         );
@@ -335,7 +335,7 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
         "$\\ge 0.1$",
         "$\\le 10$",
         "95\\%",
-        "exact P values",
+        "confidence intervals and P values",
         "IC50\\_Project \\& 100\\% \\$Test\\$",
         "Dose\\_Response\\_100\\% \\& \\$Assay\\$",
     ] {
@@ -1242,7 +1242,7 @@ fn power_analysis_effective_info_values_and_spec_description() {
                 && rep.contains("target power = 0.95")
                 && !rep.contains("alpha = 0.05")
                 && !rep.contains("target power = 0.8")
-                && !rep.contains("confidence intervals and exact P values"),
+                && !rep.contains("confidence intervals and P values"),
             "unexpected power report ({fmt:?}):\n{rep}"
         );
     }
@@ -1994,14 +1994,14 @@ fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
     let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
     tbl.data_sets[0].title = String::from("Tied");
     tbl.data_sets[1].title = String::from("Other");
-    for (r, (&a, &b)) in [1.0, 1.0, 1.0, 1.0, 5.0].iter().zip([2.0, 2.5, 3.0, 3.5, 4.0].iter()).enumerate() {
+    for (r, (&a, &b)) in [1.0, 1.0, 1.0, 1.0, 1.0].iter().zip([2.0, 2.5, 3.0, 3.5, 4.0].iter()).enumerate() {
         tbl.data_sets[0].cells[r][0] = Cell::number(a);
         tbl.data_sets[1].cells[r][0] = Cell::number(b);
     }
     let ds = DataSheet::new("col-gate", "Gating", TableArchetype::Column(tbl)).unwrap();
     let mut session = session_with("Methods Gate", vec![ds]);
 
-    // Descriptive bootstrap on single heavily-tied column where BCa fails: must not claim CIs "were computed".
+    // Descriptive bootstrap on single constant column where BCa fails (`ZeroVariance`): must not claim CIs "were computed".
     session
         .execute(
             "analysis.run",
@@ -2286,7 +2286,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     res_tr.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_tr);
     let rep_tr = generate_methods_report(&doc, &SheetId::new("res-tr"), ReportFormat::PlainText).unwrap();
-    assert!(!rep_tr.contains("confidence intervals and exact P values"), "Transform FullReport must omit CIs/P values:\n{rep_tr}");
+    assert!(!rep_tr.contains("confidence intervals and P values"), "Transform FullReport must omit CIs/P values:\n{rep_tr}");
 
     let mut robust_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     robust_spec.method = FitMethod::RobustCauchy;
@@ -2295,7 +2295,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     res_rob.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_rob);
     let rep_rob = generate_methods_report(&doc, &SheetId::new("res-rob"), ReportFormat::PlainText).unwrap();
-    assert!(!rep_rob.contains("confidence intervals and exact P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
+    assert!(!rep_rob.contains("confidence intervals and P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
 
     // 5. CB-430: Scalars & column headers capped with truncation footnotes, plus excess row cells note.
     let mut res_wide = ResultSheet::new(AnalysisSpec::new("res-wide", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();

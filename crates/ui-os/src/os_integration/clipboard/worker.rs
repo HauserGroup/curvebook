@@ -1,12 +1,12 @@
-//! Dedicated background clipboard worker for Linux/BSD X11 and Wayland sessions.
+//! Dedicated background clipboard worker for desktop pasteboard operations (`CB-1976`).
 //!
-//! X11 and Wayland clipboard selections are owned by whichever application copied the data; if
-//! that owner stalls or hangs while servicing a paste request, synchronous `wl-paste`/`xclip`/
-//! `xsel` invocations would freeze the UI thread. This module offloads live clipboard subprocess
-//! calls to a single named background worker thread (`cb-clipboard`) with:
+//! External clipboard helpers (`wl-paste`/`xclip`/`xsel` on Linux/BSD, `pbcopy`/`pbpaste`/
+//! `osascript` on macOS, `powershell`/`clip` on Windows) can stall when a clipboard owner hangs or
+//! the OS pasteboard service is slow. This module offloads live clipboard subprocess calls to a
+//! single named background worker thread (`cb-clipboard`) with:
 //!
 //! - Bounded UI-thread waits (`2 s` for text operations, `10 s` for binary figure/image/PDF ops).
-//! - Immediate fast-fail while a previously timed-out clipboard owner is still draining on the
+//! - Immediate fast-fail while a previously timed-out clipboard operation is still draining on the
 //!   worker thread, preventing unbounded request queuing.
 //! - Exponential backoff (`1 s -> 60 s`) after timeouts or worker disconnects, logging once when
 //!   the clipboard backend degrades and once when it recovers.
@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 use curvebook_platform::sync::Mutex;
 
-/// Maximum time the UI thread waits for a Linux/BSD text clipboard read or write.
+/// Maximum time the UI thread waits for a text clipboard read or write.
 pub(super) const TEXT_OP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Maximum time the UI thread waits for a Linux/BSD binary (PNG/PDF/SVG bundle) clipboard op.
+/// Maximum time the UI thread waits for a binary (PNG/PDF/SVG/EMF bundle or image) clipboard op.
 pub(super) const BINARY_OP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Initial exponential backoff after a clipboard timeout or worker error.
@@ -194,10 +194,10 @@ impl ClipboardWorker {
     }
 }
 
-static LINUX_CLIPBOARD_WORKER: OnceLock<Option<ClipboardWorker>> = OnceLock::new();
+static CLIPBOARD_WORKER: OnceLock<Option<ClipboardWorker>> = OnceLock::new();
 
 fn global_worker() -> Option<&'static ClipboardWorker> {
-    LINUX_CLIPBOARD_WORKER
+    CLIPBOARD_WORKER
         .get_or_init(|| {
             let log: LogHook = Arc::new(|msg| eprintln!("{msg}"));
             ClipboardWorker::spawn_with("cb-clipboard", INITIAL_BACKOFF, MAX_BACKOFF, log).ok()
@@ -205,7 +205,7 @@ fn global_worker() -> Option<&'static ClipboardWorker> {
         .as_ref()
 }
 
-/// Run a live Linux/BSD clipboard job on the shared background worker with a bounded wait.
+/// Run a live OS clipboard job on the shared background worker with a bounded wait.
 pub(super) fn run_on_clipboard_worker<T, F>(timeout: Duration, label: &str, job: F) -> Result<T, WorkerError>
 where
     T: Send + 'static,

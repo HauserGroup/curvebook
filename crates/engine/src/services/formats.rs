@@ -731,12 +731,23 @@ fn load_delimited_with_importer(
         .import_bytes(bytes, &opts)?
         .into_data_sheet()
         .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("delimited importer `{format_tag}` did not return a DataSheet")))?;
+    let warnings = super::inspect_delimited_import_warnings(&ds);
     let mut doc = ProjectDocument::new(stem)?;
     let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph_1"), &ds)?;
     graph.initialized = true;
     doc.add_data_sheet(ds)?;
     doc.add_graph_sheet(graph)?;
-    Ok(LoadedProject { doc, format_tag, warnings: Vec::new() })
+    Ok(LoadedProject { doc, format_tag, warnings })
+}
+
+/// Whether an archive that failed to open is still a CurveBook project, so its own error is the one to
+/// show. Other table archives also carry a `manifest.json`, but a readable one without a `format` field.
+fn has_native_manifest(zip: &mut curvebook_format::ZipIndex<'_>) -> bool {
+    if !zip.contains("manifest.json") || zip.contains("document.json") {
+        return zip.contains("manifest.json");
+    }
+    let manifest = zip.read_entry("manifest.json").ok().flatten().and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+    manifest.is_none_or(|value| value.get("format").is_some())
 }
 
 fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
@@ -744,8 +755,16 @@ fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
         return Err(EngineError::from(binary_pzf_unsupported_error()));
     }
     if bytes.starts_with(b"PK\x03\x04") {
-        if let Ok(loaded) = load_native_archive(bytes) {
-            return Ok(loaded);
+        match load_native_archive(bytes) {
+            Ok(loaded) => return Ok(loaded),
+            Err(native_err) => {
+                let is_native_project = native_err.code == ErrorCode::UnsupportedVersion
+                    || curvebook_format::ZipIndex::from_bytes_strict_budget(bytes, curvebook_format::ZipLimits::default())
+                        .is_ok_and(|mut idx| has_native_manifest(&mut idx));
+                if is_native_project {
+                    return Err(native_err);
+                }
+            }
         }
         if let Ok(report) = import_xlsx_bytes(bytes) {
             return load_import_report(report, "xlsx");

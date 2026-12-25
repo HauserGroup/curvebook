@@ -1,19 +1,19 @@
 //! Row/column selection, predicate filtering, derived formula columns, and Extract & Rearrange.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DerivedColumnFormula,
     DocError, ExtractRoleBindings, GroupedTable, InfoSheet, MAX_SHEET_CELLS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable,
     PlateCellOrigin, ResultCell, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableColumn, VariableRole, VariableSource, XyTable,
-    default_column_label, truncate_utf8_to_bytes, validate_data_sets, validate_sheet_cells, validate_title,
+    truncate_utf8_to_bytes, validate_data_sets, validate_sheet_cells, validate_title,
 };
 use curvebook_math::sum;
 
-use super::prune::{clone_sheet_subset_rows, dataset_row_active_scalar, dataset_row_has_active, subset_archetype_rows, try_retain_rows};
+use super::prune::{dataset_row_active_scalar, dataset_row_has_active, subset_archetype_rows, try_retain_rows};
 use super::{TransformContext, TransformOutput, build_summary_tab};
 use crate::error::TransformError;
-use crate::formula::{DependencyTarget, Expr, FormulaValue, TableEvalContext, eval_column_expr, extract_dependencies, parse_formula};
+use crate::formula::{Expr, FormulaValue, TableEvalContext, eval_column_expr, parse_formula};
 use crate::mv_pivot::{
     CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot_filtered,
     mv_pivot_plan_bound_cols, preview_mv_pivot, resolve_mv_pivot_plan,
@@ -225,48 +225,30 @@ fn prepare_select_input(
         parsed_derived.push((title.to_owned(), expr));
     }
 
-    let predicate_needs_derived = predicate_depends_on_derived(&effective_rules, &source.archetype, &parsed_derived);
-
+    // CB-1673: Always evaluate derived columns on the source table before applying row filters so
+    // window/aggregate formulas produce identical values whether or not the filter mentions them.
     let mut output_cols = base_selected_cols.clone();
-    let kept_indices: Vec<usize>;
-    let working = if predicate_needs_derived {
-        let mut working = source.clone();
-        for (title, expr) in &parsed_derived {
-            let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
-            working.plate_well_origins.retain(|o| o.coord.col != col_idx);
-            if !output_cols.contains(&col_idx) {
-                output_cols.push(col_idx);
-            }
+    let mut working = source.clone();
+    for (title, expr) in &parsed_derived {
+        let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
+        working.plate_well_origins.retain(|o| o.coord.col != col_idx);
+        if !output_cols.contains(&col_idx) {
+            output_cols.push(col_idx);
         }
-        let mut keep_mask = vec![true; row_count];
-        for rule in &effective_rules {
-            apply_select_rule(&working, rule, &base_selected_cols, &mut keep_mask, ctx)?;
-        }
-        kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
+    }
+    let mut keep_mask = vec![true; row_count];
+    for rule in &effective_rules {
+        apply_select_rule(&working, rule, &base_selected_cols, &mut keep_mask, ctx)?;
+    }
+    let kept_indices: Vec<usize> = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
+    if kept_indices.len() != row_count {
         try_retain_rows(&mut working.archetype, &kept_indices)?;
         working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
         working.prune_stale_exclusion_notes();
         working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
         working.update_format_metadata(|fmt| fmt.select_rows(&kept_indices));
         working.prune_stale_cell_metadata();
-        working
-    } else {
-        let mut keep_mask = vec![true; row_count];
-        for rule in &effective_rules {
-            apply_select_rule(source, rule, &base_selected_cols, &mut keep_mask, ctx)?;
-        }
-        kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
-        let mut working = clone_sheet_subset_rows(source, source.id.clone(), source.title.clone(), &kept_indices)?;
-        working.prune_stale_exclusion_notes();
-        for (title, expr) in &parsed_derived {
-            let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
-            working.plate_well_origins.retain(|o| o.coord.col != col_idx);
-            if !output_cols.contains(&col_idx) {
-                output_cols.push(col_idx);
-            }
-        }
-        working
-    };
+    }
 
     validate_rearrange_column_indices(options, working.archetype.column_count())?;
     Ok((working, output_cols, kept_indices.len()))
@@ -747,56 +729,6 @@ fn archetype_column_titles(arch: &TableArchetype) -> Vec<&str> {
         TableArchetype::MultipleVariables(mv) => mv.variables.iter().map(|v| v.title.as_str()).collect(),
         TableArchetype::Nested(t) => t.groups.iter().map(|g| g.title.as_str()).collect(),
     }
-}
-
-fn resolve_simulated_title_index(titles: &[String], needle: &str) -> Option<usize> {
-    let trimmed = needle.trim();
-    if let Some(pos) = titles.iter().position(|t| t.trim() == trimmed) {
-        return Some(pos);
-    }
-    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(trimmed)) {
-        return Some(pos);
-    }
-    (0..titles.len()).find(|&i| {
-        let lbl = default_column_label(i);
-        if trimmed.eq_ignore_ascii_case("e") { lbl == trimmed } else { lbl.eq_ignore_ascii_case(trimmed) }
-    })
-}
-
-fn predicate_depends_on_derived(rules: &[SelectRule], source_arch: &TableArchetype, parsed_derived: &[(String, Expr)]) -> bool {
-    if parsed_derived.is_empty() {
-        return false;
-    }
-    let mut sim_titles: Vec<String> = archetype_column_titles(source_arch).into_iter().map(str::to_owned).collect();
-    let base_col_count = sim_titles.len();
-    let mut derived_indices: HashSet<usize> = HashSet::new();
-    for (d_title, _) in parsed_derived {
-        let borrowed: Vec<&str> = sim_titles.iter().map(String::as_str).collect();
-        if let Some(existing) = find_matching_column_title(&borrowed, d_title) {
-            derived_indices.insert(existing);
-        } else {
-            let new_idx = sim_titles.len();
-            sim_titles.push(d_title.clone());
-            derived_indices.insert(new_idx);
-        }
-    }
-
-    rules.iter().any(|rule| {
-        let SelectRule::Predicate(formula) = rule else {
-            return false;
-        };
-        parse_formula(formula).is_ok_and(|expr| {
-            extract_dependencies(&expr).iter().any(|dep| match dep {
-                DependencyTarget::ColumnIndex(idx) => derived_indices.contains(idx) || *idx >= base_col_count,
-                DependencyTarget::ColumnName(name) => {
-                    let trimmed = name.trim();
-                    parsed_derived.iter().any(|(d_title, _)| d_title.eq_ignore_ascii_case(trimmed))
-                        || resolve_simulated_title_index(&sim_titles, trimmed).is_some_and(|idx| derived_indices.contains(&idx))
-                }
-                _ => false,
-            })
-        })
-    })
 }
 
 fn find_matching_column_title(titles: &[&str], target: &str) -> Option<usize> {

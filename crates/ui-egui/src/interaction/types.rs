@@ -275,6 +275,9 @@ pub struct ResultTableClipboard {
     /// The copied text contains holes that a live table's row and column lists cannot represent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_unselected_cells: bool,
+    /// Exact TSV payload placed on the clipboard when this result table was copied (`CB-1884`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copied_tsv: String,
 }
 
 /// Structured outcome emitted by [`super::dispatch_ui_event`].

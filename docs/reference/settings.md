@@ -21,7 +21,7 @@ The desktop app saves its settings in `preferences.json` (schema version 1, maxi
 How CurveBook handles the preference file:
 
 - If `locale` is missing or `null`, CurveBook uses `"en"`.
-- Entries in `shortcuts` merge on top of CurveBook's built-in defaults.
+- Entries in `shortcuts` merge on top of CurveBook's built-in defaults. If `preferences.json` does not exist or has no `shortcuts` entries, CurveBook loads overrides from `shortcuts.json` if present and persists them into `preferences.json` on the next preferences save.
 - CurveBook refuses to overwrite a file with `version > 1`. Unknown extension keys are preserved on load and upgrade.
 - If `preferences.json` or `shortcuts.json` is corrupt, CurveBook prints a warning to `stderr` and starts with built-in defaults.
 
@@ -46,7 +46,7 @@ Optional desktop launch flags (see `curvebook --help`) include `--portable-dir <
 | Item | What it stores | When to copy it |
 |---|---|---|
 | `preferences.json` | Locale, theme, workspace layout, and custom shortcuts. | Syncing your personal desktop setup to a new machine. |
-| `shortcuts.json` | Custom keyboard shortcut overrides only. | Sharing or copying key bindings without changing theme or locale. |
+| `shortcuts.json` | Optional standalone keyboard shortcut overrides map. | Copying key bindings without changing theme or locale (loaded when `preferences.json` is absent or has no `shortcuts`, then saved into `preferences.json`). |
 | `--portable-dir` | Full `curvebook-data/` folder (preferences, shortcuts, recovery). | Running a self-contained setup from a USB drive or lab share. |
 | `.cbtemplate` | Table structures, formulas, analysis pipelines, and graph styles. | Reusing scientific workflows across projects or sharing with teammates. |
 
@@ -57,7 +57,7 @@ Optional desktop launch flags (see `curvebook --help`) include `--portable-dir <
 You can assign custom keyboard shortcuts to desktop commands:
 
 - **Context scopes:** Each binding applies globally, only on results sheets, or only on other sheets. Two custom bindings in different context scopes can share a key without conflict. Default shortcuts do not rely on scope sharing: `Cmd/Ctrl+Shift+R` edits analysis parameters and `Cmd/Ctrl+Shift+T` creates a data table.
-- **Saving and conflict checks:** CurveBook saves custom bindings atomically to `preferences.json` (under `shortcuts`) and `shortcuts.json`, rejecting bindings that conflict in an overlapping scope. You can reset individual shortcuts or restore all defaults.
+- **Saving and conflict checks:** CurveBook saves custom bindings atomically to `preferences.json` (under `shortcuts`), rejecting bindings that conflict in an overlapping scope. If `preferences.json` does not exist or has no `shortcuts` entries, CurveBook also reads overrides from a standalone `shortcuts.json` file on startup and persists them into `preferences.json` on the next save. You can reset individual shortcuts or restore all defaults.
 
 ---
 

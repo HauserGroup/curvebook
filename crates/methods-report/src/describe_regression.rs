@@ -1,14 +1,17 @@
 //! Regression, curve calculus, smoothing, AUC, nonlinear fitting, and equation formula narratives.
 
+mod plot_only;
+
 use curvebook_doc::{
-    AreaUnderCurveSpec, AucBaseline, ChecklistStatus, ConvergenceStrictness, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment,
-    CurveContrastFamily, CurveParameterContrastSpec, DistributionTailShade, FitMethod, HookSource, IdentifiabilityMode, LinearRegressionSpec,
-    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope,
-    ProjectDocument, RelationalConstraintOp, ReplicateFitMode, ResultSheet, ResultStatus, SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec,
-    TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme, WeightingSource,
+    AreaUnderCurveSpec, AucBaseline, ConvergenceStrictness, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily,
+    CurveParameterContrastSpec, DistributionTailShade, FitMethod, HookSource, IdentifiabilityMode, LinearRegressionSpec, ModelComparisonMethod,
+    ModelComparisonQuestion, NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope, ProjectDocument, RelationalConstraintOp,
+    ReplicateFitMode, ResultSheet, ResultStatus, SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec, TheoreticalDistributionFamily,
+    TheoreticalDistributionSpec, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::{get_builtin_model, resolve_model_from_spec};
 
+use self::plot_only::describe_plot_function_only;
 use super::render::{escape_latex_inline_text, escape_latex_math_mode};
 use super::{ReportBlock, TextRun, bold, bullet_kv, code, format_exact_float, math_pm, math_same, pct_math, plain, plain_para};
 
@@ -134,6 +137,17 @@ pub(super) fn describe_area_under_curve(s: &AreaUnderCurveSpec) -> Vec<ReportBlo
     ))])]
 }
 
+pub(super) use crate::describe_model_comparison::{
+    alt_equation_name, describe_model_comparison_question_runs, model_comparison_method_label, runtime_model_comparison_override,
+};
+
+#[derive(Default)]
+struct DemingRepeatabilityParams {
+    sd_x: Option<f64>,
+    sd_y: Option<f64>,
+    lambda: Option<f64>,
+}
+
 pub(super) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let range = s.x_range_filter.filter(|(lo, hi)| lo.is_some() || hi.is_some()).map_or_else(String::new, |(lo, hi)| {
         format!(" The fit included observations within X bounds [{}, {}].", opt_bound_str(lo), opt_bound_str(hi))
@@ -146,11 +160,49 @@ pub(super) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultS
     };
     if s.deming_model_ii {
         let error_desc = if s.deming_error_from_duplicates {
-            let find = |k: &str| res.scalars.iter().find(|sc| sc.key == k).map(|sc| format_exact_float(sc.value));
             let base = "with measurement-error SDs estimated from duplicate replicate pairs via Dahlberg's repeatability formula (Dahlberg 1940; Linnet 1990; Bland & Altman 1996";
-            match (res.is_computed_readable(), find("DemingRepeatabilitySdX"), find("DemingRepeatabilitySdY"), find("DemingLambda")) {
-                (true, Some(sx), Some(sy), Some(l)) => format!("{base}; SD_X = {sx}, SD_Y = {sy}, lambda = {l})"),
-                _ => format!("{base})"),
+            if res.is_computed_readable() {
+                // CB-1531: Group repeatability scalars by data_set_index so multi-dataset Deming
+                // fits never attribute the first dataset's SD_X, SD_Y, and lambda to all datasets.
+                let mut per_ds: std::collections::BTreeMap<Option<usize>, DemingRepeatabilityParams> = std::collections::BTreeMap::new();
+                for sc in &res.scalars {
+                    match sc.key.as_str() {
+                        "DemingRepeatabilitySdX" => per_ds.entry(sc.data_set_index).or_default().sd_x = Some(sc.value),
+                        "DemingRepeatabilitySdY" => per_ds.entry(sc.data_set_index).or_default().sd_y = Some(sc.value),
+                        "DemingLambda" => per_ds.entry(sc.data_set_index).or_default().lambda = Some(sc.value),
+                        _ => {}
+                    }
+                }
+                let complete: Vec<(Option<usize>, f64, f64, f64)> =
+                    per_ds.into_iter().filter_map(|(ds_idx, p)| Some((ds_idx, p.sd_x?, p.sd_y?, p.lambda?))).collect();
+                match complete.as_slice() {
+                    [(_, sx, sy, l)] => format!(
+                        "{base}; SD_X = {}, SD_Y = {}, lambda = {})",
+                        format_exact_float(*sx),
+                        format_exact_float(*sy),
+                        format_exact_float(*l)
+                    ),
+                    many if many.len() >= 2 && many.len() <= 4 => {
+                        let parts: Vec<String> = many
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (ds_idx, sx, sy, l))| {
+                                let label = ds_idx.map_or_else(|| format!("data set {}", i + 1), |idx| format!("data set {}", idx + 1));
+                                format!(
+                                    "{label}: SD_X = {}, SD_Y = {}, lambda = {}",
+                                    format_exact_float(*sx),
+                                    format_exact_float(*sy),
+                                    format_exact_float(*l)
+                                )
+                            })
+                            .collect();
+                        format!("{base}; per data set: {})", parts.join("; "))
+                    }
+                    many if many.len() > 4 => format!("{base}; estimated separately per data set—see results table for SD_X, SD_Y, and lambda)"),
+                    _ => format!("{base})"),
+                }
+            } else {
+                format!("{base})")
             }
         } else {
             match s.deming_error {
@@ -368,6 +420,9 @@ fn result_withheld_likelihood_criteria_in_predicted_y_irls(s: &NonlinearFitSpec,
 pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     if let Some(dist_spec) = &s.plot_distribution {
         return describe_theoretical_distribution_plot(dist_spec);
+    }
+    if s.plot_function_only {
+        return describe_plot_function_only(Some(doc), s, res);
     }
     let mut blocks = Vec::new();
     let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
@@ -593,18 +648,6 @@ fn describe_bounded_rule_runs(manuscript: bool, canonical_name: &str, rule: &Par
     runs
 }
 
-fn model_comparison_method_label(method: ModelComparisonMethod) -> &'static str {
-    match method {
-        ModelComparisonMethod::ExtraSumOfSquaresF => "the extra-sum-of-squares F-test",
-        ModelComparisonMethod::Aicc => "AICc",
-        ModelComparisonMethod::LikelihoodRatioTest => "the likelihood-ratio test",
-    }
-}
-
-fn alt_equation_name(alternative_equation_id: &str) -> String {
-    get_builtin_model(alternative_equation_id).map_or_else(|| alternative_equation_id.to_owned(), |m| m.name().to_owned())
-}
-
 fn describe_model_comparison_question_manuscript(method: ModelComparisonMethod, question: &ModelComparisonQuestion) -> Vec<TextRun> {
     let m_txt = model_comparison_method_label(method);
     match question {
@@ -712,6 +755,9 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
     if let Some(dist_spec) = &s.plot_distribution {
         return describe_theoretical_distribution_plot(dist_spec);
     }
+    if s.plot_function_only {
+        return describe_plot_function_only(None, s, res);
+    }
     let mut blocks = Vec::new();
 
     // 1. Model identity and mathematical equation formula
@@ -720,7 +766,7 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
         "Model and equation",
         [
             plain(format!("{model_name} (")),
-            code(&s.equation_id),
+            code(display_equation_id(s)),
             plain("). Equation: "),
             math_pm(formula_plain, formula_latex),
             plain(if model_params.is_empty() { String::new() } else { format!("; parameters: {}.", model_params.join(", ")) }),
@@ -1035,148 +1081,25 @@ fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, ma
     Some(vec![plain(msg)])
 }
 
-fn runtime_model_comparison_override(res: &ResultSheet, manuscript: bool) -> Option<Vec<TextRun>> {
-    if !res.is_computed_readable() {
-        return None;
+fn display_equation_id(s: &NonlinearFitSpec) -> &str {
+    if s.custom_dsl.as_deref().is_some_and(|d| !d.trim().is_empty()) && get_builtin_model(&s.equation_id).is_some() {
+        "custom_dsl"
+    } else {
+        s.equation_id.as_str()
     }
-    if res.tabs.iter().any(|t| t.id == "model_comparison_well_defined") {
-        let msg = if manuscript {
-            "Model comparison selected the well-defined fit directly via the well-defined fit pre-check without computing an Extra-SS F test, likelihood-ratio test, or AICc comparison because the competing fit was ambiguous, unstable, or flagged."
-        } else {
-            "Model comparison used the well-defined fit pre-check and selected the well-defined fit directly without computing Extra-SS F, LRT, or AICc because the competing candidate was Ambiguous, Unstable, or Flagged."
-        };
-        return Some(vec![plain(msg)]);
-    }
-    if res.checklist.iter().any(|c| c.assumption == "Model comparison nesting" && c.status == ChecklistStatus::Violated) {
-        let msg = if manuscript {
-            "Requested nested model comparison was marked not applicable because the candidate models are not nested (use AICc for non-nested models)."
-        } else {
-            "Requested nested model comparison was marked Not applicable (NotNested) because the candidate models are not nested; AICc is required for non-nested comparisons."
-        };
-        return Some(vec![plain(msg)]);
-    }
-    if let Some(skipped) = res.checklist.iter().find(|c| c.assumption == "Model comparison" && c.status == ChecklistStatus::Violated) {
-        let detail = skipped.explanation.trim();
-        let msg = if detail.is_empty() {
-            String::from("Model comparison was skipped because a required candidate fit or comparison prerequisite was not satisfied.")
-        } else if detail.ends_with('.') {
-            detail.to_owned()
-        } else {
-            format!("{detail}.")
-        };
-        return Some(vec![plain(msg)]);
-    }
-    None
-}
-
-fn describe_model_comparison_question_runs(
-    method: ModelComparisonMethod,
-    question: &ModelComparisonQuestion,
-    prefer_well_defined_fit: bool,
-) -> Vec<TextRun> {
-    let m_txt = model_comparison_method_label(method);
-    let mut runs = match question {
-        ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {
-            let legacy = match method {
-                ModelComparisonMethod::ExtraSumOfSquaresF => {
-                    ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alternative_equation_id.clone() }
-                }
-                ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: alternative_equation_id.clone() },
-                ModelComparisonMethod::LikelihoodRatioTest => {
-                    ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alternative_equation_id.clone() }
-                }
-            };
-            describe_model_comparison_runs(&legacy)
-        }
-        ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
-            if method == ModelComparisonMethod::Aicc {
-                vec![
-                    plain(format!(
-                        "Model comparison evaluated sharing {} globally across datasets versus fitting them separately per dataset via ",
-                        shared_params.join(", ")
-                    )),
-                    math_pm("AICc", "\\mathrm{AIC}_c"),
-                    plain(", Akaike weights, and evidence ratio."),
-                ]
-            } else {
-                vec![plain(format!(
-                    "Model comparison tested whether {} are invariant (shared globally) across datasets versus separate per dataset using {m_txt}.",
-                    shared_params.join(", ")
-                ))]
-            }
-        }
-        ModelComparisonQuestion::SingleGlobalCurveVsSeparate => {
-            if method == ModelComparisonMethod::Aicc {
-                vec![
-                    plain("Model comparison evaluated one global curve for all datasets versus separate per-dataset curves via "),
-                    math_pm("AICc", "\\mathrm{AIC}_c"),
-                    plain(", Akaike weights, and evidence ratio."),
-                ]
-            } else {
-                vec![plain(format!(
-                    "Model comparison tested whether one global curve fits all datasets versus separate per-dataset curves using {m_txt}."
-                ))]
-            }
-        }
-        ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => {
-            if method == ModelComparisonMethod::Aicc {
-                vec![
-                    plain("Model comparison evaluated fixing "),
-                    code(param),
-                    plain(format!(" at theoretical value {} versus an unconstrained estimate via ", format_exact_float(*theoretical_value))),
-                    math_pm("AICc", "\\mathrm{AIC}_c"),
-                    plain(", Akaike weights, and evidence ratio."),
-                ]
-            } else {
-                vec![
-                    plain("Model comparison tested whether "),
-                    code(param),
-                    plain(format!(
-                        " equals theoretical value {} versus an unconstrained estimate using {m_txt}.",
-                        format_exact_float(*theoretical_value)
-                    )),
-                ]
-            }
-        }
-    };
-    if prefer_well_defined_fit {
-        runs.push(plain(
-            " Well-defined fit pre-check enabled (automatically prefers a clean fit over an Ambiguous, Unstable, or Flagged candidate).",
-        ));
-    }
-    runs
-}
-
-fn describe_model_comparison_runs(cmp: &ModelComparisonSpec) -> Vec<TextRun> {
-    let (prefix, alt_id, suffix): (&str, &str, Vec<TextRun>) = match cmp {
-        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id } => (
-            "Nested model selection compared the primary model against ",
-            alternative_equation_id,
-            vec![plain(") using the extra-sum-of-squares F-test.")],
-        ),
-        ModelComparisonSpec::Aicc { alternative_equation_id } => (
-            "Model selection compared the primary model against ",
-            alternative_equation_id,
-            vec![plain(") via "), math_pm("AICc", "\\mathrm{AIC}_c"), plain(", Akaike weights, and evidence ratio.")],
-        ),
-        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id } => (
-            "Nested model selection compared the primary model against ",
-            alternative_equation_id,
-            vec![plain(") using the likelihood-ratio test (D = 2 * delta ln L).")],
-        ),
-    };
-    let mut runs = vec![plain(prefix), code(alt_equation_name(alt_id)), plain(" ("), code(alt_id)];
-    runs.extend(suffix);
-    runs
 }
 
 fn resolve_equation_description(s: &NonlinearFitSpec) -> (String, Vec<String>, String, String) {
-    if let Some(dsl) = &s.custom_dsl {
+    if let Some(dsl) = s.custom_dsl.as_deref().filter(|d| !d.trim().is_empty()) {
         let compiled_params = resolve_model_from_spec(s).ok().map(|m| m.param_names().to_vec());
-        let builtin = get_builtin_model(&s.equation_id);
-        let model_name = builtin.as_ref().map_or_else(|| format!("Custom equation ({})", s.equation_id), |m| m.name().to_owned());
-        let params = compiled_params.unwrap_or_else(|| builtin.as_ref().map_or_else(Vec::new, |m| m.param_names().to_vec()));
-        return (model_name, params, dsl.clone(), format!("\\mbox{{{}}}", escape_latex_inline_text(dsl)));
+        let trimmed_id = s.equation_id.trim();
+        let model_name = if trimmed_id.is_empty() || trimmed_id.eq_ignore_ascii_case("custom_dsl") || get_builtin_model(trimmed_id).is_some() {
+            String::from("Custom equation")
+        } else {
+            format!("Custom equation ({trimmed_id})")
+        };
+        let params = compiled_params.unwrap_or_default();
+        return (model_name, params, dsl.to_owned(), format!("\\mbox{{{}}}", escape_latex_inline_text(dsl)));
     }
 
     let model = get_builtin_model(&s.equation_id);

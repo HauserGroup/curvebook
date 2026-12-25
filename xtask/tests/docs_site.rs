@@ -243,6 +243,14 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
     assert!(map_a["az-index.html"].contains("class=\"az-letters\"") && !map_a["az-index.html"].contains("class=\"toc\""));
     assert!(map_a["tables.html"].contains("<td><code>||</code>, <code>OR</code></td>"));
     assert!(map_a["glossary.html"].contains("<span class=\"math\">") && !map_a["glossary.html"].contains("$\\text{AIC}_c$"));
+    // CB-1994 & CB-1995: Real <details>/<summary> blocks and \mid/\top math symbols render cleanly.
+    assert!(
+        map_a["analyses/column.html"].contains("<details>\n<summary>Automation (CLI &amp; JSON options)</summary>")
+            && !map_a["analyses/column.html"].contains("&lt;details&gt;")
+            && !map_a["analyses/column.html"].contains("&lt;summary&gt;")
+    );
+    assert!(map_a["analyses/xy-regression.html"].contains("P(Y=1 ∣ X)") && !map_a["analyses/xy-regression.html"].contains("P(Y=1 mid X)"));
+    assert!(map_a["analyses/multivariate.html"].contains("<sup>⊤</sup>") && !map_a["analyses/multivariate.html"].contains("<sup>top</sup>"));
     assert!(map_a["desktop-gui.html"].contains("<figure class=\"doc-figure\">"));
     assert!(map_a["desktop-gui.html"].contains("href=\"using-the-app.html\""));
     assert!(map_a["using-the-app.html"].contains("id=\"workspace-layout\"") && map_a["using-the-app.html"].contains("id=\"capability-map\""));
@@ -525,7 +533,13 @@ fn docs_site_math_callouts_figures_leaks_and_broken_root_pages() -> Result<(), S
     ] {
         assert!(html.contains(s), "graphs.html missing `{s}`");
     }
-    for (leak, needle) in [("Raw \\frac{1}{2}.", "unrendered TeX macro"), ("Plain [!NOTE].", "callout marker")] {
+    for (leak, needle) in [
+        ("Raw \\frac{1}{2}.", "unrendered TeX macro"),
+        ("Plain [!NOTE].", "callout marker"),
+        ("<details open>\n<summary>Bad</summary>\n</details>", "disallowed raw HTML"),
+        ("<div>Bad raw HTML</div>", "disallowed raw HTML"),
+        ("Unknown $a \\notacommand b$.", "unknown TeX command"),
+    ] {
         fs::write(&graphs_md, format!("{orig_graphs}\n\n{leak}\n")).map_err(|e| e.to_string())?;
         run_xtask_fail(sim, &["docs-site", "--check", "--output", out_str], needle)?;
     }

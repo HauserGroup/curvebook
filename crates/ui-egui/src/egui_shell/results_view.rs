@@ -597,25 +597,29 @@ pub(super) fn render_results_view_for_sheet_with_options(
         let is_nonlinear = matches!(rs.analysis.kind, AnalysisKind::NonlinearRegression(_));
         if is_nonlinear {
             report.has_ambiguity_callout = false;
-            if !suppress_nl_banner
-                && !state.standalone_dismissed_banners.contains(&rs.id)
-                && !app.egui_views.center_stage.dismissed_banner_sheets.contains(&rs.id)
-                && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, &app.locale)
-            {
-                render_standalone_nl_diagnostic_banner(ui, rcx, rs, &banner, state, enabled);
+            if !suppress_nl_banner && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, &app.locale) {
+                let banner_key = crate::egui_shell::center_stage::result_diagnostic_banner_key(&banner);
+                let dismissed_entry = (rs.id.clone(), banner_key);
+                if !state.standalone_dismissed_banners.contains(&dismissed_entry)
+                    && !app.egui_views.center_stage.dismissed_banner_keys.contains(&dismissed_entry)
+                {
+                    render_standalone_nl_diagnostic_banner(ui, rcx, rs, &banner, state, enabled);
+                }
             }
         } else {
             let tab_has_ambig_cell = tab_contains_ambiguity(tab, rs.analysis.p_value_format, is_survival_summary);
             let curve_ambiguous = matches!(tab.kind, ResultTabKind::MainSummary | ResultTabKind::ParametersAndConfidenceIntervals)
                 && rs.fitted_curves.iter().any(|c| c.ambiguous);
             let has_ambiguity = tab_has_ambig_cell || curve_ambiguous;
-            let dismissed =
-                state.standalone_dismissed_banners.contains(&rs.id) || app.egui_views.center_stage.dismissed_banner_sheets.contains(&rs.id);
+            let ambig_key = format!("ambiguity:{}:{}:{}", tab.id, tab_has_ambig_cell, curve_ambiguous);
+            let dismissed_entry = (rs.id.clone(), ambig_key.clone());
+            let dismissed = state.standalone_dismissed_banners.contains(&dismissed_entry)
+                || app.egui_views.center_stage.dismissed_banner_keys.contains(&dismissed_entry);
             let show_ambiguity = has_ambiguity && !dismissed;
             report.has_ambiguity_callout = show_ambiguity;
 
             if show_ambiguity {
-                render_ambiguity_callout(ui, rcx, rs, state, enabled);
+                render_ambiguity_callout(ui, rcx, rs, &ambig_key, state, enabled);
             }
         }
 
@@ -820,14 +824,15 @@ fn render_standalone_nl_diagnostic_banner(
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
         let (_, dismiss_clicked) = ghost_action_button(btns, rcx, "result.diagnostic_banner.dismiss", dismiss_lbl, None, false, enabled);
         if dismiss_clicked {
-            state.standalone_dismissed_banners.insert(rs.id.clone());
+            let banner_key = crate::egui_shell::center_stage::result_diagnostic_banner_key(banner);
+            state.standalone_dismissed_banners.insert((rs.id.clone(), banner_key.clone()));
             if state.standalone_banner_why_open.as_ref() == Some(&rs.id) {
                 state.standalone_banner_why_open = None;
             }
             if state.compare_horizontal_open_sheet.as_ref() == Some(&rs.id) {
                 state.compare_horizontal_open_sheet = None;
             }
-            rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone() });
+            rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone(), key: banner_key });
         }
 
         let why_open = state.standalone_banner_why_open.as_ref() == Some(&rs.id);
@@ -977,6 +982,7 @@ fn render_ambiguity_callout(
     ui: &mut egui::Ui,
     rcx: &mut super::ShellRenderCtx<'_>,
     rs: &ResultSheet,
+    dismiss_key: &str,
     state: &mut ResultsViewEguiState,
     enabled: bool,
 ) {
@@ -1041,8 +1047,8 @@ fn render_ambiguity_callout(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (_, dismiss_clicked) = ghost_action_button(ui, rcx, "result.ambiguity_callout.dismiss", dismiss_lbl, None, false, enabled);
                 if dismiss_clicked {
-                    state.standalone_dismissed_banners.insert(rs.id.clone());
-                    rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone() });
+                    state.standalone_dismissed_banners.insert((rs.id.clone(), dismiss_key.to_owned()));
+                    rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone(), key: dismiss_key.to_owned() });
                 }
                 let (_, clicked) =
                     ghost_action_button(ui, rcx, "result.ambiguity_callout.constraints", btn_lbl, Some("ui.editParams.open"), false, enabled);

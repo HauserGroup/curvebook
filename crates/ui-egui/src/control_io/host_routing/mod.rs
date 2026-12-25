@@ -14,6 +14,7 @@ pub use classify::{
     is_read_only_control_method, is_read_only_ui_command, next_locale_code, next_preview_filter_name, next_supported_locale_code,
     next_theme_mode_name, normalize_control_request_params, split_variant_command,
 };
+pub(crate) use command_routes::build_table_exclude_cells_params;
 pub use command_routes::{HostCommandRoute, HostDialogOpener, match_routed_host_shortcut, open_host_dialog, resolve_host_command_route};
 pub(crate) use context_params::{
     build_brush_point_params, build_brush_point_params_for_doc, build_canvas_preset_params, build_shared_sheet_engine_params,
@@ -134,6 +135,31 @@ mod tests {
                     && params["preset"] == json!("SingleColumn88mm")
                     && params["resize_mode"] == json!("KeepTypographyPt")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn clear_and_exclude_params_cover_every_block_of_a_large_ctrl_click_selection() -> Result<(), String> {
+        use curvebook_tools::GridCellCoord;
+
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "kind": "column", "cols": 3, "rows": 5000, "auto_graph": false }))
+            .map_err(|e| e.to_string())?;
+        let sid = curvebook_doc::SheetId::new("ds-1");
+        let ds = app.document().data_sheet(&sid).cloned().ok_or("missing sheet")?;
+        app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+        app.grid.extend_shift_range(&ds, GridCellCoord::new(4999, 0, 0));
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(2500, 0, 0));
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(7, 2, 0));
+
+        let count = |params: &serde_json::Value| params["cells"].as_array().map_or(0, Vec::len);
+        for cmd in ["table.clearCells", "table.excludeCells"] {
+            assert_eq!(count(&contextual_command_params(&app, cmd)), 5000, "contextual `{cmd}`");
+            let HostCommandRoute::EngineCommand { params, .. } = resolve_host_command_route(&app, None, cmd)? else {
+                return Err(format!("`{cmd}` must route to the engine"));
+            };
+            assert_eq!(count(&params), 5000, "host route `{cmd}`");
+        }
         Ok(())
     }
 }

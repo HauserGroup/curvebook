@@ -90,6 +90,7 @@ impl CurveBookNativeApp {
                 UnsavedChangesPromptContext::ImportDataOpenAsNewProject
                     | UnsavedChangesPromptContext::NewProject
                     | UnsavedChangesPromptContext::OpenExample { .. }
+                    | UnsavedChangesPromptContext::InstantiateTemplate
             )
         ) {
             if action == UnsavedCloseAction::Save {
@@ -105,6 +106,11 @@ impl CurveBookNativeApp {
                             }
                         } else if !still_dirty {
                             self.resume_unsaved_prompt_context(window_id, prompt_context);
+                        } else if matches!(prompt_context, Some(UnsavedChangesPromptContext::InstantiateTemplate))
+                            && let Ok(win) = self.runtime.window_mut(window_id)
+                        {
+                            // User cancelled the native Save As dialog; drop queued template instantiation (`CB-1864`).
+                            win.app_mut().egui_views.app_modals.pending_template_params = None;
                         }
                     }
                     Err(err) => {
@@ -230,6 +236,11 @@ impl CurveBookNativeApp {
                             "force": true,
                         }),
                     });
+                }
+                Some(UnsavedChangesPromptContext::InstantiateTemplate) => {
+                    if let Some(params) = win.app_mut().egui_views.app_modals.pending_template_params.take() {
+                        commit.push_engine("project.instantiateTemplate", params);
+                    }
                 }
                 _ => {
                     commit.push(UiIntent::CommitImportDataPreview);

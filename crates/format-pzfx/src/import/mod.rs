@@ -29,8 +29,8 @@ use curvebook_doc::{
 
 use super::export::{PZFX_ROOT_ELEMENT, is_legacy_curvebook_created_label};
 use super::richtext::{
-    attr_ci, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup, pzfx_element_to_plain_and_markup,
-    pzfx_element_to_plain_text,
+    attr_ci, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_has_nonempty_script, pzfx_element_to_markup,
+    pzfx_element_to_plain_and_markup, pzfx_element_to_plain_text,
 };
 use curvebook_format_core::archive::{validate_archive_save_limits, validate_project_document_with_mode};
 use curvebook_format_core::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
@@ -52,9 +52,9 @@ mod tests;
 pub use sheet_id::{UnnamedConstantNames, allocate_valid_unique_sheet_id, clamp_title};
 
 use cell_parse::{
-    CellParseOptions, DocImportContext, EvFormatRole, LoneCommaReading, NumericParseScope, SubcolumnNumericStats, TableNumericStatsView,
-    allowed_y_subcolumns_for_kind, classify_ev_format, collect_document_decimal_evidence, collect_info_decimal_evidence,
-    collect_table_decimal_evidence, element_is_excluded, emit_table_numeric_cell_warnings, extract_labeled_subcolumns, extract_raw_subcolumn_strings,
+    CellParseOptions, DecimalEvidence, DocImportContext, EvFormatRole, LoneCommaReading, NumericParseScope, SubcolumnNumericStats,
+    TableDecimalEvidence, TableNumericStatsView, allowed_y_subcolumns_for_kind, classify_ev_format, collect_document_import_context,
+    collect_info_decimal_evidence, element_is_excluded, emit_table_numeric_cell_warnings, extract_labeled_subcolumns, extract_raw_subcolumn_strings,
     parse_decimals_attr, parse_pzfx_scalar_f64,
 };
 #[allow(unused_imports)]
@@ -165,14 +165,11 @@ fn import_parsed_pzfx(parsed: ParsedXml, used_cells: &mut usize) -> Result<Impor
     let mut doc = ProjectDocument::new(clamped_title)?;
     let mut used_ids = HashSet::new();
     let ordered_tables = collect_ordered_table_elements(root)?;
-    let doc_ctx = DocImportContext {
-        legacy_curvebook_layout: root.first_child("Created").is_some_and(|el| is_legacy_curvebook_created_label(&el.plain_text())),
-        root_decimal_comma: detect_decimal_separator_attr(root),
-        doc_evidence: collect_document_decimal_evidence(root, &ordered_tables.entries),
-    };
+    let legacy_curvebook_layout = root.first_child("Created").is_some_and(|el| is_legacy_curvebook_created_label(&el.plain_text()));
+    let doc_ctx = collect_document_import_context(root, &ordered_tables.entries, detect_decimal_separator_attr(root), legacy_curvebook_layout);
 
-    let info_summary = import_info_sections(root, &ordered_tables.entries, &mut doc, &mut used_ids, &mut warnings, doc_ctx)?;
-    let table_summary = import_table_sections(&ordered_tables, &info_summary, &mut doc, &mut used_ids, &mut warnings, used_cells, doc_ctx)?;
+    let info_summary = import_info_sections(root, &ordered_tables.entries, &mut doc, &mut used_ids, &mut warnings, &doc_ctx)?;
+    let table_summary = import_table_sections(&ordered_tables, &info_summary, &mut doc, &mut used_ids, &mut warnings, used_cells, &doc_ctx)?;
     attach_root_notes(root, &mut doc, &mut used_ids, &mut warnings)?;
     apply_selection_state(&mut doc, &info_summary, &table_summary);
     warn_ignored_sections(root, &mut warnings);
@@ -353,7 +350,7 @@ fn import_info_sections(
     doc: &mut ProjectDocument,
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
-    doc_ctx: DocImportContext,
+    doc_ctx: &DocImportContext,
 ) -> Result<InfoImportSummary, FormatError> {
     let (sequence_selected, refs) = collect_sequence_refs(root, "InfoSequence");
     let mut candidates: Vec<CandidateInfo<'_>> = Vec::new();
@@ -448,7 +445,7 @@ fn parse_info_element(
     one_based_idx: usize,
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
-    doc_ctx: DocImportContext,
+    doc_ctx: &DocImportContext,
 ) -> Result<InfoSheet, FormatError> {
     let id = allocate_valid_unique_sheet_id(info_el.attr("ID"), "info", one_based_idx, used_ids, warnings);
     let raw_title = extract_element_title(info_el).unwrap_or_else(|| format!("Info {one_based_idx}"));
@@ -470,7 +467,9 @@ fn parse_info_element(
     let mut unnamed = UnnamedConstantNames::new(info_el.children_named("Constant").map(raw_name));
     for c_el in info_el.children_named("Constant") {
         let name_raw = raw_name(c_el);
-        let (val_plain, val_markup) = match c_el.first_child("Value") {
+        let value_el = c_el.first_child("Value");
+        let has_script = value_el.is_some_and(pzfx_element_has_nonempty_script);
+        let (val_plain, val_markup) = match value_el {
             Some(el) => pzfx_element_to_plain_and_markup(el),
             None => {
                 let attr_val = c_el.attr("Value").map(str::to_owned).unwrap_or_default();
@@ -499,6 +498,19 @@ fn parse_info_element(
         };
         let value = if val_trimmed.is_empty() {
             ConstantValue::Empty
+        } else if has_script {
+            if parse_pzfx_constant_date(val_trimmed).is_some()
+                || !matches!(classify_pzfx_numeric_token(val_trimmed), PzfxTokenClass::Empty | PzfxTokenClass::PlainText)
+            {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::CoercedValue,
+                    id.as_str(),
+                    format!(
+                        "info sheet `{id}` constant `{name}` kept superscript/subscript value as text instead of parsing concatenated digits as a number"
+                    ),
+                ));
+            }
+            ConstantValue::Text(val_markup.trim().to_owned())
         } else if let Some(date_val) = parse_pzfx_constant_date(val_trimmed) {
             date_val
         } else if !has_redundant_leading_zero(val_trimmed)
@@ -508,7 +520,10 @@ fn parse_info_element(
                 warnings.push(ImportWarning::new(
                     ImportWarningKind::CoercedValue,
                     id.as_str(),
-                    format!("read ambiguous constant `{name}` = `{val_trimmed}` on info sheet `{id}` as the thousands-grouped number {}", num.value),
+                    format!(
+                        "read ambiguous `ddd,ddd` constant `{name}` = `{val_trimmed}` on info sheet `{id}` as the thousands-grouped number {}",
+                        num.value
+                    ),
                 ));
             }
             ConstantValue::Number(num.value)
@@ -536,12 +551,15 @@ fn import_table_sections(
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
     total_cells: &mut usize,
-    doc_ctx: DocImportContext,
+    doc_ctx: &DocImportContext,
 ) -> Result<TableImportSummary, FormatError> {
     let mut selected_table_id = None;
 
     for (idx, entry) in ordered.entries.iter().enumerate() {
-        let mut ds = parse_table_element(entry.el, idx + 1, entry.is_huge, used_ids, warnings, *total_cells, doc_ctx)?;
+        let empty_table_ev = TableDecimalEvidence::default();
+        let table_ev_plan = doc_ctx.table_evidences.get(idx).unwrap_or(&empty_table_ev);
+        let inputs = TableParseInputs { one_based_idx: idx + 1, is_huge: entry.is_huge, used_cells: *total_cells, doc_ctx, table_ev_plan };
+        let mut ds = parse_table_element(entry.el, inputs, used_ids, warnings)?;
         let actual_cells = ds.archetype.allocated_cell_slots();
         let next_total = total_cells.checked_add(actual_cells).ok_or_else(|| FormatError::XmlLimitExceeded {
             offset: 0,
@@ -602,7 +620,16 @@ fn apply_selection_state(doc: &mut ProjectDocument, info: &InfoImportSummary, ta
     }
 }
 
-fn has_redundant_leading_zero(trimmed: &str) -> bool {
+struct TableParseInputs<'a> {
+    one_based_idx: usize,
+    is_huge: bool,
+    used_cells: usize,
+    doc_ctx: &'a DocImportContext,
+    table_ev_plan: &'a TableDecimalEvidence,
+}
+
+/// Whether text such as `007` would lose digits as a number; constants like it are read as text.
+pub(crate) fn has_redundant_leading_zero(trimmed: &str) -> bool {
     let body = trimmed.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(trimmed);
     let bytes = body.as_bytes();
     bytes.first() == Some(&b'0') && bytes.get(1).is_some_and(u8::is_ascii_digit)
@@ -629,21 +656,18 @@ fn parse_display_decimals_u8(col_el: &XmlElement) -> Option<u8> {
 
 fn parse_table_element(
     table_el: &XmlElement,
-    one_based_idx: usize,
-    is_huge: bool,
+    inputs: TableParseInputs<'_>,
     used_ids: &mut HashSet<String>,
     warnings: &mut Vec<ImportWarning>,
-    used_cells: usize,
-    doc_ctx: DocImportContext,
 ) -> Result<DataSheet, FormatError> {
+    let TableParseInputs { one_based_idx, is_huge, used_cells, doc_ctx, table_ev_plan } = inputs;
     let id = allocate_valid_unique_sheet_id(table_el.attr("ID"), "data", one_based_idx, used_ids, warnings);
     let raw_title = extract_element_title(table_el).unwrap_or_else(|| format!("Data {one_based_idx}"));
     let title = clamp_title(&raw_title, id.as_str(), warnings);
 
     let kind = resolve_table_kind(table_el.attr("TableType"), table_el.attr("ExtTableType"), is_huge, id.as_str(), warnings);
     let explicit_decimal_comma = detect_decimal_separator_attr(table_el).or(doc_ctx.root_decimal_comma);
-    let table_evidence = collect_table_decimal_evidence(table_el, kind);
-    let num_ctx = NumericParseScope { table_ev: table_evidence, doc_ev: doc_ctx.doc_evidence, explicit_decimal_comma };
+    let num_ctx = NumericParseScope { table_ev: table_ev_plan.table_ev, doc_ev: doc_ctx.doc_evidence, explicit_decimal_comma };
     let reps = parse_replicates_attr(table_el.attr("Replicates"));
     if let Some(raw_rep) = reps.malformed {
         warnings.push(ImportWarning::new(
@@ -679,12 +703,19 @@ fn parse_table_element(
     let row_titles_raw = row_titles_cols.into_iter().next().unwrap_or_default();
     let row_titles: Vec<String> = row_titles_raw.iter().map(|raw| clamp_title(raw, &format!("table `{title}` row title"), warnings)).collect();
 
-    let parsed_x = parse_table_x_column(table_el, kind, id.as_str(), cell_opts, num_ctx, doc_ctx.legacy_curvebook_layout, warnings)?;
-    let mut parsed_y = parse_table_y_columns(table_el, id.as_str(), cell_opts, num_ctx, warnings)?;
+    let parsed_x = parse_table_x_column(table_el, kind, id.as_str(), cell_opts, num_ctx, (table_ev_plan, doc_ctx.legacy_curvebook_layout), warnings)?;
+    let mut parsed_y = parse_table_y_columns(table_el, id.as_str(), cell_opts, num_ctx, &table_ev_plan.y_evs, warnings)?;
     let mut subcol_titles_spec = parse_subcolumn_titles_element(table_el, id.as_str(), warnings);
 
     let y_resolution = resolve_subcolumn_mode(kind, y_format, reps, &parsed_y, id.as_str(), warnings)?;
     let subcolumn_mode = widen_y_subcolumn_mode(kind, y_resolution.mode, &parsed_y)?;
+    if matches!(subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits)
+        && kind != TableKind::Nested
+        // Older CurveBook releases flattened per-column titles, so those cannot be matched up yet.
+        && let Some(spec) = subcol_titles_spec.as_ref().filter(|spec| !(doc_ctx.legacy_curvebook_layout && spec.is_per_column()))
+    {
+        spec.fill_missing_titles(&mut parsed_y, subcolumn_mode.subcolumn_count());
+    }
     let limits_lower_first = doc_ctx.legacy_curvebook_layout && legacy_limits_are_lower_first(parsed_y.iter().map(|col| col.subcolumns.as_slice()));
     let y_err_meta =
         ErrorSubcolumnMeta { mode: subcolumn_mode, is_plus_minus: y_resolution.is_plus_minus, is_no_n: y_resolution.is_no_n, limits_lower_first };
@@ -790,7 +821,7 @@ fn parse_table_x_column<'a>(
     table_id: &str,
     cell_opts: CellParseOptions,
     num_ctx: NumericParseScope,
-    legacy_curvebook_layout: bool,
+    (table_ev_plan, legacy_curvebook_layout): (&TableDecimalEvidence, bool),
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<ParsedXColumn<'a>, FormatError> {
     let x_el = table_el.first_child("XColumn");
@@ -800,9 +831,10 @@ fn parse_table_x_column<'a>(
     let mut chosen_el = primary_el;
     let mut x_sub_titles = Vec::new();
     let mut x_sub_stats = Vec::new();
+    let primary_x_ev = if x_el.is_some() { table_ev_plan.x_ev } else { table_ev_plan.x_adv_ev }.unwrap_or_default();
     let mut x_cols = if let Some(el) = primary_el {
         let x_opts = CellParseOptions { column_excluded: element_is_excluded(el), ..cell_opts };
-        let (subs_t, cols, stats) = extract_labeled_subcolumns(el, table_id, warnings, x_opts, num_ctx);
+        let (subs_t, cols, stats) = extract_labeled_subcolumns(el, primary_x_ev, table_id, warnings, x_opts, num_ctx);
         x_sub_titles = subs_t;
         x_sub_stats = stats;
         cols
@@ -815,7 +847,8 @@ fn parse_table_x_column<'a>(
         && x_el.is_some()
     {
         let adv_opts = CellParseOptions { column_excluded: element_is_excluded(adv_el), ..cell_opts };
-        let (subs_t, cols, stats) = extract_labeled_subcolumns(adv_el, table_id, warnings, adv_opts, num_ctx);
+        let adv_ev = table_ev_plan.x_adv_ev.unwrap_or_default();
+        let (subs_t, cols, stats) = extract_labeled_subcolumns(adv_el, adv_ev, table_id, warnings, adv_opts, num_ctx);
         if cols.iter().any(|c| !c.is_empty()) {
             chosen_el = Some(adv_el);
             x_sub_titles = subs_t;
@@ -889,6 +922,7 @@ fn parse_table_y_columns(
     table_id: &str,
     cell_opts: CellParseOptions,
     num_ctx: NumericParseScope,
+    y_evs: &[DecimalEvidence],
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<Vec<ParsedYColumn>, FormatError> {
     let mut y_elements: Vec<&XmlElement> =
@@ -919,7 +953,8 @@ fn parse_table_y_columns(
         let scientific = is_truthy_attr(attr_ci(y_el, "scientific"));
         let mv_type = parse_mv_type_attr(y_el);
         let y_opts = CellParseOptions { column_excluded: element_is_excluded(y_el), ..cell_opts };
-        let (sub_titles, subcolumns, sub_stats) = extract_labeled_subcolumns(y_el, table_id, warnings, y_opts, num_ctx);
+        let col_ev = y_evs.get(c_idx).copied().unwrap_or_default();
+        let (sub_titles, subcolumns, sub_stats) = extract_labeled_subcolumns(y_el, col_ev, table_id, warnings, y_opts, num_ctx);
         parsed_y.push(ParsedYColumn {
             title: col_title,
             declared_subcolumns,

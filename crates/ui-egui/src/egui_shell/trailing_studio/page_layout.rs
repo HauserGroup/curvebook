@@ -15,9 +15,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason,
-    render_canvas_media_buttons, studio_chip, studio_disclosure_button_with_tooltip, studio_full_button, studio_segmented_patch_row,
-    studio_subheader_with_tooltip, studio_switch_patch_row,
+    StudioButtonSpec, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason, studio_chip,
+    studio_disclosure_button_with_tooltip, studio_full_button, studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -296,58 +295,62 @@ pub(super) fn render_page_layout_composer_studio(
         });
 
         let mut staged_margin: Option<(u16, u16)> = None;
-        let margin_cmd = (!spec.items.is_empty()).then_some("layout.setSpec");
+        let has_grid = spec.grid_template.is_some();
+        let cur_margin_mm = state.layout.margin_mm_by_sheet.get(&ls.id).copied().unwrap_or_else(|| grid::infer_layout_margin_mm(spec));
+        state.layout.margin_mm = cur_margin_mm;
+        let margin_cmd = (has_grid && !spec.items.is_empty()).then_some("layout.setSpec");
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(egui::RichText::new(tr(locale, "inspector.layout.margins")).size(tokens.metrics.font_ui_body_pt).color(tokens.text_muted));
+            let dec_enabled = ctx_in.enabled && has_grid && cur_margin_mm > 2;
+            let dec_reason = if !ctx_in.enabled {
+                None
+            } else if !has_grid {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_freeform"))
+            } else if cur_margin_mm <= 2 {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_min"))
+            } else {
+                None
+            };
             if studio_chip(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec::new(
-                    "inspector.layout.margin.dec",
-                    "-",
-                    tr(locale, "studio.tip.layout_margin_dec"),
-                    28.0,
-                    ctx_in.enabled && state.layout.margin_mm > 2,
-                )
-                .with_command_id(margin_cmd)
-                .with_disabled_reason(
-                    (ctx_in.enabled && state.layout.margin_mm <= 2).then_some(tr(locale, "tooltip.studio.layout.disabled.margin_min")),
-                ),
+                &StudioChipSpec::new("inspector.layout.margin.dec", "-", tr(locale, "studio.tip.layout_margin_dec"), 28.0, dec_enabled)
+                    .with_command_id(margin_cmd)
+                    .with_disabled_reason(dec_reason),
             ) {
-                let prev = state.layout.margin_mm;
-                state.layout.margin_mm = state.layout.margin_mm.saturating_sub(2).max(2);
-                if !spec.items.is_empty() && state.layout.margin_mm != prev {
-                    staged_margin = Some((state.layout.margin_mm, prev));
+                let next_mm = cur_margin_mm.saturating_sub(2).max(2);
+                state.layout.margin_mm = next_mm;
+                state.layout.margin_mm_by_sheet.insert(ls.id.clone(), next_mm);
+                if has_grid && !spec.items.is_empty() && next_mm != cur_margin_mm {
+                    staged_margin = Some((next_mm, cur_margin_mm));
                 }
             }
-            ui.label(
-                egui::RichText::new(format!("{} mm", state.layout.margin_mm))
-                    .size(tokens.metrics.font_ui_body_pt)
-                    .strong()
-                    .color(tokens.text_primary),
-            );
+            ui.label(egui::RichText::new(format!("{cur_margin_mm} mm")).size(tokens.metrics.font_ui_body_pt).strong().color(tokens.text_primary));
+            let inc_enabled = ctx_in.enabled && has_grid && cur_margin_mm < 40;
+            let inc_reason = if !ctx_in.enabled {
+                None
+            } else if !has_grid {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_freeform"))
+            } else if cur_margin_mm >= 40 {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_max"))
+            } else {
+                None
+            };
             if studio_chip(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec::new(
-                    "inspector.layout.margin.inc",
-                    "+",
-                    tr(locale, "studio.tip.layout_margin_inc"),
-                    28.0,
-                    ctx_in.enabled && state.layout.margin_mm < 40,
-                )
-                .with_command_id(margin_cmd)
-                .with_disabled_reason(
-                    (ctx_in.enabled && state.layout.margin_mm >= 40).then_some(tr(locale, "tooltip.studio.layout.disabled.margin_max")),
-                ),
+                &StudioChipSpec::new("inspector.layout.margin.inc", "+", tr(locale, "studio.tip.layout_margin_inc"), 28.0, inc_enabled)
+                    .with_command_id(margin_cmd)
+                    .with_disabled_reason(inc_reason),
             ) {
-                let prev = state.layout.margin_mm;
-                state.layout.margin_mm = (state.layout.margin_mm + 2).min(40);
-                if !spec.items.is_empty() && state.layout.margin_mm != prev {
-                    staged_margin = Some((state.layout.margin_mm, prev));
+                let next_mm = (cur_margin_mm + 2).min(40);
+                state.layout.margin_mm = next_mm;
+                state.layout.margin_mm_by_sheet.insert(ls.id.clone(), next_mm);
+                if has_grid && !spec.items.is_empty() && next_mm != cur_margin_mm {
+                    staged_margin = Some((next_mm, cur_margin_mm));
                 }
             }
         });
@@ -544,7 +547,7 @@ pub(super) fn render_page_layout_composer_studio(
         state.layout.section_insert_open = Some(insert_open);
     }
     if insert_open {
-        render_layout_media_controls(ui, app, ls, ctx_in, meta, intents);
+        grid::render_layout_media_controls(ui, app, ls, ctx_in, meta, intents);
     }
 
     // R27.3: Toolbar owns Page Layout Composer and Export Figure for the active layout sheet;
@@ -646,6 +649,8 @@ struct DimStepperResult {
 #[derive(Clone, Default)]
 struct DimTextDraft {
     text: String,
+    opened_text: String,
+    edited: bool,
     needs_focus: bool,
 }
 
@@ -658,6 +663,7 @@ struct PanelDimRowSpec<'a> {
     payload_key: &'a str,
     target_panel_idx: usize,
     enabled: bool,
+    disabled_reason: Option<&'a str>,
 }
 
 fn panel_dim_stepper_ids(layout_id: &str, target_panel_idx: usize, widget_id: &str) -> (egui::Id, egui::Id) {
@@ -711,8 +717,10 @@ fn render_panel_dim_drag_row(
         let mut changed = false;
         let dec_enabled = enabled && *value > 24.0 + 1e-6;
         let inc_enabled = enabled && *value < 2000.0 - 1e-6;
-        let dec_reason = (enabled && !dec_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_min"));
-        let inc_reason = (enabled && !inc_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_max"));
+        let dec_reason =
+            spec.disabled_reason.or_else(|| (enabled && !dec_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_min")));
+        let inc_reason =
+            spec.disabled_reason.or_else(|| (enabled && !inc_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_max")));
 
         let dec_resp = render_stepper_cap_button(
             ui,
@@ -767,7 +775,7 @@ fn render_panel_dim_drag_row(
                 ui.ctx().request_repaint();
             }
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
-            let spin_disabled_reason = effective_disabled_reason(enabled, None, tokens.locale);
+            let spin_disabled_reason = effective_disabled_reason(enabled, spec.disabled_reason, tokens.locale);
             let resp = if let Some(reason) = spin_disabled_reason {
                 crate::egui_shell::ui_kit::show_tooltip(
                     &resp,
@@ -792,16 +800,24 @@ fn render_panel_dim_drag_row(
             } else {
                 curvebook_tools::unit_expr::DecimalLocale::DotComma
             };
-            let parsed = curvebook_tools::unit_expr::eval_dimension_pt(
-                &draft.text,
-                curvebook_tools::unit_expr::UnitExprOptions {
-                    locale: dec_locale,
-                    default_unit: curvebook_tools::unit_expr::DimensionUnit::Points,
-                    dpi: 96.0,
-                },
-            )
-            .ok()
-            .filter(|v| v.is_finite());
+            if resp.changed() {
+                draft.edited = true;
+            }
+            let was_edited = draft.edited && draft.text != draft.opened_text;
+            let parsed = was_edited
+                .then(|| {
+                    curvebook_tools::unit_expr::eval_dimension_pt(
+                        &draft.text,
+                        curvebook_tools::unit_expr::UnitExprOptions {
+                            locale: dec_locale,
+                            default_unit: curvebook_tools::unit_expr::DimensionUnit::Points,
+                            dpi: 96.0,
+                        },
+                    )
+                    .ok()
+                    .filter(|v| v.is_finite())
+                })
+                .flatten();
             if escape_pressed {
                 ui.memory_mut(|m| m.surrender_focus(edit_id));
                 ui.ctx().data_mut(|d| d.remove_temp::<DimTextDraft>(draft_key));
@@ -850,7 +866,7 @@ fn render_panel_dim_drag_row(
                 fg,
             );
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
-            let spin_disabled_reason = effective_disabled_reason(enabled, None, tokens.locale);
+            let spin_disabled_reason = effective_disabled_reason(enabled, spec.disabled_reason, tokens.locale);
             let resp = if let Some(reason) = spin_disabled_reason {
                 crate::egui_shell::ui_kit::show_tooltip(
                     &resp,
@@ -885,7 +901,12 @@ fn render_panel_dim_drag_row(
                 } else if resp.drag_stopped() {
                     is_drag_stopped = true;
                 } else if resp.clicked() {
-                    crate::egui_shell::insert_temp_gc(ui.ctx(), draft_key, DimTextDraft { text: format!("{:.0}", *value), needs_focus: true });
+                    let init = format!("{:.0}", *value);
+                    crate::egui_shell::insert_temp_gc(
+                        ui.ctx(),
+                        draft_key,
+                        DimTextDraft { text: init.clone(), opened_text: init, edited: false, needs_focus: true },
+                    );
                     started_edit = true;
                     ui.ctx().request_repaint();
                 }
@@ -1005,7 +1026,12 @@ fn render_selected_panel_bounds_controls(
         }
     };
     let item_id = item.id();
-    let enabled = ctx_in.enabled;
+    let aligned_grid_locks_size = matches!(item, LayoutItem::LiveGraph { .. })
+        && !matches!(ls.spec.style_profile, curvebook_doc::FigureStyleProfile::LegacyV1)
+        && ls.spec.protrusion_grid.enabled;
+    let enabled = ctx_in.enabled && !aligned_grid_locks_size;
+    let size_disabled_reason =
+        (ctx_in.enabled && aligned_grid_locks_size).then_some(tr(ctx_in.tokens.locale, "tooltip.studio.layout.disabled.aligned_grid_size"));
     let will_discard = ui.ctx().will_discard();
     let matching_draft = state.layout.panel_size_draft.as_ref().filter(|d| enabled && d.sheet_id == ls.id && d.item_id == item_id).cloned();
     if !will_discard && matching_draft.is_none() && state.layout.panel_size_draft.is_some() {
@@ -1039,6 +1065,7 @@ fn render_selected_panel_bounds_controls(
                     payload_key: "width_pt",
                     target_panel_idx,
                     enabled,
+                    disabled_reason: size_disabled_reason,
                 },
                 &mut w_pt,
             );
@@ -1055,6 +1082,7 @@ fn render_selected_panel_bounds_controls(
                     payload_key: "height_pt",
                     target_panel_idx,
                     enabled,
+                    disabled_reason: size_disabled_reason,
                 },
                 &mut h_pt,
             );
@@ -1130,7 +1158,7 @@ fn render_selected_panel_bounds_controls(
             state.layout.panel_size_draft = None;
         }
         if (commit_w - bounds.width).abs() > 1e-6 || (commit_h - bounds.height).abs() > 1e-6 {
-            let mut next_items = state.overlay_layout_items(ls);
+            let mut next_items = state.overlay_layout_items(app.document(), ls);
             if let Some(it) = next_items.iter_mut().find(|it| it.id() == item_id)
                 && let Some(b) = layout_item_bounds_mut_ref(it)
             {
@@ -1145,31 +1173,6 @@ fn render_selected_panel_bounds_controls(
             state.layout.panel_size_draft = None;
         }
     }
-}
-
-fn render_layout_media_controls(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    ls: &LayoutSheet,
-    ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let sel = ctx_in.selected_panel_index;
-    let img_idx = sel
-        .filter(|&i| matches!(ls.spec.items.get(i), Some(LayoutItem::EmbeddedImage { .. })))
-        .or_else(|| ls.spec.items.iter().position(|it| matches!(it, LayoutItem::EmbeddedImage { .. })));
-    let table_idx = sel
-        .filter(|&i| matches!(ls.spec.items.get(i), Some(LayoutItem::LiveTable { .. })))
-        .or_else(|| ls.spec.items.iter().position(|it| matches!(it, LayoutItem::LiveTable { .. })));
-    render_canvas_media_buttons(
-        ui,
-        app,
-        MediaControlsSpec { prefix: "layout", sheet_id: &ls.id, insert_cmd: "layout.insertImage", idx_key: "panel_index", img_idx, table_idx },
-        ctx_in,
-        meta,
-        intents,
-    );
 }
 
 #[cfg(test)]

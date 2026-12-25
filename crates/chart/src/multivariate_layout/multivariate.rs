@@ -458,19 +458,53 @@ fn compile_bubble_scatter(
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
 
-    let ExtractedBubbleData { points, excluded_xy, unassigned_color_count, bubble_scale, size_categories } =
+    let ExtractedBubbleData { points: raw_points, excluded_xy, unassigned_color_count, bubble_scale, size_categories } =
         extract_bubble_data(mv, enc, (x_col, y_col), (&x_levels, &cat_levels), (x_is_cat, legacy_v1, draw_excluded), &mut scene.warnings);
 
-    if points.is_empty() {
+    if raw_points.is_empty() {
         scene.warnings.push(ChartWarning::new("empty_scatter_data", "no valid complete observations for bubble scatter"));
+        draw_empty_open_frame(scene);
+        return Ok(());
+    }
+
+    let x_is_log = !x_is_cat && graph.spec.x_axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale));
+    let y_is_log = graph.spec.y_axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale));
+    let mut non_pos_log_pts = 0_usize;
+    let points: Vec<BubblePoint> = raw_points
+        .into_iter()
+        .filter(|p| {
+            let bad = (x_is_log && p.x <= 0.0) || (y_is_log && p.y <= 0.0);
+            if bad {
+                non_pos_log_pts += 1;
+            }
+            !bad
+        })
+        .collect();
+    if non_pos_log_pts > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "non_positive_on_log_axis",
+            format!("{non_pos_log_pts} bubble observation(s) with non-positive coordinates were omitted on log axis"),
+        ));
+    }
+    if points.is_empty() {
         draw_empty_open_frame(scene);
         return Ok(());
     }
 
     let (x_min, x_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
     let (y_min, y_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
-    let x_pad = if x_is_cat { 0.5 } else { super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, x_min, x_max, 0.08) };
-    let y_pad = super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, y_min, y_max, 0.08);
+    let x_bounds = if x_is_log {
+        (x_min * 0.85, x_max * 1.15)
+    } else {
+        let x_pad = if x_is_cat { 0.5 } else { super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, x_min, x_max, 0.08) };
+        (x_min - x_pad, x_max + x_pad)
+    };
+    let y_bounds = if y_is_log {
+        (y_min * 0.85, y_max * 1.15)
+    } else {
+        let y_pad = super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, y_min, y_max, 0.08);
+        (y_min - y_pad, y_max + y_pad)
+    };
     let has_colorbar = color_spec_opt.is_some();
     let x_cats_opt = x_is_cat.then(|| x_levels.iter().enumerate().map(|(i, lbl)| (i as f64, lbl.clone())).collect::<Vec<_>>());
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
@@ -492,8 +526,8 @@ fn compile_bubble_scatter(
         graph,
         doc,
         &SegmentedFrameSpec {
-            x_bounds: (x_min - x_pad, x_max + x_pad),
-            y_bounds: (y_min - y_pad, y_max + y_pad),
+            x_bounds,
+            y_bounds,
             y2_bounds: None,
             cat_x: x_cats_opt.as_deref(),
             cat_y: None,
@@ -517,8 +551,10 @@ fn compile_bubble_scatter(
 
     let mut grouped_screen: Vec<Vec<(f64, f64)>> = vec![Vec::new(); cat_levels.len().max(1)];
     let mut mapped_points = Vec::with_capacity(points.len());
+    let mut out_of_axis_count = 0_usize;
     for pt in &points {
         let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y)) else {
+            out_of_axis_count += 1;
             continue;
         };
         if let Some(cat_idx) = pt.color_cat_idx
@@ -527,6 +563,12 @@ fn compile_bubble_scatter(
             slot.push((px, py));
         }
         mapped_points.push((px, py, pt));
+    }
+    if out_of_axis_count > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "points_outside_axis",
+            format!("{out_of_axis_count} bubble observation(s) lie outside the visible axis range and were omitted"),
+        ));
     }
 
     draw_hulls_and_ellipses(scene, &grouped_screen, enc, cat_palette, r);
@@ -959,10 +1001,19 @@ pub(super) fn draw_excluded_xy_marks(scene: &mut ChartScene, points: &[(f64, f64
     let (x_axis, y_axis) = axes;
     let clip = scene.plot_rect_pt;
     let marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    let mut hidden_excluded = 0_usize;
     for &(ex, ey) in points {
         if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex), y_axis.map_value(ey)) {
             emit_marker(&mut scene.primitives, PointPt::new(px, py), &marker, Some(clip));
+        } else {
+            hidden_excluded += 1;
         }
+    }
+    if hidden_excluded > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "excluded_points_outside_axis",
+            format!("{hidden_excluded} excluded point(s) lie outside the visible axis range"),
+        ));
     }
 }
 

@@ -578,7 +578,10 @@ pub(crate) fn cell_existing_text(cell: Option<&Cell>, preset: &LocalePreset) -> 
     .unwrap_or_default()
 }
 
-pub(crate) fn parse_grid_scalar_value(final_text: &str, preset: &LocalePreset) -> Value {
+/// Parse one typed or pasted grid token under `preset` into a wire value: `null`, a number, text, or
+/// `{ "value", "excluded" }` when the token carries a trailing `*`.
+#[must_use]
+pub fn parse_grid_scalar_value(final_text: &str, preset: &LocalePreset) -> Value {
     parse_grid_scalar_value_with_mode(final_text, preset, curvebook_doc::CellParseMode::Numeric)
 }
 

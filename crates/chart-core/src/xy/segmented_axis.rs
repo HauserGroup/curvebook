@@ -6,7 +6,8 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, parse_markup};
 
 use crate::scales::{
-    AxisOrientation, ResolvedAdditionalTick, ResolvedAxis, compute_additional_ticks_for_segments, compute_segment_major_ticks_with_multiplier,
+    AdditionalTicksFormatCtx, AxisOrientation, ResolvedAdditionalTick, ResolvedAxis, active_segment_scientific_multiplier_exp,
+    compute_additional_ticks_for_segments, compute_segment_major_ticks_with_multiplier,
 };
 use crate::scene::{ChartScene, ChartWarning, LineCap, LineJoin, RectPt, StrokePaint};
 
@@ -139,6 +140,43 @@ impl SegmentedAxis {
     }
 }
 
+/// Shared bar-baseline resolver used by column/grouped, XY bar, and categorical summary renderers.
+///
+/// - On log-like axes, anchors bars at the lowest positive segment floor.
+/// - On linear/symlog axes, anchors at `0.0` if **any** segment contains `0.0`.
+/// - Otherwise (e.g. strictly negative `[-100, -50]` or strictly positive `[10, 60]`), anchors at
+///   the segment boundary closest to `0.0` so larger-magnitude values always produce taller bars.
+#[doc(hidden)]
+#[must_use]
+pub fn resolve_bar_baseline(axis: &SegmentedAxis) -> f64 {
+    let Some(first) = axis.segments.first() else {
+        return 0.0;
+    };
+    if axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale)) {
+        return first.domain_min.min(first.domain_max);
+    }
+    if axis.segments.iter().any(|s| {
+        let lo = s.domain_min.min(s.domain_max);
+        let hi = s.domain_min.max(s.domain_max);
+        lo <= 0.0 && hi >= 0.0
+    }) {
+        return 0.0;
+    }
+    let mut best = first.domain_min;
+    let mut best_abs = best.abs();
+    for seg in &axis.segments {
+        for cand in [seg.domain_min, seg.domain_max] {
+            if cand.is_finite() && cand.abs() < best_abs {
+                best = cand;
+                best_abs = cand.abs();
+            }
+        }
+    }
+    best
+}
+
+impl SegmentedAxis {}
+
 /// Resolve a `DataSheet` from either top-level `data_sheets` or an analyzable `ResultSheet`.
 pub(crate) fn resolve_data_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<&'a DataSheet> {
     crate::resolve_data_sheet(doc, id)
@@ -179,7 +217,7 @@ pub(crate) fn preview_y_ticks_for_axis(
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut labels = y_axis.preview_tick_labels_with_multiplier(&policy, !legacy_v1, typography);
     if !graph.spec.y_axis.additional_ticks.is_empty() {
-        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id));
+        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id), !legacy_v1);
         for t in add {
             if let Some(rich) = t.label {
                 labels.push(rich.plain_text());
@@ -317,11 +355,18 @@ pub(super) fn resolve_segmented_additional_ticks(
     policy: &LocaleNumberPolicy,
     doc: &ProjectDocument,
     primary_id: Option<&SheetId>,
+    allow_multiplier: bool,
 ) -> Vec<ResolvedAdditionalTick> {
     if spec.additional_ticks.is_empty() {
         return Vec::new();
     }
+    let multiplier_exp = if allow_multiplier && axis.segments.len() == 1 && axis.show_tick_labels {
+        axis.segments.first().and_then(|seg| active_segment_scientific_multiplier_exp(seg, axis.tick_format, true))
+    } else {
+        None
+    };
     let segs: Vec<(usize, crate::scales::AxisMapping, f64, f64)> =
         axis.segments.iter().map(|s| (s.segment_index, s.mapping(), s.span_start_pt, s.span_end_pt)).collect();
-    compute_additional_ticks_for_segments(&segs, &spec.additional_ticks, axis.tick_format, policy, Some(doc), primary_id)
+    let fmt_ctx = AdditionalTicksFormatCtx { tick_format: axis.tick_format, policy, doc: Some(doc), primary_id, multiplier_exp };
+    compute_additional_ticks_for_segments(&segs, &spec.additional_ticks, &fmt_ctx)
 }

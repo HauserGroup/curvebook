@@ -394,3 +394,125 @@ fn pzfx_reversed_asymmetric_error_subcolumns_swap_titles_alongside_values() {
     assert_eq!(xy.data_sets[0].cells[0][2].active_number(), Some(15.0));
     assert_eq!(xy.data_sets[0].subcolumn_titles, vec!["Mean", "-Error", "+Error"]);
 }
+
+#[test]
+fn pzfx_script_numbers_ambiguous_commas_table_subcol_swap_large_roundtrip_preflight_and_excluded_asterisk() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, InfoConstant, InfoSheet, TableFormatMetadata};
+
+    use curvebook_format_pzfx::PZFX_ROOT_ELEMENT;
+    // 1. CB-1753: <SUP>/<SUB> numbers stay text with warning in data cells and info constants, and export matches importer view.
+    let xml_sup = format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<{root} PrismXMLVersion=\"5.00\">",
+            "<InfoSequence><Ref ID=\"I0\"/></InfoSequence>",
+            "<Info ID=\"I0\"><Title>Assay</Title><Constant><Name>Conc</Name><Value>10<SUP>3</SUP></Value></Constant></Info>",
+            "<TableSequence><Ref ID=\"T0\"/></TableSequence>",
+            "<Table ID=\"T0\" TableType=\"OneWay\"><Title>Scripts</Title>",
+            "<YColumn><Title>Y</Title><Subcolumn><d>10<SUP>3</SUP></d><d>5.2<SUP>2</SUP></d><d>7<Sub>4</Sub></d></Subcolumn></YColumn></Table>",
+            "</{root}>"
+        ),
+        root = PZFX_ROOT_ELEMENT
+    );
+    let rep_sup = import_pzfx_str(&xml_sup).unwrap();
+    let TableArchetype::Column(col_sup) = &rep_sup.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col_sup.data_sets[0].cells[0][0], Cell::text("10<sup>3</sup>"));
+    assert_eq!(col_sup.data_sets[0].cells[1][0], Cell::text("5.2<sup>2</sup>"));
+    assert_eq!(col_sup.data_sets[0].cells[2][0], Cell::text("7<sub>4</sub>"));
+    assert!(rep_sup.warnings.iter().any(|w| w.message.contains("superscript/subscript")));
+    assert_eq!(rep_sup.document.info_sheets[0].constants[0].value, ConstantValue::Text(String::from("10<sup>3</sup>")));
+    // Round-tripping CurveBook's own `10<sup>3</sup>` text cell preserves text; `<b>103</b>` warns in export preflight.
+    let mut doc_sup = ProjectDocument::new("Script Export").unwrap();
+    let mut c_sup = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+    c_sup.data_sets[0].cells[0][0] = Cell::text("10<sup>3</sup>");
+    c_sup.data_sets[0].cells[1][0] = Cell::text("<b>103</b>");
+    doc_sup.add_data_sheet(DataSheet::new("s1", "S1", TableArchetype::Column(c_sup)).unwrap()).unwrap();
+    let exp_sup = export_pzfx_bytes(&doc_sup).unwrap();
+    assert!(exp_sup.preflight.dropped.iter().any(|g| g.items.iter().any(|i| i.contains("<b>103</b>"))));
+    let re_sup = import_pzfx_bytes(&exp_sup.bytes).unwrap();
+    let TableArchetype::Column(re_c_sup) = &re_sup.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(re_c_sup.data_sets[0].cells[0][0], Cell::text("10<sup>3</sup>"));
+
+    // 2. CB-1754 & CB-1755: `1,234` with Decimals="2", in info constants, and in generated X start/step all warn.
+    let xml_comma = format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<{root} PrismXMLVersion=\"5.00\">",
+            "<InfoSequence><Ref ID=\"I1\"/></InfoSequence>",
+            "<Info ID=\"I1\"><Title>Meta</Title><Constant><Name>Dose</Name><Value>1,234</Value></Constant></Info>",
+            "<TableSequence><Ref ID=\"T1\"/><Ref ID=\"T2\"/></TableSequence>",
+            "<Table ID=\"T1\" TableType=\"OneWay\"><Title>Dec2</Title>",
+            "<YColumn Decimals=\"2\"><Title>Y</Title><Subcolumn><d>1,234</d><d>5</d></Subcolumn></YColumn></Table>",
+            "<Table ID=\"T2\" TableType=\"XY\" XFormat=\"start-step\" X0=\"0\" DeltaX=\"1,234\"><Title>Seq</Title>",
+            "<YColumn><Title>Y</Title><Subcolumn><d>10</d></Subcolumn></YColumn></Table>",
+            "</{root}>"
+        ),
+        root = PZFX_ROOT_ELEMENT
+    );
+    let rep_comma = import_pzfx_str(&xml_comma).unwrap();
+    assert!(rep_comma.warnings.iter().any(|w| w.message.contains("ambiguous `ddd,ddd`") && w.source == "T1"), "{:?}", rep_comma.warnings);
+    assert!(rep_comma.warnings.iter().any(|w| w.message.contains("ambiguous `ddd,ddd`") && w.source == "I1"), "{:?}", rep_comma.warnings);
+    assert!(rep_comma.warnings.iter().any(|w| w.message.contains("DeltaX=\"1,234\"") && w.source == "T2"), "{:?}", rep_comma.warnings);
+
+    // 3. CB-1756: Table-level <SubColumnTitles> with "+Error, -Error" swaps values AND titles together.
+    let xml_sct = pzfx_tables(concat!(
+        "<Table ID=\"T3\" TableType=\"OneWay\" YFormat=\"low-high\">",
+        "<Title>TableSubTitles</Title>",
+        "<SubColumnTitles OwnSet=\"0\"><Subcolumn><d>Mean</d></Subcolumn><Subcolumn><d>+Error</d></Subcolumn><Subcolumn><d>-Error</d></Subcolumn></SubColumnTitles>",
+        "<YColumn Subcolumns=\"3\"><Title>G1</Title><Subcolumn><d>10</d></Subcolumn><Subcolumn><d>4</d></Subcolumn><Subcolumn><d>1</d></Subcolumn></YColumn>",
+        "</Table>",
+    ));
+    let rep_sct = import_pzfx_str(&xml_sct).unwrap();
+    let TableArchetype::Column(col_sct) = &rep_sct.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col_sct.data_sets[0].cells[0][0].active_number(), Some(10.0));
+    assert_eq!(col_sct.data_sets[0].cells[0][1].active_number(), Some(1.0));
+    assert_eq!(col_sct.data_sets[0].cells[0][2].active_number(), Some(4.0));
+    assert_eq!(col_sct.data_sets[0].subcolumn_titles, vec!["Mean", "-Error", "+Error"]);
+    assert!(rep_sct.warnings.iter().any(|w| w.message.contains("reordered asymmetric error subcolumns")));
+
+    // 4. CB-1757: Exporting and reopening a 200 x 1000 `.pzfx` table succeeds within the 64 MiB XML DOM budget.
+    let mut big_doc = ProjectDocument::new("Big 200x1000").unwrap();
+    let mut big_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 200, 1_000).unwrap();
+    for c in 0..200 {
+        for r in 0..1_000 {
+            big_col.data_sets[c].cells[r][0] = Cell::number(((r + c) % 100) as f64 + 0.5);
+        }
+    }
+    big_doc.add_data_sheet(DataSheet::new("big1", "Big", TableArchetype::Column(big_col)).unwrap()).unwrap();
+    let big_exp = export_pzfx_bytes(&big_doc).unwrap();
+    let big_re = import_pzfx_bytes(&big_exp.bytes).expect("200x1000 exported pzfx must reopen within XML DOM budget");
+    let TableArchetype::Column(re_big) = &big_re.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(re_big.data_sets.len(), 200);
+    assert_eq!(re_big.row_count(), 1_000);
+
+    // 5. CB-1758: Preflight warns on underline/color markup, numeric/date text constants, alert_text, and TableFormatMetadata fields.
+    let mut pre_doc = ProjectDocument::new("Preflight Completeness").unwrap();
+    let mut info = InfoSheet::new_preseeded("info-p", "<u>Colored</u>").unwrap();
+    info.alert_text = Some(String::from("Check batch"));
+    info.constants.push(InfoConstant::new("Lot", ConstantValue::Text(String::from("451")), None).unwrap());
+    info.constants.push(InfoConstant::new("Day", ConstantValue::Text(String::from("2026-01-15")), None).unwrap());
+    pre_doc.add_info_sheet(info).unwrap();
+    let col_p = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+    let mut ds_p = DataSheet::new("d-p", "<color=#FF0000>Alert</color>", TableArchetype::Column(col_p)).unwrap();
+    ds_p.format_metadata = Some(TableFormatMetadata { x_scientific: true, ..TableFormatMetadata::default() });
+    pre_doc.add_data_sheet(ds_p).unwrap();
+    let pf = preflight_pzfx_export(&pre_doc);
+    let all_items: Vec<&str> = pf.dropped.iter().flat_map(|g| g.items.iter().map(String::as_str)).collect();
+    assert!(all_items.iter().any(|s| s.contains("unsupported inline text formatting")), "{all_items:?}");
+    assert!(all_items.iter().any(|s| s.contains("`451`")), "{all_items:?}");
+    assert!(all_items.iter().any(|s| s.contains("2026-01-15")), "{all_items:?}");
+    assert!(all_items.iter().any(|s| s.contains("alert text")), "{all_items:?}");
+    assert!(all_items.iter().any(|s| s.contains("scientific-notation")), "{all_items:?}");
+
+    // 6. CB-1759: Excluded text cell `5*` round-trips as excluded text `5*`, not excluded number 5.
+    let mut ex_doc = ProjectDocument::new("Excluded Asterisk").unwrap();
+    let mut ex_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+    ex_col.data_sets[0].cells[0][0] = Cell::excluded_text("5*");
+    ex_col.data_sets[0].cells[1][0] = Cell::excluded_number(7.5);
+    ex_doc.add_data_sheet(DataSheet::new("ex1", "Ex", TableArchetype::Column(ex_col)).unwrap()).unwrap();
+    let ex_out = export_pzfx_bytes(&ex_doc).unwrap();
+    let ex_re = import_pzfx_bytes(&ex_out.bytes).unwrap();
+    let TableArchetype::Column(re_ex) = &ex_re.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(re_ex.data_sets[0].cells[0][0], Cell::excluded_text("5*"));
+    assert_eq!(re_ex.data_sets[0].cells[1][0], Cell::excluded_number(7.5));
+}

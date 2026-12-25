@@ -130,6 +130,44 @@ fn absolutize_handoff_paths(paths: &[PathBuf]) -> Vec<String> {
     out
 }
 
+/// Probe whether `<data_dir>/instance.json` currently points to a live, authenticated primary
+/// instance without delivering any files (`CB-1972`).
+#[must_use]
+pub fn is_primary_instance_alive(data_dir: &Path, timeout: Duration) -> bool {
+    let path = instance_file_path(data_dir);
+    let Some(desc) = load_instance_descriptor(&path) else {
+        return false;
+    };
+    let Ok(auth) = ControlAuth::from_token(desc.token) else {
+        return false;
+    };
+    let Ok(client_nonce) = ControlAuth::generate_nonce() else {
+        return false;
+    };
+    let Ok(mut stream) = LoopbackStream::connect(desc.port, timeout) else {
+        return false;
+    };
+    let _ = stream.set_timeouts(timeout);
+    let Ok(read_stream) = stream.try_clone() else {
+        return false;
+    };
+    let mut reader = BufReader::new(read_stream.take(MAX_HANDOFF_REPLY_BYTES as u64));
+    if !write_json_line(&mut stream, &HandoffOpening { client_nonce: encode_hex_32(&client_nonce) }, MAX_HANDOFF_REPLY_BYTES) {
+        return false;
+    }
+    let mut challenge_buf = String::new();
+    if reader.read_line(&mut challenge_buf).is_err() {
+        return false;
+    }
+    let Ok(challenge) = serde_json::from_str::<HandoffChallenge>(challenge_buf.trim()) else {
+        return false;
+    };
+    let (Some(server_nonce), Some(server_proof)) = (decode_hex_32(&challenge.server_nonce), decode_hex_32(&challenge.server_proof)) else {
+        return false;
+    };
+    auth.verify_server_proof(&client_nonce, &server_nonce, &server_proof)
+}
+
 /// Attempt to hand off `files` to an already-running primary instance described by
 /// `<data_dir>/instance.json`.
 ///
@@ -246,7 +284,7 @@ fn read_handoff_line(
 
 fn handle_handoff_connection<F>(mut stream: LoopbackStream, auth: &ControlAuth, on_paths: &F, stop_flag: &AtomicBool)
 where
-    F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
+    F: Fn(Vec<PathBuf>) -> Result<(), &'static str> + Send + Sync + 'static,
 {
     let Ok(read_stream) = stream.try_clone() else {
         write_error_reply(&mut stream, "read_failed");
@@ -302,8 +340,14 @@ where
         valid_paths.push(PathBuf::from(raw_path));
     }
 
-    on_paths(valid_paths);
-    let _ = write_json_line(&mut stream, &HandoffReply { ok: true, error: None }, MAX_HANDOFF_REPLY_BYTES);
+    match on_paths(valid_paths) {
+        Ok(()) => {
+            let _ = write_json_line(&mut stream, &HandoffReply { ok: true, error: None }, MAX_HANDOFF_REPLY_BYTES);
+        }
+        Err(code) => {
+            write_error_reply(&mut stream, code);
+        }
+    }
 }
 
 const ACCEPT_TRANSIENT_BACKOFF: Duration = Duration::from_millis(50);
@@ -417,6 +461,11 @@ impl PrimaryInstanceGuard {
     where
         F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
     {
+        // Leave `instance.json` untouched while its existing owner is still alive so launching a
+        // second copy without file arguments never hijacks or deletes the primary listener (`CB-1972`).
+        if is_primary_instance_alive(data_dir, HANDOFF_IO_TIMEOUT) {
+            return Err(String::from("primary instance listener is already active; leaving existing instance.json untouched"));
+        }
         let (listener, port) =
             LoopbackListener::bind_ephemeral().map_err(|err| format!("failed to bind single-instance loopback listener: {err}"))?;
         let auth = ControlAuth::generate().map_err(|err| format!("failed to generate single-instance token: {err}"))?;
@@ -443,9 +492,17 @@ impl PrimaryInstanceGuard {
                 }
             })
             .map_err(|err| format!("failed to spawn single-instance dispatch thread: {err}"))?;
-        let enqueue_paths = move |paths: Vec<PathBuf>| {
-            if let Err(err) = dispatch_tx.try_send(paths) {
-                crate::startup_log::log_line("single_instance", &format!("dropping handoff paths (dispatch queue unavailable): {err}"));
+        let enqueue_paths = move |paths: Vec<PathBuf>| -> Result<(), &'static str> {
+            match dispatch_tx.try_send(paths) {
+                Ok(()) => Ok(()),
+                Err(mpsc::TrySendError::Full(_)) => {
+                    crate::startup_log::log_line("single_instance", "rejecting handoff paths (dispatch queue full)");
+                    Err("queue_full")
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    crate::startup_log::log_line("single_instance", "rejecting handoff paths (dispatch queue closed)");
+                    Err("queue_closed")
+                }
             }
         };
         let join = std::thread::Builder::new()
@@ -825,6 +882,70 @@ mod tests {
         drop(guard);
         assert!(path.exists(), "PrimaryInstanceGuard::drop must not remove a newer-version instance.json");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cb_1573_handoff_replies_error_when_queue_rejects() {
+        let (listener, port) = LoopbackListener::bind_ephemeral().expect("bind loopback");
+        let auth = ControlAuth::generate().expect("auth");
+        let server_auth = auth.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+
+        let server = std::thread::spawn(move || {
+            let stream = listener.accept_stream().expect("accept");
+            handle_handoff_connection(stream, &server_auth, &|_paths| Err("queue_full"), &server_stop);
+        });
+
+        let mut client = LoopbackStream::connect(port, Duration::from_secs(1)).expect("connect");
+        let _ = client.set_timeouts(Duration::from_secs(2));
+        let mut reader = BufReader::new(client.try_clone().expect("clone"));
+        let client_nonce = ControlAuth::generate_nonce().expect("nonce");
+        assert!(write_json_line(&mut client, &HandoffOpening { client_nonce: encode_hex_32(&client_nonce) }, MAX_HANDOFF_REPLY_BYTES));
+
+        let mut challenge_line = String::new();
+        reader.read_line(&mut challenge_line).expect("read challenge");
+        let challenge: HandoffChallenge = serde_json::from_str(challenge_line.trim()).expect("parse challenge");
+        let server_nonce = decode_hex_32(&challenge.server_nonce).expect("server nonce hex");
+        let server_proof = decode_hex_32(&challenge.server_proof).expect("server proof hex");
+        assert!(auth.verify_server_proof(&client_nonce, &server_nonce, &server_proof));
+        let client_proof = encode_hex_32(&auth.client_proof(&client_nonce, &server_nonce));
+        let req = HandoffRequest { client_proof, paths: vec![String::from("/lab/dropped.curvebook")] };
+        assert!(write_json_line(&mut client, &req, MAX_HANDOFF_PAYLOAD_BYTES));
+
+        let mut reply_line = String::new();
+        reader.read_line(&mut reply_line).expect("read reply");
+        let reply: HandoffReply = serde_json::from_str(reply_line.trim()).expect("parse reply");
+        assert!(!reply.ok, "rejected enqueue must not report ok=true");
+        assert_eq!(reply.error.as_deref(), Some("queue_full"));
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn second_instance_without_files_leaves_running_primary_instance_json_intact() {
+        let dir = fresh_private_dir("second_copy");
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let primary = PrimaryInstanceGuard::start_with_handler(&dir, move |paths| {
+            let _ = tx.send(paths);
+        })
+        .expect("start primary instance");
+
+        assert!(is_primary_instance_alive(&dir, Duration::from_secs(1)), "primary instance must respond to liveness probe");
+
+        // CB-1972: Starting a second copy without files must not replace or delete the live primary's instance.json.
+        let second_res = PrimaryInstanceGuard::start_with_handler(&dir, |_| {});
+        assert!(second_res.is_err(), "second instance must not overwrite live primary's instance.json");
+        let desc = load_instance_descriptor(&instance_file_path(&dir)).expect("primary instance.json must remain intact");
+        assert_eq!(desc.port, primary.port());
+
+        // File handoff still reaches the original primary instance.
+        let files = vec![PathBuf::from("/lab/keep_primary.curvebook")];
+        assert!(try_handoff_to_primary(&dir, &files));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("receive handoff"), files);
+
+        drop(primary);
+        assert!(!instance_file_path(&dir).exists(), "dropping primary cleans up its own instance.json");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

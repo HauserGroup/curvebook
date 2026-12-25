@@ -110,7 +110,8 @@ pub fn fit_nonlinear_cancellable(
         return Err(FitError::InvalidParameter { name: "fdr_q_percent", reason: format!("FDR Q% must lie in (0, 50], got {fdr_q_percent}") });
     }
     if (config.method == FitMethod::RobustCauchy || outlier_handling != OutlierHandling::None) && datasets.iter().any(|d| d.is_pre_summarized) {
-        return Err(FitError::RequiresRawReplicates);
+        let analysis = if config.method == FitMethod::RobustCauchy { "Robust regression" } else { "ROUT outlier detection" };
+        return Err(FitError::RequiresRawReplicates { analysis });
     }
 
     let transformed_storage = preprocess_datasets(datasets, config);

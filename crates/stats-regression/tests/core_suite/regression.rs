@@ -397,12 +397,14 @@ fn audit_84_85_101_103_logistic_poisson_and_singular_fisher() {
         assert_close(fit_sc.terms[1].p_value, fit_sep_unit.terms[1].p_value, 1e-10, "W4-1 unit-invariant P");
         assert_close(fit_sc.deviance_residual, fit_sep_unit.deviance_residual, 1e-10, "W4-1 unit-invariant deviance");
     }
+    // CB-1585: Zero-count boundary separation on a full-rank design matrix returns a non-converged
+    // fit with unavailable (NaN) SEs/P values instead of aborting with SingularMatrix.
     let x_psep =
         DenseMatrix::from_row_major(10, 2, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0].iter().flat_map(|&g| [1.0, g]).collect()).unwrap();
-    assert!(matches!(
-        multiple_poisson_regression(&x_psep, &[6.0, 8.0, 5.0, 7.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0], &["I".into(), "g".into()], false, conf),
-        Err(StatsError::Math(MathError::SingularMatrix { .. }))
-    ));
+    let psep_fit = multiple_poisson_regression(&x_psep, &[6.0, 8.0, 5.0, 7.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0], &["I".into(), "g".into()], false, conf)
+        .expect("zero-count boundary separation must return non-converged fit rather than SingularMatrix");
+    assert!(!psep_fit.converged);
+    assert!(psep_fit.terms.iter().all(|t| t.se.is_nan() && t.p_value.is_nan()));
     assert!(matches!(
         run_kind(&mv_num_sheet("sgl", &[("Y", &yb), ("X1", &x10), ("X2", &x10)]), glm_kind(GlmFamily::Logistic, 0, vec![1, 2], vec![], true)),
         Err(StatsError::Math(MathError::SingularMatrix { .. }))
@@ -1223,4 +1225,170 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
         assert_approx(lo, base_lo, 1e-5, &format!("profile CI lo at scale={scale:e}"));
         assert_approx(hi, base_hi, 1e-5, &format!("profile CI hi at scale={scale:e}"));
     }
+}
+
+#[test]
+fn regression_constant_y_weighted_oos_no_intercept_logistic_poisson_boundary_and_pb_band() {
+    use curvebook_doc::{GlmWeightSpec, PassingBablokSpec, WeightingScheme};
+    use curvebook_stats_regression::regression::passing_bablok_regression;
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. CB-1544: Constant response in multiple linear regression must yield R^2 = 0, F = 0, P = 1
+    //    (not spurious R^2 = 1, F = Inf, P = 0 from 1-ULP rounding in ybar).
+    for &(y_const, n) in &[(0.1_f64, 3_usize), (0.1, 6), (0.1, 12), (0.7, 6), (7.4, 3), (7.4, 12), (98.6, 6)] {
+        let x_data: Vec<f64> = (1..=n).flat_map(|i| [1.0, i as f64]).collect();
+        let x = DenseMatrix::from_row_major(n, 2, x_data).unwrap();
+        let y = vec![y_const; n];
+        let fit = multiple_linear_regression(&x, &y, &["Intercept".into(), "X".into()], true, false, conf).unwrap();
+        assert_eq!(fit.r_squared, 0.0, "y={y_const}, n={n}: R^2 must be 0");
+        assert_eq!(fit.f_statistic, 0.0, "y={y_const}, n={n}: F must be 0");
+        assert_eq!(fit.f_p_value, 1.0, "y={y_const}, n={n}: P must be 1");
+    }
+
+    // 2. CB-1581: Weighted linear GLM OOS prediction intervals incorporate model variance weighting (1/Y^2).
+    let mut mv_w = curvebook_doc::MultipleVariablesTable::new(2, 8).unwrap();
+    mv_w.variables[0].title = String::from("Y");
+    mv_w.variables[1].title = String::from("X");
+    let xs_w = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+    let ys_w = [2.2, 3.7, 10.8, 19.0, 42.0, 96.0, 210.0];
+    for i in 0..xs_w.len() {
+        mv_w.variables[0].cells[i] = Cell::number(ys_w[i]);
+        mv_w.variables[1].cells[i] = Cell::number(xs_w[i]);
+    }
+    mv_w.variables[1].cells[7] = Cell::number(80.0); // blank Y -> OOS prediction row
+    let sh_w = DataSheet::new(SheetId::new("wls-oos"), "WLS OOS", TableArchetype::MultipleVariables(mv_w)).unwrap();
+    let res_w = run_kind(
+        &sh_w,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1],
+            weights: GlmWeightSpec::Scheme(WeightingScheme::RelativeSquare),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let oos_tab = tab_by_id(&res_w, "glm-oos-predictions");
+    let ci_hw = match oos_tab.rows[0][2] {
+        ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } => 0.5 * (hi - lo),
+        ref other => panic!("expected finite CI, got {other:?}"),
+    };
+    let pi_hw = match oos_tab.rows[0][3] {
+        ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } => 0.5 * (hi - lo),
+        ref other => panic!("expected finite weighted PI, got {other:?}"),
+    };
+    assert!(pi_hw > 2.0 * ci_hw && pi_hw > 30.0 && pi_hw < 40.0, "expected 1/Y^2 PI half-width ~33.6, got {pi_hw} (CI hw={ci_hw})");
+    assert!(oos_tab.footnotes.iter().any(|f| f.contains("MSE / w_new")));
+
+    // 3. CB-1582 & CB-1586: Passing-Bablok preserves finite one-sided CI limits, never reports unbounded CIs as bias,
+    //    and its band spans all lines inside both parameter intervals (slope 0.9..1.2, intercept -4.5..2.5).
+    let pb_tied = passing_bablok_regression(&[1.0, 1.0, 2.0, 3.0, 4.0], &[1.0, 1.1, 2.0, 3.0, 4.0], conf).unwrap();
+    assert!((pb_tied.slope_ci.0 - 0.9).abs() < 1e-12, "finite lower slope bound 0.9 must be preserved, got {:?}", pb_tied.slope_ci);
+    assert!(pb_tied.slope_ci.1.is_infinite() && pb_tied.slope_ci.1.is_sign_positive());
+    let sh_pb = mv_num_sheet("pb-tied", &[("X", &[1.0, 1.0, 2.0, 3.0, 4.0]), ("Y", &[1.0, 1.1, 2.0, 3.0, 4.0])]);
+    let rs_pb = run_kind(&sh_pb, AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 })).unwrap();
+    let pb_params = tab_by_id(&rs_pb, "pb-parameters");
+    assert!(matches!(&pb_params.rows[0][2], ResultCell::Text(t) if t.contains("includes 1")));
+    assert!(matches!(&pb_params.rows[1][2], ResultCell::Text(t) if t.contains("includes 0")));
+    assert!(rs_pb.checklist.iter().any(|c| c.assumption == "Method equivalence against Y = X" && c.explanation.contains("no evidence")));
+
+    let sh_band = mv_num_sheet("pb-band", &[("X", &[10.0, 10.0, 20.0, 30.0, 40.0, 50.0]), ("Y", &[10.0, 11.0, 20.0, 31.0, 39.0, 51.0])]);
+    let rs_band = run_kind(&sh_band, AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 })).unwrap();
+    let mid_pt = rs_band.fitted_curves[0].points.iter().find(|pt| (pt.x - 30.0).abs() < 1e-9).expect("midpoint x=30");
+    assert_approx(mid_pt.ci_lower.unwrap(), -4.5 + 0.9 * 30.0, 1e-9, "PB band lower at x=30");
+    assert_approx(mid_pt.ci_upper.unwrap(), 2.5 + 1.2 * 30.0, 1e-9, "PB band upper at x=30");
+
+    // 4. CB-1584: Logistic regression without intercept on X=1..6, Y=[0,0,0,1,1,1] converges to exact MLE (not separated).
+    let x_noint = DenseMatrix::from_row_major(6, 1, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let y_noint = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let log_noint = multiple_logistic_regression(&x_noint, &y_noint, &["X".into()], false, conf).unwrap();
+    assert!(!log_noint.separation_detected, "no-intercept model with positive X must not be flagged separated");
+    assert!(log_noint.converged);
+    // oracle: exact analytical binomial MLE from score equation sum x_i (y_i - logistic(b*x_i)) = 0 and Fisher info.
+    assert_approx(log_noint.terms[0].beta, 0.21637, 2e-4, "no-intercept logistic MLE slope");
+    assert_approx(log_noint.terms[0].se, 0.24003, 2e-4, "no-intercept logistic MLE SE");
+
+    // 5. CB-1585: Poisson GLM sheet with an all-zero control group renders fit with unavailable SEs and boundary warning.
+    let sh_p0 = mv_num_sheet("pois-zero-grp", &[("Y", &[0.0, 0.0, 0.0, 3.0, 5.0, 4.0]), ("X", &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0])]);
+    let rs_p0 = run_kind(&sh_p0, glm_kind(GlmFamily::Poisson, 0, vec![1], vec![], false)).unwrap();
+    assert!(rs_p0.checklist.iter().any(|c| c.assumption == "Poisson IRLS convergence" && c.status == ChecklistStatus::Warn));
+    let p_params = tab_by_id(&rs_p0, "glm-poisson-params");
+    assert!(p_params.footnotes.iter().any(|f| f.contains("Zero-count boundary separation")));
+
+    // 6. CB-1624: Non-nested linear GLM comparison (x1 + x2 vs x3) omits Extra-SS F/P with footnote and keeps Delta AICc.
+    use curvebook_doc::{FormulaTerm, ModelFormulaSpec};
+    let x1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let x2 = [2.0, 1.0, 4.0, 3.0, 6.0, 5.0, 8.0, 7.0, 10.0, 9.0];
+    let x3 = [5.0, 1.0, 8.0, 2.0, 9.0, 3.0, 7.0, 4.0, 6.0, 10.0];
+    let y_nn: Vec<f64> = (0..10).map(|i| 1.0 + 2.0 * x1[i] - 0.5 * x2[i] + 0.1 * ((i % 3) as f64)).collect();
+    let sh_nn = mv_num_sheet("lin-nn", &[("Y", &y_nn), ("X1", &x1), ("X2", &x2), ("X3", &x3)]);
+    let rs_nn = run_kind(
+        &sh_nn,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1, 2, 3],
+            formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1), FormulaTerm::Main(2)] }),
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(3)] }),
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(rs_nn.lookup_scalar("Nested P value", None).is_none_or(f64::is_nan), "non-nested linear F P must be omitted/NaN");
+    assert!(rs_nn.lookup_scalar("Delta AICc (full - reduced)", None).is_some_and(f64::is_finite));
+    let nn_tab = tab_by_id(&rs_nn, "glm-nested-comparison");
+    assert!(nn_tab.footnotes.iter().any(|f| f.contains("not nested")), "expected not-nested footnote: {:?}", nn_tab.footnotes);
+
+    // 7. CB-1590: Poisson residual tab and diagnostics tab agree on Pearson/deviance residuals for rare-event means.
+    let y_rare = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 5.0, 12.0];
+    let x_rare = [-30.0, -25.0, -20.0, -15.0, 0.0, 1.0, 2.0, 3.0];
+    let sh_rare = mv_num_sheet("pois-rare-parity", &[("Y", &y_rare), ("X", &x_rare)]);
+    let rs_rare = run_kind(
+        &sh_rare,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Poisson,
+            response_column: 0,
+            predictor_columns: vec![1],
+            emit_influence_diagnostics: true,
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    let res_tab = tab_by_id(&rs_rare, "glm-poisson-residuals");
+    let diag_tab = tab_by_id(&rs_rare, "glm-poisson-diagnostics");
+    for r in 0..res_tab.rows.len() {
+        assert_eq!(res_tab.rows[r][2], diag_tab.rows[r][2], "row {r} Pearson residual mismatch between residuals and diagnostics tabs");
+        assert_eq!(res_tab.rows[r][3], diag_tab.rows[r][3], "row {r} Deviance residual mismatch between residuals and diagnostics tabs");
+    }
+}
+
+#[test]
+fn quasi_separation_visible_only_in_the_step_direction_is_reported() {
+    // Every row of group A is an event while group B is mixed, so the group-A coefficient diverges
+    // (Albert & Anderson 1984). R `glm(y ~ 0 + a + b, binomial)` drives it past 20 with an SE near 8000.
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let y = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0];
+    let one_hot: Vec<f64> = (0..9).flat_map(|i| if i < 5 { [1.0, 0.0] } else { [0.0, 1.0] }).collect();
+    let fit = multiple_logistic_regression(&DenseMatrix::from_row_major(9, 2, one_hot).unwrap(), &y, &["A".into(), "B".into()], false, conf).unwrap();
+    assert!(fit.separation_detected && !fit.converged, "separation {} converged {}", fit.separation_detected, fit.converged);
+
+    // The same defect with an intercept: a covariate that overlaps within group B hides the separation from the coefficients.
+    let y2 = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+    let x2 = [-3.0, 2.0, 1.0, -2.0, 0.5, 1.0, 2.0, -1.0, -2.0, 0.0];
+    let rows: Vec<f64> = (0..10).flat_map(|i| [1.0, if i < 5 { 1.0 } else { 0.0 }, x2[i]]).collect();
+    let names = ["Intercept".to_owned(), "A".to_owned(), "X".to_owned()];
+    let fit = multiple_logistic_regression(&DenseMatrix::from_row_major(10, 3, rows).unwrap(), &y2, &names, false, conf).unwrap();
+    assert!(fit.separation_detected && !fit.converged, "separation {} converged {}", fit.separation_detected, fit.converged);
+}
+
+#[test]
+fn poisson_with_tiny_fitted_means_converges_when_the_maximum_exists() {
+    // Rows with positive counts already identify both coefficients, so the maximum is finite
+    // (Correia, Guimarães & Zylkin 2019, arXiv:1903.01633) however small the fitted means get.
+    let xs = [-30.0, -25.0, -20.0, -15.0, 0.0, 1.0, 2.0, 3.0];
+    let y = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 5.0, 12.0];
+    let x = DenseMatrix::from_row_major(8, 2, xs.iter().flat_map(|&v| [1.0, v]).collect()).unwrap();
+    let fit = multiple_poisson_regression(&x, &y, &["Intercept".into(), "x".into()], false, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(fit.converged);
 }

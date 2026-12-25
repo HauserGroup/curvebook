@@ -705,6 +705,15 @@ pub const fn default_preset_for_kind(kind: GraphKind) -> &'static GraphPreset {
 /// Returns [`EngineError`] with [`curvebook_doc::ErrorCode::BadInput`] and a JSON pointer to the
 /// incompatible option field when an option does not apply to `preset`/`resolved_kind`.
 pub fn validate_graph_preset_options(preset: &GraphPreset, resolved_kind: GraphKind, options: &GraphPresetOptions) -> Result<(), EngineError> {
+    validate_graph_preset_options_with_current_arrangement(preset, resolved_kind, options, None)
+}
+
+pub(crate) fn validate_graph_preset_options_with_current_arrangement(
+    preset: &GraphPreset,
+    resolved_kind: GraphKind,
+    options: &GraphPresetOptions,
+    current_arrangement_fallback: Option<GroupedArrangement>,
+) -> Result<(), EngineError> {
     if options.grouped_arrangement.is_some() && !matches!(resolved_kind, GraphKind::Grouped | GraphKind::Contingency) {
         return Err(bad_input_ptr(
             "/grouped_arrangement",
@@ -735,7 +744,7 @@ pub fn validate_graph_preset_options(preset: &GraphPreset, resolved_kind: GraphK
         )
         .with_remediation("Remove `summary_measure` or select a summary bar/dot preset (`col.bar_replicates`, `col.aligned_dot`, `grouped.interleaved`, `grouped.stacked`, `grouped.superimposed`)."));
     }
-    let effective_arrangement = options.grouped_arrangement.or(preset.grouped_arrangement);
+    let effective_arrangement = options.grouped_arrangement.or(current_arrangement_fallback).or(preset.grouped_arrangement);
     if matches!(options.error_bar_metric, Some(Some(_))) && !preset.supports_error_bars_for(resolved_kind, effective_arrangement) {
         return Err(bad_input_ptr(
             "/error_bar_metric",
@@ -841,6 +850,10 @@ fn apply_graph_preset_inner(
         if let Some(cum) = cum {
             spec.histogram.cumulative = cum;
             spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);
+            let cur_y = spec.y_axis.title.trim();
+            if cur_y.is_empty() || cur_y == "Y" || super::graph::is_default_frequency_y_title(cur_y) {
+                spec.y_axis.title = spec.histogram.output_mode.label().to_owned();
+            }
         }
     }
 
@@ -863,6 +876,8 @@ fn apply_graph_preset_inner(
         let color = spec.palette.color_at(idx);
         series.gdo = preset.build_gdo(color, options);
         series.y_error_bars = resolved_y_error_bars;
+        series.palette_slot = Some(idx);
+        series.style_overrides = curvebook_doc::SeriesStyleOverrideFlags::default();
     }
 }
 

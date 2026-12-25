@@ -349,10 +349,15 @@ fn dispatch_task_bar_action(action: &TaskBarActionKind, target: &TaskBarTarget<'
                 && let Some(item) = ls.spec.items.get(*panel_idx)
             {
                 let mut dup_items = ls.spec.items.clone();
-                let mut cloned = item.clone();
                 let page = ls.spec.page_size_pt();
-                offset_layout_item(&mut cloned, 12.0, 12.0, page.width, page.height);
+                let mut next_bounds = layout_item_bounds_doc(item);
+                next_bounds.x += 12.0;
+                next_bounds.y += 12.0;
+                let clamped = hard_clamp_rect_to_scene(next_bounds, page.width, page.height);
+                // Use unique `-copy`, `-copy-2`, ... IDs so repeated Duplicate presses succeed (`CB-1847`).
+                let cloned = super::nudge::clone_layout_item_at(item, clamped, &dup_items);
                 dup_items.push(cloned);
+                state.selected_panel_index = Some(dup_items.len().saturating_sub(1));
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": dup_items } }));
             }
         }
@@ -524,20 +529,6 @@ fn paint_grip_dots(painter: &egui::Painter, rect: Rect, color: egui::Color32) {
     for dx in [-2.0_f32, 2.0] {
         for dy in [-4.0_f32, 0.0, 4.0] {
             painter.circle_filled(Pos2::new(cx + dx, cy + dy), 1.1, color);
-        }
-    }
-}
-
-fn offset_layout_item(item: &mut LayoutItem, dx: f64, dy: f64, page_w: f64, page_h: f64) {
-    match item {
-        LayoutItem::LiveGraph { id, bounds_pt, .. }
-        | LayoutItem::LiveTable { id, bounds_pt, .. }
-        | LayoutItem::TextCallout { id, bounds_pt, .. }
-        | LayoutItem::EmbeddedImage { id, bounds_pt, .. } => {
-            id.push_str("-copy");
-            bounds_pt.x += dx;
-            bounds_pt.y += dy;
-            *bounds_pt = hard_clamp_rect_to_scene(*bounds_pt, page_w, page_h);
         }
     }
 }

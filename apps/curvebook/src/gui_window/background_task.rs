@@ -37,12 +37,13 @@ pub(crate) enum BackgroundOffloadPolicy {
     CancellableCompute,
 }
 
-/// Decide whether `command_id` is eligible for background offload on a cloned [`Session`].
+/// Decide whether `command_id` with `params` is eligible for background offload on a cloned [`Session`].
 ///
 /// Enforces `docs/pitfalls.md` #26: commands with `WRITES_FILESYSTEM` or `LAUNCHES_PROCESS`
 /// effects are never admitted to rollback-only async execution.
 #[must_use]
-pub(crate) fn background_offload_policy(command_id: &str) -> BackgroundOffloadPolicy {
+pub(crate) fn background_offload_policy_for(command_id: &str, params: &serde_json::Value) -> BackgroundOffloadPolicy {
+    let has_external_donor = params.get("donor_path").and_then(serde_json::Value::as_str).is_some_and(|p| !p.trim().is_empty());
     let is_heavy_family = matches!(
         command_id,
         "analysis.run"
@@ -57,7 +58,8 @@ pub(crate) fn background_offload_policy(command_id: &str) -> BackgroundOffloadPo
             | "table.importPlateMap"
             | "table.importPrism"
             | "table.importPzfx"
-    ) || command_id.starts_with("stats.")
+    ) || (matches!(command_id, "sheet.applyPipeline" | "graph.applyStyleFrom") && has_external_donor)
+        || command_id.starts_with("stats.")
         || command_id.starts_with("fit.")
         || command_id.starts_with("transform.")
         || command_id.starts_with("table.simulate");
@@ -69,6 +71,13 @@ pub(crate) fn background_offload_policy(command_id: &str) -> BackgroundOffloadPo
     let forbidden = Effects::WRITES_FILESYSTEM.with(Effects::LAUNCHES_PROCESS);
     let allowed = registry().get(command_id).is_some_and(|spec| !spec.effects.intersects(forbidden));
     if allowed { BackgroundOffloadPolicy::CancellableCompute } else { BackgroundOffloadPolicy::Synchronous }
+}
+
+/// Decide whether `command_id` (with empty params) is eligible for background offload on a cloned [`Session`].
+#[cfg(test)]
+#[must_use]
+pub(crate) fn background_offload_policy(command_id: &str) -> BackgroundOffloadPolicy {
+    background_offload_policy_for(command_id, &serde_json::Value::Null)
 }
 
 /// Plain-English busy-card title for a background command (never exposes raw command IDs).
@@ -101,6 +110,12 @@ pub(crate) fn busy_title_for_command(command_id: &str, params: &serde_json::Valu
     }
     if matches!(command_id, "sheet.clonePipeline" | "sheet.duplicateFamily") {
         return "Cloning pipeline…";
+    }
+    if command_id == "sheet.applyPipeline" {
+        return "Applying pipeline…";
+    }
+    if command_id == "graph.applyStyleFrom" {
+        return "Applying graph style…";
     }
     "Working…"
 }
@@ -149,16 +164,71 @@ impl Drop for ActiveBackgroundTask {
     }
 }
 
+enum DonorLoadResult {
+    ApplyPipeline(Result<Vec<curvebook_ui_egui::dialogs_canvas::ApplyPipelineDonorCandidate>, String>),
+    ApplyStyle(Result<Vec<(SheetId, String, curvebook_doc::GraphSpec)>, String>),
+    ClonePipeline(Result<Vec<curvebook_ui_egui::egui_shell::welcome_hub::CloneExternalDonorInfo>, String>),
+}
+
+pub(crate) struct PendingDonorLoad {
+    window_id: DesktopWindowId,
+    target: curvebook_ui_egui::egui_shell::DonorPickerTarget,
+    path: String,
+    rx: Receiver<DonorLoadResult>,
+    join_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PendingDonorLoad {
+    fn drop(&mut self) {
+        let _ = self.join_handle.take();
+    }
+}
+
+/// Snapshot of open inline grid editors captured before a frame rendered while a background
+/// analysis is active so a blocked commit restores the editor instead of dropping the user's draft (`CB-1881`).
+#[derive(Debug, Clone)]
+pub(crate) struct BackgroundInlineEditSnapshot {
+    pub(crate) primary: Option<curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer>,
+    pub(crate) secondary: Option<curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer>,
+    pub(crate) app_inline: Option<curvebook_ui_egui::interaction::InlineEditorState>,
+}
+
+pub(crate) fn capture_inline_edit_snapshot(app: &curvebook_ui_egui::UiApp) -> Option<BackgroundInlineEditSnapshot> {
+    let primary = app.egui_views.column_grid.inline_edit.clone();
+    let secondary = app.egui_views.center_stage.secondary_column_grid.inline_edit.clone();
+    let app_inline = app.inline_editor.active.then(|| app.inline_editor.clone());
+    (primary.is_some() || secondary.is_some() || app_inline.is_some()).then_some(BackgroundInlineEditSnapshot { primary, secondary, app_inline })
+}
+
+/// Reopen the inline editor of `grid` with the draft the user typed: the one committed during the blocked frame, or the
+/// draft captured before that frame when the grid recorded no commit for the same cell.
+fn reopen_blocked_grid_edit(
+    grid: &mut curvebook_ui_egui::egui_shell::data_grid::ColumnGridEguiState,
+    before_frame: Option<curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer>,
+) -> bool {
+    let committed = grid.last_committed_edit.take();
+    let Some(mut edit) = before_frame.filter(|_| grid.inline_edit.is_none()) else {
+        return false;
+    };
+    if let Some(committed) = committed.filter(|c| c.target == edit.target) {
+        edit.draft = committed.draft;
+    }
+    edit.focused_once = false;
+    grid.inline_edit = Some(edit);
+    true
+}
+
 /// Background worker state owned by [`CurveBookNativeApp`].
 pub(crate) struct NativeBackgroundTaskState {
     pub(crate) enabled: bool,
     pub(crate) delay_ms: u64,
     pub(crate) active: Option<ActiveBackgroundTask>,
+    pub(crate) pending_donor_load: Option<PendingDonorLoad>,
 }
 
 impl Default for NativeBackgroundTaskState {
     fn default() -> Self {
-        Self { enabled: false, delay_ms: BUSY_CARD_DELAY_MS, active: None }
+        Self { enabled: false, delay_ms: BUSY_CARD_DELAY_MS, active: None, pending_donor_load: None }
     }
 }
 
@@ -175,24 +245,28 @@ pub(crate) fn extract_offloadable_intent(
     let mut found: Option<(usize, String, serde_json::Value)> = None;
     for (idx, intent) in slice.iter().enumerate() {
         match intent {
-            UiIntent::Exec(cmd) if background_offload_policy(cmd.command_id()) == BackgroundOffloadPolicy::CancellableCompute => {
-                if found.is_some() {
-                    return None;
-                }
+            UiIntent::Exec(cmd) => {
                 let mut cloned = (**cmd).clone();
                 curvebook_ui_egui::egui_shell::intents::fill_default_sheet_id_for_exec(&mut cloned, active_sheet_id);
                 let cmd_id = cloned.command_id().to_owned();
                 let params = cloned.to_wire_json().ok()?;
-                found = Some((idx, cmd_id, params));
-            }
-            UiIntent::EngineCommand { command_id, params }
-                if background_offload_policy(command_id) == BackgroundOffloadPolicy::CancellableCompute =>
-            {
+                if background_offload_policy_for(&cmd_id, &params) != BackgroundOffloadPolicy::CancellableCompute {
+                    return None;
+                }
                 if found.is_some() {
                     return None;
                 }
+                found = Some((idx, cmd_id, params));
+            }
+            UiIntent::EngineCommand { command_id, params } => {
                 let mut resolved_params = params.clone();
                 curvebook_ui_egui::egui_shell::intents::fill_default_sheet_id_for_wire(command_id, &mut resolved_params, active_sheet_id);
+                if background_offload_policy_for(command_id, &resolved_params) != BackgroundOffloadPolicy::CancellableCompute {
+                    return None;
+                }
+                if found.is_some() {
+                    return None;
+                }
                 found = Some((idx, command_id.clone(), resolved_params));
             }
             UiIntent::CloseAllModals => {}
@@ -237,13 +311,56 @@ impl CurveBookNativeApp {
     }
 
     pub(super) fn notify_background_task_busy(&mut self, window_id: DesktopWindowId) {
+        self.notify_background_task_busy_with_edit(window_id, false);
+    }
+
+    pub(super) fn notify_background_task_busy_with_edit(&mut self, window_id: DesktopWindowId, kept_inline_edit: bool) {
+        let (msg, remediation) = if kept_inline_edit {
+            (
+                "A background operation is still running — your cell entry was kept open and not yet applied.",
+                "Wait for it to finish or cancel it, then press Enter to commit.",
+            )
+        } else {
+            (
+                "A background operation is still running — your change was not applied.",
+                "Cancel it or wait for it to finish before modifying or saving this project.",
+            )
+        };
         self.set_window_notice(
             window_id,
             NoticeSeverity::Warning,
-            "A background operation is still running.",
-            Some(String::from("Cancel it or wait for it to finish before modifying or saving this project.")),
+            msg,
+            Some(String::from(remediation)),
             Some(NoticeKey::Operation(String::from("background.busy"))),
         );
+    }
+
+    pub(super) fn restore_blocked_inline_edit_if_needed(&mut self, window_id: DesktopWindowId, remaining_intents: &mut PendingUiIntents) -> bool {
+        let Some(snap) = self.frame.bg_inline_edit_snapshot.take() else {
+            return false;
+        };
+        let Ok(win) = self.runtime.window_mut(window_id) else {
+            return false;
+        };
+        let views = &mut win.app_mut().egui_views;
+        let mut restored = reopen_blocked_grid_edit(&mut views.column_grid, snap.primary);
+        restored |= reopen_blocked_grid_edit(&mut views.center_stage.secondary_column_grid, snap.secondary);
+        if let Some(app_edit) = snap.app_inline
+            && !win.app().inline_editor.active
+        {
+            win.app_mut().inline_editor = app_edit;
+            restored = true;
+        }
+        if restored {
+            let mut filtered = PendingUiIntents::default();
+            for intent in remaining_intents.intents().iter().cloned() {
+                if !matches!(intent, UiIntent::SelectGridCell { .. }) {
+                    filtered.push(intent);
+                }
+            }
+            *remaining_intents = filtered;
+        }
+        restored
     }
 
     /// Request cooperative cancellation of the currently running background task, if any.
@@ -329,8 +446,131 @@ impl CurveBookNativeApp {
         }
     }
 
+    /// Spawn a background worker to load external donor project metadata off the UI thread (`CB-1524`).
+    pub(super) fn spawn_background_donor_load(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        target: curvebook_ui_egui::egui_shell::DonorPickerTarget,
+        raw_path: String,
+    ) -> bool {
+        use curvebook_ui_egui::egui_shell::DonorPickerTarget;
+        use curvebook_ui_egui::egui_shell::welcome_hub::CloneExternalDonorInfo;
+
+        let trimmed = raw_path.trim().to_owned();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Ok(win) = self.runtime.window(window_id) else {
+            return false;
+        };
+        let path_policy = win.app().session().path_policy().clone();
+        let repaint_ctx = ctx.clone();
+        let worker_path = trimmed.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name(String::from("cb-donor-load")).spawn(move || {
+            let res = match path_policy.open_donor_document_via_policy(&worker_path) {
+                Ok((donor_doc, _warnings)) => match target {
+                    DonorPickerTarget::ApplyPipeline => {
+                        DonorLoadResult::ApplyPipeline(Ok(curvebook_ui_egui::dialogs_canvas::discover_pipeline_donor_candidates(&donor_doc)))
+                    }
+                    DonorPickerTarget::ApplyStyle => {
+                        let graphs = donor_doc.graph_sheets.into_iter().map(|g| (g.id, g.title, g.spec)).collect();
+                        DonorLoadResult::ApplyStyle(Ok(graphs))
+                    }
+                    DonorPickerTarget::ClonePipeline => {
+                        let donors = donor_doc.data_sheets.iter().map(CloneExternalDonorInfo::from_data_sheet).collect();
+                        DonorLoadResult::ClonePipeline(Ok(donors))
+                    }
+                },
+                Err(err) => {
+                    let msg = err.to_string();
+                    match target {
+                        DonorPickerTarget::ApplyPipeline => DonorLoadResult::ApplyPipeline(Err(msg)),
+                        DonorPickerTarget::ApplyStyle => DonorLoadResult::ApplyStyle(Err(msg)),
+                        DonorPickerTarget::ClonePipeline => DonorLoadResult::ClonePipeline(Err(msg)),
+                    }
+                }
+            };
+            let _ = tx.send(res);
+            repaint_ctx.request_repaint();
+        });
+        match spawned {
+            Ok(join_handle) => {
+                self.background.pending_donor_load = Some(PendingDonorLoad { window_id, target, path: trimmed, rx, join_handle: Some(join_handle) });
+                ctx.request_repaint_after(Duration::from_millis(16));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn poll_background_donor_load(&mut self, ctx: &egui::Context) {
+        let Some(poll_result) = self.background.pending_donor_load.as_ref().map(|job| job.rx.try_recv()) else {
+            return;
+        };
+        match poll_result {
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            Err(TryRecvError::Disconnected) => {
+                if let Some(job) = self.background.pending_donor_load.take()
+                    && let Ok(win) = self.runtime.window_mut(job.window_id)
+                {
+                    let msg = String::from("Failed to load external donor project.");
+                    let path = job.path.clone();
+                    match job.target {
+                        curvebook_ui_egui::egui_shell::DonorPickerTarget::ApplyPipeline => {
+                            win.app_mut().canvas_dialogs.apply_pipeline.set_external_error(path, msg);
+                        }
+                        curvebook_ui_egui::egui_shell::DonorPickerTarget::ApplyStyle => {
+                            win.app_mut().canvas_dialogs.apply_style.set_external_error(path, msg);
+                        }
+                        curvebook_ui_egui::egui_shell::DonorPickerTarget::ClonePipeline => {
+                            win.app_mut().egui_views.welcome_hub.set_external_clone_error(path, msg);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            Ok(result) => {
+                let Some(mut job) = self.background.pending_donor_load.take() else {
+                    return;
+                };
+                if let Some(handle) = job.join_handle.take() {
+                    let _ = handle.join();
+                }
+                if let Ok(win) = self.runtime.window_mut(job.window_id) {
+                    let path = job.path.clone();
+                    match result {
+                        DonorLoadResult::ApplyPipeline(Ok(donors)) => {
+                            win.app_mut().canvas_dialogs.apply_pipeline.set_external_donors(path, donors);
+                        }
+                        DonorLoadResult::ApplyPipeline(Err(msg)) => {
+                            win.app_mut().canvas_dialogs.apply_pipeline.set_external_error(path, msg);
+                        }
+                        DonorLoadResult::ApplyStyle(Ok(graphs)) => {
+                            win.app_mut().canvas_dialogs.apply_style.set_external_donors(path, graphs);
+                        }
+                        DonorLoadResult::ApplyStyle(Err(msg)) => {
+                            win.app_mut().canvas_dialogs.apply_style.set_external_error(path, msg);
+                        }
+                        DonorLoadResult::ClonePipeline(Ok(donors)) => {
+                            win.app_mut().egui_views.welcome_hub.set_external_clone_donors(path, donors);
+                        }
+                        DonorLoadResult::ClonePipeline(Err(msg)) => {
+                            win.app_mut().egui_views.welcome_hub.set_external_clone_error(path, msg);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
     /// Poll the active background worker (non-blocking) and commit/rollback its outcome on the UI thread.
     pub(super) fn poll_background_task(&mut self, ctx: &egui::Context) {
+        self.poll_background_donor_load(ctx);
         let Some(poll_result) = self.background.active.as_ref().map(|task| task.rx.try_recv()) else {
             return;
         };
@@ -502,6 +742,31 @@ impl CurveBookNativeApp {
 }
 
 #[cfg(test)]
+pub(super) fn test_dummy_active_task(window_id: DesktopWindowId) -> (ActiveBackgroundTask, Box<dyn std::any::Any>) {
+    let (tx, rx) = mpsc::channel::<BackgroundTaskResult>();
+    (
+        ActiveBackgroundTask {
+            window_id,
+            spawn_mutation_seq: 0,
+            spawn_session_id: 0,
+            command_id: String::from("stats.run"),
+            params: serde_json::json!({}),
+            title: String::from("Running analysis…"),
+            detail: None,
+            started_at: Instant::now(),
+            prev_active_id: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancelling: false,
+            can_cancel: true,
+            rx,
+            join_handle: None,
+            post_intents: PendingUiIntents::default(),
+        },
+        Box::new(tx),
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
@@ -511,7 +776,9 @@ mod tests {
     use eframe::egui;
     use serde_json::json;
 
-    use super::{BackgroundOffloadPolicy, background_offload_policy, busy_title_for_command, extract_offloadable_intent};
+    use super::{
+        BackgroundOffloadPolicy, background_offload_policy, background_offload_policy_for, busy_title_for_command, extract_offloadable_intent,
+    };
     use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
     use crate::gui_window::CurveBookNativeApp;
 
@@ -533,6 +800,17 @@ mod tests {
         assert_eq!(background_offload_policy("export.png"), BackgroundOffloadPolicy::Synchronous);
         assert_eq!(background_offload_policy("export.pdf"), BackgroundOffloadPolicy::Synchronous);
         assert_eq!(background_offload_policy("sheet.select"), BackgroundOffloadPolicy::Synchronous);
+        // CB-1524: external-donor applyPipeline / applyStyleFrom offload to background worker; in-project stays sync.
+        assert_eq!(background_offload_policy_for("sheet.applyPipeline", &json!({})), BackgroundOffloadPolicy::Synchronous);
+        assert_eq!(
+            background_offload_policy_for("sheet.applyPipeline", &json!({ "donor_path": "/tmp/donor.curvebook" })),
+            BackgroundOffloadPolicy::CancellableCompute
+        );
+        assert_eq!(background_offload_policy_for("graph.applyStyleFrom", &json!({})), BackgroundOffloadPolicy::Synchronous);
+        assert_eq!(
+            background_offload_policy_for("graph.applyStyleFrom", &json!({ "donor_path": "/tmp/donor.curvebook" })),
+            BackgroundOffloadPolicy::CancellableCompute
+        );
     }
 
     #[test]

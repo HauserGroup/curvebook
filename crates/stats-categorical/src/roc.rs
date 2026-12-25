@@ -870,9 +870,7 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
             "AUC < 0.5 indicates lower values occur in the positive group or discrimination is below chance."
         },
     ));
-    let p_formatted = p_fmt.format_p(res.p_value_vs_05);
-    let p_clause =
-        if p_formatted.starts_with('<') || p_formatted.starts_with('>') { format!("P {p_formatted}") } else { format!("P = {p_formatted}") };
+    let p_clause = curvebook_stats_core::common::format_p_clause_from_str("P", &p_fmt.format_p(res.p_value_vs_05));
     out.checklist.push(checklist_item(
         "ROC significance test",
         ChecklistStatus::Info,

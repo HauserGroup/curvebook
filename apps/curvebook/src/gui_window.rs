@@ -93,6 +93,7 @@ pub(crate) struct NativeFrameState {
     pub(super) logic_ran_for_pass: bool,
     pub(super) last_non_toast_focus_id: Option<egui::Id>,
     pub(super) interactive_accesskit_gating: bool,
+    pub(super) bg_inline_edit_snapshot: Option<background_task::BackgroundInlineEditSnapshot>,
 }
 
 /// Window close/quit confirmation, exit cleanup, and OS open-file queue state.
@@ -193,7 +194,7 @@ impl MacMenuFingerprint {
             redo_depth: app.session().redo_depth(),
             is_dirty: app.session().is_dirty(),
             has_active_grid_cell: app.grid.tool.active.is_some(),
-            has_pending_studio_edit: app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
+            has_pending_studio_edit: app.egui_views.has_pending_edit(app.document()),
             layout_panel_reorder_enabled: Self::layout_panel_reorder_enabled(app),
             text_edit_focused: gating.text_edit_focused,
             has_blocking_modal: gating.has_blocking_modal,
@@ -213,7 +214,7 @@ impl MacMenuFingerprint {
             && self.redo_depth == app.session().redo_depth()
             && self.is_dirty == app.session().is_dirty()
             && self.has_active_grid_cell == app.grid.tool.active.is_some()
-            && self.has_pending_studio_edit == app.egui_views.trailing_studio.has_effective_pending_edit(app.document())
+            && self.has_pending_studio_edit == app.egui_views.has_pending_edit(app.document())
             && self.layout_panel_reorder_enabled == Self::layout_panel_reorder_enabled(app)
             && self.text_edit_focused == gating.text_edit_focused
             && self.has_blocking_modal == gating.has_blocking_modal
@@ -409,11 +410,20 @@ impl CurveBookNativeApp {
         let mut target_window_id = self.active_window_id();
         let mut opened_project_in_batch = false;
         let mut open_errors: Vec<String> = Vec::new();
-        for path in paths {
-            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
-                open_errors.push(err);
+        let mut processed_any = false;
+        let mut iter = paths.into_iter();
+        while let Some(path) = iter.next() {
+            if self.flush_pending_studio_edit(target_window_id).is_err() {
+                // Keep the unconsumed paths in order so they open once the invalid side-panel edit
+                // is corrected or discarded (`CB-1971`). `flush_pending_studio_edit` already surfaced
+                // the studio edit error notice.
+                let mut remaining = Vec::with_capacity(iter.len().saturating_add(1));
+                remaining.push(path);
+                remaining.extend(iter);
+                self.lifecycle.pending_os_open_files.prepend_paths(remaining);
                 break;
             }
+            processed_any = true;
             let force_new_window = self.lifecycle.close_dialog_open || opened_project_in_batch;
             match self.runtime.handle_os_open_file(target_window_id, path, force_new_window) {
                 Ok(outcome) => {
@@ -439,10 +449,10 @@ impl CurveBookNativeApp {
         if !open_errors.is_empty() {
             self.set_window_status_banner(target_window_id, open_errors.join("; "));
         }
-        if let Some(ctx_ref) = ctx {
+        if processed_any && let Some(ctx_ref) = ctx {
             ctx_ref.request_repaint();
         }
-        true
+        processed_any
     }
 
     /// Borrow the underlying [`DesktopHostRuntime`].
@@ -616,8 +626,10 @@ impl CurveBookNativeApp {
 
         let input_window_id = self.active_window_id();
         let ppp = ctx.pixels_per_point().clamp_or_lo(0.5, 8.0);
+        let ui_scale = ctx.zoom_factor().clamp_or_lo(0.5, 4.0);
+        let native_ppp = ctx.native_pixels_per_point().unwrap_or(ppp / ui_scale).clamp_or_lo(0.5, 8.0);
         let ppi_override = self.runtime.window(input_window_id).ok().and_then(|w| w.app().display_ppi_override());
-        self.graphics.screen_density.maybe_refresh(ppp, ppi_override);
+        self.graphics.screen_density.maybe_refresh_for_ui_scale(native_ppp, ui_scale, ppi_override);
         let screen_ppi = self.graphics.screen_density.effective_ppi();
         if let Ok(win) = self.runtime.window_mut(input_window_id) {
             win.app_mut().egui_views.canvas_view.screen_ppi = screen_ppi;
@@ -646,6 +658,11 @@ impl CurveBookNativeApp {
         self.frame.inspect_meta.set_recording(needs_inspect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), !needs_inspect));
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region"), true));
+        self.frame.bg_inline_edit_snapshot = if self.has_active_background_task_on(input_window_id) {
+            self.runtime.window(input_window_id).ok().and_then(|win| background_task::capture_inline_edit_snapshot(win.app()))
+        } else {
+            None
+        };
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);
             let rep = inspect_bridge::render_egui_shell_frame_with_host(

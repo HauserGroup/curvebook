@@ -37,3 +37,4 @@ pub use spec::{
     VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec,
 };
 pub use style::{ApplyStyleOutcome, StyleCopyGroups};
+pub(crate) use style::{apply_figure_style_roles, donor_y_error_bars, is_pure_numeric_tick_format};

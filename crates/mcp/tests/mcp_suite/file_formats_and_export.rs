@@ -529,6 +529,64 @@ fn open_file_subcolumn_schema_xlsx_title_append_and_live_csv_escape_fallback() -
     Ok(())
 }
 
+#[test]
+fn open_file_explicit_delimiter_decimal_comma_title_policy_and_import_warnings() -> Result<(), String> {
+    let dir = TempDir::new("open-file-wave3")?;
+    let mut state = McpServerState::new();
+
+    // 1. CB-1931: explicit `delimiter: ";"` and `"|"` still infer European decimal comma + dot thousands.
+    let semi_csv = dir.child("eu_semi.csv");
+    fs::write(&semi_csv, "X;Y\n1.234,5;0,5\n1.234;2,5\n").map_err(|e| e.to_string())?;
+    call_ok_json(&mut state, "open_file", json!({ "path": semi_csv.display().to_string(), "delimiter": ";", "sheet_id": "eu_s" }))?;
+    let ds = state.session().document().data_sheet(&SheetId::new("eu_s")).ok_or("missing eu_s")?;
+    let TableArchetype::Xy(xy) = &ds.archetype else {
+        return Err(String::from("expected XY sheet"));
+    };
+    assert_eq!(xy.x_cells[0][0].active_number(), Some(1234.5));
+    assert_eq!(xy.data_sets[0].cells[0][0].active_number(), Some(0.5));
+    assert_eq!(xy.x_cells[1][0].active_number(), Some(1234.0));
+    assert_eq!(xy.data_sets[0].cells[1][0].active_number(), Some(2.5));
+
+    let pipe_csv = dir.child("eu_pipe.csv");
+    fs::write(&pipe_csv, "X|Y\n1.234,5|0,5\n1.234|2,5\n").map_err(|e| e.to_string())?;
+    call_ok_json(&mut state, "open_file", json!({ "path": pipe_csv.display().to_string(), "delimiter": "|", "sheet_id": "eu_p" }))?;
+    let ds_p = state.session().document().data_sheet(&SheetId::new("eu_p")).ok_or("missing eu_p")?;
+    let TableArchetype::Xy(xy_p) = &ds_p.archetype else {
+        return Err(String::from("expected XY pipe sheet"));
+    };
+    assert_eq!(xy_p.x_cells[0][0].active_number(), Some(1234.5));
+    assert_eq!(xy_p.data_sets[0].cells[0][0].active_number(), Some(0.5));
+
+    // 2. CB-1934: `open_file` forwards `table.importCsv` command warnings (e.g. elapsed-time `0:05:00` in XY X).
+    let time_csv = dir.child("elapsed.csv");
+    fs::write(&time_csv, "Time,Signal\n0:05:00,10.0\n0:10:00,20.0\n").map_err(|e| e.to_string())?;
+    let time_res = call_ok_json(&mut state, "open_file", json!({ "path": time_csv.display().to_string(), "sheet_id": "t_xy" }))?;
+    let warns = time_res["warnings"].as_array().ok_or_else(|| format!("expected warnings array in {time_res}"))?;
+    assert!(warns.iter().any(|w| w.as_str().is_some_and(|s| s.contains("convert_x_time_unit"))), "missing convert_x_time_unit warning: {warns:?}");
+
+    // 3. CB-1933: `title` applies to `.pzfx` without `append`, and rejects formats/modes where `title` has no effect.
+    let pzfx_path = dir.child("study.pzfx");
+    let pzfx_bytes = curvebook_format::export_pzfx_bytes(state.session().document()).map_err(|e| e.to_string())?.bytes;
+    fs::write(&pzfx_path, pzfx_bytes).map_err(|e| e.to_string())?;
+    let pzfx_res = call_ok_json(&mut state, "open_file", json!({ "path": pzfx_path.display().to_string(), "title": "Named PZFX Study" }))?;
+    assert_eq!(pzfx_res["title"], json!("Named PZFX Study"));
+    assert_eq!(state.session().document().title, "Named PZFX Study");
+
+    let proj_path = dir.child("saved.curvebook");
+    call_ok_json(&mut state, "save_file", json!({ "path": proj_path.display().to_string() }))?;
+    let err_native = call_tool(&mut state, "open_file", json!({ "path": proj_path.display().to_string(), "title": "Ignored" }));
+    assert!(
+        matches!(err_native, Err(curvebook_mcp::ToolCallError::InvalidParams(_))),
+        "expected InvalidParams for curvebook + title, got {err_native:?}"
+    );
+    let err_append_pzfx = call_tool(&mut state, "open_file", json!({ "path": pzfx_path.display().to_string(), "append": true, "title": "Ignored" }));
+    assert!(
+        matches!(err_append_pzfx, Err(curvebook_mcp::ToolCallError::InvalidParams(_))),
+        "expected InvalidParams for pzfx append + title, got {err_append_pzfx:?}"
+    );
+    Ok(())
+}
+
 fn export_graph(state: &mut McpServerState, format: &str) -> ToolCallResult {
     call_tool(state, "export", json!({ "format": format, "sheet_id": "g" })).unwrap_or_else(|e| panic!("export {format}: {e:?}"))
 }

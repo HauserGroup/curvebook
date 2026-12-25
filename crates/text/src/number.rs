@@ -334,9 +334,55 @@ pub fn format_axis_ticks_with_step(values: &[f64], scale: AxisScale, step: Optio
     }
 }
 
+/// Options controlling SI-prefix engineering tick formatting (`CB-1802`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineeringSiOptions {
+    /// Maximum significant digits when `max_decimals` is `None` (default `None` -> up to 10 sig digits).
+    pub max_sig_digits: Option<usize>,
+    /// Optional fixed cap on fractional decimal places after scaling into `[1, 1000)` (rolling
+    /// values that round to `>= 1000` into the next SI prefix).
+    pub max_decimals: Option<usize>,
+    /// Insert a space between the scaled number and non-empty SI prefix (`"1.5 k"` vs `"1.5k"`).
+    pub space_before_prefix: bool,
+    /// Character used for the `10^-6` micro prefix (`'μ'` U+03BC or `'µ'` U+00B5).
+    pub micro_sign: char,
+    /// Minimum SI prefix exponent (multiple of 3, e.g. `-30` for `q` or `-24` for `y`).
+    pub min_exp3: i32,
+    /// Maximum SI prefix exponent (multiple of 3, e.g. `30` for `Q` or `24` for `Y`).
+    pub max_exp3: i32,
+}
+
+impl Default for EngineeringSiOptions {
+    fn default() -> Self {
+        Self { max_sig_digits: None, max_decimals: None, space_before_prefix: false, micro_sign: '\u{03BC}', min_exp3: -30, max_exp3: 30 }
+    }
+}
+
+impl EngineeringSiOptions {
+    /// Preset matching publication chart axis engineering-SI ticks (`3` decimal places after
+    /// scaling into `[1, 1000)`, space before prefix, `U+00B5` micro sign, `y..=Y` prefix range).
+    #[must_use]
+    pub const fn chart_ticks() -> Self {
+        Self { max_sig_digits: Some(4), max_decimals: Some(3), space_before_prefix: true, micro_sign: '\u{00B5}', min_exp3: -24, max_exp3: 24 }
+    }
+}
+
 /// Format an axis tick value using an explicit [`AxisTickFormat`] and [`LocaleNumberPolicy`].
 #[must_use]
-pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: AxisTickFormat, policy: &LocaleNumberPolicy) -> String {
+pub fn format_axis_tick_with_format(value: f64, scale: AxisScale, tick_format: AxisTickFormat, policy: &LocaleNumberPolicy) -> String {
+    format_axis_tick_with_format_and_sig(value, scale, tick_format, None, policy)
+}
+
+/// Format an axis tick value using an explicit [`AxisTickFormat`], optional significant-digit cap
+/// (`max_sig_digits`), and [`LocaleNumberPolicy`] (`CB-1802`).
+#[must_use]
+pub fn format_axis_tick_with_format_and_sig(
+    value: f64,
+    _scale: AxisScale,
+    tick_format: AxisTickFormat,
+    max_sig_digits: Option<usize>,
+    policy: &LocaleNumberPolicy,
+) -> String {
     if let Some(special) = format_non_finite(value, policy) {
         return special;
     }
@@ -344,13 +390,50 @@ pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: 
     if clean == 0.0 {
         return String::from("0");
     }
+    let sig_frac = match max_sig_digits {
+        Some(n) => n.saturating_sub(1).min(9),
+        None => 9,
+    };
     match tick_format {
-        AxisTickFormat::Decimal => format_decimal_value_sig(clean, 9, -9, 12, policy),
-        AxisTickFormat::Antilog => format_decimal_value_sig(clean, 9, -12, 12, policy),
-        AxisTickFormat::PowerOfTenSuperscript => format_power_of_ten(clean, 9, policy),
-        AxisTickFormat::ScientificE => format_scientific_e(clean, policy),
-        AxisTickFormat::EngineeringSi => format_engineering_si(clean, 9, policy),
+        AxisTickFormat::Decimal => format_decimal_value_sig(clean, sig_frac, -9, 12, policy),
+        AxisTickFormat::Antilog => format_decimal_value_sig(clean, sig_frac, -12, 12, policy),
+        AxisTickFormat::PowerOfTenSuperscript => format_power_of_ten(clean, sig_frac, policy),
+        AxisTickFormat::ScientificE => format_scientific_e_sig(clean, sig_frac, policy),
+        AxisTickFormat::EngineeringSi => format_engineering_si(clean, sig_frac, policy),
     }
+}
+
+/// Format `value` using engineering SI prefixes configured by [`EngineeringSiOptions`] (`CB-1802`).
+#[must_use]
+pub fn format_engineering_si_with_options(value: f64, options: EngineeringSiOptions, policy: &LocaleNumberPolicy) -> String {
+    if let Some(special) = format_non_finite(value, policy) {
+        return special;
+    }
+    let clean = if value == 0.0 { 0.0 } else { value };
+    if clean == 0.0 {
+        return String::from("0");
+    }
+    let sig_frac = match options.max_sig_digits {
+        Some(n) => n.saturating_sub(1).min(9),
+        None => 9,
+    };
+    if let Some(max_dp) = options.max_decimals {
+        return format_engineering_si_fixed_dp(clean, max_dp.min(9), sig_frac, options, policy);
+    }
+    let is_neg = clean.is_sign_negative();
+    let abs = clean.abs();
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac) else {
+        return String::from("NaN");
+    };
+    let exp3 = exp.div_euclid(3) * 3;
+    if exp3 < options.min_exp3 || exp3 > options.max_exp3 {
+        return format_scientific_e_sig(clean, sig_frac, policy);
+    }
+    let shift = exp - exp3;
+    let (int_digits, frac_digits) = place_decimal_digits(&digits, shift);
+    let mut out = assemble_decimal(is_neg, &int_digits, &frac_digits, policy);
+    append_si_prefix(&mut out, exp3, options, policy);
+    out
 }
 
 /// Format a raw `p`-value probability into a publication string (optionally with `P = ` prefix and stars at `alpha = 0.05`).
@@ -446,10 +529,6 @@ fn format_decimal_fixed(value: f64, decimals: usize, policy: &LocaleNumberPolicy
     let rounded_zero = int_digits == "0" && frac_digits.chars().all(|c| c == '0');
     let is_neg = value.is_sign_negative() && !rounded_zero;
     assemble_decimal(is_neg, int_digits, frac_digits, policy)
-}
-
-fn decompose_scientific_abs(abs: f64) -> Option<(String, i32)> {
-    decompose_scientific_abs_with_sig(abs, 9)
 }
 
 fn decompose_scientific_abs_with_sig(abs: f64, sig_frac_digits: usize) -> Option<(String, i32)> {
@@ -592,7 +671,11 @@ fn format_power_of_ten(value: f64, sig_frac_digits: usize, policy: &LocaleNumber
 }
 
 fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
-    let Some((digits, _)) = decompose_scientific_abs(value.abs()) else {
+    format_scientific_e_sig(value, 9, policy)
+}
+
+fn format_scientific_e_sig(value: f64, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
+    let Some((digits, _)) = decompose_scientific_abs_with_sig(value.abs(), sig_frac_digits) else {
         return String::from("NaN");
     };
     let dp = digits.len().saturating_sub(1);
@@ -628,6 +711,80 @@ fn format_scientific_e_dp(value: f64, mantissa_dp: usize, policy: &LocaleNumberP
         out.push_str(&exp.to_string());
     }
     out
+}
+
+fn format_engineering_si_fixed_dp(
+    value: f64,
+    max_dp: usize,
+    sci_fallback_sig_frac: usize,
+    options: EngineeringSiOptions,
+    policy: &LocaleNumberPolicy,
+) -> String {
+    let abs = value.abs();
+    let log3 = (abs.log10() / 3.0).floor();
+    if !log3.is_finite() {
+        return format_scientific_e_sig(value, sci_fallback_sig_frac, policy);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let mut exp3 = (log3 as i32) * 3;
+    let min_probe = options.min_exp3.saturating_sub(3);
+    if exp3 < min_probe || exp3 > options.max_exp3 {
+        return format_scientific_e_sig(value, sci_fallback_sig_frac, policy);
+    }
+    let mut scaled = abs / 10.0_f64.powi(exp3);
+    while scaled >= 1000.0 && exp3 <= options.max_exp3 {
+        exp3 += 3;
+        scaled = abs / 10.0_f64.powi(exp3);
+    }
+    while scaled < 1.0 && exp3 >= min_probe {
+        exp3 -= 3;
+        scaled = abs / 10.0_f64.powi(exp3);
+    }
+    let mut rounded = format!("{scaled:.max_dp$}");
+    if rounded.split('.').next().and_then(|int_part| int_part.parse::<u64>().ok()).is_some_and(|n| n >= 1000) {
+        exp3 += 3;
+        scaled = abs / 10.0_f64.powi(exp3);
+        rounded = format!("{scaled:.max_dp$}");
+    }
+    if exp3 < options.min_exp3 || exp3 > options.max_exp3 {
+        return format_scientific_e_sig(value, sci_fallback_sig_frac, policy);
+    }
+    if rounded.contains('.') {
+        while rounded.ends_with('0') {
+            let _ = rounded.pop();
+        }
+        if rounded.ends_with('.') {
+            let _ = rounded.pop();
+        }
+    }
+    let (int_digits, frac_digits) = rounded.split_once('.').unwrap_or((rounded.as_str(), ""));
+    let is_neg = value.is_sign_negative();
+    let mut out = assemble_decimal(is_neg, int_digits, frac_digits, policy);
+    append_si_prefix(&mut out, exp3, options, policy);
+    out
+}
+
+fn append_si_prefix(out: &mut String, exp3: i32, options: EngineeringSiOptions, policy: &LocaleNumberPolicy) {
+    if exp3 == -6 {
+        if options.space_before_prefix {
+            out.push(' ');
+        }
+        out.push(options.micro_sign);
+    } else if let Some(prefix) = si_prefix(exp3) {
+        if !prefix.is_empty() {
+            if options.space_before_prefix {
+                out.push(' ');
+            }
+            out.push_str(prefix);
+        }
+    } else if exp3 < 0 {
+        out.push('e');
+        out.push_str(&policy.minus_sign);
+        out.push_str(&exp3.unsigned_abs().to_string());
+    } else {
+        out.push('e');
+        out.push_str(&exp3.to_string());
+    }
 }
 
 fn format_engineering_si(value: f64, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
@@ -708,5 +865,26 @@ mod tests {
 
         let eng = format_axis_tick_series_with_options(&vals, AxisScale::Linear, Some(AxisTickFormat::EngineeringSi), Some(3), &policy);
         assert_eq!(eng, vec![String::from("1.23\u{03BC}"), String::from("9.88k")]);
+    }
+
+    #[test]
+    fn format_axis_tick_with_sig_and_engineering_si_chart_options_match_precision() {
+        use super::{EngineeringSiOptions, format_axis_tick_with_format_and_sig, format_engineering_si_with_options};
+
+        let policy = LocaleNumberPolicy::publication();
+        assert_eq!(
+            format_axis_tick_with_format_and_sig(9.9996e5, AxisScale::Log10, AxisTickFormat::PowerOfTenSuperscript, Some(4), &policy),
+            "10^{6}"
+        );
+        assert_eq!(
+            format_axis_tick_with_format_and_sig(1.234_567e-6, AxisScale::Linear, AxisTickFormat::ScientificE, Some(4), &policy),
+            "1.235e\u{2212}6"
+        );
+        let chart_si = EngineeringSiOptions::chart_ticks();
+        assert_eq!(format_engineering_si_with_options(1e-6, chart_si, &policy), "1 \u{00B5}");
+        assert_eq!(format_engineering_si_with_options(999.9996, chart_si, &policy), "1 k");
+        assert_eq!(format_engineering_si_with_options(999.999e24, chart_si, &policy), "999.999 Y");
+        assert_eq!(format_engineering_si_with_options(999.9996e24, chart_si, &policy), "1e27");
+        assert_eq!(format_engineering_si_with_options(1e-28, chart_si, &policy), "1e\u{2212}28");
     }
 }

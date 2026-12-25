@@ -36,10 +36,7 @@ use curvebook_doc::{
 use curvebook_math::{dist, sum};
 
 use crate::error::TransformError;
-use crate::formula::{
-    Expr, FormulaContext, FormulaEvalBudget, FormulaValue, ScalarEnv, eval_column_expr_with_rng, eval_scalar_expr_with_rng,
-    expr_uses_column_or_window_ops, parse_formula,
-};
+use crate::formula::{Expr, FormulaEvalBudget, eval_column_expr_with_rng, expr_uses_column_or_window_ops};
 use crate::ops::{
     TransformContext, TransformOutput, WarningAggregator, build_summary_tab, snapshot_calculated_variables, swap_error_bound_cells,
     validate_parts_of_whole_non_negative,
@@ -105,214 +102,9 @@ pub struct MathTransformOptions {
     pub asymmetric_ci_policy: AsymmetricCiTransformPolicy,
 }
 
-enum CompiledOp {
-    Preset(MathTransformPreset),
-    Multiply(f64),
-    Divide(f64),
-    Add(f64),
-    Subtract(f64),
-    Antilog(f64),
-    UserExpr(Expr),
-    HanesWoolfY,
-    HillY { y_max: f64 },
-    DivideByX,
-}
-
-impl CompiledOp {
-    fn compile(op: &MathTransformOp) -> Result<Self, TransformError> {
-        let compiled = match op {
-            MathTransformOp::Preset(p) => {
-                validate_preset(*p)?;
-                Self::Preset(*p)
-            }
-            MathTransformOp::Log10 => Self::Preset(MathTransformPreset::Log10),
-            MathTransformOp::Ln => Self::Preset(MathTransformPreset::Ln),
-            MathTransformOp::Log2 => Self::Preset(MathTransformPreset::Log2),
-            MathTransformOp::Exp10 => Self::Preset(MathTransformPreset::Exp10),
-            MathTransformOp::ExpE => Self::Preset(MathTransformPreset::Exp),
-            MathTransformOp::Reciprocal => Self::Preset(MathTransformPreset::Reciprocal),
-            MathTransformOp::Square => Self::Preset(MathTransformPreset::Square),
-            MathTransformOp::Sqrt => Self::Preset(MathTransformPreset::Sqrt),
-            MathTransformOp::Logit => Self::Preset(MathTransformPreset::Logit),
-            MathTransformOp::Probit => Self::Preset(MathTransformPreset::Probit),
-            MathTransformOp::ArcsinSqrt => Self::Preset(MathTransformPreset::ArcsinSqrt),
-            MathTransformOp::MultiplyByConstant(c) => {
-                check_finite(*c, "MultiplyByConstant")?;
-                Self::Multiply(*c)
-            }
-            MathTransformOp::DivideByConstant(c) => {
-                check_finite(*c, "DivideByConstant")?;
-                if *c == 0.0 {
-                    return Err(TransformError::InvalidSpec { message: String::from("DivideByConstant divisor cannot be zero") });
-                }
-                Self::Divide(*c)
-            }
-            MathTransformOp::AddConstant(c) => {
-                check_finite(*c, "AddConstant")?;
-                Self::Add(*c)
-            }
-            MathTransformOp::SubtractConstant(c) => {
-                check_finite(*c, "SubtractConstant")?;
-                Self::Subtract(*c)
-            }
-            MathTransformOp::Antilog { base } => {
-                check_finite(*base, "Antilog base")?;
-                if *base <= 0.0 || *base == 1.0 {
-                    return Err(TransformError::InvalidSpec { message: format!("Antilog base must be > 0 and != 1, got {base}") });
-                }
-                Self::Antilog(*base)
-            }
-            MathTransformOp::UserExpression(s) => Self::UserExpr(parse_formula(s)?),
-        };
-        Ok(compiled)
-    }
-
-    fn eval(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
-        if !v.is_finite() {
-            return None;
-        }
-        let out = match self {
-            Self::Preset(p) => eval_preset(*p, v)?,
-            Self::Multiply(c) => v * c,
-            Self::Divide(c) => v / c,
-            Self::Add(c) => v + c,
-            Self::Subtract(c) => v - c,
-            Self::Antilog(base) => base.powf(v),
-            Self::UserExpr(expr) => eval_user_expr(expr, v, x_ctx, is_x_axis, info, rng_counter)?,
-            Self::HanesWoolfY => {
-                let x = x_ctx?;
-                (x.is_finite() && v != 0.0).then(|| x / v)?
-            }
-            Self::HillY { y_max } => {
-                let denom = y_max - v;
-                (v > 0.0 && denom > 0.0).then(|| (v / denom).log10())?
-            }
-            Self::DivideByX => {
-                let x = x_ctx?;
-                (x.is_finite() && x != 0.0).then(|| v / x)?
-            }
-        };
-        out.is_finite().then_some(out)
-    }
-
-    fn derivative(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
-        if !v.is_finite() {
-            return None;
-        }
-        let d = match self {
-            Self::Preset(p) => eval_preset_derivative(*p, v)?,
-            Self::Multiply(c) => *c,
-            Self::Divide(c) => 1.0 / *c,
-            Self::Add(_) | Self::Subtract(_) => 1.0,
-            Self::Antilog(base) => base.powf(v) * base.ln(),
-            Self::HanesWoolfY => {
-                let x = x_ctx?;
-                (x.is_finite() && v != 0.0).then(|| -x / (v * v))?
-            }
-            Self::HillY { y_max } => {
-                let denom = y_max - v;
-                (v > 0.0 && denom > 0.0).then(|| y_max / (v * denom * std::f64::consts::LN_10))?
-            }
-            Self::DivideByX => {
-                let x = x_ctx?;
-                (x.is_finite() && x != 0.0).then(|| 1.0 / x)?
-            }
-            Self::UserExpr(expr) => {
-                let h = if v != 0.0 { 1e-6 * v.abs() } else { 1e-6 };
-                if h == 0.0 || !h.is_finite() {
-                    return None;
-                }
-                let mut c_hi = *rng_counter;
-                let mut c_lo = *rng_counter;
-                let f_hi = eval_user_expr(expr, v + h, x_ctx, is_x_axis, info, &mut c_hi);
-                let f_lo = eval_user_expr(expr, v - h, x_ctx, is_x_axis, info, &mut c_lo);
-                match (f_hi, f_lo) {
-                    (Some(hi), Some(lo)) => (hi - lo) / (2.0 * h),
-                    (Some(hi), None) => {
-                        let mut c_mid = *rng_counter;
-                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info, &mut c_mid)?;
-                        (hi - f_mid) / h
-                    }
-                    (None, Some(lo)) => {
-                        let mut c_mid = *rng_counter;
-                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info, &mut c_mid)?;
-                        (f_mid - lo) / h
-                    }
-                    (None, None) => return None,
-                }
-            }
-        };
-        d.is_finite().then_some(d)
-    }
-}
-
 #[path = "math_presets.rs"]
 mod presets;
-use self::presets::{check_finite, eval_preset, eval_preset_derivative, validate_preset};
-
-fn eval_user_expr(expr: &Expr, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
-    let mut bindings = Vec::with_capacity(4);
-    if is_x_axis {
-        bindings.push(("x", v));
-        bindings.push(("val", v));
-        bindings.push(("v", v));
-    } else {
-        bindings.push(("y", v));
-        bindings.push(("val", v));
-        bindings.push(("v", v));
-        if let Some(xv) = x_ctx {
-            bindings.push(("x", xv));
-        }
-    }
-    let env = ScalarEnv::new(bindings, info);
-    eval_scalar_expr_with_rng(expr, &env, rng_counter).ok()?.as_finite_f64()
-}
-
-struct MathColumnEnv<'a> {
-    vals: &'a [Option<f64>],
-    x_vals: Option<&'a [Option<f64>]>,
-    is_x_axis: bool,
-    info: Option<&'a InfoSheet>,
-}
-
-impl FormulaContext for MathColumnEnv<'_> {
-    fn row_count(&self) -> usize {
-        self.vals.len()
-    }
-
-    fn resolve_column_index(&self, name: &str) -> Option<usize> {
-        let needle = name.trim();
-        if self.is_x_axis {
-            (needle.eq_ignore_ascii_case("x") || needle.eq_ignore_ascii_case("val") || needle.eq_ignore_ascii_case("v")).then_some(0)
-        } else if needle.eq_ignore_ascii_case("y") || needle.eq_ignore_ascii_case("val") || needle.eq_ignore_ascii_case("v") {
-            Some(0)
-        } else if needle.eq_ignore_ascii_case("x") && self.x_vals.is_some() {
-            Some(1)
-        } else {
-            None
-        }
-    }
-
-    fn column_count(&self) -> usize {
-        if !self.is_x_axis && self.x_vals.is_some() { 2 } else { 1 }
-    }
-
-    fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
-        match col_idx {
-            0 => Some(self.vals.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect()),
-            1 if !self.is_x_axis => self.x_vals.map(|xs| xs.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect()),
-            _ => None,
-        }
-    }
-
-    fn resolve_x_column(&self) -> Option<Vec<FormulaValue>> {
-        if self.is_x_axis { self.column_values(0) } else { self.column_values(1) }
-    }
-
-    fn resolve_info_constant(&self, name: &str) -> Option<FormulaValue> {
-        ScalarEnv::new(Vec::new(), self.info).resolve_info_constant(name)
-    }
-}
+use self::presets::{CompiledOp, IntervalImage, MathColumnEnv};
 
 /// Apply a single [`MathTransformOp`] to Y (and optionally X) columns.
 pub fn execute_math_op(
@@ -815,10 +607,17 @@ impl MathTransformState<'_> {
         x_ctx: &[Option<f64>],
         x_raw: &[Option<f64>],
     ) -> Result<Vec<(usize, usize)>, TransformError> {
-        if self.ci_policy == AsymmetricCiTransformPolicy::AsymmetricEndpoints
-            && mode.supports_parametric_moments()
-            && selected.len() == data_sets.len()
-        {
+        if self.ci_policy == AsymmetricCiTransformPolicy::AsymmetricEndpoints && mode.supports_parametric_moments() {
+            if selected.len() != data_sets.len() {
+                return Err(TransformError::InvalidSpec {
+                    message: format!(
+                        "AsymmetricEndpoints requires selecting all {} data sets on pre-summarized {:?} tables (got {} selected) because SubcolumnMode applies table-wide",
+                        data_sets.len(),
+                        *mode,
+                        selected.len()
+                    ),
+                });
+            }
             let col_ops: Vec<(usize, &CompiledOp)> = selected.iter().map(|&c| (c, op)).collect();
             return Ok(self.convert_parametric_datasets_to_asymmetric_ci(data_sets, mode, &col_ops, x_ctx));
         }
@@ -832,10 +631,17 @@ impl MathTransformState<'_> {
         col_ops: &[(usize, CompiledOp)],
         x_ctx: &[Option<f64>],
     ) -> Result<Vec<(usize, usize)>, TransformError> {
-        if self.ci_policy == AsymmetricCiTransformPolicy::AsymmetricEndpoints
-            && mode.supports_parametric_moments()
-            && col_ops.len() == data_sets.len()
-        {
+        if self.ci_policy == AsymmetricCiTransformPolicy::AsymmetricEndpoints && mode.supports_parametric_moments() {
+            if col_ops.len() != data_sets.len() {
+                return Err(TransformError::InvalidSpec {
+                    message: format!(
+                        "AsymmetricEndpoints requires selecting all {} data sets on pre-summarized {:?} tables (got {} selected) because SubcolumnMode applies table-wide",
+                        data_sets.len(),
+                        *mode,
+                        col_ops.len()
+                    ),
+                });
+            }
             let refs: Vec<(usize, &CompiledOp)> = col_ops.iter().map(|(c, op)| (*c, op)).collect();
             return Ok(self.convert_parametric_datasets_to_asymmetric_ci(data_sets, mode, &refs, x_ctx));
         }
@@ -963,7 +769,7 @@ impl MathTransformState<'_> {
             c2.value = CellValue::Empty;
             return false;
         };
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             c2.value = CellValue::Empty;
@@ -1000,23 +806,53 @@ impl MathTransformState<'_> {
         };
         let ci_lo_in = mean_in - t_crit * sem;
         let ci_hi_in = mean_in + t_crit * sem;
-        let t_lo = op.eval(ci_lo_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
-        let t_hi = op.eval(ci_hi_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
-        let reverses = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter).is_some_and(|d| d < 0.0);
-        let (lo_out, hi_out, swapped) = match (t_lo, t_hi) {
-            (Some(a), Some(b)) if a > b => (Some(b), Some(a), true),
-            (Some(a), Some(b)) => (Some(a), Some(b), false),
-            (Some(a), None) if reverses => (None, Some(a), true),
-            (None, Some(b)) if reverses => (Some(b), None, true),
-            (lo, hi) => (lo, hi, false),
-        };
-        if lo_out.is_none() || hi_out.is_none() {
+        let t_lo = op.eval(ci_lo_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
+        let t_hi = op.eval(ci_hi_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
+        let (lo_out, hi_out, swapped) = if t_lo.is_some() && t_hi.is_some() {
+            match op.transform_interval(ci_lo_in, ci_hi_in, Some(mean_in), loc, self.info, &mut self.rng_counter) {
+                IntervalImage::Bounded { lo, hi, reversed, crossed_turning_point } => {
+                    if crossed_turning_point {
+                        let ci_alpha = self.ci_alpha;
+                        self.warnings.push_cell(
+                            loc.row_idx,
+                            loc.col_title,
+                            "asymmetric CI interval crosses a transform turning point; extremum included in bounds",
+                            || {
+                                let pct = format_confidence_pct(ci_alpha);
+                                format!("asymmetric {pct} CI interval crosses a transform turning point; extremum included in bounds")
+                            },
+                        );
+                    }
+                    (Some(lo), Some(hi), reversed && !crossed_turning_point)
+                }
+                IntervalImage::Discontinuous => {
+                    let ci_alpha = self.ci_alpha;
+                    self.warnings.push_cell(
+                        loc.row_idx,
+                        loc.col_title,
+                        "asymmetric CI interval crosses a transform discontinuity or undefined point; bounds blanked",
+                        || {
+                            let pct = format_confidence_pct(ci_alpha);
+                            format!("asymmetric {pct} CI interval crosses a transform discontinuity or undefined point; bounds blanked")
+                        },
+                    );
+                    (None, None, false)
+                }
+            }
+        } else {
+            let reverses = op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).is_some_and(|d| d < 0.0);
+            let res = match (t_lo, t_hi) {
+                (Some(a), None) if reverses => (None, Some(a), true),
+                (None, Some(b)) if reverses => (Some(b), None, true),
+                (lo, hi) => (lo, hi, false),
+            };
             let ci_alpha = self.ci_alpha;
             self.warnings.push_cell(loc.row_idx, loc.col_title, "asymmetric CI endpoint outside transform domain; bound blanked", || {
                 let pct = format_confidence_pct(ci_alpha);
                 format!("asymmetric {pct} CI endpoint outside transform domain; bound blanked")
             });
-        }
+            res
+        };
         let (lo_excl, hi_excl) = if swapped { (n_excl, spread_excl) } else { (spread_excl, n_excl) };
         *c1 = Cell { value: lo_out.map_or(CellValue::Empty, CellValue::Number), excluded: lo_excl };
         *c2 = Cell { value: hi_out.map_or(CellValue::Empty, CellValue::Number), excluded: hi_excl };
@@ -1129,7 +965,7 @@ impl MathTransformState<'_> {
         let Some(v) = cell.value.finite_f64() else {
             return;
         };
-        let res = op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+        let res = op.eval(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
         self.apply_eval_result_to_cell(cell, res, loc.row_idx, loc.col_title);
     }
 
@@ -1148,7 +984,7 @@ impl MathTransformState<'_> {
         let Some(mean_in) = c0.value.finite_f64() else {
             return;
         };
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             if !mean_excluded {
@@ -1179,20 +1015,67 @@ impl MathTransformState<'_> {
             _ => spread_in,
         };
 
+        let mut spread_warned = false;
         let abs_spread_out = match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter).map(|d| d.abs() * abs_spread_in)
+                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
+                if abs_spread_in > 0.0 && deriv == Some(0.0) {
+                    match op.transform_interval(
+                        mean_in - abs_spread_in,
+                        mean_in + abs_spread_in,
+                        Some(mean_in),
+                        loc,
+                        self.info,
+                        &mut self.rng_counter,
+                    ) {
+                        IntervalImage::Bounded { lo, hi, .. } if hi == lo => Some(0.0),
+                        _ => {
+                            if !spread_excluded {
+                                self.warnings.push_cell(
+                                    loc.row_idx,
+                                    loc.col_title,
+                                    "first-order delta method is degenerate at a stationary turning point; spread blanked",
+                                    || String::from("first-order delta method is degenerate at a stationary turning point; spread blanked"),
+                                );
+                                spread_warned = true;
+                            }
+                            None
+                        }
+                    }
+                } else if abs_spread_in > 0.0
+                    && matches!(op, CompiledOp::Preset(MathTransformPreset::Reciprocal) | CompiledOp::HanesWoolfY)
+                    && mean_in - abs_spread_in <= 0.0
+                    && mean_in + abs_spread_in >= 0.0
+                {
+                    if !spread_excluded {
+                        self.warnings.push_cell(
+                            loc.row_idx,
+                            loc.col_title,
+                            "spread interval crosses a transform discontinuity; spread blanked",
+                            || String::from("spread interval crosses a transform discontinuity; spread blanked"),
+                        );
+                        spread_warned = true;
+                    }
+                    None
+                } else {
+                    deriv.map(|d| d.abs() * abs_spread_in)
+                }
             }
             ErrorPropagationMode::ReplicateEndpoints => {
-                let lo = op.eval(mean_in - abs_spread_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
-                let hi = op.eval(mean_in + abs_spread_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
-                match (lo, hi) {
-                    (Some(a), Some(b)) => {
-                        let diff = b - a;
-                        let half = if diff.is_finite() { 0.5 * diff.abs() } else { (0.5 * b - 0.5 * a).abs() };
-                        Some(half)
+                match op.transform_interval(mean_in - abs_spread_in, mean_in + abs_spread_in, Some(mean_in), loc, self.info, &mut self.rng_counter) {
+                    IntervalImage::Bounded { lo, hi, crossed_turning_point, .. } => {
+                        if crossed_turning_point && !spread_excluded {
+                            self.warnings.push_cell(
+                                loc.row_idx,
+                                loc.col_title,
+                                "spread interval crosses a transform turning point; half-range includes extremum",
+                                || String::from("spread interval crosses a transform turning point; half-range includes extremum"),
+                            );
+                        }
+                        let diff = hi - lo;
+                        Some(if diff.is_finite() { 0.5 * diff } else { (0.5 * hi - 0.5 * lo).abs() })
                     }
-                    _ => None,
+                    IntervalImage::Discontinuous => None,
                 }
             }
         };
@@ -1222,7 +1105,7 @@ impl MathTransformState<'_> {
             }
             (_, Some(s)) if s.is_finite() => Some(s),
             (_, _) => {
-                if !spread_excluded {
+                if !spread_excluded && !spread_warned {
                     self.warnings.push_cell(
                         loc.row_idx,
                         loc.col_title,
@@ -1248,7 +1131,7 @@ impl MathTransformState<'_> {
             return false;
         };
         let mean_excluded = c0.excluded;
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             c2.value = CellValue::Empty;
@@ -1268,7 +1151,7 @@ impl MathTransformState<'_> {
         let high_excluded = c2.excluded;
         match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
                 let reverses = deriv.is_some_and(|d| d < 0.0);
                 let slope = deriv.map(f64::abs);
                 let out_lo = match (low_in, slope) {
@@ -1295,8 +1178,8 @@ impl MathTransformState<'_> {
                 reverses && swap_error_bound_cells(row_cells)
             }
             ErrorPropagationMode::ReplicateEndpoints => {
-                let t_lo = low_in.and_then(|d| op.eval(mean_in - d, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
-                let t_hi = high_in.and_then(|u| op.eval(mean_in + u, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
+                let t_lo = low_in.and_then(|d| op.eval(mean_in - d, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
+                let t_hi = high_in.and_then(|u| op.eval(mean_in + u, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
                 let lo_failed = low_in.is_some() && t_lo.is_none();
                 let hi_failed = high_in.is_some() && t_hi.is_none();
                 if lo_failed || hi_failed {
@@ -1310,27 +1193,53 @@ impl MathTransformState<'_> {
                     return false;
                 }
                 match (t_lo, t_hi) {
-                    (Some(a), Some(b)) => {
-                        let swapped = a > b;
-                        let (lo_end, hi_end) = if swapped { (b, a) } else { (a, b) };
-                        if swapped {
-                            std::mem::swap(&mut c1.excluded, &mut c2.excluded);
+                    (Some(_), Some(_)) => {
+                        let lo_in = low_in.map_or(mean_in, |d| mean_in - d);
+                        let hi_in = high_in.map_or(mean_in, |u| mean_in + u);
+                        match op.transform_interval(lo_in, hi_in, Some(mean_in), loc, self.info, &mut self.rng_counter) {
+                            IntervalImage::Discontinuous => {
+                                c1.value = CellValue::Empty;
+                                c2.value = CellValue::Empty;
+                                if !low_excluded || !high_excluded {
+                                    self.warnings.push_cell(
+                                        loc.row_idx,
+                                        loc.col_title,
+                                        "error interval crosses a transform discontinuity or undefined point; error bounds blanked",
+                                        || String::from("error interval crosses a transform discontinuity or undefined point; error bounds blanked"),
+                                    );
+                                }
+                                false
+                            }
+                            IntervalImage::Bounded { lo: lo_end, hi: hi_end, reversed, crossed_turning_point } => {
+                                if crossed_turning_point && (!low_excluded || !high_excluded) {
+                                    self.warnings.push_cell(
+                                        loc.row_idx,
+                                        loc.col_title,
+                                        "error interval crosses a transform turning point; extremum included in bounds",
+                                        || String::from("error interval crosses a transform turning point; extremum included in bounds"),
+                                    );
+                                }
+                                let swapped = reversed && !crossed_turning_point;
+                                if swapped {
+                                    std::mem::swap(&mut c1.excluded, &mut c2.excluded);
+                                }
+                                let lo_off = (mean_out - lo_end).max(0.0);
+                                let hi_off = (hi_end - mean_out).max(0.0);
+                                let lo_overflow = !lo_off.is_finite();
+                                let hi_overflow = !hi_off.is_finite();
+                                c1.value = CellValue::from_finite_or_empty(lo_off);
+                                c2.value = CellValue::from_finite_or_empty(hi_off);
+                                if (!c1.excluded && lo_overflow) || (!c2.excluded && hi_overflow) {
+                                    self.warnings.push_cell(
+                                        loc.row_idx,
+                                        loc.col_title,
+                                        "transformed error offset overflowed finite f64 range; error bound blanked",
+                                        || String::from("transformed error offset overflowed finite f64 range; error bound blanked"),
+                                    );
+                                }
+                                swapped
+                            }
                         }
-                        let lo_off = (mean_out - lo_end).max(0.0);
-                        let hi_off = (hi_end - mean_out).max(0.0);
-                        let lo_overflow = !lo_off.is_finite();
-                        let hi_overflow = !hi_off.is_finite();
-                        c1.value = CellValue::from_finite_or_empty(lo_off);
-                        c2.value = CellValue::from_finite_or_empty(hi_off);
-                        if (!c1.excluded && lo_overflow) || (!c2.excluded && hi_overflow) {
-                            self.warnings.push_cell(
-                                loc.row_idx,
-                                loc.col_title,
-                                "transformed error offset overflowed finite f64 range; error bound blanked",
-                                || String::from("transformed error offset overflowed finite f64 range; error bound blanked"),
-                            );
-                        }
-                        swapped
                     }
                     (Some(a), None) => {
                         let off = (mean_out - a).abs();
@@ -1373,16 +1282,53 @@ impl MathTransformState<'_> {
         let reverses = row_cells
             .iter()
             .take(3)
-            .find_map(|c| c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter)))
+            .find_map(|c| {
+                c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter))
+            })
             .is_some_and(|d| d < 0.0);
         let [c0, c1, c2, ..] = row_cells else {
             return false;
         };
+        let center_in = c0.value.finite_f64();
         self.transform_single_cell(c0, op, loc);
         let v1 = c1.value.finite_f64();
         let v2 = c2.value.finite_f64();
-        let t1 = v1.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
-        let t2 = v2.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
+        let t1 = v1.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
+        let t2 = v2.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter));
+        if let (Some(in1), Some(in2), Some(_), Some(_)) = (v1, v2, t1, t2) {
+            match op.transform_interval(in1.min(in2), in1.max(in2), center_in, loc, self.info, &mut self.rng_counter) {
+                IntervalImage::Discontinuous => {
+                    c1.value = CellValue::Empty;
+                    c2.value = CellValue::Empty;
+                    if !c1.excluded || !c2.excluded {
+                        self.warnings.push_cell(
+                            loc.row_idx,
+                            loc.col_title,
+                            "explicit limit interval crosses a transform discontinuity or undefined point; bounds blanked",
+                            || String::from("explicit limit interval crosses a transform discontinuity or undefined point; bounds blanked"),
+                        );
+                    }
+                    return false;
+                }
+                IntervalImage::Bounded { lo, hi, reversed, crossed_turning_point } => {
+                    if crossed_turning_point && (!c1.excluded || !c2.excluded) {
+                        self.warnings.push_cell(
+                            loc.row_idx,
+                            loc.col_title,
+                            "explicit limit interval crosses a transform turning point; extremum included in bounds",
+                            || String::from("explicit limit interval crosses a transform turning point; extremum included in bounds"),
+                        );
+                    }
+                    c1.value = CellValue::from_finite_or_empty(lo);
+                    c2.value = CellValue::from_finite_or_empty(hi);
+                    let swapped = reversed && !crossed_turning_point;
+                    if swapped {
+                        std::mem::swap(&mut c1.excluded, &mut c2.excluded);
+                    }
+                    return swapped;
+                }
+            }
+        }
         if let Some(in1) = v1
             && t1.is_none()
             && !c1.excluded

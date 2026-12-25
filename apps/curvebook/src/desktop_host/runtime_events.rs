@@ -608,7 +608,7 @@ impl DesktopHostRuntime {
         let mut errors = Vec::new();
         for id in ids {
             self.persist_window_preferences(id);
-            if let Err(err) = self.handle_window_close_requested(id, true) {
+            if let Err(err) = self.close_window_with_journal_policy(id, true, false) {
                 errors.push(format!("window {id}: {err}"));
             }
         }
@@ -625,7 +625,7 @@ impl DesktopHostRuntime {
         let mut errors = Vec::new();
         for id in clean_ids {
             self.persist_window_preferences(id);
-            if let Err(err) = self.handle_window_close_requested(id, true) {
+            if let Err(err) = self.close_window_with_journal_policy(id, true, false) {
                 errors.push(format!("window {id}: {err}"));
             }
         }
@@ -691,6 +691,15 @@ impl DesktopHostRuntime {
     }
 
     pub(super) fn handle_window_close_requested(&mut self, window_id: DesktopWindowId, force: bool) -> Result<DesktopEventOutcome, DesktopHostError> {
+        self.close_window_with_journal_policy(window_id, force, true)
+    }
+
+    fn close_window_with_journal_policy(
+        &mut self,
+        window_id: DesktopWindowId,
+        force: bool,
+        discard_snapshot: bool,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let prompt = {
             let win = self.window(window_id)?;
             if !force && win.has_unsaved_changes() {
@@ -711,7 +720,11 @@ impl DesktopHostRuntime {
             });
         }
 
-        let close_res = if let Some(mut removed) = self.windows.remove(&window_id) { removed.close_journal_cleanly() } else { Ok(()) };
+        let close_res = if let Some(mut removed) = self.windows.remove(&window_id) {
+            if discard_snapshot { removed.discard_journal_on_window_close() } else { removed.close_journal_cleanly() }
+        } else {
+            Ok(())
+        };
         self.concurrent_lease_scan_cache = None;
         if self.focused_window == Some(window_id) {
             self.focused_window = self.windows.keys().next_back().copied();
@@ -793,6 +806,9 @@ impl DesktopHostRuntime {
             }
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
+            return self.focus_or_refresh_open_file(window_id, existing_id, &resolved_path, "file.focused_existing_window");
+        }
         if !is_unpacked_project_target(&resolved_path) && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some() {
             return self.handle_spreadsheet_import_request(
                 window_id,
@@ -839,6 +855,9 @@ impl DesktopHostRuntime {
             return Err(DesktopHostError::DialogBlocked(msg));
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
+            return self.focus_or_refresh_open_file(window_id, existing_id, &resolved_path, "file.focused_existing_window");
+        }
         if !self.config.new_instance
             && !is_unpacked_project_target(&resolved_path)
             && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some()
@@ -906,6 +925,18 @@ impl DesktopHostRuntime {
         path: PathBuf,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
+            let _ = self.focus_window(existing_id)?;
+            if let Ok(orig_win) = self.window_mut(window_id)
+                && matches!(orig_win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. })
+            {
+                orig_win.app_mut().canvas_dialogs.close_dialog();
+            }
+            return Ok(DesktopEventOutcome {
+                opened_window_id: Some(existing_id),
+                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+            });
+        }
         let viewport = self.window(window_id)?.viewport;
         let LoadedPathPayload::Project {
             doc,
@@ -968,8 +999,7 @@ impl DesktopHostRuntime {
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
-            let _ = self.focus_window(existing_id)?;
-            return Ok(DesktopEventOutcome::window_action(true, existing_id, "os_open_file.focused_existing"));
+            return self.focus_or_refresh_open_file(window_id, existing_id, &resolved_path, "os_open_file.focused_existing");
         }
         let is_native_project_or_template = is_unpacked_project_target(&resolved_path)
             || resolved_path
@@ -1012,15 +1042,57 @@ impl DesktopHostRuntime {
             let win = self.window_mut(window_id)?;
             win.hovered_files.clear();
         }
-        if let Some(existing_id) = self.find_open_window_for_path(&path)
-            && existing_id != window_id
-        {
-            let _ = self.focus_window(existing_id)?;
-            return Ok(DesktopEventOutcome {
-                opened_window_id: Some(existing_id),
-                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
-            });
+        if let Some(existing_id) = self.find_open_window_for_path(&path) {
+            return self.focus_or_refresh_open_file(window_id, existing_id, &path, "file.focused_existing_window");
         }
+        let win = self.window(window_id)?;
+        let open_new = force_new_window || self.config.new_instance || win.has_unsaved_changes() || win.app().has_open_modal();
+        self.load_path_into_window(window_id, path, open_new)
+    }
+
+    /// Focus `existing_id`, which already has `path` open. When the file changed on disk since that
+    /// window read or saved it, also reload it, or raise the open prompt if the window has unsaved
+    /// changes. `focus_action` names the outcome when there is nothing to refresh.
+    fn focus_or_refresh_open_file(
+        &mut self,
+        window_id: DesktopWindowId,
+        existing_id: DesktopWindowId,
+        path: &Path,
+        focus_action: &'static str,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let _ = self.focus_window(existing_id)?;
+        let opened_window_id = (existing_id != window_id).then_some(existing_id);
+        let win = self.window_mut(existing_id)?;
+        let changed_on_disk = win.app().session().file_fingerprint().is_some_and(|known| {
+            curvebook_engine::capture_project_fingerprint(path, is_unpacked_project_target(path)).is_some_and(|now| !known.matches_on_disk(&now))
+        });
+        if !changed_on_disk {
+            return Ok(DesktopEventOutcome { opened_window_id, ..DesktopEventOutcome::window_action(true, existing_id, focus_action) });
+        }
+        if win.app().has_open_modal() {
+            return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
+        }
+        if !win.has_unsaved_changes() {
+            let outcome = self.load_path_into_window(existing_id, path.to_path_buf(), false)?;
+            return Ok(DesktopEventOutcome { opened_window_id, ..outcome });
+        }
+        let command_id = drop_import_mode_command_for_path(path).unwrap_or("project.open");
+        match open_import_mode_prompt_if_needed(win, command_id, path) {
+            ImportModePrompt::Opened => Ok(DesktopEventOutcome {
+                opened_window_id,
+                ..DesktopEventOutcome::command(
+                    existing_id,
+                    format!("file.changed_confirm_import_mode:{command_id}"),
+                    command_id,
+                    Some(json!({ "path": path.to_string_lossy(), "prompted": true })),
+                )
+            }),
+            ImportModePrompt::Blocked | ImportModePrompt::NotNeeded => Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE)),
+        }
+    }
+
+    /// Load `path` into `window_id`, replacing its project, or into a new window when `open_new`.
+    fn load_path_into_window(&mut self, window_id: DesktopWindowId, path: PathBuf, open_new: bool) -> Result<DesktopEventOutcome, DesktopHostError> {
         match classify_and_load_path(&path)? {
             LoadedPathPayload::DelimitedTable { title, is_tsv, .. } => {
                 let mut params = json!({
@@ -1048,10 +1120,7 @@ impl DesktopHostRuntime {
                 import_warnings,
                 import_command_id,
             } => {
-                let (open_new, viewport) = {
-                    let win = self.window(window_id)?;
-                    (force_new_window || self.config.new_instance || win.has_unsaved_changes() || win.app().has_open_modal(), win.viewport)
-                };
+                let viewport = self.window(window_id)?.viewport;
                 let session = session_from_loaded_project(*doc, archive_path, file_fingerprint, clean_archive);
                 if open_new {
                     let new_id = self.open_window_internal(
@@ -1100,20 +1169,30 @@ impl DesktopHostRuntime {
                 win.dirty_commands.clear();
                 win.recovered_unsaved_checkpoint = false;
                 win.allow_archive_byte_reuse = archive_bytes_match_doc;
-                if archive_bytes_match_doc && let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
-                    if win.recovery_journal.is_some() {
-                        // Overwrite any prior-project `snapshot.cbj` / `ops.journal` in this active
-                        // recovery dir so a crash or clean-close restart never resurrects it.
-                        win.checkpoint_recovery_journal_from_saved_file(&archive_path)?;
-                    } else {
-                        win.deferred_journal_seed = true;
-                        win.last_checkpoint_mutation_seq = None;
-                    }
-                } else {
-                    let _ = win.checkpoint_recovery_journal()?;
-                }
                 win.refresh_cached_file_identity();
                 win.sync_journal_document_path();
+                let checkpoint_err =
+                    if archive_bytes_match_doc && let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
+                        if win.recovery_journal.is_some() {
+                            // Overwrite any prior-project `snapshot.cbj` / `ops.journal` in this active
+                            // recovery dir so a crash or clean-close restart never resurrects it.
+                            win.checkpoint_recovery_journal_from_saved_file(&archive_path).err()
+                        } else {
+                            win.deferred_journal_seed = true;
+                            win.last_checkpoint_mutation_seq = None;
+                            None
+                        }
+                    } else {
+                        win.checkpoint_recovery_journal().err()
+                    };
+                if let Some(err) = checkpoint_err {
+                    let warn = curvebook_format::ImportWarning::new(
+                        curvebook_format::ImportWarningKind::MissingMetadata,
+                        "recovery",
+                        format_recovery_failure_warning(&err.to_string()),
+                    );
+                    Self::record_loaded_project_import_warnings(win.app_mut(), &path, Some("recovery.checkpoint"), &[warn]);
+                }
                 self.record_local_lease_update(window_id, false);
                 self.refresh_concurrent_open_notice(window_id);
                 self.notify_preferences_changed(window_id);

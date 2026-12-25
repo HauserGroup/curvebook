@@ -86,9 +86,37 @@ impl ProjectReopenRollup {
     }
 }
 
+fn external_linked_region_changed(app: &UiApp, reg: &LinkedDataRegion) -> bool {
+    // A project can name any file: never open one for comparison before the user has allowed it.
+    if !reg.spec.source.is_external() || !crate::egui_shell::app_modals::is_external_link_authorized(app, &reg.spec.source) {
+        return false;
+    }
+    let Some(resolved) = crate::egui_shell::app_modals::external_links::resolve_external_link_display_path(app, &reg.spec.source) else {
+        return false;
+    };
+    let resolved_path = std::path::Path::new(&resolved);
+    if app.external_link_watch.0.changed.iter().any(|p| curvebook_platform::fs::paths_refer_to_same_file(p, resolved_path)) {
+        return true;
+    }
+    let Ok(valid_path) = app.session().path_policy().resolve_read_path(&resolved, "linked source") else {
+        return false;
+    };
+    let Some(expected) = reg.source_digest.as_deref().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    match curvebook_platform::fs::FileFingerprint::capture(&valid_path) {
+        Ok(Some(fp)) => {
+            let current_hex = curvebook_platform::sha256::digest_to_hex(&fp.sha256);
+            !current_hex.starts_with(expected)
+        }
+        Ok(None) | Err(_) => true,
+    }
+}
+
 /// Collect project-wide stale result sheets and data sheets with linked-source updates/issues.
 #[must_use]
-pub(crate) fn collect_project_reopen_rollup(doc: &ProjectDocument) -> ProjectReopenRollup {
+pub(crate) fn collect_project_reopen_rollup(app: &UiApp) -> ProjectReopenRollup {
+    let doc = app.document();
     let stale_results = doc
         .result_sheets
         .iter()
@@ -100,7 +128,7 @@ pub(crate) fn collect_project_reopen_rollup(doc: &ProjectDocument) -> ProjectReo
     for ds in &doc.data_sheets {
         let has_notable_link = ds.linked_regions.iter().any(|reg| {
             crate::egui_shell::data_grid::linked_region_issue(doc, reg).is_some()
-                || !matches!(reg.spec.source, LinkSource::Clipboard | LinkSource::InternalSheet { .. })
+                || (!matches!(reg.spec.source, LinkSource::Clipboard | LinkSource::InternalSheet { .. }) && external_linked_region_changed(app, reg))
         });
         if has_notable_link {
             linked_changes.push((ds.id.clone(), ds.title.clone()));
@@ -330,5 +358,156 @@ mod tests {
         assert_eq!(summary.accent, tokens.link_red);
         assert_eq!(summary.upstream_links.len(), 1);
         assert_eq!(summary.upstream_links[0].2, None, "missing upstream sheet must not be navigable");
+    }
+
+    #[test]
+    fn cb_1927_reopen_rollup_only_reports_changed_external_links() {
+        let dir = curvebook_testkit::TempDirGuard::new("cb1927_reopen").unwrap();
+        let csv_path = dir.path().join("linked.csv");
+        std::fs::write(&csv_path, "1\n2\n").unwrap();
+
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "title": "Linked", "kind": "column", "cols": 1, "rows": 2 }))
+            .unwrap();
+        app.execute_command(
+            "table.importCsv",
+            serde_json::json!({ "sheet_id": "ds-1", "path": csv_path.display().to_string(), "link": true, "has_header": false }),
+        )
+        .unwrap();
+
+        let unchanged = super::collect_project_reopen_rollup(&app);
+        assert!(unchanged.linked_changes.is_empty(), "CB-1927: unchanged external link must not trigger reopen rollup: {unchanged:?}");
+
+        std::fs::write(&csv_path, "10\n20\n").unwrap();
+        let changed = super::collect_project_reopen_rollup(&app);
+        assert_eq!(changed.linked_changes.len(), 1, "CB-1927: modified external file must trigger reopen rollup: {changed:?}");
+        assert_eq!(changed.linked_changes[0].0, SheetId::new("ds-1"));
+    }
+
+    #[test]
+    fn cb_1888_footer_zoom_out_from_fitted_scale_steps_from_effective_zoom() {
+        let mut app = UiApp::new();
+        app.execute_command(
+            "sheet.createData",
+            serde_json::json!({ "sheet_id": "ds-1", "title": "D", "kind": "xy", "rows": 2, "cols": 1, "auto_graph": true }),
+        )
+        .unwrap();
+        let gid = app.document().graph_sheets[0].id.clone();
+        app.nav.welcome.open = false;
+        app.egui_views.launcher_open = false;
+        app.execute_command("sheet.select", serde_json::json!({ "sheet_id": gid.as_str() })).unwrap();
+        // Simulate a figure fitted to window at 45% (manual scale stays 1.0, last_effective_scale = 0.45).
+        app.canvas_dialogs.canvas.zoom = 1.0;
+        app.egui_views.canvas_view.last_effective_scale = 0.45;
+        let mut views = app.egui_views.clone();
+        let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
+        let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::ShellLayoutInput {
+            viewport_w_pt: 1280.0,
+            viewport_h_pt: 800.0,
+            empty_workspace: false,
+            navigator_open: false,
+            inspector_open: false,
+            family_open: false,
+            leading_user_collapsed: false,
+            trailing_user_collapsed: false,
+            leading_width_override_pt: None,
+            trailing_width_override_pt: None,
+            host_draws_menu_bar: false,
+            is_rtl: false,
+        });
+        let ctx_in = super::super::StatusFooterContext {
+            tokens: &tokens,
+            layout,
+            history_can_back: false,
+            history_can_forward: false,
+            focused_sheet_id: Some(&gid),
+            hover_readout: None,
+            enabled: true,
+        };
+        let ctx = egui::Context::default();
+        let viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let raw = egui::RawInput { screen_rect: Some(viewport_rect), ..Default::default() };
+        let mut meta = crate::egui_shell::FrameInspectMeta::default();
+        let mut intents = crate::egui_shell::PendingUiIntents::default();
+        let mut report = super::super::StatusFooterFrameReport::default();
+        for _ in 0..2 {
+            meta = crate::egui_shell::FrameInspectMeta::default();
+            meta.viewport_rect = viewport_rect;
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                report = super::super::render_status_footer(ui, &app, &mut views, ctx_in, &mut meta, &mut intents);
+            });
+            out.textures_delta.clear();
+        }
+        let zoom_out_pos = meta
+            .find_by_widget_id("status.zoom.out")
+            .unwrap_or_else(|| {
+                let ids: Vec<_> = meta.entries.iter().map(|e| e.widget_id.as_str()).collect();
+                panic!("missing status.zoom.out (h={}, zoom_vis={}); saw {ids:?}", layout.status_bar_h_pt, report.zoom_controls_visible)
+            })
+            .clipped_rect
+            .center();
+        let mut intents2 = crate::egui_shell::PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut input = raw.clone();
+            input.events.push(egui::Event::PointerMoved(zoom_out_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: zoom_out_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut o = ctx.run_ui(input, |ui| {
+                let _ = super::super::render_status_footer(
+                    ui,
+                    &app,
+                    &mut views,
+                    ctx_in,
+                    &mut crate::egui_shell::FrameInspectMeta::default(),
+                    &mut intents2,
+                );
+            });
+            o.textures_delta.clear();
+        }
+        let ui_cmds: Vec<String> = intents2
+            .intents()
+            .iter()
+            .filter_map(|i| match i {
+                crate::egui_shell::UiIntent::UiCommand { command_id, .. } => Some(command_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ui_cmds, vec![String::from("ui.zoom.out")], "CB-1888: footer '-' button must dispatch ui.zoom.out");
+        let resp = crate::control_io::dispatch_ui_command(&mut app, "ui.zoom.out", &serde_json::json!({})).expect("ui.zoom.out");
+        assert!(resp.is_some());
+        assert!(
+            app.canvas_dialogs.canvas.zoom < 0.45,
+            "CB-1888: zooming out from 45% must decrease below 45%, got {}",
+            app.canvas_dialogs.canvas.zoom
+        );
+    }
+
+    #[test]
+    fn changed_linked_file_is_not_read_for_the_reopen_rollup_before_it_is_authorized() {
+        let dir = curvebook_testkit::TempDirGuard::new("rollup_unauthorized").unwrap();
+        let csv_path = dir.path().join("linked.csv");
+        std::fs::write(&csv_path, "1\n2\n").unwrap();
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "title": "Linked", "kind": "column", "cols": 1, "rows": 2 }))
+            .unwrap();
+        app.execute_command(
+            "table.importCsv",
+            serde_json::json!({ "sheet_id": "ds-1", "path": csv_path.display().to_string(), "link": true, "has_header": false }),
+        )
+        .unwrap();
+        std::fs::write(&csv_path, "10\n20\n").unwrap();
+
+        // Reporting a change would prove the file was opened and hashed.
+        app.session_mut().clear_authorized_external_link_paths();
+        let unauthorized = super::collect_project_reopen_rollup(&app);
+        assert!(unauthorized.linked_changes.is_empty(), "{unauthorized:?}");
+
+        app.session_mut().authorize_external_link_path(&csv_path).unwrap();
+        let authorized = super::collect_project_reopen_rollup(&app);
+        assert_eq!(authorized.linked_changes.len(), 1, "{authorized:?}");
     }
 }

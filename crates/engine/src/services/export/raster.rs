@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::scene::{preflight_check_scene_for_raster, preflight_check_scene_with_typography};
-use curvebook_chart::{ChartWarning, CompileOptions, ScenePrimitive, compile_graph_for_export, compile_layout_for_export};
+use curvebook_chart::{ChartWarning, CompileOptions, compile_graph_for_export, compile_layout_for_export};
 use curvebook_doc::{ErrorCode, ProjectDocument};
 use curvebook_render::{
     RenderOptions, RenderTargetSpec, TiffCompression, convert_raster_to_grayscale, encode_emf_with_typography, encode_jpeg, encode_png, encode_tiff,
@@ -16,8 +16,8 @@ use serde_json::json;
 use crate::EngineError;
 
 use super::{
-    EmfSheetKind, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_fallback_warnings, append_strict_preflight_warnings,
-    check_cancelled, resolve_strict_raster_target, resolve_visual_scene,
+    EmfSheetKind, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_emf_transparency_warning, append_fallback_warnings,
+    append_strict_preflight_warnings, check_cancelled, resolve_strict_raster_target, resolve_visual_scene,
 };
 
 pub(super) enum RasterCodec {
@@ -141,14 +141,7 @@ pub(super) fn export_emf_artifact(
     if strict {
         append_strict_preflight_warnings(&mut warnings, &scene, typography);
     }
-    let has_translucent_fill =
-        scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
-    if has_translucent_fill {
-        warnings.push(ChartWarning::new(
-            "emf_translucent_fill_flattened",
-            "EMF vector export flattens translucent fills against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
-        ));
-    }
+    append_emf_transparency_warning(&mut warnings, &scene);
     append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),
