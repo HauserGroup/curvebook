@@ -14,6 +14,8 @@ const ROW_BAND_TOL_PT: f64 = 4.0;
 const COL_BAND_TOL_PT: f64 = 16.0;
 
 pub(super) struct LiveGraphMeta<'a> {
+    /// Position in `LayoutSpec::items`, which also holds text, tables, and images.
+    pub item_index: usize,
     pub item_id: &'a str,
     pub graph_sheet_id: &'a SheetId,
     pub bounds: RectPt,

@@ -60,8 +60,18 @@ const fn error_bar_metric_label_for_summary(
 const fn gdo_summary_measure(gdo: &GraphicalDataObject) -> Option<SummaryMeasure> {
     match gdo {
         GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. } => Some(*summary),
+        GraphicalDataObject::FloatingBar { summary, .. } => *summary,
         _ => None,
     }
+}
+
+/// Summary measure the error bars are really drawn around. Tables of entered means and XY rows are
+/// plotted with their arithmetic mean whatever summary the series asks for.
+fn drawn_summary_measure(gdo: &GraphicalDataObject, table: Option<&TableArchetype>, mode: Option<SubcolumnMode>) -> Option<SummaryMeasure> {
+    if matches!(table, Some(TableArchetype::Xy(_))) || mode.is_some_and(SubcolumnMode::is_pre_summarized) {
+        return None;
+    }
+    gdo_summary_measure(gdo)
 }
 
 /// Canonical human-readable label for a box-plot [`WhiskerMethod`] (`F4.5`).
@@ -140,7 +150,11 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
                         if can_draw_y_err && let Some(eb) = series.y_error_bars {
                             push_unique_str(
                                 &mut error_bars,
-                                error_bar_metric_label_for_summary(eb.metric, subcol_mode, gdo_summary_measure(&series.gdo)),
+                                error_bar_metric_label_for_summary(
+                                    eb.metric,
+                                    subcol_mode,
+                                    drawn_summary_measure(&series.gdo, ds.map(|d| &d.archetype), subcol_mode),
+                                ),
                             );
                         }
                         let x_subcol_mode = ds.and_then(|d| match &d.archetype {
@@ -344,6 +358,38 @@ mod tests {
         assert_eq!(dispersion_caption_for_graph(&gs_geo.spec, &doc).as_deref(), Some("Error bars: geometric SD"));
         gs_geo.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sem, ..ErrorBarSpec::default() });
         assert_eq!(dispersion_caption_for_graph(&gs_geo.spec, &doc).as_deref(), Some("Error bars: geometric SEM"));
+    }
+
+    #[test]
+    fn caption_names_the_ordinary_sd_when_a_geometric_summary_cannot_be_drawn() {
+        let gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::GeometricMean,
+            fill_color: Rgba8::rgb(0, 114, 178),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 0.75,
+            replicate_overlay: None,
+        };
+        let caption = |archetype: TableArchetype, kind: GraphKind, metric: ErrorBarMetric| {
+            let ds = DataSheet::new(SheetId::new("d"), "D", archetype).expect("ds");
+            let mut doc = ProjectDocument::default();
+            doc.add_data_sheet(ds.clone()).expect("add ds");
+            let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g"), &ds).expect("gs");
+            gs.spec.kind = kind;
+            gs.spec.series[0].gdo = gdo.clone();
+            gs.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric, ..ErrorBarSpec::default() });
+            dispersion_caption_for_graph(&gs.spec, &doc)
+        };
+        for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN, SubcolumnMode::MeanSd] {
+            let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).expect("col");
+            col.subcolumn_mode = mode;
+            col.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(5.0); mode.subcolumn_count()];
+            let got = caption(TableArchetype::Column(col), GraphKind::Column, ErrorBarMetric::Sd);
+            assert_eq!(got.as_deref(), Some("Error bars: SD"), "{mode:?}");
+        }
+        // XY rows are always summarized by their arithmetic mean.
+        let xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 2).expect("xy");
+        let got = caption(TableArchetype::Xy(xy), GraphKind::Xy, ErrorBarMetric::Sem);
+        assert_eq!(got.as_deref(), Some("Error bars: SEM"));
     }
 
     #[test]

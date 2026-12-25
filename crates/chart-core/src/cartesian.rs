@@ -774,7 +774,7 @@ pub(crate) struct SheetGrid {
 
 #[cfg(test)]
 pub(crate) fn extract_sheet_grid(doc: &ProjectDocument, source_sheet_id: &SheetId, tab_id: Option<&str>) -> Option<SheetGrid> {
-    extract_sheet_grid_with_selection(doc, source_sheet_id, tab_id, None)
+    extract_sheet_grid_with_selection(doc, source_sheet_id, tab_id, None, false)
 }
 
 pub(crate) fn extract_sheet_grid_with_selection(
@@ -782,6 +782,7 @@ pub(crate) fn extract_sheet_grid_with_selection(
     source_sheet_id: &SheetId,
     tab_id: Option<&str>,
     selected_rows: Option<&[usize]>,
+    has_col_selection: bool,
 ) -> Option<SheetGrid> {
     if let Some(res) = doc.result_sheet(source_sheet_id) {
         if !res.has_displayable_output() {
@@ -814,11 +815,11 @@ pub(crate) fn extract_sheet_grid_with_selection(
             return Some(SheetGrid { headers, row_labels, rows, truncated_rows: 0, rows_already_selected: false });
         }
         if let Some(ds) = res.analyzable_data.as_ref() {
-            return Some(extract_data_sheet_grid(ds, selected_rows));
+            return Some(extract_data_sheet_grid(ds, selected_rows, has_col_selection));
         }
     }
     if let Some(ds) = doc.data_sheet(source_sheet_id) {
-        return Some(extract_data_sheet_grid(ds, selected_rows));
+        return Some(extract_data_sheet_grid(ds, selected_rows, has_col_selection));
     }
     if let Some(info) = doc.info_sheet(source_sheet_id) {
         let headers = vec![String::from("Value"), String::from("Units")];
@@ -892,7 +893,9 @@ fn extract_subcol_table_grid(
     SheetGrid { headers, row_labels, rows, truncated_rows, rows_already_selected: selected_rows.is_some() }
 }
 
-fn extract_data_sheet_grid(ds: &DataSheet, selected_rows: Option<&[usize]>) -> SheetGrid {
+/// Text grid of `ds`. A saved column selection on a Column table counts data sets, so with
+/// `has_col_selection` the grid has one column per data set (its first subcolumn).
+fn extract_data_sheet_grid(ds: &DataSheet, selected_rows: Option<&[usize]>, has_col_selection: bool) -> SheetGrid {
     const MAX_EMBEDDED_ROWS: usize = 200;
     let rows_already_selected = selected_rows.is_some();
     match &ds.archetype {
@@ -908,7 +911,8 @@ fn extract_data_sheet_grid(ds: &DataSheet, selected_rows: Option<&[usize]>) -> S
             SheetGrid { headers, row_labels, rows, truncated_rows, rows_already_selected }
         }
         TableArchetype::Column(col) => {
-            extract_subcol_table_grid(&col.data_sets, &col.row_titles, col.row_count(), col.subcolumn_mode.subcolumn_count(), "", selected_rows)
+            let n_subs = if has_col_selection { 1 } else { col.subcolumn_mode.subcolumn_count() };
+            extract_subcol_table_grid(&col.data_sets, &col.row_titles, col.row_count(), n_subs, "", selected_rows)
         }
         TableArchetype::Contingency(c) => extract_subcol_table_grid(&c.data_sets, &c.row_titles, c.row_count(), 1, "Row", selected_rows),
         TableArchetype::Xy(xy) => {
@@ -1101,7 +1105,7 @@ mod tests {
         xy.data_sets[0].cells[0][0] = Cell::number(3e-6);
         xy.data_sets[0].cells[1][0] = Cell { value: curvebook_doc::CellValue::Number(42.5), excluded: true };
         let xy_ds = DataSheet::new(SheetId::new("xy"), "XY", TableArchetype::Xy(xy)).expect("xy ds");
-        let xy_grid = super::extract_data_sheet_grid(&xy_ds, None);
+        let xy_grid = super::extract_data_sheet_grid(&xy_ds, None, false);
         assert_eq!(xy_grid.headers, vec!["Conc", "Resp"]);
         assert_ne!(xy_grid.rows[0][0], "0", "nanomolar value must not collapse to 0: {:?}", xy_grid.rows);
         assert_ne!(xy_grid.rows[0][1], "0", "micromolar value must not collapse to 0: {:?}", xy_grid.rows);
@@ -1111,26 +1115,28 @@ mod tests {
         grp.row_titles = vec![String::from("R1"), String::from("R2")];
         grp.data_sets[0].title = String::from("Trt");
         grp.data_sets[0].cells[0][0] = Cell::number(7.5);
-        let grp_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("g"), "G", TableArchetype::Grouped(grp)).expect("g"), None);
+        let grp_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("g"), "G", TableArchetype::Grouped(grp)).expect("g"), None, false);
         assert_eq!(grp_grid.rows[0][0], "7.5");
         assert_eq!(grp_grid.row_labels[0], "R1");
 
         let mut nes = NestedTable::new(1, 2, 2).expect("nes");
         nes.groups[0].cells[0][0] = Cell::number(9.25);
-        let nes_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("n"), "N", TableArchetype::Nested(nes)).expect("n"), None);
+        let nes_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("n"), "N", TableArchetype::Nested(nes)).expect("n"), None, false);
         assert_eq!(nes_grid.rows[0][0], "9.25");
 
         let mut surv = SurvivalTable::new(1, 2).expect("surv");
         surv.times[0] = Cell::number(14.0);
         surv.cohorts[0].cells[0][0] = Cell::number(1.0);
-        let surv_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("s"), "S", TableArchetype::Survival(surv)).expect("s"), None);
+        let surv_grid =
+            super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("s"), "S", TableArchetype::Survival(surv)).expect("s"), None, false);
         assert_eq!(surv_grid.rows[0][0], "14");
         assert_eq!(surv_grid.rows[0][1], "1");
 
         let mut pow = PartsOfWholeTable::new(1, 2).expect("pow");
         pow.slice_labels = vec![String::from("Alpha"), String::from("Beta")];
         pow.data_sets[0].cells[0][0] = Cell::number(60.0);
-        let pow_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("p"), "P", TableArchetype::PartsOfWhole(pow)).expect("p"), None);
+        let pow_grid =
+            super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("p"), "P", TableArchetype::PartsOfWhole(pow)).expect("p"), None, false);
         assert_eq!(pow_grid.row_labels[0], "Alpha");
         assert_eq!(pow_grid.rows[0][0], "60");
     }

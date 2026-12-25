@@ -49,11 +49,10 @@ struct CompiledHistogramData {
     series: Vec<CompiledHistSeries>,
 }
 
+/// Whether `title` is one of the default frequency titles, which follow the plotted scale.
+/// An empty title is the user's choice to show none.
 fn is_auto_frequency_y_title(title: &str) -> bool {
     let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
     const MODES: [FrequencyOutputMode; 7] = [
         FrequencyOutputMode::Counts,
         FrequencyOutputMode::RelativeFrequency,

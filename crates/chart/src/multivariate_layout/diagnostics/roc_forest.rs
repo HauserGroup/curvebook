@@ -283,23 +283,43 @@ struct ForestEntry {
     is_pooled: bool,
 }
 
+/// Whether an axis title names a ratio measure (`Odds ratio`, `HR (log scale)`). The logarithm of a
+/// ratio (`Log odds ratio`, `ln(HR)`) is additive around zero and is not one.
 fn title_implies_ratio_scale(title: &str) -> bool {
-    title.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
-        matches!(tok, "OR" | "HR" | "RR")
-            || tok.eq_ignore_ascii_case("ratio")
-            || tok.eq_ignore_ascii_case("odds")
-            || tok.eq_ignore_ascii_case("hazard")
-    })
+    let mut tokens = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).peekable();
+    while let Some(tok) = tokens.next() {
+        let lower = tok.to_ascii_lowercase();
+        let names_axis_scale = tokens.peek().is_some_and(|next| next.eq_ignore_ascii_case("scale") || next.eq_ignore_ascii_case("axis"));
+        if matches!(lower.as_str(), "log" | "ln" | "log2" | "log10" | "loge" | "logarithm") && !names_axis_scale {
+            return false;
+        }
+        if matches!(tok, "OR" | "HR" | "RR") || matches!(lower.as_str(), "ratio" | "odds" | "hazard") {
+            return true;
+        }
+    }
+    false
 }
 
+/// Whether a forest-plot row label names a pooled summary rather than a study: it says so
+/// (`pooled`, `overall`, ...) and, outside parentheses, uses only words that describe an estimate
+/// (`Pooled RR`, `Random effects (pooled)`), unlike `Pooled cohort 2019`. `Total` counts only on its
+/// own, because a `Total effect` row belongs to a mediation analysis.
 fn is_explicit_pooled_label(label: &str) -> bool {
-    let trimmed = label.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    matches!(lower.as_str(), "pooled" | "overall" | "summary" | "total")
-        || lower.starts_with("pooled (")
-        || lower.starts_with("pooled:")
-        || lower.starts_with("overall (")
-        || lower.starts_with("overall:")
+    const POOLED: [&str; 3] = ["pooled", "overall", "summary"];
+    #[rustfmt::skip]
+    const ESTIMATE: [&str; 28] = [
+        "estimate", "estimates", "effect", "effects", "size", "result", "fixed", "random", "common", "model", "mean", "difference",
+        "standardized", "weighted", "odds", "risk", "hazard", "rate", "ratio", "or", "rr", "hr", "md", "smd", "fe", "re", "meta", "analysis",
+    ];
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.starts_with("pooled:") || lower.starts_with("overall:") {
+        return true;
+    }
+    let words = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let outside = words(lower.split('(').next().unwrap_or_default());
+    outside == ["total"]
+        || (outside.iter().all(|w| POOLED.contains(&w.as_str()) || ESTIMATE.contains(&w.as_str()))
+            && words(&lower).iter().any(|w| POOLED.contains(&w.as_str())))
 }
 
 struct ForestExtracted {
@@ -612,7 +632,16 @@ fn forest_x_bounds(entries: &[ForestEntry], graph: &GraphSheet, ref_x: f64, is_l
     }
 }
 
-fn push_validated_forest_entry(entries: &mut Vec<ForestEntry>, warnings: &mut Vec<ChartWarning>, label: String, est: f64, s1: f64, s2: f64) {
+/// Append a row with a finite interval. `is_pooled` is the caller's reading of the label, since a
+/// regression covariate may be called `Total`.
+fn push_validated_forest_entry(
+    entries: &mut Vec<ForestEntry>,
+    warnings: &mut Vec<ChartWarning>,
+    (label, is_pooled): (String, bool),
+    est: f64,
+    s1: f64,
+    s2: f64,
+) {
     let lo = s1.min(s2);
     let hi = s1.max(s2);
     if !est.is_finite() || !lo.is_finite() || !hi.is_finite() || est < lo - 1e-12 || est > hi + 1e-12 {
@@ -620,15 +649,7 @@ fn push_validated_forest_entry(entries: &mut Vec<ForestEntry>, warnings: &mut Ve
             .push(ChartWarning::new("invalid_forest_interval", format!("omitted forest row '{label}': estimate {est} lies outside [{lo}, {hi}]")));
         return;
     }
-    entries.push(ForestEntry {
-        is_pooled: is_explicit_pooled_label(&label),
-        label,
-        estimate: est,
-        lower: lo.min(est),
-        upper: hi.max(est),
-        lower_open: false,
-        upper_open: false,
-    });
+    entries.push(ForestEntry { is_pooled, label, estimate: est, lower: lo.min(est), upper: hi.max(est), lower_open: false, upper_open: false });
 }
 
 fn extract_subcolumn_forest_entries(
@@ -655,7 +676,8 @@ fn extract_subcolumn_forest_entries(
             } else {
                 (s1, s2)
             };
-            push_validated_forest_entry(&mut entries, warnings, label, est, lo, hi);
+            let is_pooled = is_explicit_pooled_label(&label);
+            push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, lo, hi);
         }
     }
     entries
@@ -778,6 +800,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 continue;
             };
             let label = tab.row_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
+            let is_pooled = !is_covariate_regression_kind(&res.analysis.kind) && is_explicit_pooled_label(&label);
             let is_intercept = {
                 let t = label.trim().to_ascii_lowercase();
                 t == "(intercept)" || t == "intercept"
@@ -793,7 +816,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         None if (is_log_x || is_ratio_scale) && lo > 0.0 && hi > 0.0 => (lo * hi).sqrt(),
                         None => 0.5 * (lo + hi),
                     };
-                    push_validated_forest_entry(&mut entries, warnings, label, est, lo, hi);
+                    push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, lo, hi);
                 }
                 (curvebook_doc::CiBound::Open, curvebook_doc::CiBound::Finite(hi)) => {
                     let Some(est) = est_opt.filter(|&e| hi.is_finite() && e <= hi + 1e-12) else {
@@ -806,7 +829,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         format!("forest row '{label}' has an unbounded lower confidence limit; rendered with an open arrow"),
                     ));
                     entries.push(ForestEntry {
-                        is_pooled: !is_covariate_regression_kind(&res.analysis.kind) && is_explicit_pooled_label(&label),
+                        is_pooled,
                         label,
                         estimate: est,
                         lower: est,
@@ -826,7 +849,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         format!("forest row '{label}' has an unbounded upper confidence limit; rendered with an open arrow"),
                     ));
                     entries.push(ForestEntry {
-                        is_pooled: !is_covariate_regression_kind(&res.analysis.kind) && is_explicit_pooled_label(&label),
+                        is_pooled,
                         label,
                         estimate: est,
                         lower: lo.min(est),
@@ -845,15 +868,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         "forest_open_ci",
                         format!("forest row '{label}' has unbounded confidence limits; rendered with open arrows"),
                     ));
-                    entries.push(ForestEntry {
-                        is_pooled: !is_covariate_regression_kind(&res.analysis.kind) && is_explicit_pooled_label(&label),
-                        label,
-                        estimate: est,
-                        lower: est,
-                        upper: est,
-                        lower_open: true,
-                        upper_open: true,
-                    });
+                    entries.push(ForestEntry { is_pooled, label, estimate: est, lower: est, upper: est, lower_open: true, upper_open: true });
                 }
                 _ => {
                     warnings
@@ -909,7 +924,8 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         .and_then(|v| cell_token(v, r))
                         .or_else(|| mv.row_titles.get(r).filter(|s| !s.is_empty()).cloned())
                         .unwrap_or_else(|| format!("Study {}", r + 1));
-                    push_validated_forest_entry(&mut entries, warnings, label, est, s1, s2);
+                    let is_pooled = is_explicit_pooled_label(&label);
+                    push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, s1, s2);
                 }
             }
             entries
@@ -931,7 +947,8 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     col.data_sets.get(2).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
                 ) {
                     let label = col.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
-                    push_validated_forest_entry(&mut entries, warnings, label, est, s1, s2);
+                    let is_pooled = is_explicit_pooled_label(&label);
+                    push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, s1, s2);
                 }
             }
             entries

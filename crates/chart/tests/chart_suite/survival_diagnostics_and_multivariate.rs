@@ -131,7 +131,7 @@ fn gap_02_01_result_sourced_km_censor_tick_placement() -> TestResult {
     Ok(())
 }
 
-fn build_cox_mv_sheet() -> TestResult<DataSheet> {
+pub(super) fn build_cox_mv_sheet() -> TestResult<DataSheet> {
     mv_num_sheet(
         "cox-mv",
         "CoxMV",
@@ -153,7 +153,7 @@ fn build_cox_mv_sheet() -> TestResult<DataSheet> {
     )
 }
 
-fn cox_spec_two_predictors() -> SurvivalAnalysisSpec {
+pub(super) fn cox_spec_two_predictors() -> SurvivalAnalysisSpec {
     SurvivalAnalysisSpec::CoxProportionalHazards {
         time_column: 0,
         status_column: 1,

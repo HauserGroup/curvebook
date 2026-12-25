@@ -133,6 +133,13 @@ pub(crate) fn linked_member_fingerprint(member_graph: &GraphSheet, doc: &Project
         enqueue("cld", &cld.result_sheet_id, &mut queue, &mut visited, &mut h);
     }
 
+    // Survival and diagnostic graphs also look up results computed from their source table.
+    for res in &doc.result_sheets {
+        if res.analysis.source_sheet_id.as_ref() == Some(&member_graph.spec.primary_source_sheet_id) {
+            enqueue("src", &res.id, &mut queue, &mut visited, &mut h);
+        }
+    }
+
     while let Some(sid) = queue.pop_front() {
         h.write_tag(0x60);
         h.write_bytes(sid.as_str().as_bytes());

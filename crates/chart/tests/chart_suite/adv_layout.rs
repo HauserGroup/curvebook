@@ -1070,3 +1070,37 @@ fn fit_summary_multi_entry_emits_coalesced_dividers_and_balanced_columns() {
         .count();
     assert_eq!(divider_lines, 1, "expected 1 coalesced divider rule between 2 fit-summary entries");
 }
+
+#[test]
+fn embedded_column_table_selection_names_groups_not_subcolumns() -> Result<(), Box<dyn std::error::Error>> {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 1)?;
+    col.subcolumn_mode = SubcolumnMode::MeanSd;
+    for (g, (title, mean, sd)) in [("Ctrl", 11.0, 1.5), ("Drug", 22.0, 2.5)].into_iter().enumerate() {
+        col.data_sets[g].title = String::from(title);
+        col.data_sets[g].cells[0] = vec![Cell::number(mean), Cell::number(sd)];
+    }
+    let ds = DataSheet::new(SheetId::new("d-msd"), "Summary", TableArchetype::Column(col))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let texts = |selected_cols: Option<Vec<usize>>| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let mut layout = LayoutSheet::new(SheetId::new("lay-msd"), "Layout", LayoutSpec::default())?;
+        layout.spec.items = vec![LayoutItem::LiveTable {
+            id: String::from("t"),
+            source_sheet_id: ds.id.clone(),
+            tab_id: None,
+            bounds_pt: DocRectPt::new(20.0, 20.0, 260.0, 80.0),
+            selected_rows: None,
+            selected_cols,
+            style: curvebook_doc::EmbeddedTableStyle::default(),
+        }];
+        Ok(super::common::scene_texts(&compile_layout(&layout, &doc)?))
+    };
+    let has = |t: &[String], want: &str| t.iter().any(|s| s == want);
+    let both = texts(Some(vec![0, 1]))?;
+    assert!(["Ctrl", "Drug", "11", "22"].iter().all(|w| has(&both, w)) && !has(&both, "1.5"), "{both:?}");
+    let second = texts(Some(vec![1]))?;
+    assert!(has(&second, "Drug") && has(&second, "22") && !has(&second, "1.5"), "{second:?}");
+    let all = texts(None)?;
+    assert!(["11", "1.5", "22", "2.5"].iter().all(|w| has(&all, w)), "an unfiltered table still lists every subcolumn: {all:?}");
+    Ok(())
+}
