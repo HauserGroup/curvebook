@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     CellValue, ColumnDesignHint, LevelOrderKind, ProjectDocument, ReplicateStacking, SequenceProgression, SubcolumnMode, TableArchetype,
-    VariableRole, VariableSource, XColumnMode,
+    TableFormatMetadata, VariableRole, VariableSource, XColumnMode,
 };
 
 use curvebook_format_core::error::{ImportWarning, ImportWarningKind};
@@ -10,7 +10,7 @@ use curvebook_format_core::export_preflight::{
     ExportDroppedKind, ExportPreflight, ExportPreflightMessages, build_data_only_export_preflight, collect_numeric_looking_text_cells,
 };
 
-use super::data::{normalize_datetime_unit, omits_calendar_x_labels, requires_numeric_elapsed_x};
+use super::data::{normalize_datetime_unit, omits_calendar_x_labels, requires_numeric_elapsed_x, xy_exports_as_date_se};
 
 const ARCHIVE_PREFLIGHT_MESSAGES: ExportPreflightMessages = ExportPreflightMessages {
     analyses_detail: "`.prism` export stores data tables, info sheets, and data-sheet floating notes only",
@@ -27,6 +27,7 @@ fn is_numeric_looking_text(s: &str) -> bool {
 fn collect_archive_archetype_preflight_notes(
     title: &str,
     archetype: &TableArchetype,
+    format_metadata: Option<&TableFormatMetadata>,
     formula_count: &mut usize,
     formula_items: &mut Vec<String>,
     unrep_items: &mut Vec<String>,
@@ -59,7 +60,13 @@ fn collect_archive_archetype_preflight_notes(
                     }
                 },
                 XColumnMode::DateOrElapsedTime { unit_label } if requires_numeric_elapsed_x(xy, unit_label) => {
-                    if normalize_datetime_unit(unit_label).is_none() {
+                    let is_unknown_unit = normalize_datetime_unit(unit_label).is_none();
+                    if is_unknown_unit && xy_exports_as_date_se(xy, format_metadata) {
+                        // Start/end dates need a time unit; plain numbers would lose the end dates.
+                        unrep_items.push(format!(
+                            "{title} (elapsed X unit `{unit_label}` is not a standard `.prism` timeSpan unit; written as hours to keep the start and end dates)"
+                        ));
+                    } else if is_unknown_unit {
                         unrep_items.push(format!(
                             "{title} (elapsed X unit `{unit_label}` is not a standard `.prism` timeSpan unit; exported as numeric X values)"
                         ));
@@ -148,7 +155,14 @@ pub fn preflight_archive_export(doc: &ProjectDocument) -> ExportPreflight {
     let mut unrep_items = Vec::new();
 
     for ds in &doc.data_sheets {
-        collect_archive_archetype_preflight_notes(&ds.title, &ds.archetype, &mut formula_count, &mut formula_items, &mut unrep_items);
+        collect_archive_archetype_preflight_notes(
+            &ds.title,
+            &ds.archetype,
+            ds.format_metadata.as_ref(),
+            &mut formula_count,
+            &mut formula_items,
+            &mut unrep_items,
+        );
         if collect_numeric_looking_text_cells(&ds.archetype, false, is_numeric_looking_text).0 > 0 {
             unrep_items.push(format!("{} (numeric-looking text cells may coerce to numbers on `.prism` re-import)", ds.title));
         }

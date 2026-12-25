@@ -337,7 +337,7 @@ fn write_cell_opt(csv: &mut CsvStreamWriter<'_>, cell: Option<&Cell>, csv_opts: 
 const DEFAULT_DATETIME_UNIT: &str = "Hours";
 const DEFAULT_SECONDS_PER_UNIT: f64 = 3_600.0;
 
-fn xy_exports_as_date_se(xy: &XyTable, format_metadata: Option<&TableFormatMetadata>) -> bool {
+pub(super) fn xy_exports_as_date_se(xy: &XyTable, format_metadata: Option<&TableFormatMetadata>) -> bool {
     if !matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }) {
         return false;
     }

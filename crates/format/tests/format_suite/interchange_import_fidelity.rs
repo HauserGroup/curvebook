@@ -434,3 +434,58 @@ fn issue_644_series_attribute_alone_warns_when_it_settles_grouped_cells() {
     // A dot decimal among the cells themselves is firm evidence.
     assert_eq!(import("7.5"), (Some(51_024.0), 0));
 }
+
+#[test]
+fn prism_export_note_names_the_unit_written_for_an_unknown_start_end_date_unit() {
+    use curvebook_format::prism::{export_prism_bytes, preflight_archive_export};
+
+    let notes_and_unit = |title: &str| {
+        let body = format!(
+            r#"<XColumn Subcolumns="1"><Title>{title}</Title><Subcolumn><d>5</d><d>7</d></Subcolumn></XColumn><XAdvancedColumn Subcolumns="2"><Title>D</Title><Subcolumn><d>1-Jan-2020</d><d>8-Jan-2020</d></Subcolumn><Subcolumn><d>3-Jan-2020</d><d>10-Jan-2020</d></Subcolumn></XAdvancedColumn><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn>"#
+        );
+        let doc = import_pzfx_str(&pzfx_table(r#"XFormat="startenddate" TableType="XY""#, &body)).unwrap().document;
+        let notes: Vec<String> = preflight_archive_export(&doc)
+            .dropped
+            .iter()
+            .flat_map(|group| group.items.clone())
+            .filter(|item| item.contains("elapsed X unit"))
+            .collect();
+        let back = import_prism_bytes(&export_prism_bytes(&doc).unwrap().bytes).unwrap().document;
+        let curvebook_doc::TableArchetype::Xy(ref xy) = back.data_sheets[0].archetype else { panic!("expected XY") };
+        let curvebook_doc::XColumnMode::DateOrElapsedTime { ref unit_label } = xy.x_mode else { panic!("expected elapsed X") };
+        (notes, unit_label.clone())
+    };
+    let (notes, unit) = notes_and_unit("Visit");
+    assert_eq!(unit, "Hours");
+    assert!(matches!(notes.as_slice(), [note] if note.contains("`Visit`") && note.contains("written as hours")), "{notes:?}");
+    assert_eq!(notes_and_unit("Days"), (Vec::new(), String::from("Days")));
+}
+
+#[test]
+fn pzfx_export_notes_only_name_losses_that_happen_on_reopen() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, InfoConstant, InfoSheet, ProjectDocument, TableArchetype};
+    use curvebook_format::pzfx::{export_pzfx_bytes, import_pzfx_bytes};
+
+    let mut doc = ProjectDocument::new("Notes").unwrap();
+    let mut info = InfoSheet::new_preseeded("info-1", "Protocol").unwrap();
+    info.constants.clear();
+    for (name, text) in [("Batch", "007"), ("Dose", "7")] {
+        info.constants.push(InfoConstant::new(name, ConstantValue::Text(text.into()), None).unwrap());
+    }
+    doc.info_sheets.push(info);
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 40, 10_000).unwrap();
+    for set in &mut col.data_sets {
+        for row in 0..10_000 {
+            set.cells[row][0] = curvebook_doc::Cell::number(1.5);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("d-1", "Large", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let out = export_pzfx_bytes(&doc).unwrap();
+    let back = import_pzfx_bytes(&out.bytes).unwrap().document;
+    let constant = |name: &str| back.info_sheets[0].get_constant(name).unwrap().value.clone();
+    assert_eq!((constant("Batch"), constant("Dose")), (ConstantValue::Text("007".into()), ConstantValue::Number(7.0)));
+    let items: Vec<&String> = out.preflight.dropped.iter().flat_map(|group| &group.items).collect();
+    assert!(items.iter().any(|item| item.contains("1 numeric-looking text constant(s) (e.g. `7`)")), "{items:?}");
+    assert!(!items.iter().any(|item| item.contains("import budget")), "{items:?}");
+}

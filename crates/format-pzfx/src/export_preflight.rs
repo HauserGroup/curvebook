@@ -6,9 +6,10 @@ use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ConstantValue, DataSetColumn, DataSheet, InfoSheet, LevelOrderKind, ProjectDocument, ReplicateStacking,
     SheetId, TableArchetype, TableFormatMetadata, VariableRole, VariableSource, XColumnMode, XyTable,
 };
-use curvebook_format_core::export_preflight as preflight_core;
+use curvebook_format_core::{MAX_XML_OPAQUE_DOM_BYTES, export_preflight as preflight_core};
 
 use crate::export::{PzfxExportPreflight, is_unexcluded_empty_cell, plan_per_table_embedded_infos, table_element_dimensions, trimmed_cell_slice_len};
+use crate::import::has_redundant_leading_zero;
 use crate::richtext::{color_to_pzfx_highlighted, has_pzfx_unsupported_inline_markup, parse_strict_iso8601_date, pzfx_exported_importer_text_view};
 
 const PZFX_PREFLIGHT_MESSAGES: preflight_core::ExportPreflightMessages = preflight_core::ExportPreflightMessages {
@@ -17,6 +18,9 @@ const PZFX_PREFLIGHT_MESSAGES: preflight_core::ExportPreflightMessages = preflig
     layouts_detail: "`.pzfx` export is data-only",
     unrepresentable_detail: "have no exact `.pzfx` equivalent and were materialized or omitted",
 };
+
+/// Approximate parsed size of one exported cell, for the reopen-budget warning.
+const ESTIMATED_DOM_BYTES_PER_CELL: usize = 224;
 
 /// Pure preflight audit computing every item dropped or flattened when exporting `doc` to `.pzfx`.
 ///
@@ -35,9 +39,10 @@ pub fn preflight_pzfx_export(doc: &ProjectDocument) -> PzfxExportPreflight {
         total_populated_cells = total_populated_cells.saturating_add(count_exported_populated_cells(&ds.archetype));
         collect_data_sheet_preflight_notes(ds, doc, primary_info_id, &embedded_by_table, &mut formula_count, &mut formula_items, &mut unrep_items);
     }
-    if total_populated_cells > 300_000 {
+    if total_populated_cells.saturating_mul(ESTIMATED_DOM_BYTES_PER_CELL) > MAX_XML_OPAQUE_DOM_BYTES {
         unrep_items.push(format!(
-            "Project has {total_populated_cells} exported data cells, which may exceed CurveBook's 64 MiB `.pzfx` XML DOM import budget on reopen"
+            "Project has {total_populated_cells} exported data cells, which may exceed CurveBook's {} MiB `.pzfx` XML DOM import budget on reopen",
+            MAX_XML_OPAQUE_DOM_BYTES / (1024 * 1024)
         ));
     }
     for info in &doc.info_sheets {
@@ -287,7 +292,7 @@ fn collect_info_sheet_preflight_notes(info: &InfoSheet, unrep_items: &mut Vec<St
                 if date_const_samples.len() < 3 {
                     date_const_samples.push(format!("`{s}`"));
                 }
-            } else if is_pzfx_numeric_looking_text(s) {
+            } else if is_pzfx_numeric_looking_text(s) && !has_redundant_leading_zero(plain.trim()) {
                 num_const_count = num_const_count.saturating_add(1);
                 if num_const_samples.len() < 3 {
                     num_const_samples.push(format!("`{s}`"));

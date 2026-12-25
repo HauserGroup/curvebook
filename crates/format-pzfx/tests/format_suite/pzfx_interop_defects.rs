@@ -489,7 +489,7 @@ fn pzfx_script_numbers_ambiguous_commas_table_subcol_swap_large_roundtrip_prefli
     let mut pre_doc = ProjectDocument::new("Preflight Completeness").unwrap();
     let mut info = InfoSheet::new_preseeded("info-p", "<u>Colored</u>").unwrap();
     info.alert_text = Some(String::from("Check batch"));
-    info.constants.push(InfoConstant::new("Lot", ConstantValue::Text(String::from("00451")), None).unwrap());
+    info.constants.push(InfoConstant::new("Lot", ConstantValue::Text(String::from("451")), None).unwrap());
     info.constants.push(InfoConstant::new("Day", ConstantValue::Text(String::from("2026-01-15")), None).unwrap());
     pre_doc.add_info_sheet(info).unwrap();
     let col_p = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
@@ -499,7 +499,7 @@ fn pzfx_script_numbers_ambiguous_commas_table_subcol_swap_large_roundtrip_prefli
     let pf = preflight_pzfx_export(&pre_doc);
     let all_items: Vec<&str> = pf.dropped.iter().flat_map(|g| g.items.iter().map(String::as_str)).collect();
     assert!(all_items.iter().any(|s| s.contains("unsupported inline text formatting")), "{all_items:?}");
-    assert!(all_items.iter().any(|s| s.contains("00451")), "{all_items:?}");
+    assert!(all_items.iter().any(|s| s.contains("`451`")), "{all_items:?}");
     assert!(all_items.iter().any(|s| s.contains("2026-01-15")), "{all_items:?}");
     assert!(all_items.iter().any(|s| s.contains("alert text")), "{all_items:?}");
     assert!(all_items.iter().any(|s| s.contains("scientific-notation")), "{all_items:?}");
