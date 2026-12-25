@@ -811,3 +811,43 @@ fn protrusion_grid_explicit_col_gap_overrides_gutter_while_none_inherits() -> Te
     assert!(explicit_12_sep > inherited_sep + 6.0, "explicit Some(12.0) gap ({explicit_12_sep}) must exceed inherited 4.0 gutter ({inherited_sep})");
     Ok(())
 }
+
+#[test]
+fn panel_metrics_are_keyed_by_layout_item_position() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = ProjectDocument::default();
+    let mut items = vec![LayoutItem::TextCallout {
+        id: String::from("title"),
+        markdown: String::from("Title"),
+        bounds_pt: DocRectPt::new(20.0, 2.0, 200.0, 16.0),
+        font_size_pt: 9.0,
+    }];
+    for (idx, width) in [220.0, 320.0].into_iter().enumerate() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
+        for r in 0..2 {
+            xy.x_cells[r][0] = Cell::number(r as f64);
+            xy.data_sets[0].cells[r][0] = Cell::number(r as f64);
+        }
+        let ds = DataSheet::new(SheetId::new(format!("d{idx}")), "D", TableArchetype::Xy(xy))?;
+        doc.add_data_sheet(ds.clone())?;
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g{idx}")), &ds)?;
+        items.push(LayoutItem::LiveGraph {
+            id: format!("p{idx}"),
+            graph_sheet_id: gs.id.clone(),
+            bounds_pt: DocRectPt::new(20.0, 20.0 + 200.0 * idx as f64, width, 180.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        });
+        doc.add_graph_sheet(gs)?;
+    }
+    let mut layout = LayoutSheet::new(SheetId::new("lay"), "Layout", LayoutSpec::default())?;
+    layout.spec.items = items;
+    for grid in [false, true] {
+        layout.spec.protrusion_grid.enabled = grid;
+        let metrics = curvebook_chart::resolve_layout_panel_metrics(&layout, &doc)?;
+        assert_eq!(metrics.len(), 2, "grid={grid}");
+        for m in &metrics {
+            assert_eq!(layout.spec.items.get(m.panel_index).map(LayoutItem::id), Some(m.panel_id.as_str()), "grid={grid}: {m:?}");
+        }
+    }
+    Ok(())
+}

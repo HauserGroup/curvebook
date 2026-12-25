@@ -437,6 +437,7 @@ pub(super) struct ProtrusionCompileCtx<'a> {
 /// (`align_plot_origins`) and `protrusion_grid` + `shared_legend` modes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedLayoutPanelMetrics {
+    /// Position of the panel in `LayoutSpec::items`, counting every kind of item.
     pub panel_index: usize,
     pub panel_id: String,
     pub graph_sheet_id: SheetId,
@@ -464,7 +465,7 @@ pub(super) fn collect_resolved_panel_metrics(
         let s = panel.scale;
         let drawn_plot_rect_pt = RectPt::new(panel.tx + s * pr.x, panel.ty + s * pr.y, pr.width * s, pr.height * s);
         out.push(ResolvedLayoutPanelMetrics {
-            panel_index: panel.panel_idx,
+            panel_index: meta.item_index,
             panel_id: meta.item_id.to_owned(),
             graph_sheet_id: meta.graph_sheet_id.clone(),
             sub_width_pt: sub.width_pt,

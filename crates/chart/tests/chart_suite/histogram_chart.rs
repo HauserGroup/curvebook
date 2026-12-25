@@ -548,3 +548,20 @@ fn cb_1687_1712_1713_1716_histogram_title_clipping_excluded_scope_and_cumulative
         "CB-1713: excluded value in unplotted ColB must not emit a mark on ColA's histogram"
     );
 }
+
+#[test]
+fn histogram_keeps_a_cleared_y_title_empty() {
+    let ds = make_two_group_column_sheet();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hist-untitled"), &ds).unwrap();
+    gs.initialized = true;
+    gs.spec.kind = GraphKind::Histogram;
+    gs.spec.histogram.output_mode = FrequencyOutputMode::Counts;
+    let has_counts =
+        |gs: &GraphSheet| super::common::scene_texts(&compile_graph(gs, &doc).unwrap()).iter().any(|t| t == FrequencyOutputMode::Counts.label());
+    gs.spec.y_axis.title = FrequencyOutputMode::Percentages.label().to_owned();
+    assert!(has_counts(&gs), "an automatic title still follows the plotted frequency scale");
+    gs.spec.y_axis.title.clear();
+    assert!(!has_counts(&gs), "a cleared Y title must stay cleared");
+}

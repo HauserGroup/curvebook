@@ -232,9 +232,10 @@ fn compile_layout_scene_internal(
         .spec
         .items
         .iter()
-        .filter_map(|item| match item {
+        .enumerate()
+        .filter_map(|(item_index, item)| match item {
             LayoutItem::LiveGraph { id, graph_sheet_id, bounds_pt, .. } => {
-                Some(LiveGraphMeta { item_id: id.as_str(), graph_sheet_id, bounds: RectPt::from(*bounds_pt) })
+                Some(LiveGraphMeta { item_index, item_id: id.as_str(), graph_sheet_id, bounds: RectPt::from(*bounds_pt) })
             }
             _ => None,
         })

@@ -185,10 +185,18 @@ fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &E
             });
         }
         if !res.scalars.is_empty() {
-            return crate::cartesian::extract_sheet_grid_with_selection(doc, spec.sheet_id, spec.tab_id, spec.selected_rows);
+            return crate::cartesian::extract_sheet_grid_with_selection(
+                doc,
+                spec.sheet_id,
+                spec.tab_id,
+                spec.selected_rows,
+                spec.selected_cols.is_some(),
+            );
         }
     }
-    if let Some(grid) = crate::cartesian::extract_sheet_grid_with_selection(doc, spec.sheet_id, spec.tab_id, spec.selected_rows) {
+    if let Some(grid) =
+        crate::cartesian::extract_sheet_grid_with_selection(doc, spec.sheet_id, spec.tab_id, spec.selected_rows, spec.selected_cols.is_some())
+    {
         return Some(grid);
     }
     scene.warnings.push(ChartWarning::new(spec.missing_warning_code, format!("referenced table sheet '{}' not found", spec.sheet_id)));
