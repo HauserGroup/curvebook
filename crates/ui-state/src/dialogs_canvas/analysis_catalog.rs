@@ -181,7 +181,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         id: "stats.two_group",
         kind_id: AnalysisKindId::TwoGroupComparison,
         label: "Two-Group and One-Sample Tests",
-        keywords: "t-test t test t tests one-sample one sample two-group unpaired welch paired mann-whitney u wilcoxon signed-rank kolmogorov smirnov lognormal effect size yuen trimmed mean paired yuen shift function doksum decile harrell-davis harrell davis",
+        keywords: "t-test t test t tests one-sample one sample one-sample wilcoxon ratio t hypothetical reference two-group unpaired welch paired mann-whitney u wilcoxon signed-rank kolmogorov smirnov lognormal effect size yuen trimmed mean paired yuen shift function doksum decile harrell-davis harrell davis",
         summary: "Compare two groups or test a sample against a reference value with parametric and nonparametric methods.",
     },
     AnalysisCatalogItem {
@@ -230,7 +230,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         id: "fit.nonlinear",
         kind_id: AnalysisKindId::NonlinearRegression,
         label: "Nonlinear Regression (Curve Fit)",
-        keywords: "nonlinear regression curve fit dose-response dose response ec50 ic50 4pl 5pl michaelis menten hill exponential aicc parameter contrast contrasts pairwise difference holm bh fdr",
+        keywords: "nonlinear regression curve fit dose-response dose response ec50 ic50 4pl 5pl michaelis menten hill exponential aicc parameter contrast contrasts pairwise difference holm bh fdr interpolate interpolation standard curve unknown unknowns calibration",
         summary: "Fit 4PL/5PL dose\u{2013}response curves, enzyme kinetics, exponential, or custom nonlinear models.",
     },
     AnalysisCatalogItem {
@@ -286,7 +286,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         id: "stats.corr_matrix",
         kind_id: AnalysisKindId::Multivariate,
         label: "Correlation Matrix (Pearson / Spearman / Kendall)",
-        keywords: "correlation matrix pearson spearman kendall tau tau_b rank heatmap",
+        keywords: "correlation matrix pearson spearman kendall tau tau_b rank heatmap xy correlation r r2 pearson r spearman rho",
         summary: "All-pairs correlation coefficients (Pearson r, Spearman rho, Kendall tau-b) with adjusted p-values.",
     },
     AnalysisCatalogItem {
@@ -386,9 +386,9 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
 #[must_use]
 pub const fn curated_entry_ids_for_table_kind(table_kind: TableKind) -> &'static [&'static str] {
     match table_kind {
-        TableKind::Xy => &["fit.linear", "fit.nonlinear", "transform.auc"],
-        TableKind::Column => &["stats.descriptive", "stats.two_group", "stats.one_way_anova"],
-        TableKind::Grouped => &["stats.factorial_anova", "stats.multiple_row_t_tests", "stats.descriptive"],
+        TableKind::Xy => &["fit.linear", "fit.nonlinear", "transform.auc", "stats.corr_matrix"],
+        TableKind::Column => &["stats.descriptive", "stats.two_group", "stats.one_way_anova", "stats.normality"],
+        TableKind::Grouped => &["stats.factorial_anova", "stats.multiple_row_t_tests", "stats.descriptive", "transform.row_statistics"],
         TableKind::Contingency => &["stats.contingency", "stats.cmh"],
         TableKind::Survival => &["stats.survival_km", "stats.competing_risks"],
         TableKind::Nested => &["stats.nested", "transform.normalize", "transform.math"],
@@ -578,5 +578,43 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         "stats.competing_risks" => Some(AnalysisKind::CompetingRisks(CompetingRisksSpec::default())),
         "stats.cmh" => Some(AnalysisKind::CochranMantelHaenszel(CmhSpec::default())),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dialogs_canvas::AnalyzeDialogState;
+
+    #[test]
+    fn analyze_curation_surfaces_correlation_normality_and_row_statistics_within_budget() {
+        for (tk, expected) in [
+            (TableKind::Xy, &["fit.linear", "fit.nonlinear", "transform.auc", "stats.corr_matrix"][..]),
+            (TableKind::Column, &["stats.descriptive", "stats.two_group", "stats.one_way_anova", "stats.normality"][..]),
+            (TableKind::Grouped, &["stats.factorial_anova", "stats.multiple_row_t_tests", "stats.descriptive", "transform.row_statistics"][..]),
+        ] {
+            assert_eq!(curated_entry_ids_for_table_kind(tk), expected, "curated list mismatch for {tk:?}");
+            let az = AnalyzeDialogState { source_table_kind: Some(tk), ..Default::default() };
+            let curated_ids: Vec<&str> = az.curated_entries().into_iter().map(|item| item.id).collect();
+            assert_eq!(curated_ids, expected, "compatible curated_entries mismatch for {tk:?}");
+            assert!((2..=4).contains(&curated_ids.len()), "curated list out of budget for {tk:?}");
+        }
+    }
+
+    #[test]
+    fn analyze_catalog_search_discovers_interpolation_standard_curve_one_sample_and_xy_correlation() {
+        for (tk, query, expected_id) in [
+            (TableKind::Xy, "interpolate", "fit.nonlinear"),
+            (TableKind::Xy, "standard curve", "fit.nonlinear"),
+            (TableKind::Xy, "xy correlation", "stats.corr_matrix"),
+            (TableKind::Xy, "spearman rho", "stats.corr_matrix"),
+            (TableKind::Column, "one-sample wilcoxon", "stats.two_group"),
+            (TableKind::Column, "ratio t", "stats.two_group"),
+            (TableKind::Column, "hypothetical", "stats.two_group"),
+        ] {
+            let az = AnalyzeDialogState { source_table_kind: Some(tk), search_query: query.to_owned(), ..Default::default() };
+            let hit_ids: Vec<&str> = az.ordered_matching_entries().into_iter().map(|item| item.id).collect();
+            assert!(hit_ids.contains(&expected_id), "query `{query}` on {tk:?} must match `{expected_id}`, got {hit_ids:?}");
+        }
     }
 }

@@ -453,3 +453,45 @@ fn query_cache_invalidates_on_pending_studio_edit_and_refreshes_recent_metadata(
         .map(|i| i.enabled);
     assert_eq!(undo_enabled_after, Some(true), "UnifiedQueryCache must invalidate on pending studio edit");
 }
+
+#[test]
+fn query_unified_discovers_nonlinear_interpolation_and_one_sample_aliases() {
+    let mut app = make_test_app_with_rich_doc();
+    let recents = SearchRecents::new();
+
+    for locale in ["en", "de"] {
+        app.locale = locale.to_owned();
+        for (query, expected_id) in [
+            ("=interpolate", "fit.nonlinear"),
+            ("=interpolation", "fit.nonlinear"),
+            ("=standard curve", "fit.nonlinear"),
+            ("=interpolate unknowns", "fit.nonlinear"),
+            ("=one-sample wilcoxon", "stats.two_group"),
+            ("=one-sample ratio t", "stats.two_group"),
+            ("=one-sample test", "stats.two_group"),
+        ] {
+            let hits = query_unified(&app, query, 30, &recents);
+            assert!(
+                hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id } if catalog_id == expected_id)),
+                "[{locale}] expected analysis `{expected_id}` for `{query}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn analyze_dialog_discoverability_keywords_stay_searchable() {
+    use curvebook_doc::TableKind;
+
+    use crate::dialogs_canvas::AnalyzeDialogState;
+
+    for &(tk, kw, expected_id) in &[
+        (TableKind::Xy, "interpolate", "fit.nonlinear"),
+        (TableKind::Xy, "standard curve", "fit.nonlinear"),
+        (TableKind::Column, "one-sample wilcoxon", "stats.two_group"),
+        (TableKind::Xy, "xy correlation", "stats.corr_matrix"),
+    ] {
+        let az = AnalyzeDialogState { source_table_kind: Some(tk), search_query: kw.to_owned(), ..Default::default() };
+        assert!(az.ordered_matching_entries().iter().any(|i| i.id == expected_id), "expected `{expected_id}` for `{kw}` on {tk:?}");
+    }
+}

@@ -850,8 +850,13 @@ mod aud09_remediation_tests {
             assert_eq!(label_for(id), Some(expected), "label mismatch for `{id}`");
         }
 
-        assert_eq!(curated_entry_ids_for_table_kind(TableKind::Xy), &["fit.linear", "fit.nonlinear", "transform.auc"]);
-        assert_eq!(curated_entry_ids_for_table_kind(TableKind::Column), &["stats.descriptive", "stats.two_group", "stats.one_way_anova"]);
+        for (tk, expected) in [
+            (TableKind::Xy, &["fit.linear", "fit.nonlinear", "transform.auc", "stats.corr_matrix"][..]),
+            (TableKind::Column, &["stats.descriptive", "stats.two_group", "stats.one_way_anova", "stats.normality"][..]),
+            (TableKind::Grouped, &["stats.factorial_anova", "stats.multiple_row_t_tests", "stats.descriptive", "transform.row_statistics"][..]),
+        ] {
+            assert_eq!(curated_entry_ids_for_table_kind(tk), expected);
+        }
 
         for tk in TableKind::ALL {
             let mut az = AnalyzeDialogState { source_table_kind: Some(tk), ..Default::default() };
