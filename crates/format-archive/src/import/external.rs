@@ -4,11 +4,13 @@ use serde_json::Value;
 
 use curvebook_doc::{
     Cell, CellValue, ConstantValue, DataSheet, FloatingNote, MAX_DATA_SETS, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, MAX_ROWS,
-    MAX_SHEET_CELLS, MAX_SUBCOLUMNS, ProjectDocument, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind,
-    VariableRole, XColumnMode, default_column_label, truncate_utf8_to_bytes,
+    MAX_SHEET_CELLS, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode,
+    default_column_label, truncate_utf8_to_bytes,
 };
 
-use super::format_meta::{build_external_format_metadata, estimate_csv_dataset_stride, has_redundant_leading_zero, parse_external_table_csv};
+use super::format_meta::{
+    build_external_format_metadata, estimate_csv_dataset_stride, has_redundant_leading_zero, parse_external_table_csv, resolve_x_layout,
+};
 use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson, IdLookup,
     parse_strict_iso8601_date, resolve_sheet_title,
@@ -192,13 +194,16 @@ pub(super) fn import_external_data_sheet(
         None => None,
     };
     let x_set = match sheet_meta.table.x_data_set.as_deref() {
+        Some(uid) if matches!(id_index.find_dataset_json(uid), IdLookup::Missing) => None,
         Some(uid) => match load_required_dataset(zip_index, id_index, uid, sheet_uid, remaining_attr_ranges, warnings)? {
             Some(ds) => Some(ds),
             None => return Ok(None),
         },
         None => None,
     };
-    let (x_csv_cols, x_mode) = warnings.with_scratch(|buf| resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, buf));
+    let Some((x_csv_cols, x_mode)) = warnings.with_scratch(|buf| resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, buf)) else {
+        return Ok(None);
+    };
     let mut effective_data_sets = sheet_meta.table.data_sets.clone();
     if effective_data_sets.len() > MAX_DATA_SETS && effective_data_sets.len() <= crate::import::MAX_ARCHIVE_ZIP_ENTRIES {
         let rt_cols = usize::from(sheet_meta.table.row_titles_data_set.is_some());
@@ -586,57 +591,6 @@ fn estimate_external_sheet_cells(kind: TableKind, row_count: usize, x_subs: usiz
         }
         TableKind::MultipleVariables => row_count.checked_mul(ds_count),
         TableKind::Nested => row_count.checked_mul(ds_count)?.checked_mul(y_subs.max(1)),
-    }
-}
-
-fn resolve_x_layout(
-    sheet_meta: &ExternalDataSheetJson,
-    x_set: Option<&ExternalDataSetJson>,
-    sheet_uid: &str,
-    warnings: &mut Vec<ImportWarning>,
-) -> (usize, XColumnMode) {
-    if sheet_meta.table.x_data_set.is_none() {
-        return (0, XColumnMode::default());
-    }
-    let fmt = sheet_meta.table.x_data_set_format.as_deref().or_else(|| x_set.and_then(|s| s.format.as_deref())).unwrap_or("y_single").trim();
-    match fmt.to_ascii_lowercase().as_str() {
-        "series" => {
-            let rep = x_set.and_then(|s| s.replicates.first());
-            let start = rep.and_then(|r| r.start_value).unwrap_or_else(|| {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    sheet_uid,
-                    format!("series X on `{sheet_uid}` missing startValue; defaulted to 0.0"),
-                ));
-                0.0
-            });
-            let step = rep.and_then(|r| r.interval).unwrap_or_else(|| {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    sheet_uid,
-                    format!("series X on `{sheet_uid}` missing interval; defaulted to 1.0"),
-                ));
-                1.0
-            });
-            (0, XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic })
-        }
-        "timespan" => {
-            let unit_label =
-                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Time"));
-            (1, XColumnMode::DateOrElapsedTime { unit_label })
-        }
-        "y_errorbar" => (2, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }),
-        "date" => {
-            let unit_label =
-                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
-            (1, XColumnMode::DateOrElapsedTime { unit_label })
-        }
-        "date_se" => {
-            let unit_label =
-                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
-            (2, XColumnMode::DateOrElapsedTime { unit_label })
-        }
-        _ => (1, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }),
     }
 }
 

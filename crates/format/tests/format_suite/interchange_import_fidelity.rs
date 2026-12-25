@@ -213,3 +213,82 @@ fn issue_644_pzfx_dates_keep_numeric_x_through_prism_export() {
         assert_eq!(x_values(&edited), [CellValue::Number(100.0), CellValue::Empty], "{label} edited");
     }
 }
+
+#[test]
+fn issue_644_pzfx_export_drops_date_label_of_edited_x() {
+    use curvebook_doc::Cell;
+    use curvebook_format::pzfx::export_pzfx_bytes;
+
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile PrismXMLVersion="5.00"><TableSequence/><Table ID="T0" XFormat="date" TableType="XY"><Title>Visits</Title><XColumn Subcolumns="1"><Title>Days</Title><Subcolumn><d>0</d><d>7</d></Subcolumn></XColumn><XAdvancedColumn><Title>Date</Title><Subcolumn><d>1-Jan-2020</d><d>8-Jan-2020</d></Subcolumn></XAdvancedColumn><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn></Table></PrismFile>"#;
+    let mut document = import_pzfx_str(xml).unwrap().document;
+    let export = |document: &curvebook_doc::ProjectDocument| {
+        let out = export_pzfx_bytes(document).unwrap();
+        let missing_dates = out.preflight.dropped.iter().flat_map(|g| &g.items).filter(|i| i.contains("Visits") && i.contains("date label")).count();
+        (String::from_utf8(out.bytes).unwrap(), missing_dates)
+    };
+
+    // Writing the same value back is not an edit: both labels stay.
+    document.data_sheets[0].set_x_or_time_cell(0, 0, Cell::number(0.0)).unwrap();
+    let (text, missing_dates) = export(&document);
+    assert!(text.contains("1-Jan-2020") && text.contains("8-Jan-2020"), "{text}");
+    assert_eq!(missing_dates, 0);
+
+    document.data_sheets[0].set_x_or_time_cell(0, 0, Cell::number(100.0)).unwrap();
+    let (text, missing_dates) = export(&document);
+    assert!(!text.contains("1-Jan-2020"), "label of the replaced X value must not be exported: {text}");
+    assert!(text.contains("8-Jan-2020"), "label of the untouched row must stay: {text}");
+    assert_eq!(missing_dates, 1, "the export must report the row without a date");
+    let reopened = import_pzfx_str(&text).unwrap().document;
+    let labels = &reopened.data_sheets[0].format_metadata.as_ref().unwrap().x_time_display.as_ref().unwrap().formatted_labels;
+    assert_eq!(labels.as_slice(), ["", "8-Jan-2020"]);
+
+    // With every date replaced, plain numbers must not be written as if they were dates.
+    document.data_sheets[0].set_x_or_time_cell(1, 0, Cell::number(200.0)).unwrap();
+    let (text, missing_dates) = export(&document);
+    assert_eq!(missing_dates, 1);
+    let reopened = import_pzfx_str(&text).unwrap().document;
+    let sheet = &reopened.data_sheets[0];
+    assert_eq!((0..2).map(|r| sheet.x_or_time_cell(r, 0).and_then(Cell::active_number)).collect::<Vec<_>>(), [Some(100.0), Some(200.0)]);
+    let labels = sheet.format_metadata.as_ref().and_then(|fm| fm.x_time_display.as_ref()).map_or(&[][..], |td| td.formatted_labels.as_slice());
+    assert!(labels.is_empty(), "{labels:?}");
+}
+
+#[test]
+fn issue_644_archive_missing_x_dataset_never_invents_or_shifts_values() {
+    use curvebook_doc::{Cell, TableArchetype};
+
+    let import = |x_format: Option<&str>, csv: &[u8]| {
+        let mut table = json!({ "uid": "t-1", "format": "xy", "dataFormat": "y_single", "xDataSet": "gone", "dataSets": ["ds-y"] });
+        if let Some(fmt) = x_format {
+            table["xDataSetFormat"] = json!(fmt);
+        }
+        let zip = ExternalArchiveZipBuilder::new("Missing X")
+            .data_sheet_custom("d-1", json!({ "uid": "d-1", "title": "Data", "table": table }), Some(("t-1", csv)))
+            .json_entry("data/sets/ds-y.json", json!({ "title": "Y", "replicates": [{ "valueType": "real" }] }))
+            .build();
+        import_prism_bytes(&zip).unwrap()
+    };
+    let x_y = |rep: &curvebook_format::ImportReport| -> Vec<(Option<f64>, Option<f64>)> {
+        let sheet = &rep.document.data_sheets[0];
+        let TableArchetype::Xy(ref xy) = sheet.archetype else { panic!("expected XY") };
+        (0..2).map(|r| (xy.x_value_at(r), xy.data_sets[0].cell(r, 0).and_then(Cell::active_number))).collect()
+    };
+    let warned =
+        |rep: &curvebook_format::ImportReport, text: &str| rep.warnings.iter().any(|w| w.message.contains("gone") && w.message.contains(text));
+
+    // A series is described only by the missing file, so X stays blank while Y is kept.
+    let series = import(Some("series"), b"10\n20\n");
+    assert_eq!(x_y(&series), [(None, Some(10.0)), (None, Some(20.0))]);
+    assert!(warned(&series, "X values are left blank"), "{:?}", series.warnings);
+
+    // Without a recorded format the number of X columns is unknown, so Y cannot be located.
+    for fmt in [None, Some(" ")] {
+        let unknown = import(fmt, b"1,0.1,10\n2,0.1,20\n");
+        assert!(unknown.document.data_sheets.is_empty(), "{fmt:?}");
+        assert!(warned(&unknown, "skipping table"), "{fmt:?}: {:?}", unknown.warnings);
+    }
+
+    // A recorded format still locates every column.
+    let known = import(Some("y_errorbar"), b"1,0.1,10\n2,0.1,20\n");
+    assert_eq!(x_y(&known), [(Some(1.0), Some(10.0)), (Some(2.0), Some(20.0))]);
+}

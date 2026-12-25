@@ -331,15 +331,6 @@ fn write_cell_opt(csv: &mut CsvStreamWriter<'_>, cell: Option<&Cell>, csv_opts: 
     }
 }
 
-fn is_date_format_hint(hint: Option<&str>) -> bool {
-    hint.map(str::trim).is_some_and(|h| {
-        h.eq_ignore_ascii_case("date")
-            || h.eq_ignore_ascii_case("dates")
-            || h.eq_ignore_ascii_case("startenddate")
-            || h.eq_ignore_ascii_case("start-end-date")
-    })
-}
-
 fn xy_exports_as_date_se(xy: &XyTable, format_metadata: Option<&TableFormatMetadata>) -> bool {
     if !matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }) {
         return false;
@@ -354,7 +345,7 @@ fn xy_exports_as_date_se(xy: &XyTable, format_metadata: Option<&TableFormatMetad
 }
 
 fn has_calendar_x_labels(fm: &TableFormatMetadata) -> bool {
-    fm.x_time_display.as_ref().is_some_and(|td| is_date_format_hint(td.format_hint.as_deref()) && td.formatted_labels.iter().any(|s| !s.is_empty()))
+    fm.x_time_display.as_ref().is_some_and(|td| td.is_calendar_date() && td.formatted_labels.iter().any(|s| !s.is_empty()))
 }
 
 /// Whether `.prism` export leaves out imported calendar labels. X cells are authoritative because the

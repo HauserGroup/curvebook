@@ -3,14 +3,14 @@
 
 use curvebook_doc::{
     Cell, CellAlignmentRange, CellRowRange, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, MAX_DATA_SETS,
-    MAX_FORMAT_METADATA_RANGES, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, TableColumnTarget, TableFormatMetadata, TableKind, XColumnMode,
-    scan_delimited,
+    MAX_FORMAT_METADATA_RANGES, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, SequenceProgression, SubcolumnMode, TableColumnTarget,
+    TableFormatMetadata, TableKind, XColumnMode, scan_delimited,
 };
 use curvebook_format_core::csv::CsvOptions;
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_pzfx::clamp_title;
 
-use crate::schema::{ExternalDataSheetJson, ExternalReplicate, RowIndexSet};
+use crate::schema::{ExternalDataSetJson, ExternalDataSheetJson, ExternalReplicate, RowIndexSet};
 use crate::schema_meta::{RawSheetAlignTarget, RawSheetAlignment};
 
 use super::MAX_PROJECT_CELLS;
@@ -362,4 +362,77 @@ pub(super) fn has_redundant_leading_zero(trimmed: &str) -> bool {
     let body = trimmed.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(trimmed);
     let bytes = body.as_bytes();
     bytes.first() == Some(&b'0') && bytes.get(1).is_some_and(u8::is_ascii_digit)
+}
+
+/// Resolve how many leading CSV columns hold *X* and how to read them.
+///
+/// `x_set` is `None` when the referenced X dataset file is missing. Returns `None` when the table must
+/// be skipped because the position of the *Y* columns cannot be known.
+pub(super) fn resolve_x_layout(
+    sheet_meta: &ExternalDataSheetJson,
+    x_set: Option<&ExternalDataSetJson>,
+    sheet_uid: &str,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<(usize, XColumnMode)> {
+    let Some(x_uid) = sheet_meta.table.x_data_set.as_deref() else {
+        return Some((0, XColumnMode::default()));
+    };
+    if x_set.is_none() {
+        let fmt = sheet_meta.table.x_data_set_format.as_deref().map(str::trim).filter(|f| !f.is_empty());
+        let is_series = fmt.is_some_and(|f| f.eq_ignore_ascii_case("series"));
+        let outcome = match fmt {
+            None => "its format is not recorded, so the Y columns cannot be located; skipping table",
+            Some(_) if is_series => "it holds the start and interval of the X series; the X values are left blank",
+            Some(_) => "importing X without its title, units and exclusions",
+        };
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::MissingMetadata,
+            x_uid,
+            format!("X dataset `{x_uid}` referenced by sheet `{sheet_uid}` was not found: {outcome}"),
+        ));
+        fmt?;
+        if is_series {
+            return Some((0, XColumnMode::default()));
+        }
+    }
+    let fmt = sheet_meta.table.x_data_set_format.as_deref().or_else(|| x_set.and_then(|s| s.format.as_deref())).unwrap_or("y_single").trim();
+    Some(match fmt.to_ascii_lowercase().as_str() {
+        "series" => {
+            let rep = x_set.and_then(|s| s.replicates.first());
+            let start = rep.and_then(|r| r.start_value).unwrap_or_else(|| {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("series X on `{sheet_uid}` missing startValue; defaulted to 0.0"),
+                ));
+                0.0
+            });
+            let step = rep.and_then(|r| r.interval).unwrap_or_else(|| {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("series X on `{sheet_uid}` missing interval; defaulted to 1.0"),
+                ));
+                1.0
+            });
+            (0, XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic })
+        }
+        "timespan" => {
+            let unit_label =
+                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Time"));
+            (1, XColumnMode::DateOrElapsedTime { unit_label })
+        }
+        "y_errorbar" => (2, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }),
+        "date" => {
+            let unit_label =
+                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
+            (1, XColumnMode::DateOrElapsedTime { unit_label })
+        }
+        "date_se" => {
+            let unit_label =
+                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
+            (2, XColumnMode::DateOrElapsedTime { unit_label })
+        }
+        _ => (1, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }),
+    })
 }

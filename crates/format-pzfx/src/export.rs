@@ -21,7 +21,8 @@ use std::path::Path;
 
 use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ConstantValue, DataSetColumn, DataSheet, FloatingNote, InfoSheet, LevelOrderKind, MAX_DISPLAY_DECIMALS,
-    ProjectDocument, ReplicateStacking, SheetId, SubcolumnMode, TableArchetype, VariableRole, VariableSource, XColumnMode,
+    ProjectDocument, ReplicateStacking, SheetId, SubcolumnMode, TableArchetype, TableFormatMetadata, VariableRole, VariableSource, XColumnMode,
+    XTimeDisplayFormat,
 };
 
 use super::richtext::{
@@ -499,7 +500,7 @@ fn collect_data_sheet_preflight_notes(
     unrep_items: &mut Vec<String>,
 ) {
     collect_sheet_metadata_preflight_notes(ds, doc, primary_info_id, embedded_by_table, unrep_items);
-    collect_archetype_preflight_notes(&ds.title, &ds.archetype, formula_count, formula_items, unrep_items);
+    collect_archetype_preflight_notes(&ds.title, &ds.archetype, ds.format_metadata.as_ref(), formula_count, formula_items, unrep_items);
 }
 
 fn collect_sheet_metadata_preflight_notes(
@@ -546,9 +547,23 @@ fn collect_sheet_metadata_preflight_notes(
     }
 }
 
+/// Count numeric X values in a calendar-date column that have no date label, usually because the
+/// value was edited after import.
+fn undated_x_row_count(xy: &curvebook_doc::XyTable, format_metadata: Option<&TableFormatMetadata>) -> usize {
+    let Some(td) = format_metadata.and_then(|fm| fm.x_time_display.as_ref()).filter(|td| td.is_calendar_date()) else {
+        return 0;
+    };
+    if !matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }) {
+        return 0;
+    }
+    let numeric = |row: &Vec<Cell>| row.first().is_some_and(|c| matches!(c.value, CellValue::Number(_)));
+    xy.x_cells.iter().enumerate().filter(|(r, row)| numeric(row) && td.formatted_labels.get(*r).is_none_or(String::is_empty)).count()
+}
+
 fn collect_archetype_preflight_notes(
     label: &str,
     arch: &TableArchetype,
+    format_metadata: Option<&TableFormatMetadata>,
     formula_count: &mut usize,
     formula_items: &mut Vec<String>,
     unrep_items: &mut Vec<String>,
@@ -565,6 +580,10 @@ fn collect_archetype_preflight_notes(
             }
             if !xy.x_subcolumn_titles.is_empty() {
                 unrep_items.push(format!("{label}: X-column subcolumn titles"));
+            }
+            let undated = undated_x_row_count(xy, format_metadata);
+            if undated > 0 {
+                unrep_items.push(format!("{label}: no calendar date label for {undated} X value(s); the elapsed X values are written"));
             }
         }
         TableArchetype::Column(col) => {
@@ -1484,11 +1503,7 @@ fn dataset_table_reaches_row_count(row_titles: &[String], cols: &[DataSetColumn]
     cols.iter().any(|col| (0..col.subcolumn_count()).any(|s| col.cell(rows - 1, s).is_some_and(|c| !is_unexcluded_empty_cell(c))))
 }
 
-fn write_x_advanced_column_if_present(
-    w: &mut XmlWriter,
-    xy: &curvebook_doc::XyTable,
-    fm: &curvebook_doc::TableFormatMetadata,
-) -> Result<(), FormatError> {
+fn write_x_advanced_column_if_present(w: &mut XmlWriter, xy: &curvebook_doc::XyTable, fm: &TableFormatMetadata) -> Result<(), FormatError> {
     let has_second = fm.x_error_cells.iter().any(|c| !c.is_empty());
     let td = fm.x_time_display.as_ref().filter(|t| !t.is_empty());
     if td.is_none() && !has_second {
@@ -1521,11 +1536,13 @@ fn write_x_advanced_column_if_present(
             Ok(())
         })?;
     } else {
+        // Elapsed numbers are not dates, so a date column whose labels were all replaced stays blank.
+        let numbers_only = !xy.x_cells.iter().filter_map(|row| row.first()).any(|c| matches!(c.value, CellValue::Text(_)));
         let populated = (0..xy.row_count())
             .rev()
             .find(|&r| xy.x_cells.get(r).and_then(|row| row.first()).is_some_and(|c| !is_unexcluded_empty_cell(c)))
             .map_or(0, |r| r + 1);
-        if populated == 0 {
+        if populated == 0 || (numbers_only && td.is_some_and(XTimeDisplayFormat::is_calendar_date)) {
             w.empty_element("Subcolumn", &[])?;
         } else {
             write_compact_subcolumn(w, |w| {

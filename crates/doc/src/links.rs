@@ -524,7 +524,8 @@ impl DataSheet {
     }
 
     /// Mutate an independent `X` (`Xy`) or elapsed-time (`Survival`, `subcol == 0`) cell
-    /// (enforces freeze state, non-generated X mode, and bounds).
+    /// (enforces freeze state, non-generated X mode, and bounds). A new value drops the imported
+    /// date or time label of that row, which would otherwise describe the old value.
     pub fn set_x_or_time_cell(&mut self, row: usize, subcol: usize, cell: Cell) -> Result<(), DocError> {
         self.ensure_mutable()?;
         if let TableArchetype::Xy(xy) = &self.archetype
@@ -540,7 +541,11 @@ impl DataSheet {
         let Some(slot) = self.archetype.x_or_time_cell_mut(row, subcol) else {
             return Err(DocError::CellOutOfBounds { row, col: 0, subcol });
         };
+        let value_changed = slot.value != cell.value;
         *slot = cell;
+        if value_changed && subcol == 0 {
+            self.update_format_metadata(|fmt| fmt.clear_x_label(row));
+        }
         Ok(())
     }
 
