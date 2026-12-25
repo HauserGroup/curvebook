@@ -701,3 +701,342 @@ fn prism_frozen_posttest_truncation_series_x_and_info_code_import_fidelity() {
     assert!(matches!(ser_rs.tabs[0].rows[2][0], ResultCell::Number { value, .. } if (value - 1.0).abs() < 1e-12));
     assert!(matches!(ser_rs.tabs[0].rows[2][1], ResultCell::Number { value, .. } if (value - 30.0).abs() < 1e-12));
 }
+
+fn build_format_metadata_roundtrip_doc() -> ProjectDocument {
+    use curvebook_doc::{
+        CellAlignmentRange, CellHorizontalAlignment, CellRowRange, ColumnDesignHint, ColumnTable, ConstantValue, GroupedTable, InfoConstant,
+        InfoSheet, NestedTable, TableColumnTarget, TableFormatMetadata,
+    };
+
+    let mut doc = ProjectDocument::new("Format Metadata Roundtrip").unwrap();
+
+    let mut xy = XyTable::new(SubcolumnMode::MeanLowHigh, 2, 4).unwrap();
+    xy.row_titles = vec!["R0".into(), "R1".into(), "R2".into(), "R3".into()];
+    for r in 0..4 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r] = vec![
+            if r == 1 { Cell::excluded_number(10.0 * (r + 1) as f64) } else { Cell::number(10.0 * (r + 1) as f64) },
+            Cell::number(1.0),
+            Cell::number(2.0),
+        ];
+        xy.data_sets[1].cells[r] = vec![Cell::number(100.0), Cell::number(5.0), Cell::number(7.0)];
+    }
+    let mut xy_fm = TableFormatMetadata {
+        x_scientific: true,
+        scientific_columns: vec![1],
+        subcolumn_title_type: Some(String::from("custom_replicates")),
+        ..TableFormatMetadata::default()
+    };
+    xy_fm.scientific_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 0 }, 1, 2));
+    xy_fm.section_title_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 0 }, 1, 1));
+    xy_fm.scientific_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 2 }, 0, 1));
+    xy_fm.section_title_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 1 }, 2, 3));
+    xy_fm.section_title_ranges.push(CellRowRange::new(TableColumnTarget::RowTitles, 0, 0));
+    xy_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::RowTitles, 0, 1, CellHorizontalAlignment::Right));
+    xy_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::X { subcol: 0 }, 0, 3, CellHorizontalAlignment::Center));
+    xy_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::Data { col: 0, subcol: 1 }, 0, 2, CellHorizontalAlignment::Left));
+    xy_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::Data { col: 0, subcol: 2 }, 1, 3, CellHorizontalAlignment::Decimal));
+    let mut xy_ds = DataSheet::new("d-xy", "XY Meta", TableArchetype::Xy(xy)).unwrap();
+    xy_ds.format_metadata = Some(xy_fm);
+    doc.add_data_sheet(xy_ds).unwrap();
+
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::UpperLowerLimits, 1, 3).unwrap();
+    for r in 0..3 {
+        col.data_sets[0].cells[r] = vec![Cell::number(50.0), Cell::number(40.0), Cell::number(65.0)];
+    }
+    let mut col_fm = TableFormatMetadata::default();
+    col_fm.scientific_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 2 }, 0, 1));
+    col_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::Data { col: 0, subcol: 1 }, 0, 2, CellHorizontalAlignment::Center));
+    col_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::Data { col: 0, subcol: 2 }, 1, 2, CellHorizontalAlignment::Right));
+    let mut col_ds = DataSheet::new("d-col", "Col Limits", TableArchetype::Column(col)).unwrap();
+    col_ds.format_metadata = Some(col_fm);
+    doc.add_data_sheet(col_ds).unwrap();
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
+    for r in 0..3 {
+        grp.data_sets[0].cells[r] = vec![Cell::number(1.0), Cell::number(2.0)];
+        grp.data_sets[1].cells[r] = vec![Cell::number(3.0), Cell::number(4.0)];
+    }
+    let mut grp_fm =
+        TableFormatMetadata { scientific_columns: vec![0], subcolumn_title_type: Some(String::from("letters")), ..TableFormatMetadata::default() };
+    grp_fm.section_title_ranges.push(CellRowRange::new(TableColumnTarget::RowTitles, 0, 0));
+    grp_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::RowTitles, 1, 2, CellHorizontalAlignment::Left));
+    let mut grp_ds = DataSheet::new("d-grp", "Grouped Meta", TableArchetype::Grouped(grp)).unwrap();
+    grp_ds.format_metadata = Some(grp_fm);
+    doc.add_data_sheet(grp_ds).unwrap();
+
+    let mut mv = MultipleVariablesTable::new(2, 4).unwrap();
+    mv.variables[0].title = String::from("Conc");
+    mv.variables[0].lock_role(VariableRole::Continuous);
+    mv.variables[0].cells = vec![Cell::number(1.0), Cell::excluded_number(2.0), Cell::number(3.0), Cell::number(4.0)].into();
+    mv.variables[1].title = String::from("Group");
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    mv.variables[1].cells = vec![Cell::text("Ctrl"), Cell::excluded_text("Drug"), Cell::number(5.0), Cell::text("High")].into();
+    let mut mv_fm = TableFormatMetadata { scientific_columns: vec![0], ..TableFormatMetadata::default() };
+    mv_fm.scientific_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 1, subcol: 0 }, 2, 2));
+    mv_fm.section_title_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 0 }, 1, 1));
+    mv_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::Data { col: 0, subcol: 0 }, 0, 3, CellHorizontalAlignment::Decimal));
+    let mut mv_ds = DataSheet::new("d-mv", "MV Meta", TableArchetype::MultipleVariables(mv)).unwrap();
+    mv_ds.format_metadata = Some(mv_fm);
+    doc.add_data_sheet(mv_ds).unwrap();
+
+    let mut nest = NestedTable::new(1, 2, 3).unwrap();
+    for r in 0..3 {
+        nest.groups[0].cells[r] = vec![Cell::number(10.0), Cell::number(11.0)];
+    }
+    let mut nest_fm = TableFormatMetadata { scientific_columns: vec![0], ..TableFormatMetadata::default() };
+    nest_fm.section_title_ranges.push(CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 1 }, 0, 0));
+    nest_fm.cell_alignments.push(CellAlignmentRange::new(TableColumnTarget::Data { col: 0, subcol: 1 }, 0, 2, CellHorizontalAlignment::Right));
+    let mut nest_ds = DataSheet::new("d-nest", "Nested Meta", TableArchetype::Nested(nest)).unwrap();
+    nest_ds.format_metadata = Some(nest_fm);
+    doc.add_data_sheet(nest_ds).unwrap();
+
+    let mut info = InfoSheet::new_preseeded("info-1", "Protocol").unwrap();
+    info.constants.clear();
+    info.constants.push(InfoConstant::new("Reagent", ConstantValue::Text(String::from("<b>10</b><sup>-6</sup> M H<sub>2</sub>O")), None).unwrap());
+    info.constants.push(InfoConstant::new("Plain", ConstantValue::Text(String::from("PBS buffer")), None).unwrap());
+    info.constants.push(InfoConstant::new("Temp", ConstantValue::Number(37.5), None).unwrap());
+    info.constants.push(InfoConstant::new("Run Date", ConstantValue::Date(String::from("2026-05-01")), None).unwrap());
+    doc.add_info_sheet(info).unwrap();
+
+    doc
+}
+
+fn assert_format_metadata_roundtrip_tables(re: &ProjectDocument) {
+    use curvebook_doc::{CellHorizontalAlignment, TableColumnTarget};
+
+    let re_xy_fm = re.data_sheets[0].format_metadata.as_ref().expect("XY format_metadata");
+    assert!(re_xy_fm.x_scientific);
+    assert_eq!(re_xy_fm.scientific_columns, vec![1]);
+    assert_eq!(re_xy_fm.subcolumn_title_type.as_deref(), Some("custom_replicates"));
+    assert!(re_xy_fm.is_cell_scientific(TableColumnTarget::Data { col: 0, subcol: 0 }, 1));
+    assert!(re_xy_fm.is_cell_scientific(TableColumnTarget::Data { col: 0, subcol: 0 }, 2));
+    assert!(re_xy_fm.is_section_title(TableColumnTarget::Data { col: 0, subcol: 0 }, 1));
+    assert!(re_xy_fm.is_cell_scientific(TableColumnTarget::Data { col: 0, subcol: 2 }, 0));
+    assert!(re_xy_fm.is_cell_scientific(TableColumnTarget::Data { col: 0, subcol: 2 }, 1));
+    assert!(!re_xy_fm.is_cell_scientific(TableColumnTarget::Data { col: 0, subcol: 1 }, 0));
+    assert!(re_xy_fm.is_section_title(TableColumnTarget::Data { col: 0, subcol: 1 }, 2));
+    assert!(re_xy_fm.is_section_title(TableColumnTarget::Data { col: 0, subcol: 1 }, 3));
+    assert!(re_xy_fm.is_section_title(TableColumnTarget::RowTitles, 0));
+    assert_eq!(re_xy_fm.cell_alignment(TableColumnTarget::RowTitles, 1), Some(CellHorizontalAlignment::Right));
+    assert_eq!(re_xy_fm.cell_alignment(TableColumnTarget::X { subcol: 0 }, 3), Some(CellHorizontalAlignment::Center));
+    assert_eq!(re_xy_fm.cell_alignment(TableColumnTarget::Data { col: 0, subcol: 1 }, 2), Some(CellHorizontalAlignment::Left));
+    assert_eq!(re_xy_fm.cell_alignment(TableColumnTarget::Data { col: 0, subcol: 2 }, 3), Some(CellHorizontalAlignment::Decimal));
+    let TableArchetype::Xy(ref re_xy) = re.data_sheets[0].archetype else { panic!("expected XY") };
+    assert!(re_xy.data_sets[0].cells[1][0].excluded);
+
+    let re_col_fm = re.data_sheets[1].format_metadata.as_ref().expect("Col format_metadata");
+    assert!(re_col_fm.is_cell_scientific(TableColumnTarget::Data { col: 0, subcol: 2 }, 1));
+    assert_eq!(re_col_fm.cell_alignment(TableColumnTarget::Data { col: 0, subcol: 1 }, 0), Some(CellHorizontalAlignment::Center));
+    assert_eq!(re_col_fm.cell_alignment(TableColumnTarget::Data { col: 0, subcol: 2 }, 2), Some(CellHorizontalAlignment::Right));
+
+    let re_grp_fm = re.data_sheets[2].format_metadata.as_ref().expect("Grouped format_metadata");
+    assert_eq!(re_grp_fm.scientific_columns, vec![0]);
+    assert_eq!(re_grp_fm.subcolumn_title_type.as_deref(), Some("letters"));
+    assert!(re_grp_fm.is_section_title(TableColumnTarget::RowTitles, 0));
+    assert_eq!(re_grp_fm.cell_alignment(TableColumnTarget::RowTitles, 2), Some(CellHorizontalAlignment::Left));
+}
+
+fn assert_format_metadata_roundtrip_mv_nested_and_info(re: &ProjectDocument) {
+    use curvebook_doc::{CellHorizontalAlignment, ConstantValue, TableColumnTarget};
+
+    let re_mv_ds = &re.data_sheets[3];
+    let TableArchetype::MultipleVariables(ref re_mv) = re_mv_ds.archetype else { panic!("expected MV") };
+    assert_eq!(re_mv.variables[0].cells[1], Cell::excluded_number(2.0));
+    assert_eq!(re_mv.variables[1].cells[0], Cell::text("Ctrl"));
+    assert_eq!(re_mv.variables[1].cells[1], Cell::excluded_text("Drug"));
+    assert_eq!(re_mv.variables[1].cells[2], Cell::number(5.0));
+    assert_eq!(re_mv.variables[1].cells[3], Cell::text("High"));
+    let re_mv_fm = re_mv_ds.format_metadata.as_ref().expect("MV format_metadata");
+    assert_eq!(re_mv_fm.scientific_columns, vec![0]);
+    assert!(re_mv_fm.is_section_title(TableColumnTarget::Data { col: 0, subcol: 0 }, 1));
+    assert!(re_mv_fm.is_cell_scientific(TableColumnTarget::Data { col: 1, subcol: 0 }, 2));
+    assert_eq!(re_mv_fm.cell_alignment(TableColumnTarget::Data { col: 0, subcol: 0 }, 2), Some(CellHorizontalAlignment::Decimal));
+
+    let re_nest_fm = re.data_sheets[4].format_metadata.as_ref().expect("Nested format_metadata");
+    assert_eq!(re_nest_fm.scientific_columns, vec![0]);
+    assert!(re_nest_fm.is_section_title(TableColumnTarget::Data { col: 0, subcol: 1 }, 0));
+    assert_eq!(re_nest_fm.cell_alignment(TableColumnTarget::Data { col: 0, subcol: 1 }, 2), Some(CellHorizontalAlignment::Right));
+
+    let re_info = &re.info_sheets[0];
+    assert_eq!(
+        re_info.get_constant("Reagent").map(|c| &c.value),
+        Some(&ConstantValue::Text(String::from("<b>10</b><sup>-6</sup> M H<sub>2</sub>O")))
+    );
+    assert_eq!(re_info.get_constant("Plain").map(|c| &c.value), Some(&ConstantValue::Text(String::from("PBS buffer"))));
+    assert_eq!(re_info.get_constant("Temp").map(|c| &c.value), Some(&ConstantValue::Number(37.5)));
+    assert_eq!(re_info.get_constant("Run Date").map(|c| &c.value), Some(&ConstantValue::Date(String::from("2026-05-01"))));
+}
+
+#[test]
+fn prism_export_roundtrips_table_format_metadata_alignments_subcol_type_and_rich_info_constants() {
+    let doc = build_format_metadata_roundtrip_doc();
+
+    // Determinism check: two exports produce identical bytes.
+    let exp1 = export_prism_bytes(&doc).unwrap();
+    let exp2 = export_prism_bytes(&doc).unwrap();
+    assert_eq!(exp1.bytes, exp2.bytes, "export_prism_bytes must be byte-for-byte deterministic");
+
+    // Verify info sheet JSON encodes rich text as object and plain/number/date as strings.
+    let zip = ZipArchive::from_bytes(&exp1.bytes).unwrap();
+    let doc_json: serde_json::Value = serde_json::from_slice(zip.get("document.json").unwrap()).unwrap();
+    let info_uid = doc_json["sheets"]["info"][0].as_str().unwrap();
+    let info_json: serde_json::Value = serde_json::from_slice(zip.get(&format!("info/{info_uid}/sheet.json")).unwrap()).unwrap();
+    let consts = info_json["constants"].as_array().unwrap();
+    assert!(consts[0]["value"].is_object(), "rich-text constant must serialize as rich-text object: {:?}", consts[0]);
+    assert!(consts[1]["value"].is_string(), "plain text constant must serialize as plain JSON string: {:?}", consts[1]);
+    assert!(consts[2]["value"].is_string(), "numeric constant must serialize as plain JSON string: {:?}", consts[2]);
+    assert!(consts[3]["value"].is_string(), "date constant must serialize as plain JSON string: {:?}", consts[3]);
+
+    // Verify merged single cellAttributes entry on XY row 1 carrying EXCLUDED + SCI_NOTATION + SECTION_TITLE.
+    let xy_uid = doc_json["sheets"]["data"][0].as_str().unwrap();
+    let xy_sheet_json: serde_json::Value = serde_json::from_slice(zip.get(&format!("data/sheets/{xy_uid}/sheet.json")).unwrap()).unwrap();
+    assert_eq!(xy_sheet_json["subColumnTitleType"], "custom_replicates");
+    let xy_y0_uid = xy_sheet_json["table"]["dataSets"][0].as_str().unwrap();
+    let xy_y0_json: serde_json::Value = serde_json::from_slice(zip.get(&format!("data/sets/{xy_y0_uid}.json")).unwrap()).unwrap();
+    let y0_attrs = xy_y0_json["replicates"][0]["cellAttributes"].as_array().unwrap();
+    assert_eq!(
+        y0_attrs,
+        &vec![
+            json!({ "rows": "1", "attributes": ["EXCLUDED", "SCI_NOTATION", "SECTION_TITLE"] }),
+            json!({ "rows": "2", "attributes": ["SCI_NOTATION"] }),
+        ]
+    );
+
+    // Re-import and assert full fidelity across all 5 tables + info sheet with zero warnings.
+    let re = import_prism_bytes(&exp1.bytes).unwrap();
+    assert!(re.warnings.is_empty(), "clean data-only `.prism` round-trip should emit zero warnings: {:?}", re.warnings);
+    assert_format_metadata_roundtrip_tables(&re.document);
+    assert_format_metadata_roundtrip_mv_nested_and_info(&re.document);
+}
+
+#[test]
+fn prism_skipped_graph_and_layout_warnings_use_plain_language_and_ignore_benign_content_json() {
+    let mut zw = ZipWriter::new();
+    zw.add_file(
+        "document.json",
+        serde_json::to_vec(&json!({
+            "formatVersion": "1-0-0",
+            "sheets": { "data": ["d1"], "graphs": ["g-skip"], "layouts": ["l-skip"] },
+            "sheetAttributesMap": {
+                "d1": { "title": "Table 1" },
+                "g-skip": { "title": "Dose Plot" },
+                "l-skip": { "title": "Main Figure" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "data/sheets/d1/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "d1",
+            "title": "Table 1",
+            "table": { "uid": "t1", "format": "column", "dataFormat": "y_single", "dataSets": ["ds1"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file("data/sets/ds1.json", serde_json::to_vec(&json!({ "uid": "ds1", "replicates": [{ "valueType": "real" }] })).unwrap()).unwrap();
+    zw.add_file("data/tables/t1/data.csv", b"1\n2\n".to_vec()).unwrap();
+    zw.add_file("data/tables/t1/content.json", serde_json::to_vec(&json!({ "numberOfColumns": 1, "numberOfRows": 2, "version": 1 })).unwrap())
+        .unwrap();
+    zw.add_file("graphs/g-skip/sheet.json", serde_json::to_vec(&json!({ "uid": "g-skip", "title": "Dose Plot" })).unwrap()).unwrap();
+    zw.add_file("graphs/g-skip/data.bin", b"PCFFGRA4".to_vec()).unwrap();
+    zw.add_file("layouts/l-skip/sheet.json", serde_json::to_vec(&json!({ "uid": "l-skip", "title": "Main Figure" })).unwrap()).unwrap();
+    zw.add_file("layouts/l-skip/data.bin", b"PCFFGRA4".to_vec()).unwrap();
+
+    let rep = import_prism_bytes(&zw.finish().unwrap()).unwrap();
+    let g_warn = rep.warnings.iter().find(|w| w.source == "graphs/g-skip").expect("graph warning");
+    assert!(g_warn.message.contains("proprietary graph was skipped"), "got: {}", g_warn.message);
+    assert!(g_warn.message.contains("proprietary binary format"), "got: {}", g_warn.message);
+    assert!(!g_warn.message.contains("opaque binary"), "got: {}", g_warn.message);
+
+    let l_warn = rep.warnings.iter().find(|w| w.source == "layouts/l-skip").expect("layout warning");
+    assert!(l_warn.message.contains("proprietary layout was skipped"), "got: {}", l_warn.message);
+    assert!(l_warn.message.contains("proprietary binary format"), "got: {}", l_warn.message);
+    assert!(!l_warn.message.contains("opaque binary"), "got: {}", l_warn.message);
+
+    // Only the 2 unread data.bin files should be counted (not benign data/tables/t1/content.json).
+    let unread = rep.warnings.iter().find(|w| w.source == "archive/opaque/auxiliary").expect("unread warning");
+    assert!(unread.message.contains("skipped 2 unread"), "expected 2 unread data.bin entries only, got: {}", unread.message);
+}
+
+#[test]
+fn prism_mv_formula_column_values_storage_data_warns_only_when_csv_column_is_empty() {
+    use curvebook_format_core::error::ImportWarningKind;
+
+    let mut zw = ZipWriter::new();
+    zw.add_file(
+        "document.json",
+        serde_json::to_vec(&json!({
+            "formatVersion": "1-6-0",
+            "sheets": { "data": ["mv-1"] },
+            "sheetAttributesMap": { "mv-1": { "title": "Derived Cohort" } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "data/sheets/mv-1/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "mv-1",
+            "title": "Derived Cohort",
+            "table": {
+                "uid": "t-mv",
+                "format": "multivariable",
+                "dataFormat": "y_single",
+                "dataSets": ["ds-raw", "ds-empty-formula", "ds-cached-formula"]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "data/sets/ds-raw.json",
+        serde_json::to_vec(&json!({
+            "@class": "VariableDataSet",
+            "uid": "ds-raw",
+            "title": "Input",
+            "currentType": "continuous",
+            "replicates": [{ "valueType": "real" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "data/sets/ds-empty-formula.json",
+        serde_json::to_vec(&json!({
+            "@class": "VariableDataSet",
+            "uid": "ds-empty-formula",
+            "title": "LogRatio",
+            "currentType": "continuous",
+            "valuesStorageData": { "formula": "log(Input)" },
+            "replicates": [{ "valueType": "real" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file(
+        "data/sets/ds-cached-formula.json",
+        serde_json::to_vec(&json!({
+            "@class": "VariableDataSet",
+            "uid": "ds-cached-formula",
+            "title": "CachedDouble",
+            "currentType": "continuous",
+            "valuesStorageData": { "formula": "2 * Input" },
+            "replicates": [{ "valueType": "real" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    zw.add_file("data/tables/t-mv/data.csv", b"10,,20\n25,,50\n".to_vec()).unwrap();
+
+    let rep = import_prism_bytes(&zw.finish().unwrap()).unwrap();
+    let formula_warns: Vec<_> =
+        rep.warnings.iter().filter(|w| w.kind == ImportWarningKind::UnsupportedChunk && w.message.contains("formula column")).collect();
+    assert_eq!(formula_warns.len(), 1, "expected exactly 1 unstored formula column warning, got: {:?}", rep.warnings);
+    assert!(formula_warns[0].message.contains("LogRatio"), "warning should name empty formula column: {}", formula_warns[0].message);
+    assert!(formula_warns[0].message.contains("imported empty"), "got: {}", formula_warns[0].message);
+    assert!(!rep.warnings.iter().any(|w| w.message.contains("CachedDouble")), "cached formula column must not warn: {:?}", rep.warnings);
+}

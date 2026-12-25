@@ -16,6 +16,49 @@ use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, mo
 // 8. Import Warnings Modal (R10.29)
 // ============================================================================
 
+fn build_visual_import_summary(locale: &str, warnings: &[crate::ImportWarningItem]) -> Option<String> {
+    let mut skipped_graphs = 0_usize;
+    let mut skipped_layouts = 0_usize;
+    let mut rebuilt_graphs = 0_usize;
+    let mut rebuilt_layouts = 0_usize;
+
+    for item in warnings {
+        if !item.kind.eq_ignore_ascii_case("UnsupportedGraphOrLayout") {
+            continue;
+        }
+        if item.message.contains(curvebook_format::REBUILT_GRAPH_WARNING_LABEL) {
+            rebuilt_graphs = rebuilt_graphs.saturating_add(1);
+            continue;
+        }
+        let src = item.source.trim();
+        let is_layout = src.starts_with("layouts/") || src.eq_ignore_ascii_case("layout") || src.eq_ignore_ascii_case("layouts");
+        if is_layout {
+            if item.message.contains("rebuilt multi-panel layout") || item.message.contains("imported as a preview image") {
+                rebuilt_layouts = rebuilt_layouts.saturating_add(1);
+            } else {
+                skipped_layouts = skipped_layouts.saturating_add(1);
+            }
+        } else {
+            skipped_graphs = skipped_graphs.saturating_add(1);
+        }
+    }
+
+    let mut parts = Vec::new();
+    if skipped_graphs > 0 {
+        parts.push(tr(locale, "import.warnings.graphs_skipped_summary").replace("{n}", &skipped_graphs.to_string()));
+    }
+    if skipped_layouts > 0 {
+        parts.push(tr(locale, "import.warnings.layouts_skipped_summary").replace("{n}", &skipped_layouts.to_string()));
+    }
+    if rebuilt_graphs > 0 {
+        parts.push(tr(locale, "import.warnings.graphs_rebuilt_summary").replace("{n}", &rebuilt_graphs.to_string()));
+    }
+    if rebuilt_layouts > 0 {
+        parts.push(tr(locale, "import.warnings.layouts_rebuilt_summary").replace("{n}", &rebuilt_layouts.to_string()));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 pub(super) fn render_import_warnings_modal(
     ctx: &Context,
     app: &UiApp,
@@ -73,6 +116,11 @@ pub(super) fn render_import_warnings_modal(
             };
             let sum_resp = ui.add(egui::Label::new(egui::RichText::new(&summary).strong().color(tokens.text_primary)).wrap());
             FormCtx::modal(ui, tokens, meta).record_text(&sum_resp, "import_warnings.summary", &summary);
+            if let Some(visual_summary) = build_visual_import_summary(locale, &state.warnings) {
+                ui.add_space(4.0);
+                let vis_resp = ui.add(egui::Label::new(egui::RichText::new(&visual_summary).color(tokens.text_primary)).wrap().selectable(true));
+                FormCtx::modal(ui, tokens, meta).record_text(&vis_resp, "import_warnings.visual_summary", &visual_summary);
+            }
             ui.add_space(6.0);
 
             for (idx, item) in state.warnings.iter().enumerate() {

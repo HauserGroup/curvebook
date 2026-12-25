@@ -361,3 +361,56 @@ fn issue_644_pzfx_reads_limits_and_titles_exported_by_older_releases() {
     check(&current, in_order, "current export");
     assert!(current.warnings.is_empty(), "{:?}", current.warnings);
 }
+
+#[test]
+fn pzfx_mv_out_of_range_decimals_attr_ignored_and_does_not_perturb_comma_parsing() {
+    use curvebook_doc::CellValue;
+
+    // Decimals="256" (> MAX_DISPLAY_DECIMALS = 15) must not populate display_decimals or perturb
+    // decimal-comma heuristics under conflicting document evidence.
+    let tables = r#"<Table ID="T0" TableType="OneWay" ExtTableType="MultipleVariables"><Title>MV</Title>
+<YColumn Width="81" Decimals="256" Subcolumns="1" MVType="Continues"><Title>Conc</Title><Subcolumn><d>51,024</d><d>12</d></Subcolumn></YColumn>
+</Table>
+<Table ID="T1" TableType="OneWay"><Title>Dot</Title><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1.5</d></Subcolumn></YColumn></Table>
+<Table ID="T2" TableType="OneWay"><Title>Comma</Title><YColumn Subcolumns="1"><Title>B</Title><Subcolumn><d>1,5</d></Subcolumn></YColumn></Table>"#;
+    let rep = import_pzfx_str(&issue_644_doc("", "", tables)).unwrap();
+    let TableArchetype::MultipleVariables(ref mv) = rep.document.data_sheets[0].archetype else { panic!("expected MultipleVariables") };
+    assert_eq!(mv.variables[0].display_decimals, None, "out-of-range Decimals=256 must be ignored");
+    // Under conflicting doc evidence without a valid Decimals="3", ambiguous 51,024 stays text safely.
+    assert_eq!(mv.variables[0].cells[0].value, CellValue::Text(String::from("51,024")));
+    assert_eq!(mv.variables[0].cells[1].active_number(), Some(12.0));
+}
+
+#[test]
+fn pzfx_bare_cr_and_entity_cr_cell_line_breaks_normalize_to_lf_and_roundtrip() {
+    use curvebook_doc::CellValue;
+    use curvebook_format_pzfx::{export_pzfx_bytes, import_pzfx_bytes};
+
+    let xml = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<PrismFile PrismXMLVersion=\"5.00\"><Created/><TableSequence><Ref ID=\"T0\" Selected=\"1\"/></TableSequence>",
+        "<Table ID=\"T0\" TableType=\"OneWay\" ExtTableType=\"MultipleVariables\"><Title>LineBreaks</Title>",
+        "<YColumn Width=\"81\" Subcolumns=\"1\" MVType=\"Categorical\"><Title>Notes</Title><Subcolumn>",
+        "<d>RowA\rLine2</d>",
+        "<d>RowB\r\nLine2</d>",
+        "<d>RowC&#13;Line2</d>",
+        "<d>RowD&#xD;Line2</d>",
+        "<d>RowE&#13;&#10;Line2</d>",
+        "<d><B>RowF</B>&#13;Line2</d>",
+        "</Subcolumn></YColumn></Table></PrismFile>"
+    );
+
+    let rep = import_pzfx_str(xml).unwrap();
+    let TableArchetype::MultipleVariables(ref mv) = rep.document.data_sheets[0].archetype else { panic!("expected MultipleVariables") };
+    let expected = ["RowA\nLine2", "RowB\nLine2", "RowC\nLine2", "RowD\nLine2", "RowE\nLine2", "<b>RowF</b>\nLine2"];
+    for (idx, exp) in expected.iter().enumerate() {
+        assert_eq!(mv.variables[0].cells[idx].value, CellValue::Text((*exp).to_owned()), "row {idx} must normalize CR to LF");
+    }
+
+    let exported = export_pzfx_bytes(&rep.document).unwrap();
+    let reimported = import_pzfx_bytes(&exported.bytes).unwrap();
+    let TableArchetype::MultipleVariables(ref re_mv) = reimported.document.data_sheets[0].archetype else { panic!("expected MultipleVariables") };
+    for (idx, exp) in expected.iter().enumerate() {
+        assert_eq!(re_mv.variables[0].cells[idx].value, CellValue::Text((*exp).to_owned()), "row {idx} must round-trip LF cleanly");
+    }
+}

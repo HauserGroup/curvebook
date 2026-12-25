@@ -201,7 +201,7 @@ fn convert_pzfx_rich_text_inner(el: &XmlElement, build_markup_when_unformatted: 
         return ConvertedRichText { markup: String::new(), plain: String::new(), has_formatting: false };
     }
     if !build_markup_when_unformatted && let [XmlNode::Text(raw)] = el.children.as_slice() {
-        return ConvertedRichText { markup: String::new(), plain: raw.clone(), has_formatting: false };
+        return ConvertedRichText { markup: String::new(), plain: normalize_xml10_line_endings(raw).into_owned(), has_formatting: false };
     }
 
     let mut conv = RichTextConverter { tokens: Vec::new(), plain: String::new(), has_formatting: false };
@@ -245,7 +245,8 @@ pub(crate) fn pzfx_element_to_plain_and_markup(el: &XmlElement) -> (String, Stri
         return (String::new(), String::new());
     }
     if let [XmlNode::Text(raw)] = el.children.as_slice() {
-        return (raw.clone(), escape_plain_for_markup(raw));
+        let norm = normalize_xml10_line_endings(raw);
+        return (norm.as_ref().to_owned(), escape_plain_for_markup(&norm));
     }
     let converted = convert_pzfx_rich_text_inner(el, false);
     let markup = if converted.has_formatting { converted.markup } else { escape_plain_for_markup(&converted.plain) };
@@ -262,7 +263,7 @@ pub(crate) fn pzfx_element_to_markup(el: &XmlElement) -> String {
         return String::new();
     }
     if let [XmlNode::Text(raw)] = el.children.as_slice() {
-        return escape_plain_for_markup(raw);
+        return escape_plain_for_markup(&normalize_xml10_line_endings(raw));
     }
     let converted = convert_pzfx_rich_text_inner(el, false);
     if converted.has_formatting {
@@ -312,7 +313,7 @@ pub(crate) fn pzfx_element_to_plain_text(el: &XmlElement) -> String {
         return String::new();
     }
     if let [XmlNode::Text(raw)] = el.children.as_slice() {
-        return raw.clone();
+        return normalize_xml10_line_endings(raw).into_owned();
     }
     convert_pzfx_rich_text_inner(el, false).plain
 }

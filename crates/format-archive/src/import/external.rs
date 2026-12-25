@@ -896,6 +896,14 @@ fn extract_mv_normalized_datasets(
         for (r, rec) in inp.records.iter().enumerate() {
             cells.push(parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, is_string_col, inp.csv_opts));
         }
+        if ds_meta.is_some_and(|m| m.has_formula_storage) && cells.iter().all(Cell::is_empty) {
+            let col_desc = title.as_deref().filter(|t| !t.trim().is_empty()).map_or_else(|| format!("#{}", col_idx + 1), str::to_owned);
+            warnings.push(ImportWarning::new(
+                ImportWarningKind::UnsupportedChunk,
+                inp.sheet_uid,
+                format!("formula column `{col_desc}` in `{}` has no cached values stored in `data.csv` and was imported empty", inp.sheet_uid),
+            ));
+        }
         let mv_role = current_type.and_then(|ct| {
             if ct.eq_ignore_ascii_case("categorical") {
                 Some(VariableRole::Categorical)

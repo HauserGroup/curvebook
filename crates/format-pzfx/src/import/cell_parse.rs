@@ -612,7 +612,7 @@ pub(super) fn build_column_parse_context(col_el: &XmlElement, col_ev: DecimalEvi
         col_ev,
         table_ev: scope.table_ev,
         doc_ev: scope.doc_ev,
-        col_decimals: parse_decimals_attr(col_el),
+        col_decimals: parse_decimals_attr(col_el).filter(|&d| d <= usize::from(curvebook_doc::MAX_DISPLAY_DECIMALS)),
         explicit_decimal_comma: scope.explicit_decimal_comma,
     }
 }

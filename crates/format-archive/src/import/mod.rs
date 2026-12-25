@@ -339,10 +339,27 @@ fn import_external_indexed_archive(
     Ok(ImportReport::with_promoted_analyses(doc, warnings.into_vec(), promoted_analyses))
 }
 
+fn is_benign_table_content_json(path: &str) -> bool {
+    let mut rev = path.split('/').filter(|s| !s.is_empty()).rev();
+    let Some(file) = rev.next() else {
+        return false;
+    };
+    let Some(uid) = rev.next() else {
+        return false;
+    };
+    let Some(tables) = rev.next() else {
+        return false;
+    };
+    let Some(data) = rev.next() else {
+        return false;
+    };
+    file.eq_ignore_ascii_case("content.json") && !uid.is_empty() && tables.eq_ignore_ascii_case("tables") && data.eq_ignore_ascii_case("data")
+}
+
 fn report_unread_opaque_entries(zip_index: &ZipIndex<'_>, warnings: &mut Vec<ImportWarning>) {
     let mut counts: BTreeMap<ZipEntryClass, usize> = BTreeMap::new();
     for path in zip_index.unread_entry_names() {
-        if path.starts_with("__MACOSX/") {
+        if path.starts_with("__MACOSX/") || is_benign_table_content_json(path) {
             continue;
         }
         let class = curvebook_format_core::zip::classify_zip_entry_name(path);
