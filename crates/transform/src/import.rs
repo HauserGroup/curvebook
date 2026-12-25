@@ -170,6 +170,23 @@ fn place_row_keys(arch: &mut TableArchetype, start_row: usize, row_keys: Vec<Vec
     Ok(())
 }
 
+fn place_row_titles(target: &mut DataSheet, first_row: usize, labels: &[Cell]) {
+    let titles = target.archetype.row_titles_mut();
+    for (offset, label) in labels.iter().enumerate() {
+        if let Some(slot) = titles.get_mut(first_row.saturating_add(offset)) {
+            *slot = row_label_text(label);
+        }
+    }
+}
+
+fn source_decimal_separator(source: &LinkSource, payload: &ImportSourcePayload<'_>) -> char {
+    match (source, payload) {
+        (LinkSource::ExternalDelimitedFile { decimal_separator, .. }, _)
+        | (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { decimal_separator, .. }) => *decimal_separator,
+        _ => '.',
+    }
+}
+
 /// Execute the 4-stage [`ImportLinkSpec`] pipeline into `target` (respecting `target.frozen`),
 /// optionally updating `info_sheet` provenance notes.
 pub fn apply_import_link_pipeline(
@@ -202,16 +219,18 @@ pub fn apply_import_link_pipeline(
         is_tabular_header_source && spec.placement.propagate_title_header && !spec.placement.transpose && spec.filter.unstack_group_column.is_none();
     let promote_post_transpose_header =
         is_tabular_header_source && spec.placement.propagate_title_header && spec.placement.transpose && spec.filter.unstack_group_column.is_none();
+    // Once parsed, a missing value (`NA`) looks like an empty field, so wrapping needs the source text to find blank lines.
+    let wraps_source_lines = matches!(payload, ImportSourcePayload::DelimitedText { .. })
+        && matches!(spec.placement.reshape, ImportReshapeMode::ByRows { .. })
+        && !spec.placement.transpose;
     let retain_raw = needs_literal_reparse
+        || wraps_source_lines
         || spec.filter.row_match.is_some()
         || (matches!(payload, ImportSourcePayload::DelimitedText { .. }) && (promote_first_row_header || promote_post_transpose_header));
-    let decimal_separator = match (&spec.source, &payload) {
-        (LinkSource::ExternalDelimitedFile { decimal_separator, .. }, _) => *decimal_separator,
-        (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { decimal_separator, .. }) => *decimal_separator,
-        _ => '.',
-    };
-    let ExtractedStage1 { grid: raw_grid, raw_fields, col_headers: mut header_row, mut row_headers, warnings: stage1_warnings } =
+    let decimal_separator = source_decimal_separator(&spec.source, &payload);
+    let ExtractedStage1 { grid: mut raw_grid, raw_fields, col_headers: mut header_row, mut row_headers, warnings: stage1_warnings } =
         extract_stage1(&spec.source, &spec.filter, payload, retain_raw)?;
+    clear_blank_source_lines(&mut raw_grid, if wraps_source_lines { &raw_fields } else { &[] });
 
     // Stage 2: Row/column window, decimation, unstacking, baseline, and exclusion rules.
     let stage2_ctx = Stage2TargetContext {
@@ -250,7 +269,8 @@ pub fn apply_import_link_pipeline(
         }
     }
     if !spec.placement.reshape.is_none() {
-        shaped = apply_stage3_reshape(shaped, &spec.placement.reshape)?;
+        // Blank source lines were cleared above, so any other all-missing row holds real missing values.
+        shaped = apply_stage3_reshape(shaped, &spec.placement.reshape, |cell| !wraps_source_lines && cell.is_empty())?;
         header_row.clear();
     }
 
@@ -299,12 +319,7 @@ pub fn apply_import_link_pipeline(
         place_row_keys(&mut target.archetype, target_range.start.row, row_keys, title)?;
     }
     if has_titled_rows && keeps_row_order {
-        let titles = target.archetype.row_titles_mut();
-        for (offset, label) in row_headers.iter().enumerate() {
-            if let Some(slot) = titles.get_mut(target_range.start.row.saturating_add(offset)) {
-                *slot = row_label_text(label);
-            }
-        }
+        place_row_titles(target, target_range.start.row, &row_headers);
     }
 
     // Stage 4: Provenance tracking & InfoSheet audit entry.
@@ -946,22 +961,42 @@ fn apply_filter_pattern(grid: &mut [Vec<Cell>], pattern: Option<&str>, decimal_s
     }
 }
 
+/// Remove the fields of blank source lines, leaving empty rows that [`flatten_rows_for_wrap`] drops.
+/// In single-column text only trailing lines count as blank; an earlier empty line is a missing value.
+fn clear_blank_source_lines(grid: &mut [Vec<Cell>], raw_fields: &[Vec<(String, bool)>]) {
+    let is_blank = |raw: &[(String, bool)]| raw.iter().all(|(text, quoted)| !quoted && text.trim().is_empty());
+    let single_column = raw_fields.iter().all(|raw| raw.len() <= 1);
+    let content_end = raw_fields.iter().rposition(|raw| !is_blank(raw)).map_or(0, |last| last + 1);
+    for (idx, (row, raw)) in grid.iter_mut().zip(raw_fields).enumerate() {
+        if is_blank(raw) && (!single_column || idx >= content_end) {
+            row.clear();
+        }
+    }
+}
+
+/// Flatten rows for wrapping. Blank rows are dropped, but empty cells inside a row stay, and in
+/// single-column input every row before the last non-blank one stays because it is one value.
+fn flatten_rows_for_wrap<T>(mut rows: Vec<Vec<T>>, is_empty_cell: impl Fn(&T) -> bool) -> Vec<T> {
+    let is_blank = |row: &Vec<T>| row.iter().all(&is_empty_cell);
+    if rows.iter().all(|row| row.len() <= 1) {
+        let content_end = rows.iter().rposition(|row| !is_blank(row)).map_or(0, |last| last + 1);
+        rows.truncate(content_end);
+    } else {
+        rows.retain(|row| !is_blank(row));
+    }
+    rows.into_iter().flatten().collect()
+}
+
 /// Reshape a 2D row-major grid by dropping completely blank rows while preserving empty cells
-/// inside non-blank rows, then wrapping the flattened sequence into rows of `values_per_row`
-/// (`CB-1675`).
+/// inside non-blank rows (and missing values in single-column input), then wrapping the flattened
+/// sequence into rows of `values_per_row` (`CB-1675`).
 #[must_use]
 pub fn wrap_grid_rows_preserving_interior_blanks<T, F>(rows: Vec<Vec<T>>, values_per_row: usize, is_empty_cell: F) -> Vec<Vec<T>>
 where
     F: Fn(&T) -> bool,
 {
     let per_row = values_per_row.max(1);
-    let mut flat = Vec::new();
-    for row in rows {
-        if row.iter().all(&is_empty_cell) {
-            continue;
-        }
-        flat.extend(row);
-    }
+    let flat = flatten_rows_for_wrap(rows, is_empty_cell);
     if flat.is_empty() {
         return Vec::new();
     }
@@ -977,7 +1012,11 @@ where
     out
 }
 
-fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Result<Vec<Vec<Cell>>, TransformError> {
+fn apply_stage3_reshape(
+    grid: Vec<Vec<Cell>>,
+    reshape: &ImportReshapeMode,
+    is_blank_cell: impl Fn(&Cell) -> bool,
+) -> Result<Vec<Vec<Cell>>, TransformError> {
     match reshape {
         ImportReshapeMode::None => Ok(grid),
         ImportReshapeMode::ByRows { values_per_row, wrap_after_rows } => {
@@ -989,7 +1028,7 @@ fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Re
                 return Err(TransformError::InvalidSpec { message: String::from("reshape.wrap_after_rows must be >= 1") });
             }
             if let Some(max_rows) = *wrap_after_rows {
-                let flat: Vec<Cell> = grid.into_iter().filter(|r| !r.iter().all(Cell::is_empty)).flatten().collect();
+                let flat = flatten_rows_for_wrap(grid, is_blank_cell);
                 if flat.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -1016,7 +1055,7 @@ fn apply_stage3_reshape(grid: Vec<Vec<Cell>>, reshape: &ImportReshapeMode) -> Re
                 }
                 Ok(out)
             } else {
-                let out = wrap_grid_rows_preserving_interior_blanks(grid, per_row, Cell::is_empty);
+                let out = wrap_grid_rows_preserving_interior_blanks(grid, per_row, is_blank_cell);
                 if out.is_empty() {
                     return Ok(Vec::new());
                 }

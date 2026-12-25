@@ -674,3 +674,30 @@ fn reshape_wrap_by_columns_raw_headers_append_rows_and_blank_line_resilience() {
     assert_eq!(base_dst.cell(Cc::new(0, 1, 0)).unwrap().active_number(), Some(5.0));
     assert_eq!(base_dst.cell(Cc::new(1, 1, 0)).unwrap().active_number(), Some(7.0));
 }
+
+#[test]
+fn wrapping_rows_keeps_missing_values_and_drops_only_blank_lines() {
+    let wrap = |after| Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 3, wrap_after_rows: after }, ..Default::default() };
+    let import = |placement: Ips, text: &str| {
+        let mut dst = col_dst("wrap", 3, 1);
+        csv(&mut dst, &clip(Ifs::default(), placement), text).unwrap();
+        let col = th::as_col(&dst);
+        (0..col.row_count())
+            .map(|r| (0..col.data_sets.len()).map(|c| col.data_sets[c].cells[r][0].active_number()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let n = Some;
+    let expected: Vec<Vec<Option<f64>>> = vec![vec![n(1.0), n(2.0), None], vec![n(4.0), n(5.0), n(6.0)]];
+    // One value per line: a missing value holds its place whether it is spelled out or left empty.
+    for text in ["1\n2\nNA\n4\n5\n6\n", "1\n2\n\n4\n5\n6\n", "1\n2\nNA\n4\n5\n6\n\n\n"] {
+        assert_eq!(import(wrap(None), text), expected, "{text:?}");
+        assert_eq!(import(wrap(Some(2)), text), expected, "{text:?} with wrap_after_rows");
+    }
+    // Several values per line: a wholly missing plate row stays, a blank separator line does not.
+    let plate: Vec<Vec<Option<f64>>> = vec![vec![n(1.0), n(2.0), n(3.0)], vec![None, None, None], vec![n(7.0), n(8.0), n(9.0)]];
+    assert_eq!(import(wrap(None), "1,2,3\nNA,NA,NA\n\n7,8,9\n"), plate);
+
+    // The wizard preview wraps raw strings with the shared helper and must agree.
+    let lines = ["1", "2", "", "4", "5", "6", ""].map(|v| vec![v]).to_vec();
+    assert_eq!(super::wrap_grid_rows_preserving_interior_blanks(lines, 3, |s| s.is_empty()), vec![vec!["1", "2", ""], vec!["4", "5", "6"]]);
+}

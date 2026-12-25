@@ -740,6 +740,16 @@ fn load_delimited_with_importer(
     Ok(LoadedProject { doc, format_tag, warnings })
 }
 
+/// Whether an archive that failed to open is still a CurveBook project, so its own error is the one to
+/// show. Other table archives also carry a `manifest.json`, but a readable one without a `format` field.
+fn has_native_manifest(zip: &mut curvebook_format::ZipIndex<'_>) -> bool {
+    if !zip.contains("manifest.json") || zip.contains("document.json") {
+        return zip.contains("manifest.json");
+    }
+    let manifest = zip.read_entry("manifest.json").ok().flatten().and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+    manifest.is_none_or(|value| value.get("format").is_some())
+}
+
 fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
     if is_binary_pzf_bytes(bytes) {
         return Err(EngineError::from(binary_pzf_unsupported_error()));
@@ -750,8 +760,7 @@ fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
             Err(native_err) => {
                 let is_native_project = native_err.code == ErrorCode::UnsupportedVersion
                     || curvebook_format::ZipIndex::from_bytes_strict_budget(bytes, curvebook_format::ZipLimits::default())
-                        .ok()
-                        .is_some_and(|idx| idx.contains("manifest.json"));
+                        .is_ok_and(|mut idx| has_native_manifest(&mut idx));
                 if is_native_project {
                     return Err(native_err);
                 }

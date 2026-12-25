@@ -39,6 +39,8 @@ pub struct UnpackedSaveOutcome {
     pub bytes_len: usize,
     /// Combined [`FileFingerprint`] captured under the write lock immediately after commit.
     pub fingerprint: Option<FileFingerprint>,
+    /// Problems met after the project was already committed; the save itself succeeded.
+    pub warnings: Vec<String>,
 }
 
 pub(in crate::archive) const UNPACKED_TX_DIR: &str = ".curvebook.tx";
@@ -133,7 +135,8 @@ pub fn save_project_unpacked_dir_in(doc: &ProjectDocument, root: &ConfinedDir) -
 
 /// Write `doc` transactionally to an unpacked `.curvebook.d/` directory while enforcing `guard`
 /// (read-only target and expected-fingerprint conflict checks) and capturing the resulting
-/// [`FileFingerprint`] strictly inside the per-project write lock (`CB-1594`).
+/// [`FileFingerprint`] strictly inside the per-project write lock (`CB-1594`). Once the files are
+/// committed the save succeeds; an unreadable fingerprint is `None` plus an entry in `warnings`.
 pub fn save_project_unpacked_dir_guarded(doc: &ProjectDocument, dir: &Path, guard: &AtomicWriteGuard) -> Result<UnpackedSaveOutcome, FormatError> {
     let root = ConfinedDir::create_ambient_dir_all_and_open(dir).map_err(FormatError::from)?;
     save_project_unpacked_dir_in_guarded(doc, &root, guard)
@@ -224,7 +227,7 @@ pub(super) fn confined_restore_file(parent: &ConfinedDir, target_name: &str, byt
     Ok(())
 }
 
-fn save_project_unpacked_dir_in_driven_with_rollback<F, R>(
+pub(in crate::archive) fn save_project_unpacked_dir_in_driven_with_rollback<F, R>(
     doc: &ProjectDocument,
     root: &ConfinedDir,
     write_guard: Option<&AtomicWriteGuard>,
@@ -268,8 +271,7 @@ where
 
     let has_stale_to_prune = prior_state.prior_tracked_paths.iter().any(|rel| !expected_paths.contains(rel) && validate_tracked_subpath(rel));
     if writes.is_empty() && !has_stale_to_prune {
-        let fingerprint = if capture_fingerprint { capture_unpacked_project_fingerprint_in(root).map_err(FormatError::from)? } else { None };
-        return Ok(UnpackedSaveOutcome { bytes_len: project_bytes, fingerprint });
+        return Ok(saved_unpacked_outcome(root, project_bytes, capture_fingerprint, Vec::new()));
     }
 
     let mut tx_guard = begin_unpacked_delta_tx(root, &entries, &writes, &prior_state)?;
@@ -309,9 +311,27 @@ where
     prune_stale_unpacked_files(root, &prior_state.prior_tracked_paths, &expected_paths)?;
     sync_unpacked_target_dirs(root)?;
     tx_guard.finish()?;
-    root.sync_all().map_err(FormatError::from)?;
-    let fingerprint = if capture_fingerprint { capture_unpacked_project_fingerprint_in(root).map_err(FormatError::from)? } else { None };
-    Ok(UnpackedSaveOutcome { bytes_len: project_bytes, fingerprint })
+    let warnings = match root.sync_all() {
+        Ok(()) => Vec::new(),
+        Err(err) => vec![format!("The project was saved, but the folder could not be flushed to disk: {err}")],
+    };
+    Ok(saved_unpacked_outcome(root, project_bytes, capture_fingerprint, warnings))
+}
+
+/// Outcome of a save whose files are already in place. Problems from here on are warnings: an error
+/// would make the caller treat a committed project as unsaved and refuse the next save.
+fn saved_unpacked_outcome(root: &ConfinedDir, bytes_len: usize, capture_fingerprint: bool, mut warnings: Vec<String>) -> UnpackedSaveOutcome {
+    let fingerprint = if capture_fingerprint {
+        capture_unpacked_project_fingerprint_in(root).unwrap_or_else(|err| {
+            warnings.push(format!(
+                "The project was saved, but its files could not be read back, so changes made by other programs will not be detected before the next save: {err}"
+            ));
+            None
+        })
+    } else {
+        None
+    };
+    UnpackedSaveOutcome { bytes_len, fingerprint, warnings }
 }
 
 /// Read and validate an unpacked `.curvebook.d/` project directory, enforcing strict relative-path

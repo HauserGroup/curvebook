@@ -2,7 +2,7 @@ use curvebook_doc::{CURRENT_SCHEMA_VERSION, ColumnDesignHint, ColumnTable, DataS
 
 use super::unpacked::{
     MidCommitDirective, UNPACKED_TX_COMMIT_MARKER, UNPACKED_TX_DIR, UNPACKED_TX_NEXT_DIR, UNPACKED_TX_PREV_DIR, save_project_unpacked_dir_driven,
-    save_project_unpacked_dir_driven_with_rollback, save_project_unpacked_dir_with_hook,
+    save_project_unpacked_dir_driven_with_rollback, save_project_unpacked_dir_in_driven_with_rollback, save_project_unpacked_dir_with_hook,
 };
 use super::{DOCUMENT_PATH, MANIFEST_PATH, is_unpacked_project_dir, open_project_unpacked_dir, save_project_unpacked_dir};
 
@@ -42,6 +42,33 @@ fn unpacked_save_rolls_back_committed_files_on_mid_commit_failure() {
         assert!(!name.contains(".stage."), "leaked staging temp file: {name}");
     }
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unpacked_save_succeeds_with_a_warning_when_the_saved_files_cannot_be_reread() {
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-reread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut doc = ProjectDocument::new("Version One").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 10.0)).unwrap();
+    save_project_unpacked_dir(&doc, &dir).unwrap();
+    doc.title = String::from("Version Two");
+
+    // The unchanged CSV is not rewritten; while the manifest is committed, something else makes it unreadable.
+    let root = curvebook_platform::ConfinedDir::open_ambient(&dir).unwrap();
+    let csv = dir.join("sheets/sheet-a.csv");
+    let on_commit = |rel: &str| {
+        if rel == MANIFEST_PATH {
+            std::fs::remove_file(&csv).unwrap();
+            std::fs::create_dir(&csv).unwrap();
+        }
+        MidCommitDirective::Proceed
+    };
+    let saved =
+        save_project_unpacked_dir_in_driven_with_rollback(&doc, &root, None, true, on_commit, super::unpacked::confined_restore_file).unwrap();
+    assert!(std::fs::read_to_string(dir.join(DOCUMENT_PATH)).unwrap().contains("Version Two"));
+    assert_eq!(saved.fingerprint, None);
+    assert!(matches!(saved.warnings.as_slice(), [w] if w.contains("was saved")), "{:?}", saved.warnings);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

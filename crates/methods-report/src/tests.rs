@@ -1342,3 +1342,55 @@ fn methods_report_wave2_custom_dsl_plot_only_lsd_bf_contingency_and_p_method() -
 
     Ok(())
 }
+
+#[test]
+fn drawn_only_curve_reports_the_values_it_was_drawn_with() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{NonlinearFitSpec, ParameterRule, ParameterScope, ResultScalarEntry, ResultStatus, SubcolumnMode, XyTable};
+
+    let rule =
+        |name: &str, scope, init, lo, hi| ParameterRule { name: String::from(name), scope, initial_override: init, lower_bound: lo, upper_bound: hi };
+    let mut doc = ProjectDocument::new("Drawn")?;
+    doc.add_data_sheet(DataSheet::new("xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4)?))?)?;
+    let mut add = |id: &str, rules: Vec<ParameterRule>, scalars: &[(&str, f64)]| -> Result<[String; 2], Box<dyn std::error::Error>> {
+        let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl.plot_function_only = true;
+        nl.parameter_rules = rules;
+        let mut rs = ResultSheet::new(AnalysisSpec::new(id, "xy", AnalysisKind::NonlinearRegression(Box::new(nl)))?)?;
+        rs.status = ResultStatus::UpToDate;
+        rs.scalars =
+            scalars.iter().map(|&(key, value)| ResultScalarEntry { key: String::from(key), data_set_index: Some(0), value, units: None }).collect();
+        doc.add_result_sheet(rs)?;
+        let sheet = SheetId::new(id);
+        Ok([
+            generate_methods_report(&doc, &sheet, ReportFormat::PlainText)?,
+            generate_methods_report_with_scope(&doc, &sheet, ReportFormat::PlainText, ReportScope::Methods)?,
+        ])
+    };
+
+    let typed = add(
+        "typed",
+        vec![
+            rule("Top", ParameterScope::Local, Some(100.0), None, None),
+            rule("Bottom", ParameterScope::SharedGlobal, Some(7.5), Some(0.0), Some(20.0)),
+            rule("HillSlope", ParameterScope::Constant(1.25), None, None, None),
+            rule("LogEC50", ParameterScope::Local, Some(-30.0), Some(-12.0), None),
+        ],
+        &[],
+    )?;
+    for text in &typed {
+        for value in ["100", "7.5", "1.25", "-12"] {
+            assert!(text.contains(value), "missing {value}: {text}");
+        }
+        assert!(!text.contains("fitted independently") && !text.contains("-30") && !text.contains("automatic"), "{text}");
+    }
+
+    let auto = add("auto", vec![rule("Top", ParameterScope::Constant(95.0), None, None, None)], &[("Bottom", 3.25)])?;
+    for text in &auto {
+        assert!(!text.contains("user-specified") && text.contains("automatic start value"), "{text}");
+        assert!(text.contains("95") && text.contains("3.25"), "{text}");
+        for name in ["Bottom", "LogEC50", "HillSlope"] {
+            assert!(text.contains(name), "missing {name}: {text}");
+        }
+    }
+    Ok(())
+}

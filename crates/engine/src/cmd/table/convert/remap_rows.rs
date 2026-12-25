@@ -215,7 +215,7 @@ pub(crate) fn validate_row_edit_preserves_analysis_windows(
                 )
                 .with_remediation("Update or remove the RowRangeMean baseline analysis before reordering or splitting its baseline rows."));
             }
-            if transform_preserves_row_indices(rs) && visited.insert(rs.id.clone()) {
+            if !rs.frozen && transform_preserves_row_indices(rs) && visited.insert(rs.id.clone()) {
                 queue.push_back(rs.id.clone());
             }
         }
@@ -283,6 +283,14 @@ fn remap_grouped_graph_comparisons_for_row_edit(doc: &mut ProjectDocument, targe
     }
 }
 
+fn remap_eliminated_outlier_rows(rs: &mut ResultSheet, sheet_id: &SheetId, row_map: &RowMap) {
+    for outlier in rs.eliminated_outliers.iter_mut().filter(|o| o.sheet_id == *sheet_id) {
+        if let Some(new_row) = row_map.map_row(outlier.row) {
+            outlier.row = new_row;
+        }
+    }
+}
+
 /// Remap row-indexed analysis settings (`RemoveBaseline::RowRangeMean`, Grouped `FactorialAnova`
 /// row multiplicity & `preselected_pairs`, `Contingency::nnt_treatment_row`, `eliminated_outliers`)
 /// and graph point overrides / Grouped comparison brackets across direct and row-preserving
@@ -318,13 +326,7 @@ pub(crate) fn remap_dependents_for_row_edit(
             if rs.is_imported() {
                 continue;
             }
-            for outlier in &mut rs.eliminated_outliers {
-                if outlier.sheet_id == curr_id
-                    && let Some(new_r) = row_map.map_row(outlier.row)
-                {
-                    outlier.row = new_r;
-                }
-            }
+            remap_eliminated_outlier_rows(rs, &curr_id, row_map);
             if rs.analysis.source_sheet_id.as_ref() != Some(&curr_id) {
                 continue;
             }
@@ -426,6 +428,10 @@ pub(crate) fn remap_dependents_for_row_edit(
                 | AnalysisKind::FrequencyDistribution(_) => {}
             }
 
+            // The table of a frozen result keeps its rows, so nothing built on it moves (see `convert/mod.rs`).
+            if rs.frozen {
+                continue;
+            }
             if transform_preserves_row_indices(rs) {
                 let (out_kind, out_cols) = result_sheet_output_shape(rs, curr_kind, curr_cols);
                 next_transforms.push((rs.id.clone(), out_kind, out_cols));

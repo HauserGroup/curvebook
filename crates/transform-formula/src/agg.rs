@@ -12,7 +12,7 @@ use curvebook_transform_core::TransformError;
 
 use crate::parser::{BinaryOp, Expr, UnaryOp, VarRef, WindowSpec};
 
-fn is_condition_ast(expr: &Expr) -> bool {
+pub(crate) fn is_condition_ast(expr: &Expr) -> bool {
     match expr {
         Expr::Binary { op, .. } => {
             matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::And | BinaryOp::Or)

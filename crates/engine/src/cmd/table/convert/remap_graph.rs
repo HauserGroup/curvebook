@@ -23,6 +23,25 @@ impl ConvertedSheetBounds {
         Self { row_count: ds.archetype.row_count(), subcol_counts }
     }
 
+    /// Bounds after columns only moved: each keeps its subcolumn count at its new position. Any other
+    /// plan leaves the bounds unchanged.
+    pub(super) fn with_moved_columns(mut self, plan: &ConversionColPlan) -> Self {
+        if !plan.preserves_cell_shape || plan.transposes_row_subcol || !plan.cols.iter().all(|c| matches!(c, ColMapTarget::Exact(_))) {
+            return self;
+        }
+        let widest = self.subcol_counts.iter().copied().max().unwrap_or(0);
+        let mut moved = vec![widest; plan.converted_col_count];
+        for (target, &count) in plan.cols.iter().zip(&self.subcol_counts) {
+            if let ColMapTarget::Exact(new_col) = target
+                && let Some(slot) = moved.get_mut(*new_col)
+            {
+                *slot = count;
+            }
+        }
+        self.subcol_counts = moved;
+        self
+    }
+
     fn subcol_count(&self, col: usize) -> usize {
         self.subcol_counts.get(col).copied().unwrap_or(0)
     }
