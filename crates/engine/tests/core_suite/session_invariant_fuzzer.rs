@@ -702,6 +702,33 @@ fn check_no_silent_rebinding(
     Ok(())
 }
 
+type FlatCells = Vec<(CellValue, bool)>;
+
+/// Measured cells on both sides of a `MultipleVariables` -> `Grouped` pivot, without the factor columns.
+///
+/// `None` (so every cell is compared) unless each level of every factor survives as a row or data-set title.
+fn stacked_to_grouped_measured_cells(old_ds: &DataSheet, new_ds: &DataSheet) -> Option<(FlatCells, FlatCells)> {
+    let (TableArchetype::MultipleVariables(mv), TableArchetype::Grouped(g)) = (&old_ds.archetype, &new_ds.archetype) else {
+        return None;
+    };
+    let occupied = |c: &&Cell| !matches!(c.value, CellValue::Empty) || c.excluded;
+    let (factors, measured): (Vec<_>, Vec<_>) = mv.variables.iter().partition(|v| v.role == VariableRole::Categorical);
+    if factors.is_empty() || measured.is_empty() {
+        return None;
+    }
+    let level_kept = |c: &Cell| match &c.value {
+        CellValue::Number(n) => g.row_numeric_spacing.iter().flatten().any(|v| *v == Some(*n)),
+        CellValue::Text(t) => g.row_titles.iter().chain(g.data_sets.iter().map(|d| &d.title)).any(|title| title == t),
+        _ => false,
+    };
+    if !factors.iter().flat_map(|v| v.cells.iter()).filter(occupied).all(|c| !c.excluded && level_kept(c)) {
+        return None;
+    }
+    let old = measured.iter().flat_map(|v| v.cells.iter()).filter(occupied).map(|c| (c.value.clone(), c.excluded)).collect();
+    let new = g.data_sets.iter().flat_map(|d| d.cells.iter().flatten()).filter(occupied).map(|c| (c.value.clone(), c.excluded)).collect();
+    Some((old, new))
+}
+
 fn check_lossless_conversion_preserved(old_ds: &DataSheet, new_ds: &DataSheet, context: &str) -> Result<(), String> {
     // 1. Linked regions count must be preserved when conversion reports lossless.
     if new_ds.linked_regions.len() != old_ds.linked_regions.len() {
@@ -722,6 +749,9 @@ fn check_lossless_conversion_preserved(old_ds: &DataSheet, new_ds: &DataSheet, c
     if old_excluded != new_excluded {
         return Err(format!("[{context}] lossless conversion of `{}` lost excluded cells ({old_excluded} -> {new_excluded})", old_ds.id));
     }
+    // A stacked -> Grouped pivot repeats each factor level once per value, and the pivot keeps it once, as a title.
+    let pivot = stacked_to_grouped_measured_cells(old_ds, new_ds);
+    let (old_cells, new_cells) = pivot.unwrap_or((old_cells, new_cells));
     let mut new_multiset: BTreeMap<String, usize> = BTreeMap::new();
     for (val, ex) in &new_cells {
         *new_multiset.entry(format!("{val:?}:{ex}")).or_insert(0) += 1;
@@ -1135,4 +1165,38 @@ fn cb180_non_native_export_refuses_to_overwrite_open_project_path() {
             proj_path.display()
         );
     }
+}
+
+#[test]
+fn stacked_table_pivots_back_to_grouped_without_losing_values_or_factor_levels() {
+    let ws = FuzzerWorkspace::new().expect("workspace");
+    let mut session = seed_invariant_session(&ws).expect("fixture");
+    let mut model = InvariantModel::capture_from(session.document());
+    for (target, lossy) in [("Xy", true), ("Grouped", false), ("MultipleVariables", false), ("Grouped", false)] {
+        let params = json!({ "sheet_id": "col-linked", "target_kind": target, "allow_lossy": lossy });
+        execute_and_check(&mut session, "table.convertArchetype", params, &mut model, target).expect(target);
+    }
+
+    // The relaxed rule for factor columns must still notice a lost value or a lost level.
+    let stacked = {
+        let mut s = seed_invariant_session(&ws).expect("fixture");
+        for target in ["Xy", "Grouped", "MultipleVariables"] {
+            ok_cmd(&mut s, "table.convertArchetype", json!({ "sheet_id": "col-linked", "target_kind": target, "allow_lossy": true }));
+        }
+        s.document().data_sheet(&SheetId::new("col-linked")).expect("stacked").clone()
+    };
+    let grouped = session.document().data_sheet(&SheetId::new("col-linked")).expect("grouped").clone();
+    check_lossless_conversion_preserved(&stacked, &grouped, "intact").expect("intact pivot");
+
+    let mut lost_value = grouped.clone();
+    if let TableArchetype::Grouped(g) = &mut lost_value.archetype {
+        g.data_sets[1].cells[0][0] = Cell::empty();
+    }
+    check_lossless_conversion_preserved(&stacked, &lost_value, "lost value").expect_err("lost value 888");
+
+    let mut lost_level = grouped;
+    if let TableArchetype::Grouped(g) = &mut lost_level.archetype {
+        g.row_numeric_spacing.as_mut().expect("numeric rows")[0] = None;
+    }
+    check_lossless_conversion_preserved(&stacked, &lost_level, "lost level").expect_err("lost level 10");
 }

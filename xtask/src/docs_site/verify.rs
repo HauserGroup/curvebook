@@ -369,11 +369,11 @@ fn check_unrendered_markup(rel_path: &str, text: &str) -> Result<(), String> {
     if let Some(m) = ["[!NOTE]", "[!TIP]", "[!IMPORTANT]", "[!WARNING]", "[!CAUTION]"].into_iter().find(|m| text.contains(m)) {
         return Err(format!("{rel_path}: unrendered GitHub callout marker `{m}` leaked outside <code>/<pre>"));
     }
+    // `v<major>.<minor>/` manuals are frozen output of an older release's tool and cannot be re-rendered.
+    let frozen = rel_path.strip_prefix('v').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
     let lower = text.to_ascii_lowercase();
-    if let Some(m) = ["&lt;details", "&lt;/details&gt;", "&lt;summary", "&lt;/summary&gt;"].into_iter().find(|m| lower.contains(m)) {
-        return Err(format!("{rel_path}: unrendered HTML tag `{m}` leaked outside <code>/<pre>"));
-    }
-    Ok(())
+    let leaked = ["&lt;details", "&lt;/details&gt;", "&lt;summary", "&lt;/summary&gt;"].into_iter().find(|m| !frozen && lower.contains(m));
+    leaked.map_or(Ok(()), |m| Err(format!("{rel_path}: unrendered HTML tag `{m}` leaked outside <code>/<pre>")))
 }
 
 fn norm_scheme(raw: &str) -> String {
