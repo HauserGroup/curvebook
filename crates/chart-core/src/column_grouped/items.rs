@@ -350,7 +350,6 @@ fn render_bar_item_oriented(
     let bar_w_pt = item.bar_width_override_pt.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(slot.width_pt);
     let clip = scene.plot_rect_pt;
     let (center, err_lo, err_hi, raw_obs, active_eb) = resolve_summary_and_eb(item, summary, legacy_v1, &mut scene.warnings)?;
-    let small_n_points_only = active_eb.is_none() && item.y_error_bars.is_some();
 
     let (base_data, tip_data) = if let Some(sg) = item.stack_group {
         if stacks.pos.len() <= sg {
@@ -394,33 +393,25 @@ fn render_bar_item_oriented(
     }
 
     let mut extent_pt = tip_pv;
-    if small_n_points_only {
-        if let Some((seg_idx, pv)) = val_axis.map_value(tip_data) {
-            let seg_clip = val_axis.segment_clip_rect(clip, seg_idx);
-            emit_center_crossbar(scene, cx, pv, bar_w_pt, is_horizontal, seg_clip);
-            extent_pt = pv;
-        }
-    } else {
-        let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
-        let mut any_span = false;
-        for span in val_axis.map_interval(base_data, tip_data) {
-            let seg_clip = val_axis.segment_clip_rect(clip, span.segment_index);
-            let v0 = span.start_pt.min(span.end_pt);
-            let v1 = span.start_pt.max(span.end_pt);
-            let bar_rect = if is_horizontal {
-                RectPt::new(v0, cx - 0.5 * bar_w_pt, (v1 - v0).max(0.5), bar_w_pt)
-            } else {
-                RectPt::new(cx - 0.5 * bar_w_pt, v0, bar_w_pt, (v1 - v0).max(0.5))
-            };
-            emit_patterned_rect(&mut scene.primitives, bar_rect, fill_color, item.fill_pattern, border, Some(seg_clip), HatchMetrics::PLOT);
-            let ext = if is_horizontal { v1 } else { v0 };
-            extent_pt = if any_span {
-                if is_horizontal { extent_pt.max(ext) } else { extent_pt.min(ext) }
-            } else {
-                any_span = true;
-                ext
-            };
-        }
+    let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
+    let mut any_span = false;
+    for span in val_axis.map_interval(base_data, tip_data) {
+        let seg_clip = val_axis.segment_clip_rect(clip, span.segment_index);
+        let v0 = span.start_pt.min(span.end_pt);
+        let v1 = span.start_pt.max(span.end_pt);
+        let bar_rect = if is_horizontal {
+            RectPt::new(v0, cx - 0.5 * bar_w_pt, (v1 - v0).max(0.5), bar_w_pt)
+        } else {
+            RectPt::new(cx - 0.5 * bar_w_pt, v0, bar_w_pt, (v1 - v0).max(0.5))
+        };
+        emit_patterned_rect(&mut scene.primitives, bar_rect, fill_color, item.fill_pattern, border, Some(seg_clip), HatchMetrics::PLOT);
+        let ext = if is_horizontal { v1 } else { v0 };
+        extent_pt = if any_span {
+            if is_horizontal { extent_pt.max(ext) } else { extent_pt.min(ext) }
+        } else {
+            any_span = true;
+            ext
+        };
     }
     if let Some(eb) = active_eb {
         let mut eb_use = *eb;

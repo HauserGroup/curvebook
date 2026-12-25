@@ -140,15 +140,37 @@ fn stamp_v11_graph(gs: &mut GraphSheet) {
     if gs.spec.title.is_empty() {
         gs.spec.title = gs.title.clone();
     }
-    for s in &mut gs.spec.series {
+    for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+        if matches!(gs.spec.kind, GraphKind::Column | GraphKind::Grouped | GraphKind::Histogram)
+            && matches!(s.gdo, curvebook_doc::GraphicalDataObject::AlignedDotPlot { .. })
+        {
+            s.gdo = curvebook_doc::GraphicalDataObject::BarWithReplicates {
+                summary: curvebook_doc::SummaryMeasure::Mean,
+                fill_color: gs.spec.palette.color_at(idx).with_alpha(210),
+                border_color: curvebook_palette::Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+            };
+        }
         if let Some(eb) = &mut s.y_error_bars {
             eb.metric = curvebook_doc::ErrorBarMetric::Sd;
         }
     }
     if let Some(mv) = &mut gs.spec.multivariate
-        && let MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mut mv.plot_mode
+        && let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mut mv.plot_mode
     {
-        eb.metric = curvebook_doc::ErrorBarMetric::Sd;
+        if matches!(gdo, curvebook_doc::GraphicalDataObject::AlignedDotPlot { .. }) {
+            *gdo = curvebook_doc::GraphicalDataObject::BarWithReplicates {
+                summary: curvebook_doc::SummaryMeasure::Mean,
+                fill_color: gs.spec.palette.color_at(0).with_alpha(210),
+                border_color: curvebook_palette::Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+            };
+        }
+        if let Some(eb) = y_error_bars {
+            eb.metric = curvebook_doc::ErrorBarMetric::Sd;
+        }
     }
 }
 

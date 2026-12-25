@@ -97,6 +97,15 @@ fn count_hatch_segments_in_bounds(scene: &ChartScene, bounds: (f64, f64, f64, f6
 fn palette_slot_binding_switches_to_monochrome_print_with_hatch_encoding() {
     let (doc, _id) = column_doc(&[("Ctrl", &[10.0, 12.0, 14.0, 16.0]), ("Drug", &[18.0, 20.0, 22.0, 24.0])]);
     let mut gs = make_graph("g-slot", &doc.data_sheets[0]);
+    for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: curvebook_doc::SummaryMeasure::Mean,
+            fill_color: gs.spec.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
     // Bind series 0 semantically to slot 3 (instead of positional index 0) and leave series 1 custom.
     gs.spec.series[0].bind_palette_slot(PaletteId::OkabeIto, 3);
     let custom = Rgba8::rgb(17, 99, 200);
@@ -135,6 +144,15 @@ fn fill_pattern_all_variants_emit_bounded_clipped_vectors_and_pass_preflight() {
     for pat in FillPattern::ALL {
         let (doc, _id) = column_doc(&[("A", &[12.0, 14.0, 16.0, 18.0]), ("B", &[20.0, 22.0, 24.0, 26.0])]);
         let mut gs = make_graph("g-pat", &doc.data_sheets[0]);
+        for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+            s.gdo = GraphicalDataObject::BarWithReplicates {
+                summary: curvebook_doc::SummaryMeasure::Mean,
+                fill_color: gs.spec.palette.color_at(idx).with_alpha(210),
+                border_color: Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+            };
+        }
         gs.spec.series[0].fill_pattern = pat;
         gs.spec.series[1].fill_pattern = pat;
         gs.spec.legend.visible = true;

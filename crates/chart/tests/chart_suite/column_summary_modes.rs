@@ -54,7 +54,10 @@ fn filled_bar_rects(scene: &curvebook_chart::ChartScene) -> Vec<(f64, f64, f64, 
                 let x1 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let y0 = ys.iter().copied().fold(f64::INFINITY, f64::min);
                 let y1 = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                if x0 >= plot.x - 1.0 && x1 <= plot.right() + 1.0 && (x1 - x0) > 4.0 && (y1 - y0) > 2.0 {
+                let w = x1 - x0;
+                let h = y1 - y0;
+                // Exclude small square data markers (<= 6pt x 6pt) when detecting bar rectangles.
+                if x0 >= plot.x - 1.0 && x1 <= plot.right() + 1.0 && w > 4.0 && h > 2.0 && (w > 6.5 || h > 6.5) {
                     rects.push((x0, y0, x1, y1));
                 }
             }
@@ -75,6 +78,13 @@ fn column_asymmetric_modes_render_asymmetric_bar_whiskers_vertical_and_horizonta
     for (mode, row) in cases {
         let doc = make_column_doc(mode, vec![row]);
         let mut spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: spec.palette.color_at(0).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
         spec.series[0].y_error_bars =
             Some(ErrorBarSpec { metric: ErrorBarMetric::ExplicitSubcolumns, direction: ErrorBarDirection::Both, ..ErrorBarSpec::default() });
 
@@ -177,6 +187,13 @@ fn column_mean_sd_and_sem_render_symmetric_whiskers_and_warn_on_multi_row_unpool
     for mode in [SubcolumnMode::MeanSd, SubcolumnMode::MeanSem] {
         let doc = make_column_doc(mode, vec![vec![Cell::number(20.0), Cell::number(5.0)]]);
         let mut spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: spec.palette.color_at(0).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
         spec.series[0].y_error_bars = Some(ErrorBarSpec {
             metric: if mode == SubcolumnMode::MeanSd { ErrorBarMetric::Sd } else { ErrorBarMetric::Sem },
             direction: ErrorBarDirection::Both,
@@ -409,11 +426,39 @@ fn default_group_graph_uses_95ci_and_omits_bar_at_small_n() {
         origin: None,
     };
     let sc = compile_graph(&gs, &doc).unwrap();
-    // Only the n = 5 group draws a filled bar rect; the n = 3 group omits the bar and error bar.
-    assert_eq!(filled_bar_rects(&sc).len(), 1, "expected 1 filled bar (n=5 only; n=3 omits bar)");
+    // Default new group graph uses AlignedDotPlot (no bars): n=5 draws 95% CI, n=3 omits 95% CI.
+    assert!(filled_bar_rects(&sc).is_empty(), "default AlignedDotPlot must not draw filled bars");
+    let eb_count = |scene: &curvebook_chart::ChartScene| {
+        scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars")).count()
+    };
+    assert_eq!(eb_count(&sc), 1, "expected 1 error bar group (n=5 only; n=3 omits default 95% CI)");
 
-    // Explicit user-chosen SD error bar at n = 3 is NEVER overridden.
-    let mut spec_sd = spec.clone();
+    // Explicit BarWithReplicates with default 95% CI preserves both user-chosen bars while omitting the noisy 95% CI error bar at n = 3 (F4.1, SP2.2).
+    let mut spec_bar = spec.clone();
+    for (idx, s) in spec_bar.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: spec_bar.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
+    let gs_bar = GraphSheet { id: SheetId::new("g-bar"), spec: spec_bar.clone(), ..gs.clone() };
+    let sc_bar = compile_graph(&gs_bar, &doc).unwrap();
+    assert_eq!(filled_bar_rects(&sc_bar).len(), 2, "explicit BarWithReplicates keeps both bars even at n=3");
+    assert_eq!(eb_count(&sc_bar), 1, "explicit BarWithReplicates with default 95% CI omits error bar at n=3");
+
+    // Explicit user-chosen SD error bar at n = 3 is NEVER overridden (both AlignedDotPlot and BarWithReplicates).
+    let mut spec_sd_dot = spec;
+    for s in &mut spec_sd_dot.series {
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    }
+    let gs_sd_dot = GraphSheet { id: SheetId::new("g-sd-dot"), spec: spec_sd_dot, ..gs.clone() };
+    let sc_sd_dot = compile_graph(&gs_sd_dot, &doc).unwrap();
+    assert_eq!(eb_count(&sc_sd_dot), 2, "explicit SD error bar at n=3 on AlignedDotPlot must never be overridden");
+
+    let mut spec_sd = spec_bar.clone();
     for s in &mut spec_sd.series {
         s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
     }
@@ -422,7 +467,7 @@ fn default_group_graph_uses_95ci_and_omits_bar_at_small_n() {
     assert_eq!(filled_bar_rects(&sc_sd).len(), 2, "explicit SD error bar at n=3 must never be overridden");
 
     // Saved LegacyV1 figure at n = 3 is NEVER altered (F2.11).
-    let mut spec_legacy = spec;
+    let mut spec_legacy = spec_bar;
     spec_legacy.figure_style = curvebook_doc::FigureStyle::legacy_v1();
     let gs_legacy = GraphSheet { id: SheetId::new("g-leg"), spec: spec_legacy, ..gs };
     let sc_legacy = compile_graph(&gs_legacy, &doc).unwrap();
@@ -593,6 +638,15 @@ fn broken_axis_bars_violins_before_after_and_picomolar_contingency_parts_of_whol
     ];
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-brk-bar"), &ds).unwrap();
     gs.spec.y_axis = broken_y.clone();
+    for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: gs.spec.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
     let sc_bar = compile_graph(&gs, &doc).unwrap();
     let plot_h = sc_bar.plot_rect_pt.height;
     let bar_clips: Vec<RectPt> = sc_bar
@@ -762,4 +816,112 @@ fn categorical_summary_omits_bars_below_axis_min_and_breaks_lines_across_axis_ga
     let has_connecting_line =
         sc_line.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: None, stroke: Some(st), .. } if st.color == line_col));
     assert!(!has_connecting_line, "connecting line must not bridge across unmapped middle group B in broken-axis gap");
+}
+
+#[test]
+fn aligned_dot_plot_default_covers_column_grouped_nested_small_n_beeswarm_and_saved_bar_compat() {
+    use curvebook_doc::{GroupedTable, NestedTable, ReplicateOverlayStyle, SubcolumnMode};
+
+    let count_error_bar_groups = |scene: &curvebook_chart::ChartScene| -> usize {
+        scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars")).count()
+    };
+
+    // 1. Saved graph with BarWithReplicates still deserializes and renders bars unchanged (SP4.3).
+    let mut col_saved = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).unwrap();
+    for (r, (a, b)) in [(10.0, 20.0), (11.0, 21.0), (12.0, 22.0), (13.0, 23.0), (14.0, 24.0)].into_iter().enumerate() {
+        col_saved.data_sets[0].cells[r][0] = Cell::number(a);
+        col_saved.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let ds_saved = DataSheet::new(SheetId::new("col-saved-bar"), "SavedBar", TableArchetype::Column(col_saved)).unwrap();
+    let mut doc_saved = ProjectDocument::new("SavedBar").unwrap();
+    doc_saved.add_data_sheet(ds_saved.clone()).unwrap();
+    let mut saved_spec = GraphSpec::default_for_data_sheet(&ds_saved);
+    saved_spec.figure_style = curvebook_doc::FigureStyle::legacy_v1();
+    for (idx, s) in saved_spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: saved_spec.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
+    let saved_json = serde_json::to_string(&saved_spec).unwrap();
+    let restored_spec: GraphSpec = serde_json::from_str(&saved_json).unwrap();
+    assert_eq!(restored_spec, saved_spec);
+    let gs_saved = GraphSheet {
+        id: SheetId::new("g-saved-bar"),
+        title: String::from("Saved"),
+        initialized: true,
+        spec: restored_spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    let sc_saved = compile_graph(&gs_saved, &doc_saved).unwrap();
+    assert_eq!(filled_bar_rects(&sc_saved).len(), 2, "saved BarWithReplicates graph must still render 2 bars");
+
+    // 2. New Column graph: n=5 (with 3 identical overlapping replicates) draws dots + crossbar + 95% CI,
+    //    n=3 omits 95% CI, and overlapping replicates spread horizontally via deterministic beeswarm.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).unwrap();
+    for (r, v) in [13.0, 15.0, 15.0, 15.0, 17.0].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    for (r, v) in [20.0, 22.0, 24.0].into_iter().enumerate() {
+        col.data_sets[1].cells[r][0] = Cell::number(v);
+    }
+    let ds_col = DataSheet::new(SheetId::new("col-new-dot"), "NewCol", TableArchetype::Column(col)).unwrap();
+    let mut doc_col = ProjectDocument::new("NewCol").unwrap();
+    doc_col.add_data_sheet(ds_col.clone()).unwrap();
+    let gs_col = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-dot"), &ds_col).unwrap();
+    let sc_col = compile_graph(&gs_col, &doc_col).unwrap();
+    assert!(filled_bar_rects(&sc_col).is_empty(), "new Column default graph must draw dots only (no bars)");
+    assert_eq!(count_error_bar_groups(&sc_col), 1, "Column default must emit 95% CI only for n=5 (omit n=3)");
+    let tied_xs: Vec<f64> =
+        sc_col.plotted_points.iter().filter(|p| p.source_cell.col == 0 && (1..=3).contains(&p.source_cell.row)).map(|p| p.center_pt.x).collect();
+    assert_eq!(tied_xs.len(), 3);
+    for i in 0..tied_xs.len() {
+        for j in (i + 1)..tied_xs.len() {
+            assert!(
+                (tied_xs[i] - tied_xs[j]).abs() >= 2.0,
+                "overlapping replicates in AlignedDotPlot must not pile on top of each other: {tied_xs:?}"
+            );
+        }
+    }
+
+    // 3. New Grouped graph: row 0 has n=4 (draws 95% CI), row 1 has n=3 (omits 95% CI); zero bars.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 2).unwrap();
+    for c in 0..2 {
+        for s in 0..4 {
+            grp.data_sets[c].cells[0][s] = Cell::number(10.0 + (c as f64) * 5.0 + (s as f64));
+        }
+        for s in 0..3 {
+            grp.data_sets[c].cells[1][s] = Cell::number(20.0 + (c as f64) * 5.0 + (s as f64));
+        }
+    }
+    let ds_grp = DataSheet::new(SheetId::new("grp-new-dot"), "NewGrp", TableArchetype::Grouped(grp)).unwrap();
+    let mut doc_grp = ProjectDocument::new("NewGrp").unwrap();
+    doc_grp.add_data_sheet(ds_grp.clone()).unwrap();
+    let gs_grp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-dot"), &ds_grp).unwrap();
+    let sc_grp = compile_graph(&gs_grp, &doc_grp).unwrap();
+    assert!(filled_bar_rects(&sc_grp).is_empty(), "new Grouped default graph must draw dots only (no bars)");
+    assert_eq!(count_error_bar_groups(&sc_grp), 2, "Grouped default must emit 95% CI for the two n=4 cells and omit the two n=3 cells");
+
+    // 4. New Nested graph: group 0 has n=4 units (draws 95% CI), group 1 has n=3 units (omits 95% CI); zero bars.
+    let mut nest = NestedTable::new(2, 4, 2).unwrap();
+    for b in 0..4 {
+        nest.groups[0].cells[0][b] = Cell::number(10.0 + (b as f64));
+        nest.groups[0].cells[1][b] = Cell::number(10.5 + (b as f64));
+    }
+    for b in 0..3 {
+        nest.groups[1].cells[0][b] = Cell::number(20.0 + (b as f64));
+        nest.groups[1].cells[1][b] = Cell::number(20.5 + (b as f64));
+    }
+    let ds_nest = DataSheet::new(SheetId::new("nest-new-dot"), "NewNest", TableArchetype::Nested(nest)).unwrap();
+    let mut doc_nest = ProjectDocument::new("NewNest").unwrap();
+    doc_nest.add_data_sheet(ds_nest.clone()).unwrap();
+    let gs_nest = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nest-dot"), &ds_nest).unwrap();
+    let sc_nest = compile_graph(&gs_nest, &doc_nest).unwrap();
+    assert!(filled_bar_rects(&sc_nest).is_empty(), "new Nested default graph must draw dots only (no bars)");
+    assert_eq!(count_error_bar_groups(&sc_nest), 1, "Nested default must emit 95% CI only for n=4 units (omit n=3 units)");
 }

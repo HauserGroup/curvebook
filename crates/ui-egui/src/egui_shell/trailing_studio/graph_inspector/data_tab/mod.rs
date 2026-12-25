@@ -23,9 +23,9 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec, effective_disabled_reason,
-    studio_disclosure_button_with_tooltip, studio_field_label, studio_full_button, studio_section_header_with_tooltip, studio_segmented_patch_row,
-    studio_series_chip, studio_sized_button, studio_switch_patch_row, studio_two_col_row,
+    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec, WhyDefaultDisclosureSpec,
+    effective_disabled_reason, studio_disclosure_button_with_tooltip, studio_field_label, studio_full_button, studio_section_header_with_tooltip,
+    studio_segmented_patch_row, studio_series_chip, studio_sized_button, studio_switch_patch_row, studio_two_col_row, studio_why_default_disclosure,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::{push_per_series_patches, push_series_patch, series_primary_color};
@@ -460,6 +460,26 @@ pub(super) fn render_data_tab(
         // Error Bars (metric + direction) — only for graph kinds that draw `SeriesSpec::y_error_bars` (`CB-1818`).
         if graph_kind_supports_error_bars(gs.spec.kind) {
             render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
+        }
+
+        // Discreet `"Why this default?"` disclosure for group graphs using individual points + 95% CI (`SP4.1`, `SP10.4`).
+        let graph_rationales = curvebook_doc::default_rationales_for_graph(&gs.spec);
+        if !graph_rationales.is_empty() {
+            ui.add_space(tokens.metrics.space_xs);
+            let panel_w = ui.available_width().max(120.0);
+            studio_why_default_disclosure(
+                ui,
+                &graph_rationales,
+                &mut state.graph_inspector.why_default_open,
+                WhyDefaultDisclosureSpec {
+                    toggle_widget_id: "inspector.graph.why_default_toggle",
+                    copy_widget_prefix: "inspector.graph.why_default_copy",
+                    tooltip_key: "tooltip.studio.data.why_default",
+                    panel_w,
+                },
+                ctx_in,
+                meta,
+            );
         }
     }
 

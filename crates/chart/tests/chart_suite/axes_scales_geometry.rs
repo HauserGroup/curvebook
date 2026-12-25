@@ -225,6 +225,15 @@ fn autolimit_margin_pins_bar_and_survival_baselines_flush_at_zero() -> TestResul
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(col_ds.clone())?;
     let mut gs_col = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-margin"), &col_ds)?;
+    for (idx, s) in gs_col.spec.series.iter_mut().enumerate() {
+        s.gdo = curvebook_doc::GraphicalDataObject::BarWithReplicates {
+            summary: curvebook_doc::SummaryMeasure::Mean,
+            fill_color: gs_col.spec.palette.color_at(idx).with_alpha(210),
+            border_color: curvebook_palette::Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
     gs_col.spec.y_axis.autolimit_margin = Some((0.0, 0.12));
     let sc_col = compile_graph(&gs_col, &doc)?;
     let (y_lo, y_hi) = sc_col.resolved_y_domain.expect("col y domain");

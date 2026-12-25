@@ -316,7 +316,6 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         let style = resolve_series_style(graph, g_idx, table.groups.len());
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut effective_err = style.y_error_bars;
-        let mut small_n_omitted = false;
         let is_distribution_gdo = matches!(
             style.gdo,
             GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::Raincloud { .. }
@@ -332,14 +331,11 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
             .as_ref()
             .is_some_and(|eb| super::summary_bars::should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false, legacy_v1))
         {
-            small_n_omitted = true;
             effective_err = None;
         }
         match style.gdo {
             GraphicalDataObject::BarWithReplicates { replicate_overlay, .. } => {
-                if !small_n_omitted {
-                    shows_bars = true;
-                }
+                shows_bars = true;
                 if replicate_overlay.is_some() {
                     shows_points = true;
                 }
@@ -403,6 +399,8 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         }
     } else if let Some(labels) = &err_labels {
         parts.push(format!("error bars show {labels} of unit means"));
+    } else if single_unit_omitted_err {
+        parts.push(String::from("inferential error bars omitted for n = 1"));
     } else if shows_distributions {
         if has_dist_fallback {
             parts.push(format!("distributions summarize unit means (points shown for n < {NESTED_DISTRIBUTION_MIN_UNITS})"));

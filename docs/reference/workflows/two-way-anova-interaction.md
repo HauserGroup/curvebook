@@ -5,7 +5,7 @@
 
 ## Goal {#goal}
 
-Analyze a two-factor time-course experiment (Time × Genotype) in triplicate. By the end you will test both main effects and their interaction, run Šídák multiple comparisons, and format a grouped bar plot.
+Analyze a two-factor time-course experiment (Time × Genotype) in triplicate. By the end you will test both main effects and their interaction, run Šídák multiple comparisons, and format a grouped comparison plot.
 
 **You need:** CurveBook installed and the basics from [Your first curve fit](../desktop-gui.md).
 
@@ -58,8 +58,8 @@ Synthetic expression assay (AU, *n* = 3 replicates per cell) crossing three time
 
 <!-- Verified GUI path (step 4): human_wf_19_24::wf23_human_stacked_superimposed_pcr_r10_and_chaining -->
 
-1. Open the linked grouped graph from the Navigator.
-2. Open the **Format Inspector** and inspect **Interleaved Bars** with SD error bars so the diverging time-course response between **Wild-Type** and **Mutant** is clear.
+1. Open the linked grouped graph from the Navigator. New grouped graphs default to interleaved individual points with mean crossbars (omitting default 95% CI error bars at *n* = 3).
+2. Open the **Format Inspector** (or **Change › Change Graph Type…**) to switch to **Grouped Interleaved Bars** with SD error bars if you prefer a bar view of the diverging time-course response between **Wild-Type** and **Mutant**.
 
 ![Interleaved grouped bar chart showing Wild-Type and Mutant expression across 0 h, 6 h, and 24 h](../../images/workflows/wf-two-way-anova-interaction-figure.png)
 

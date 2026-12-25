@@ -503,3 +503,124 @@ pub(super) fn render_canvas_media_buttons(
         }
     }
 }
+
+/// Configuration for the shared `"Why this default?"` disclosure and rationale cards (`SP4.1`, `SP10.4`).
+pub(super) struct WhyDefaultDisclosureSpec<'a> {
+    pub(super) toggle_widget_id: &'a str,
+    pub(super) copy_widget_prefix: &'a str,
+    pub(super) tooltip_key: &'a str,
+    pub(super) panel_w: f32,
+}
+
+/// Render a discreet `"Why this default?"` disclosure button and expandable rationale cards with
+/// a one-click reviewer-sentence copy button (`SP4.1`, `SP10.4`).
+pub(super) fn studio_why_default_disclosure(
+    ui: &mut egui::Ui,
+    rationales: &[&'static curvebook_doc::StatisticalDefaultRationale],
+    open: &mut bool,
+    spec: WhyDefaultDisclosureSpec<'_>,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+) {
+    if rationales.is_empty() {
+        return;
+    }
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let m = tokens.metrics;
+    let small = m.font_ui_small_pt;
+    let body = m.font_ui_body_pt;
+    let body_lh = m.line_height_ui_body_pt;
+    let small_lh = m.line_height_ui_small_pt;
+    let pad = m.space_md;
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    if studio_disclosure_button_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        (spec.toggle_widget_id, tr(locale, "results.why_default.title"), Some(tr(locale, spec.tooltip_key))),
+        *open,
+        ctx_in.enabled,
+    ) {
+        *open = !*open;
+    }
+    if !*open {
+        ui.add_space(m.space_xs);
+        return;
+    }
+    ui.add_space(m.space_xs);
+    let card_inner_w = (spec.panel_w - pad * 2.0).max(80.0);
+    let card_stroke = egui::Stroke::new(m.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge });
+    let copy_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
+    for rat in rationales {
+        egui::Frame::NONE
+            .fill(tokens.surface_card)
+            .stroke(card_stroke)
+            .corner_radius(egui::CornerRadius::same(m.radius_md))
+            .inner_margin(egui::Margin::same(pad as i8))
+            .show(ui, |ui| {
+                ui.set_min_width(card_inner_w);
+                ui.set_max_width(card_inner_w);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(rat.title).size(body).strong().line_height(Some(body_lh)).color(tokens.text_strong))
+                        .wrap()
+                        .selectable(true),
+                );
+                ui.add_space(m.space_xs);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(rat.brief_rationale).size(small).line_height(Some(small_lh)).color(tokens.text_muted))
+                        .wrap()
+                        .selectable(true),
+                );
+                ui.add_space(m.space_xs);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{}: {}", tr(locale, "results.why_default.when_applies"), rat.when_it_applies))
+                            .size(small)
+                            .line_height(Some(small_lh))
+                            .color(tokens.text_muted),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+                ui.add_space(m.space_xs);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{}: \"{}\"", tr(locale, "results.why_default.reviewer_sentence"), rat.reviewer_sentence))
+                            .size(small)
+                            .italics()
+                            .line_height(Some(small_lh))
+                            .color(tokens.text_primary),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+                ui.add_space(m.space_md);
+                let copy_wid = format!("{}.{}", spec.copy_widget_prefix, rat.id);
+                let (_, clicked) = crate::egui_shell::ui_kit::secondary_button(
+                    ui,
+                    tokens,
+                    Some(meta),
+                    crate::egui_shell::ui_kit::ButtonSpec {
+                        widget_id: &copy_wid,
+                        tooltip: Some(tr(locale, "tooltip.studio.results.copy_reviewer")),
+                        domain_help: true,
+                        width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w: 72.0, max_w: card_inner_w, pad_x: m.space_lg },
+                        height: m.min_hit_target_pt,
+                        font_size: small,
+                        break_anywhere: true,
+                        enabled: ctx_in.enabled,
+                        disabled_reason: copy_disabled_reason,
+                        z_layer: ZLayer::Workspace,
+                        clip_interact_to_viewport: true,
+                        ..crate::egui_shell::ui_kit::ButtonSpec::new(tr(locale, "results.why_default.copy_sentence"))
+                    },
+                );
+                if clicked {
+                    ui.ctx().copy_text(String::from(rat.reviewer_sentence));
+                }
+            });
+        ui.add_space(m.space_md);
+    }
+}

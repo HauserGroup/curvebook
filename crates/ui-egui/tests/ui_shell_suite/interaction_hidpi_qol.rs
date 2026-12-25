@@ -823,11 +823,20 @@ fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
 
     // SP10.4: Clicking "Why this default?" in the Assumptions drawer expands the rationale cards & copy button.
     app.egui_views.trailing_collapsed_rail = false;
-    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, crate::human_wf_common::default_viewport());
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 1200.0, 1.0));
     assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_toggle").is_some());
     assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_none());
     h.click("inspector.results.why_default_toggle").unwrap();
     assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_some());
+
+    // SP4.1 / SP10.4: New group graph defaults to AlignedDotPlot + 95% CI and surfaces `points_with_95_ci_graph` in Graph Inspector.
+    h.app_mut().execute_command("graph.create", json!({ "sheet_id": "g-col-why", "data_sheet_id": "c1", "initialized": true })).unwrap();
+    h.app_mut().execute_command("sheet.select", json!({ "sheet_id": "g-col-why" })).unwrap();
+    h.driver.run_settled();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_toggle").is_some());
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_copy.points_with_95_ci_graph").is_none());
+    h.click("inspector.graph.why_default_toggle").unwrap();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_copy.points_with_95_ci_graph").is_some());
 }
 
 #[test]

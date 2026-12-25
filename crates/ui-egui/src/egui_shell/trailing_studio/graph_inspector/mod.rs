@@ -158,9 +158,10 @@ pub struct GraphInspectorEguiState {
     // Pairwise one-click auto-add brackets picker (`R10.51`)
     pub auto_brackets_picker_open: Option<SheetId>,
 
-    // Per-graph custom bracket label drafts (`F4.6`, `CB-1519`) & Figure Style disclosure (`F2.7`)
+    // Per-graph custom bracket label drafts (`F4.6`, `CB-1519`) & Figure Style / default-rationale disclosures (`F2.7`, `SP10.4`)
     pub bracket_custom_labels: BTreeMap<SheetId, BracketCustomLabelDraft>,
     pub figure_style_open: bool,
+    pub why_default_open: bool,
 
     // Volcano plot spinners (`R26.11`)
     pub volcano_p_spinner: ScrubUnitFieldState,
@@ -248,6 +249,7 @@ impl Default for GraphInspectorEguiState {
             auto_brackets_picker_open: None,
             bracket_custom_labels: BTreeMap::new(),
             figure_style_open: false,
+            why_default_open: false,
             volcano_p_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_fc_lower_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),

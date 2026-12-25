@@ -229,8 +229,8 @@ fn palette_slot_binding_persists_across_palette_switches_and_preserves_custom_ov
     spec.set_palette(PaletteId::MonochromePrint);
     assert_eq!(spec.palette, PaletteId::MonochromePrint);
     let swatch = |gdo: &GraphicalDataObject| match gdo {
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } => *fill_color,
-        other => panic!("expected BarWithReplicates, got {other:?}"),
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color,
+        other => panic!("expected AlignedDotPlot, got {other:?}"),
     };
     assert_eq!(swatch(&spec.series[0].gdo).with_alpha(255), PaletteId::MonochromePrint.color_at(0).with_alpha(255));
     assert_eq!(swatch(&spec.series[1].gdo).with_alpha(255), PaletteId::MonochromePrint.color_at(4).with_alpha(255));
@@ -1031,4 +1031,78 @@ fn graph_spec_validate_bounds_annotations_labels_stops_and_domain_clamp() {
         bracket_step_pt: Some(4.0),
     });
     assert!(matches!(bad_bracket.validate(), Err(crate::DocError::TitleTooLong { .. })));
+}
+
+#[test]
+fn default_group_graphs_use_aligned_dot_plot_while_contingency_and_paired_keep_defaults() {
+    use super::{ErrorBarMetric, GraphicalDataObject, SummaryMeasure};
+    use crate::{ContingencyTable, GroupedTable, NestedTable, SubcolumnMode};
+
+    // 1. Unpaired Column -> AlignedDotPlot (mean + crossbar) + 95% CI
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col");
+    let col_ds = DataSheet::new(SheetId::new("col-def"), "Col", TableArchetype::Column(col)).expect("col ds");
+    let col_spec = GraphSpec::default_for_data_sheet(&col_ds);
+    for s in &col_spec.series {
+        assert!(
+            matches!(s.gdo, GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, show_crossbar: true, .. }),
+            "new unpaired Column graph must default to AlignedDotPlot with mean crossbar, got {:?}",
+            s.gdo
+        );
+        assert_eq!(s.y_error_bars.map(|e| e.metric), Some(ErrorBarMetric::ConfidenceInterval95));
+    }
+
+    // 2. Grouped -> AlignedDotPlot (mean + crossbar) + 95% CI
+    let grp = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 3).expect("grp");
+    let grp_ds = DataSheet::new(SheetId::new("grp-def"), "Grp", TableArchetype::Grouped(grp)).expect("grp ds");
+    let grp_spec = GraphSpec::default_for_data_sheet(&grp_ds);
+    for s in &grp_spec.series {
+        assert!(
+            matches!(s.gdo, GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, show_crossbar: true, .. }),
+            "new Grouped graph must default to AlignedDotPlot with mean crossbar, got {:?}",
+            s.gdo
+        );
+        assert_eq!(s.y_error_bars.map(|e| e.metric), Some(ErrorBarMetric::ConfidenceInterval95));
+    }
+
+    // 3. Nested -> AlignedDotPlot (mean + crossbar) + 95% CI
+    let nest = NestedTable::new(2, 4, 3).expect("nest");
+    let nest_ds = DataSheet::new(SheetId::new("nest-def"), "Nest", TableArchetype::Nested(nest)).expect("nest ds");
+    let nest_spec = GraphSpec::default_for_data_sheet(&nest_ds);
+    for s in &nest_spec.series {
+        assert!(
+            matches!(s.gdo, GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, show_crossbar: true, .. }),
+            "new Nested graph must default to AlignedDotPlot with mean crossbar, got {:?}",
+            s.gdo
+        );
+        assert_eq!(s.y_error_bars.map(|e| e.metric), Some(ErrorBarMetric::ConfidenceInterval95));
+    }
+
+    // 4. Contingency -> keeps BarWithReplicates (counts)
+    let cont = ContingencyTable::new(2, 2).expect("cont");
+    let cont_ds = DataSheet::new(SheetId::new("cont-def"), "Cont", TableArchetype::Contingency(cont)).expect("cont ds");
+    let cont_spec = GraphSpec::default_for_data_sheet(&cont_ds);
+    for s in &cont_spec.series {
+        assert!(matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }), "new Contingency graph must keep BarWithReplicates, got {:?}", s.gdo);
+        assert!(s.y_error_bars.is_none());
+    }
+
+    // 5. Paired Column -> keeps BeforeAfterLines
+    let paired = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5).expect("paired");
+    let paired_ds = DataSheet::new(SheetId::new("paired-def"), "Paired", TableArchetype::Column(paired)).expect("paired ds");
+    let paired_spec = GraphSpec::default_for_data_sheet(&paired_ds);
+    for s in &paired_spec.series {
+        assert!(matches!(s.gdo, GraphicalDataObject::BeforeAfterLines { .. }), "new Paired Column graph must keep BeforeAfterLines, got {:?}", s.gdo);
+    }
+
+    // 6. Default graph rationale (`points_with_95_ci_graph`) surfaces on new Column/Grouped/Nested graphs only.
+    assert_eq!(crate::default_rationales_for_graph(&col_spec).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["points_with_95_ci_graph"]);
+    assert_eq!(crate::default_rationales_for_graph(&grp_spec).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["points_with_95_ci_graph"]);
+    assert_eq!(crate::default_rationales_for_graph(&nest_spec).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["points_with_95_ci_graph"]);
+    assert!(crate::default_rationales_for_graph(&cont_spec).is_empty());
+    assert!(crate::default_rationales_for_graph(&paired_spec).is_empty());
+    let mut sd_spec = col_spec;
+    for s in &mut sd_spec.series {
+        s.y_error_bars = Some(super::ErrorBarSpec { metric: ErrorBarMetric::Sd, ..super::ErrorBarSpec::default() });
+    }
+    assert!(crate::default_rationales_for_graph(&sd_spec).is_empty());
 }

@@ -273,6 +273,15 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
     }
     let ds_bar = DataSheet::new(SheetId::new("data-bar"), "Bar", TableArchetype::Column(col_bar)).expect("ds");
     let mut gr_bar = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-bar"), &ds_bar).expect("gr");
+    for (idx, s) in gr_bar.spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: curvebook_doc::SummaryMeasure::Mean,
+            fill_color: gr_bar.spec.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
     gr_bar.spec.y_axis = AxisSpec::linear("Response");
     gr_bar.spec.y_axis.segments[0].scale = AxisScale::Log10;
     doc_bar.add_data_sheet(ds_bar).expect("add");

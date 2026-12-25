@@ -447,11 +447,21 @@ mod tests {
         col.data_sets[1].cells[0][0] = Cell::number(95.0);
         col.data_sets[2].cells[0][0] = Cell::number(100.0);
         let ds_bar = curvebook_doc::DataSheet::new("ds-bar", "Bars", TableArchetype::Column(col)).unwrap();
+        let mut bar_spec = GraphSpec::default_for_data_sheet(&ds_bar);
+        for (idx, s) in bar_spec.series.iter_mut().enumerate() {
+            s.gdo = curvebook_doc::GraphicalDataObject::BarWithReplicates {
+                summary: curvebook_doc::SummaryMeasure::Mean,
+                fill_color: bar_spec.palette.color_at(idx).with_alpha(210),
+                border_color: curvebook_palette::Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+            };
+        }
         let gs_bar = GraphSheet {
             id: SheetId::from("gs-bar"),
             title: String::from("Bars"),
             initialized: true,
-            spec: GraphSpec::default_for_data_sheet(&ds_bar),
+            spec: bar_spec,
             floating_notes: Vec::new(),
             color_tag: None,
             origin: None,

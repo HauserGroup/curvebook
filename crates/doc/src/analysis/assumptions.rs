@@ -748,3 +748,18 @@ pub fn default_rationales_for_result(result: &ResultSheet) -> Vec<&'static Stati
         .filter_map(statistical_default_rationale)
         .collect()
 }
+
+/// Return the statistical default rationales relevant to a group graph's styling (`SP2.2`, `SP4.1`,
+/// `SP10.4`), surfacing [`points_with_95_ci_graph`] when a Column or Grouped graph displays
+/// individual data points (`AlignedDotPlot`) with 95% confidence interval error bars.
+#[must_use]
+pub fn default_rationales_for_graph(spec: &crate::GraphSpec) -> Vec<&'static StatisticalDefaultRationale> {
+    if !matches!(spec.kind, crate::GraphKind::Column | crate::GraphKind::Grouped) {
+        return Vec::new();
+    }
+    let uses_points_with_95_ci = spec.series.iter().any(|s| {
+        matches!(s.gdo, crate::GraphicalDataObject::AlignedDotPlot { .. })
+            && s.y_error_bars.is_some_and(|eb| eb.metric == crate::ErrorBarMetric::ConfidenceInterval95)
+    });
+    if uses_points_with_95_ci { statistical_default_rationale("points_with_95_ci_graph").into_iter().collect() } else { Vec::new() }
+}

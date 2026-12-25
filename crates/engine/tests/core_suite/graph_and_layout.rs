@@ -2539,8 +2539,9 @@ fn graph_apply_style_from_batch_toggles_four_groups_inheritance_and_overrides() 
         if id == "g-legacy-call" {
             g.spec.figure_style.marker_role.diameter_pt = Some(4.5);
         } else if id == "g-ov" {
-            if let GraphicalDataObject::BarWithReplicates { fill_color, .. } = &mut g.spec.series[0].gdo {
-                *fill_color = Rgba8::rgba(255, 0, 128, 255);
+            if let GraphicalDataObject::AlignedDotPlot { marker, .. } = &mut g.spec.series[0].gdo {
+                marker.fill_color = Rgba8::rgba(255, 0, 128, 255);
+                marker.stroke_color = Rgba8::rgba(255, 0, 128, 255);
             }
             g.spec.series[0].bar_width_override_pt = Some(18.0);
             g.spec.point_overrides.push(PointStyleOverride { series_index: 0, point_index: 0, size_pt: Some(9.0), ..Default::default() });
@@ -2631,7 +2632,7 @@ fn graph_apply_style_from_batch_toggles_four_groups_inheritance_and_overrides() 
         (&json!(3), PaletteId::PaulTolVibrant, Some(18.0), 1)
     );
     assert!(
-        matches!(ov_spec.series[0].gdo, GraphicalDataObject::BarWithReplicates { fill_color, .. } if fill_color == Rgba8::rgba(255, 0, 128, 255))
+        matches!(ov_spec.series[0].gdo, GraphicalDataObject::AlignedDotPlot { marker, .. } if marker.fill_color == Rgba8::rgba(255, 0, 128, 255))
     );
 
     // 3. Inheritance carry-over & cross-family / mixed-profile materialisation.

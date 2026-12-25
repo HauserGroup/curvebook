@@ -637,7 +637,9 @@ impl GraphSpec {
             let marker = MarkerStyle { shape, fill_color: color, stroke_color: color, ..MarkerStyle::default() };
             let gdo = default_gdo_for_archetype(&sheet.archetype, color, marker);
             let y_error_bars = match &sheet.archetype {
-                TableArchetype::Xy(_) | TableArchetype::Column(_) | TableArchetype::Grouped(_) => Some(ErrorBarSpec::default()),
+                TableArchetype::Xy(_) | TableArchetype::Column(_) | TableArchetype::Grouped(_) | TableArchetype::Nested(_) => {
+                    Some(ErrorBarSpec::default())
+                }
                 _ => None,
             };
             series.push(SeriesSpec {
