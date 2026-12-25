@@ -166,9 +166,31 @@ pub fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
     if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
 }
 
+/// Copy of `x` with every nonzero column scaled to unit length, or `None` when an entry is not finite.
+fn with_unit_length_columns(x: &DenseMatrix) -> Result<Option<DenseMatrix>, StatsError> {
+    let (n, p) = (x.nrows(), x.ncols());
+    let mut data = x.as_slice().to_vec();
+    if data.iter().any(|v| !v.is_finite()) {
+        return Ok(None);
+    }
+    for col in 0..p {
+        // Dividing by the largest entry first keeps the squares away from overflow and underflow.
+        let peak = data.iter().skip(col).step_by(p).fold(0.0_f64, |m, v| m.max(v.abs()));
+        if peak == 0.0 {
+            continue;
+        }
+        data.iter_mut().skip(col).step_by(p).for_each(|v| *v /= peak);
+        let norm = data.iter().skip(col).step_by(p).map(|v| v * v).sum::<f64>().sqrt();
+        data.iter_mut().skip(col).step_by(p).for_each(|v| *v /= norm);
+    }
+    Ok(Some(DenseMatrix::from_row_major(n, p, data)?))
+}
+
 /// Verify that every column of `reduced_x` lies in the column space of `full_x` (CB-1624).
 ///
-/// Uses an orthonormal basis for `col(full_x)` from its thin SVD and checks that the relative
+/// Uses an orthonormal basis for `col(full_x)` from its thin SVD, after scaling each column to unit
+/// length so that predictor units cannot push a column below the rank tolerance (van der Sluis 1969,
+/// *Numer. Math.*, 14, 14–23), and checks that the relative
 /// orthogonal projection residual `||v - U_r U_r^T v||_2 / ||v||_2` does not exceed `1e-7`.
 /// Returns `Ok(false)` when row counts differ or any reduced column has a non-trivial component
 /// outside `col(full_x)`.
@@ -184,22 +206,12 @@ pub fn is_column_space_nested(full_x: &DenseMatrix, reduced_x: &DenseMatrix) -> 
     if full_x.ncols() == 0 {
         return Ok(reduced_x.as_slice().iter().all(|&v| v == 0.0));
     }
-    let svd_full = svd(full_x)?;
+    let Some(full_unit) = with_unit_length_columns(full_x)? else { return Ok(false) };
+    let Some(reduced_x) = with_unit_length_columns(reduced_x)? else { return Ok(false) };
+    let svd_full = svd(&full_unit)?;
     let rank = svd_full.rank();
     let u = &svd_full.u;
     for col in 0..p_red {
-        let mut norm_sq = 0.0_f64;
-        for row in 0..n {
-            let v = reduced_x.get(row, col).unwrap_or(0.0);
-            if !v.is_finite() {
-                return Ok(false);
-            }
-            norm_sq += v * v;
-        }
-        let norm_v = norm_sq.sqrt();
-        if norm_v == 0.0 {
-            continue;
-        }
         let mut proj = vec![0.0_f64; n];
         for k in 0..rank {
             let mut dot = 0.0_f64;
@@ -215,7 +227,8 @@ pub fn is_column_space_nested(full_x: &DenseMatrix, reduced_x: &DenseMatrix) -> 
             let diff = reduced_x.get(row, col).unwrap_or(0.0) - pj;
             resid_sq += diff * diff;
         }
-        if resid_sq.sqrt() > 1e-7 * norm_v {
+        // Columns have unit length, or are zero and leave no residual.
+        if resid_sq.sqrt() > 1e-7 {
             return Ok(false);
         }
     }
@@ -226,7 +239,16 @@ pub fn is_column_space_nested(full_x: &DenseMatrix, reduced_x: &DenseMatrix) -> 
 mod tests {
     use curvebook_math::linalg::DenseMatrix;
 
-    use super::{compute_vifs, solve_profile_ci_bound};
+    use super::{compute_vifs, is_column_space_nested, solve_profile_ci_bound};
+
+    #[test]
+    fn column_space_nesting_does_not_depend_on_predictor_units() {
+        for unit in [1e-8, 1.0, 1e8] {
+            let powers = |p: usize| DenseMatrix::from_fn(12, p, |r, c| ((r + 1) as f64 * unit).powi(c as i32)).expect("design");
+            assert!(is_column_space_nested(&powers(3), &powers(2)).expect("svd"), "1 + x is nested in 1 + x + x^2 at unit {unit}");
+            assert!(!is_column_space_nested(&powers(2), &powers(3)).expect("svd"), "1 + x + x^2 is not nested in 1 + x at unit {unit}");
+        }
+    }
 
     #[test]
     fn solve_profile_ci_bound_returns_nan_when_evaluations_fail() {

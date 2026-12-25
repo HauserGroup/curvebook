@@ -3,6 +3,8 @@
 //!
 //! References:
 //! - McCullagh, P., & Nelder, J. A. (1989). *Generalized Linear Models* (2nd ed.). Chapman & Hall.
+//! - Correia, S., Guimarães, P., & Zylkin, T. (2019). Verifying the existence of maximum likelihood
+//!   estimates for generalized linear models. arXiv:1903.01633.
 
 use curvebook_doc::{GlmDispersionMode, RegressionCiMethod};
 use curvebook_math::ConfidenceLevel;
@@ -70,6 +72,19 @@ pub(super) struct CountGlmIrlsConfig {
     pub(super) check_separation: bool,
 }
 
+/// True when the rows with a positive count alone have full column rank. Log-link separation needs a
+/// direction that leaves all those rows unchanged, so the maximum then exists (Correia et al. 2019).
+fn positive_counts_identify_model(z_mat: &DenseMatrix, y_counts: &[f64]) -> Result<bool, StatsError> {
+    let p = z_mat.ncols();
+    let rows: Vec<f64> =
+        z_mat.as_slice().chunks_exact(p.max(1)).zip(y_counts).filter(|&(_, &y)| y > 0.0).flat_map(|(row, _)| row.iter().copied()).collect();
+    let n_positive = rows.len() / p.max(1);
+    if n_positive < p {
+        return Ok(false);
+    }
+    Ok(svd(&DenseMatrix::from_row_major(n_positive, p, rows)?)?.rank() == p)
+}
+
 pub(super) fn run_count_glm_irls_loop<E, S>(
     z_mat: &DenseMatrix,
     y_counts: &[f64],
@@ -126,7 +141,11 @@ where
             break;
         }
     }
-    if check_separation && etas.iter().any(|&e| !e.is_finite() || e < -25.0 || e > 50.0) {
+    // Very small fitted means are what separation looks like, but they also occur in ordinary fits.
+    if check_separation
+        && (etas.iter().any(|&e| !e.is_finite() || e > 50.0)
+            || (etas.iter().any(|&e| e < -25.0) && !positive_counts_identify_model(z_mat, y_counts)?))
+    {
         converged = false;
     }
     Ok(PoissonIrlsSolution { beta_z, hd_curr, mus, etas, converged })

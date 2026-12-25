@@ -670,9 +670,9 @@ pub fn run_passing_bablok_analysis_cancellable(
             }),
         ],
     );
-    if res.slope_ci.0.is_finite() && res.slope_ci.1.is_finite() {
+    if [res.slope_ci.0, res.slope_ci.1, res.intercept_ci.0, res.intercept_ci.1].iter().all(|v| v.is_finite()) {
         params_tab.push_footnote(
-            "Fitted confidence band uses the envelope of the two paired extreme lines (a(b_L) + b_L*X and a(b_U) + b_U*X; Passing & Bablok 1983).",
+            "The band around the fitted line spans every line whose slope and intercept both lie in their confidence intervals. It is conservative: wider than an exact band, most of all near the middle of the data.",
         );
     }
     out.tabs.push(params_tab.build());
@@ -702,27 +702,20 @@ pub fn run_passing_bablok_analysis_cancellable(
     let x_min = xs.iter().copied().fold(f64::INFINITY, f64::min);
     let x_max = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if x_min.is_finite() && x_max.is_finite() {
-        // CB-1586: Pair each slope CI endpoint with its corresponding Passing-Bablok median
-        // intercept `a(b) = median(y - b*x)` rather than crossing independent corners.
-        let paired_band = if res.slope_ci.0.is_finite() && res.slope_ci.1.is_finite() {
-            let mut buf_lo: Vec<f64> = xs.iter().zip(ys.iter()).map(|(&xi, &yi)| yi - res.slope_ci.0 * xi).collect();
-            let mut buf_hi: Vec<f64> = xs.iter().zip(ys.iter()).map(|(&xi, &yi)| yi - res.slope_ci.1 * xi).collect();
-            let a_at_lo = median_unsorted(&mut buf_lo);
-            let a_at_hi = median_unsorted(&mut buf_hi);
-            (a_at_lo.is_finite() && a_at_hi.is_finite()).then_some((a_at_lo, a_at_hi))
-        } else {
-            None
-        };
         let n_pts = 65_usize;
         let mut pts = Vec::with_capacity(n_pts);
         for i in 0..n_pts {
             let t = (i as f64) / ((n_pts - 1) as f64);
             let xv = x_min + t * (x_max - x_min);
             let yv = res.intercept + res.slope * xv;
-            let (ci_lo, ci_hi) = if let Some((a_at_lo, a_at_hi)) = paired_band {
-                let y_lo_line = a_at_lo + res.slope_ci.0 * xv;
-                let y_hi_line = a_at_hi + res.slope_ci.1 * xv;
-                (Some(y_lo_line.min(y_hi_line)), Some(y_lo_line.max(y_hi_line)))
+            // Every line whose slope and intercept both lie in their intervals. Pairing each slope with
+            // its own median intercept looks tighter, but those lines all pass near the centre of the
+            // data, so that band ignores the uncertainty in level and misses the true line there.
+            let limits = [res.slope_ci.0, res.slope_ci.1, res.intercept_ci.0, res.intercept_ci.1];
+            let (ci_lo, ci_hi) = if limits.iter().all(|v| v.is_finite()) {
+                let corners = [res.intercept_ci.0, res.intercept_ci.1].map(|a| [res.slope_ci.0, res.slope_ci.1].map(|b| a + b * xv));
+                let lines = || corners.iter().flatten().copied().chain([yv]);
+                (Some(lines().fold(f64::INFINITY, f64::min)), Some(lines().fold(f64::NEG_INFINITY, f64::max)))
             } else {
                 (None, None)
             };

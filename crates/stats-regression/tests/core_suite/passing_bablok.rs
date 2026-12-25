@@ -255,3 +255,28 @@ fn passing_bablok_cusum_scale_invariance_generated_seq_accounting_and_checklist_
     let eq_metric = eq_item.diagnostic_metric.as_deref().expect("metric");
     assert!(!eq_metric.contains("intercept = 0.0000"), "small-scale intercept must not collapse to 0.0000: {eq_metric}");
 }
+
+#[test]
+fn confidence_band_contains_the_fitted_line_and_covers_the_true_line() {
+    let mut rng = DeterministicRng::from_seed(645);
+    let reps = 200;
+    let mut covered = [0_usize; 3];
+    for _ in 0..reps {
+        let truth: Vec<f64> = (0..50).map(|i| 10.0 + 90.0 * f64::from(i) / 49.0).collect();
+        let xs: Vec<f64> = truth.iter().map(|v| v + 3.0 * rng.standard_normal()).collect();
+        let ys: Vec<f64> = truth.iter().map(|v| v + 3.0 * rng.standard_normal()).collect();
+        let sheet = col_sheet_hint("pb-band", ColumnDesignHint::PairedRepeatedMeasures, &[("X", &xs), ("Y", &ys)]);
+        let result = run_kind(&sheet, AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 })).unwrap();
+        let points = &result.fitted_curves[0].points;
+        for p in points {
+            let (lo, hi) = (p.ci_lower.unwrap(), p.ci_upper.unwrap());
+            assert!(lo - 1e-9 <= p.y && p.y <= hi + 1e-9, "fitted {} outside its band {lo}..{hi} at x = {}", p.y, p.x);
+        }
+        for (slot, at) in covered.iter_mut().zip([30.0, 55.0, 80.0]) {
+            let p = points.iter().min_by(|a, b| (a.x - at).abs().total_cmp(&(b.x - at).abs())).unwrap();
+            // The true relation is Y = X.
+            *slot += usize::from(p.ci_lower.unwrap() <= p.x && p.x <= p.ci_upper.unwrap());
+        }
+    }
+    assert!(covered.iter().all(|&c| c * 100 >= 95 * reps), "95% band covered the true line in {covered:?} of {reps} samples");
+}

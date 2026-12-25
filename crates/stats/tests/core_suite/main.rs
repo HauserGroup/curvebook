@@ -17,6 +17,7 @@ mod descriptive_and_outliers;
 mod effect_size_cis;
 mod engine_smoke;
 mod exact_min_p;
+mod formula_interactions;
 mod lognormal_anova_kmeans_oracles;
 mod manova_cif_cmh_scheffe_oracles;
 mod multiplicity;

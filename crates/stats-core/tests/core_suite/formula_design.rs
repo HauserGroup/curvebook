@@ -1,5 +1,5 @@
 use curvebook_doc::{FormulaTerm, ModelFormulaSpec};
-use curvebook_math::linalg::solve_linear_least_squares;
+use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd};
 use curvebook_stats_core::formula_design::{CategoricalCoding, FormulaPredictorColumn, compile_formula_design};
 
 #[test]
@@ -80,4 +80,81 @@ fn interaction_without_continuous_main_effect_fits_separate_group_slopes() {
         assert_eq!(dm.matrix.ncols(), 6);
         assert_eq!(dm.numerical_rank().expect("rank"), 6);
     }
+}
+
+#[test]
+fn every_formula_spans_the_requested_model_without_redundant_columns() {
+    // oracle: exact linear-algebra identity: the model space is the column space of the over-complete design
+    // (all level indicators of every term), whose rank needs no coding rule.
+    let factor = |name: &str, n: usize| (0..n).map(|i| format!("{name}{i}")).collect::<Vec<_>>();
+    let levels = [factor("g", 2), factor("h", 3), factor("k", 2)];
+    let n = 48;
+    let codes: [Vec<usize>; 3] = [(0..n).map(|i| i % 2).collect(), (0..n).map(|i| (i / 2) % 3).collect(), (0..n).map(|i| (i / 6) % 2).collect()];
+    let x: Vec<f64> = (0..n).map(|i| ((i * i * 7 + 3 * i) % 31) as f64 / 10.0 - 1.4).collect();
+    let mut preds: Vec<FormulaPredictorColumn<'_>> =
+        levels.iter().zip(&codes).map(|(l, c)| FormulaPredictorColumn::Categorical { name: "f", levels: l, level_indices: c }).collect();
+    preds.push(FormulaPredictorColumn::Continuous { name: "x", values: &x });
+
+    let columns_of = |t: &FormulaTerm| match *t {
+        FormulaTerm::Main(a) => vec![a],
+        FormulaTerm::Interaction2(a, b) => vec![a, b],
+        FormulaTerm::Interaction3(a, b, c) => vec![a, b, c],
+        ref other => panic!("no columns for {other:?}"),
+    };
+    let candidates = [
+        FormulaTerm::Interaction3(0, 1, 3),
+        FormulaTerm::Interaction2(0, 1),
+        FormulaTerm::Interaction2(2, 0),
+        FormulaTerm::Interaction2(0, 3),
+        FormulaTerm::Interaction2(3, 1),
+        FormulaTerm::Main(0),
+        FormulaTerm::Main(1),
+        FormulaTerm::Main(2),
+        FormulaTerm::Main(3),
+        FormulaTerm::Interaction3(0, 1, 2),
+    ];
+    let (mut checked, mut refused) = (0, 0);
+    for mask in 1_u32..1 << candidates.len() {
+        let terms: Vec<FormulaTerm> = candidates.iter().enumerate().filter(|&(i, _)| mask & (1 << i) != 0).map(|(_, &t)| t).collect();
+        for (include_intercept, coding) in [
+            (true, CategoricalCoding::ReferenceFirst),
+            (true, CategoricalCoding::SumToZero),
+            (false, CategoricalCoding::ReferenceFirst),
+            (false, CategoricalCoding::ReferenceFirstNoInterceptFull),
+        ] {
+            // Without an intercept, `ReferenceFirst` leaves the constant to the Cox baseline hazard.
+            let constant_elsewhere = !include_intercept && coding == CategoricalCoding::ReferenceFirst;
+            let mut full: Vec<Vec<f64>> = if include_intercept || constant_elsewhere { vec![vec![1.0; n]] } else { Vec::new() };
+            for term in &terms {
+                let mut product = vec![vec![1.0; n]];
+                for c in columns_of(term) {
+                    let part: Vec<Vec<f64>> = match preds[c] {
+                        FormulaPredictorColumn::Continuous { values, .. } => vec![values.to_vec()],
+                        FormulaPredictorColumn::Categorical { levels, level_indices, .. } => {
+                            (0..levels.len()).map(|l| level_indices.iter().map(|&i| f64::from(u8::from(i == l))).collect()).collect()
+                        }
+                    };
+                    product = product.iter().flat_map(|a| part.iter().map(|b| a.iter().zip(b).map(|(u, v)| u * v).collect())).collect();
+                }
+                full.extend(product);
+            }
+            let overcomplete = DenseMatrix::from_fn(n, full.len(), |r, c| full[c][r]).unwrap();
+            let expected = svd(&overcomplete).unwrap().rank() - usize::from(constant_elsewhere);
+
+            let spec = ModelFormulaSpec { include_intercept, terms: terms.clone() };
+            match compile_formula_design(&preds, &spec, coding) {
+                Ok(design) => {
+                    let got = (design.matrix.ncols(), design.numerical_rank().unwrap());
+                    assert_eq!(got, (expected, expected), "(columns, rank) for {terms:?}, intercept {include_intercept}, {coding:?}");
+                    checked += 1;
+                }
+                // Three-factor interactions with only some of their margins are refused by design.
+                Err(_) => {
+                    assert!(terms.contains(&FormulaTerm::Interaction3(0, 1, 2)), "refused {terms:?}");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 2_000 && refused > 0, "checked {checked}, refused {refused}");
 }

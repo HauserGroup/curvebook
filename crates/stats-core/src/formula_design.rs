@@ -23,6 +23,10 @@ use curvebook_math::linalg::{DenseMatrix, svd};
 
 use crate::error::StatsError;
 
+mod plan;
+
+use plan::{TermCoding, plan_formula_terms};
+
 /// Maximum number of expanded design-matrix columns allowed by [`compile_formula_design`].
 pub const MAX_FORMULA_DESIGN_COLS: usize = 4_096;
 
@@ -159,146 +163,6 @@ fn has_fewer_than_two_levels(pred: &FormulaPredictorColumn<'_>) -> bool {
     matches!(pred, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() < 2)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Interaction2Plan {
-    Kronecker { full_a: bool, full_b: bool },
-    CellContrasts,
-    Empty,
-}
-
-fn plan_interaction2(
-    formula: &ModelFormulaSpec,
-    coding: CategoricalCoding,
-    a: usize,
-    b: usize,
-    pa: &FormulaPredictorColumn<'_>,
-    pb: &FormulaPredictorColumn<'_>,
-) -> Interaction2Plan {
-    let cat_a = is_categorical_pred(pa);
-    let cat_b = is_categorical_pred(pb);
-    let has_a = formula_has_main(formula, a);
-    let has_b = formula_has_main(formula, b);
-    match (cat_a, cat_b) {
-        (true, true) => {
-            if has_fewer_than_two_levels(pa) || has_fewer_than_two_levels(pb) {
-                return Interaction2Plan::Empty;
-            }
-            match (has_a, has_b) {
-                (true, true) => Interaction2Plan::Kronecker { full_a: false, full_b: false },
-                (true, false) => Interaction2Plan::Kronecker { full_a: true, full_b: false },
-                (false, true) => Interaction2Plan::Kronecker { full_a: false, full_b: true },
-                (false, false) => {
-                    if formula.include_intercept {
-                        Interaction2Plan::CellContrasts
-                    } else if coding == CategoricalCoding::ReferenceFirst {
-                        // Cox PH / ReferenceFirst without intercept keeps reference-cell contrasts
-                        // because the implicit baseline hazard absorbs the constant term.
-                        Interaction2Plan::Kronecker { full_a: false, full_b: false }
-                    } else {
-                        Interaction2Plan::Kronecker { full_a: true, full_b: true }
-                    }
-                }
-            }
-        }
-        // Wilkinson & Rogers (1973): when the continuous main effect is absent (e.g. `g + g:x`),
-        // expand the categorical factor with full level indicators so every group gets its own slope.
-        (true, false) => Interaction2Plan::Kronecker { full_a: !has_b, full_b: false },
-        (false, true) => Interaction2Plan::Kronecker { full_a: false, full_b: !has_a },
-        (false, false) => Interaction2Plan::Kronecker { full_a: false, full_b: false },
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Interaction3Plan {
-    Kronecker {
-        full_a: bool,
-        full_b: bool,
-        full_c: bool,
-    },
-    /// Two categorical factors collapsed to `k1*k2 - 1` cell contrasts crossed with one continuous column.
-    PairCellContrastsWithCont {
-        cat_first: usize,
-        cat_second: usize,
-        cont_idx: usize,
-    },
-    /// Three categorical factors with no lower-order terms under an intercept (`k1*k2*k3 - 1` cell contrasts).
-    TripleCellContrasts,
-    /// Interaction involving a constant (`< 2`-level) categorical factor produces zero columns.
-    Empty,
-}
-
-fn plan_interaction3(
-    formula: &ModelFormulaSpec,
-    coding: CategoricalCoding,
-    indices: [usize; 3],
-    preds: [&FormulaPredictorColumn<'_>; 3],
-) -> Result<Interaction3Plan, StatsError> {
-    let [a, b, c] = indices;
-    let is_cat = [is_categorical_pred(preds[0]), is_categorical_pred(preds[1]), is_categorical_pred(preds[2])];
-    match is_cat.iter().filter(|&&v| v).count() {
-        0 => Ok(Interaction3Plan::Kronecker { full_a: false, full_b: false, full_c: false }),
-        1 => Ok(Interaction3Plan::Kronecker {
-            full_a: is_cat[0] && !formula_has_int2(formula, b, c),
-            full_b: is_cat[1] && !formula_has_int2(formula, a, c),
-            full_c: is_cat[2] && !formula_has_int2(formula, a, b),
-        }),
-        2 => {
-            let cont_pos = is_cat.iter().position(|&v| !v).unwrap_or(2);
-            let cat_pos: [usize; 2] = match cont_pos {
-                0 => [1, 2],
-                1 => [0, 2],
-                _ => [0, 1],
-            };
-            let (u, v, w) = (indices[cat_pos[0]], indices[cat_pos[1]], indices[cont_pos]);
-            let (has_uw, has_vw) = (formula_has_int2(formula, u, w), formula_has_int2(formula, v, w));
-            let mut full = [false; 3];
-            match (has_uw, has_vw) {
-                (true, true) => Ok(Interaction3Plan::Kronecker { full_a: false, full_b: false, full_c: false }),
-                (true, false) => {
-                    full[cat_pos[0]] = true;
-                    Ok(Interaction3Plan::Kronecker { full_a: full[0], full_b: full[1], full_c: full[2] })
-                }
-                (false, true) => {
-                    full[cat_pos[1]] = true;
-                    Ok(Interaction3Plan::Kronecker { full_a: full[0], full_b: full[1], full_c: full[2] })
-                }
-                (false, false) => {
-                    if formula_has_main(formula, w) {
-                        Ok(Interaction3Plan::PairCellContrastsWithCont { cat_first: cat_pos[0], cat_second: cat_pos[1], cont_idx: cont_pos })
-                    } else {
-                        full[cat_pos[0]] = true;
-                        full[cat_pos[1]] = true;
-                        Ok(Interaction3Plan::Kronecker { full_a: full[0], full_b: full[1], full_c: full[2] })
-                    }
-                }
-            }
-        }
-        _ => {
-            if preds.iter().any(|p| has_fewer_than_two_levels(p)) {
-                return Ok(Interaction3Plan::Empty);
-            }
-            match (formula_has_int2(formula, a, b), formula_has_int2(formula, a, c), formula_has_int2(formula, b, c)) {
-                (true, true, true) => Ok(Interaction3Plan::Kronecker { full_a: false, full_b: false, full_c: false }),
-                (true, true, false) => Ok(Interaction3Plan::Kronecker { full_a: true, full_b: false, full_c: false }),
-                (true, false, true) => Ok(Interaction3Plan::Kronecker { full_a: false, full_b: true, full_c: false }),
-                (false, true, true) => Ok(Interaction3Plan::Kronecker { full_a: false, full_b: false, full_c: true }),
-                (false, false, false) if !formula_has_main(formula, a) && !formula_has_main(formula, b) && !formula_has_main(formula, c) => {
-                    if formula.include_intercept {
-                        Ok(Interaction3Plan::TripleCellContrasts)
-                    } else if coding == CategoricalCoding::ReferenceFirst {
-                        Ok(Interaction3Plan::Kronecker { full_a: false, full_b: false, full_c: false })
-                    } else {
-                        Ok(Interaction3Plan::Kronecker { full_a: true, full_b: true, full_c: true })
-                    }
-                }
-                _ => Err(StatsError::IncompatibleAnalysisSpec {
-                    expected: "lower-order two-way interaction terms when combining three categorical factors in a three-way interaction",
-                }),
-            }
-        }
-    }
-}
-
 fn reduce_cell_indicators_to_contrasts(full_cells: Vec<(String, Vec<f64>)>, coding: CategoricalCoding) -> Vec<(String, Vec<f64>)> {
     let m = full_cells.len();
     if m < 2 {
@@ -343,76 +207,31 @@ fn validate_formula_design_budget(
     let get_pred =
         |idx: usize| -> Result<&FormulaPredictorColumn<'_>, StatsError> { predictors.get(idx).ok_or(StatsError::MissingColumn { index: idx }) };
     let mut projected_cols = usize::from(formula.include_intercept);
-    let mut expanded_first_cat_full = false;
+    let plans = plan_formula_terms(predictors, formula, coding)?;
 
-    for &term in &formula.terms {
+    for (&term, plan) in formula.terms.iter().zip(&plans) {
         let term_cols = match term {
-            FormulaTerm::Main(c) => {
-                let p = get_pred(c)?;
-                let use_full = !formula.include_intercept
-                    && coding == CategoricalCoding::ReferenceFirstNoInterceptFull
-                    && !expanded_first_cat_full
-                    && matches!(p, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() >= 2);
-                if use_full {
-                    expanded_first_cat_full = true;
-                }
-                projected_single_column_count(p, use_full)
-            }
-
-            FormulaTerm::Interaction2(a, b) => {
-                if a == b {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
-                }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                match plan_interaction2(formula, coding, a, b, pa, pb) {
-                    Interaction2Plan::Kronecker { full_a, full_b } => {
-                        let ca = projected_single_column_count(pa, full_a);
-                        let cb = projected_single_column_count(pb, full_b);
-                        checked_mul_budget(ca, cb)?
+            FormulaTerm::Main(_) | FormulaTerm::Interaction2(..) | FormulaTerm::Interaction3(..) => match plan {
+                Some(TermCoding::Blocks(blocks)) => {
+                    let mut total = 0_usize;
+                    for block in blocks {
+                        let mut count = 1_usize;
+                        for &(c, full) in block {
+                            count = checked_mul_budget(count, projected_single_column_count(get_pred(c)?, full))?;
+                        }
+                        total = total.saturating_add(count);
                     }
-                    Interaction2Plan::CellContrasts => {
-                        let ca = projected_single_column_count(pa, true);
-                        let cb = projected_single_column_count(pb, true);
-                        let prod = checked_mul_budget(ca, cb)?;
-                        prod.saturating_sub(1)
-                    }
-                    Interaction2Plan::Empty => 0,
+                    total
                 }
-            }
-            FormulaTerm::Interaction3(a, b, c) => {
-                if a == b || a == c || b == c {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
+                Some(TermCoding::CellContrasts { factors, .. }) => {
+                    let mut cells = 1_usize;
+                    for &c in factors {
+                        cells = checked_mul_budget(cells, projected_single_column_count(get_pred(c)?, true))?;
+                    }
+                    cells.saturating_sub(1)
                 }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                let pc = get_pred(c)?;
-                match plan_interaction3(formula, coding, [a, b, c], [pa, pb, pc])? {
-                    Interaction3Plan::Kronecker { full_a, full_b, full_c } => {
-                        let ca = projected_single_column_count(pa, full_a);
-                        let cb = projected_single_column_count(pb, full_b);
-                        let cc = projected_single_column_count(pc, full_c);
-                        let cab = checked_mul_budget(ca, cb)?;
-                        checked_mul_budget(cab, cc)?
-                    }
-                    Interaction3Plan::PairCellContrastsWithCont { cat_first, cat_second, .. } => {
-                        let ps = [pa, pb, pc];
-                        let c1 = projected_single_column_count(ps[cat_first], true);
-                        let c2 = projected_single_column_count(ps[cat_second], true);
-                        let prod = checked_mul_budget(c1, c2)?;
-                        prod.saturating_sub(1)
-                    }
-                    Interaction3Plan::TripleCellContrasts => {
-                        let ca = projected_single_column_count(pa, true);
-                        let cb = projected_single_column_count(pb, true);
-                        let cc = projected_single_column_count(pc, true);
-                        let cab = checked_mul_budget(ca, cb)?;
-                        let prod = checked_mul_budget(cab, cc)?;
-                        prod.saturating_sub(1)
-                    }
-                    Interaction3Plan::Empty => 0,
-                }
-            }
+                None => 0,
+            },
             FormulaTerm::Power { column, degree } => {
                 if degree < 2 {
                     return Err(StatsError::InvalidParameter { name: "power_degree", value: f64::from(degree) });
@@ -544,6 +363,56 @@ fn kronecker_columns(left: &[(String, Vec<f64>)], right: &[(String, Vec<f64>)]) 
     Ok(out)
 }
 
+/// Crossed columns of the listed predictors (`true` = full level indicators), or none when any factor
+/// contributes no column. Checking first avoids building a large intermediate product for nothing.
+fn cross_columns(
+    predictors: &[FormulaPredictorColumn<'_>],
+    parts: &[(usize, bool)],
+    coding: CategoricalCoding,
+) -> Result<Vec<(String, Vec<f64>)>, StatsError> {
+    let mut encoded = Vec::with_capacity(parts.len());
+    for &(c, full) in parts {
+        let part = encode_single_column(predictors.get(c).ok_or(StatsError::MissingColumn { index: c })?, coding, full)?;
+        if part.is_empty() {
+            return Ok(Vec::new());
+        }
+        encoded.push(part);
+    }
+    let mut parts = encoded.into_iter();
+    let Some(mut product) = parts.next() else { return Ok(Vec::new()) };
+    for part in parts {
+        product = kronecker_columns(&product, &part)?;
+    }
+    Ok(product)
+}
+
+/// Build the design columns a planned term contributes.
+fn expand_term(
+    predictors: &[FormulaPredictorColumn<'_>],
+    plan: Option<&TermCoding>,
+    coding: CategoricalCoding,
+) -> Result<Vec<(String, Vec<f64>)>, StatsError> {
+    match plan {
+        None => Ok(Vec::new()),
+        Some(TermCoding::Blocks(blocks)) => {
+            let mut out = Vec::new();
+            for block in blocks {
+                out.extend(cross_columns(predictors, block, coding)?);
+            }
+            Ok(out)
+        }
+        Some(TermCoding::CellContrasts { factors, continuous }) => {
+            let cells: Vec<(usize, bool)> = factors.iter().map(|&c| (c, true)).collect();
+            let contrasts = reduce_cell_indicators_to_contrasts(cross_columns(predictors, &cells, coding)?, coding);
+            if continuous.is_empty() || contrasts.is_empty() {
+                return Ok(contrasts);
+            }
+            let slopes: Vec<(usize, bool)> = continuous.iter().map(|&c| (c, false)).collect();
+            kronecker_columns(&contrasts, &cross_columns(predictors, &slopes, coding)?)
+        }
+    }
+}
+
 type CompiledFormulaTerm = (String, Vec<(String, Vec<f64>)>);
 
 fn compile_positive_log_term(
@@ -601,85 +470,19 @@ pub fn compile_formula_design(
 
     let get_pred =
         |idx: usize| -> Result<&FormulaPredictorColumn<'_>, StatsError> { predictors.get(idx).ok_or(StatsError::MissingColumn { index: idx }) };
-    let mut expanded_first_cat_full = false;
+    let plans = plan_formula_terms(predictors, formula, coding)?;
 
-    for &term in &formula.terms {
+    for (&term, plan) in formula.terms.iter().zip(&plans) {
         let col_start = cols.len();
         let (term_name, expanded) = match term {
-            FormulaTerm::Main(c) => {
-                let p = get_pred(c)?;
-                let use_full = !formula.include_intercept
-                    && coding == CategoricalCoding::ReferenceFirstNoInterceptFull
-                    && !expanded_first_cat_full
-                    && matches!(p, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() >= 2);
-                if use_full {
-                    expanded_first_cat_full = true;
-                }
-                (p.name().to_owned(), encode_single_column(p, coding, use_full)?)
-            }
+            FormulaTerm::Main(c) => (get_pred(c)?.name().to_owned(), expand_term(predictors, plan.as_ref(), coding)?),
             FormulaTerm::Interaction2(a, b) => {
-                if a == b {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
-                }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                let expanded_i2 = match plan_interaction2(formula, coding, a, b, pa, pb) {
-                    Interaction2Plan::Kronecker { full_a, full_b } => {
-                        let ea = encode_single_column(pa, coding, full_a)?;
-                        let eb = encode_single_column(pb, coding, full_b)?;
-                        kronecker_columns(&ea, &eb)?
-                    }
-                    Interaction2Plan::CellContrasts => {
-                        let ea = encode_single_column(pa, coding, true)?;
-                        let eb = encode_single_column(pb, coding, true)?;
-                        reduce_cell_indicators_to_contrasts(kronecker_columns(&ea, &eb)?, coding)
-                    }
-                    Interaction2Plan::Empty => Vec::new(),
-                };
-                (format!("{} × {}", pa.name(), pb.name()), expanded_i2)
+                (format!("{} × {}", get_pred(a)?.name(), get_pred(b)?.name()), expand_term(predictors, plan.as_ref(), coding)?)
             }
-            FormulaTerm::Interaction3(a, b, c) => {
-                if a == b || a == c || b == c {
-                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
-                }
-                let pa = get_pred(a)?;
-                let pb = get_pred(b)?;
-                let pc = get_pred(c)?;
-                let expanded_i3 = match plan_interaction3(formula, coding, [a, b, c], [pa, pb, pc])? {
-                    Interaction3Plan::Kronecker { full_a, full_b, full_c } => {
-                        let ea = encode_single_column(pa, coding, full_a)?;
-                        let eb = encode_single_column(pb, coding, full_b)?;
-                        let ec = encode_single_column(pc, coding, full_c)?;
-                        if ea.is_empty() || eb.is_empty() || ec.is_empty() {
-                            Vec::new()
-                        } else {
-                            let eab = kronecker_columns(&ea, &eb)?;
-                            kronecker_columns(&eab, &ec)?
-                        }
-                    }
-                    Interaction3Plan::PairCellContrastsWithCont { cat_first, cat_second, cont_idx } => {
-                        let ps = [pa, pb, pc];
-                        let e1 = encode_single_column(ps[cat_first], coding, true)?;
-                        let e2 = encode_single_column(ps[cat_second], coding, true)?;
-                        let ec = encode_single_column(ps[cont_idx], coding, false)?;
-                        let pair_contrasts = reduce_cell_indicators_to_contrasts(kronecker_columns(&e1, &e2)?, coding);
-                        if pair_contrasts.is_empty() || ec.is_empty() { Vec::new() } else { kronecker_columns(&pair_contrasts, &ec)? }
-                    }
-                    Interaction3Plan::TripleCellContrasts => {
-                        let ea = encode_single_column(pa, coding, true)?;
-                        let eb = encode_single_column(pb, coding, true)?;
-                        let ec = encode_single_column(pc, coding, true)?;
-                        if ea.is_empty() || eb.is_empty() || ec.is_empty() {
-                            Vec::new()
-                        } else {
-                            let eab = kronecker_columns(&ea, &eb)?;
-                            reduce_cell_indicators_to_contrasts(kronecker_columns(&eab, &ec)?, coding)
-                        }
-                    }
-                    Interaction3Plan::Empty => Vec::new(),
-                };
-                (format!("{} × {} × {}", pa.name(), pb.name(), pc.name()), expanded_i3)
-            }
+            FormulaTerm::Interaction3(a, b, c) => (
+                format!("{} × {} × {}", get_pred(a)?.name(), get_pred(b)?.name(), get_pred(c)?.name()),
+                expand_term(predictors, plan.as_ref(), coding)?,
+            ),
             FormulaTerm::Power { column, degree } => {
                 if degree < 2 {
                     return Err(StatsError::InvalidParameter { name: "power_degree", value: f64::from(degree) });

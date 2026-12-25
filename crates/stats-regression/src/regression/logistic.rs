@@ -238,6 +238,17 @@ pub(super) fn uncenter_beta(beta_c: &[f64], means: &[f64], scales: &[f64], has_c
     beta
 }
 
+/// Outcome of one IRLS run.
+#[derive(Clone, Copy, Debug, Default)]
+struct LogisticIrlsStatus {
+    converged: bool,
+    cholesky_failed: bool,
+    /// The coefficients or the last step separate the outcomes (Albert & Anderson 1984). Under
+    /// quasi-complete separation often only the step does, because the other coefficients settle
+    /// at finite values.
+    separated: bool,
+}
+
 fn run_logistic_irls_solver(
     x: &DenseMatrix,
     y_binary: &[f64],
@@ -245,11 +256,12 @@ fn run_logistic_irls_solver(
     ridge: f64,
     penalize_from: usize,
     max_iters: usize,
-) -> Result<(bool, bool), StatsError> {
+) -> Result<LogisticIrlsStatus, StatsError> {
     let p = beta.len();
     let (mut ll_curr, mut probs, _) = eval_logistic_ll(x, y_binary, beta, ridge, penalize_from);
     let mut converged = false;
     let mut cholesky_failed = false;
+    let mut separated = false;
 
     for _iter in 0..max_iters {
         let ridge_opt = (ridge > 0.0).then_some((ridge, &*beta, penalize_from));
@@ -288,18 +300,17 @@ fn run_logistic_irls_solver(
             scale *= 0.5;
         }
         let has_intercept = penalize_from > 0;
-        if ridge <= 0.0
-            && (has_logistic_separation(x, y_binary, beta, has_intercept)
-                || has_logistic_separation(x, y_binary, &step, has_intercept)
-                || beta.iter().skip(penalize_from).any(|b| b.abs() > 25.0))
-        {
-            break;
+        if ridge <= 0.0 {
+            separated = has_logistic_separation(x, y_binary, beta, has_intercept) || has_logistic_separation(x, y_binary, &step, has_intercept);
+            if separated || beta.iter().skip(penalize_from).any(|b| b.abs() > 25.0) {
+                break;
+            }
         }
         if converged || !accepted {
             break;
         }
     }
-    Ok((converged, cholesky_failed))
+    Ok(LogisticIrlsStatus { converged, cholesky_failed, separated })
 }
 
 fn logistic_irls_loop(
@@ -316,17 +327,21 @@ fn logistic_irls_loop(
 
     // Phase 1: Pure unpenalized IRLS on affine-standardized coordinates so predictor unit
     // rescaling cannot trigger spurious separation or ridge bias on well-specified fits.
-    let (p1_converged, p1_chol_failed) = run_logistic_irls_solver(z_mat, y_binary, beta_z, 0.0, penalize_from, 60)?;
+    let p1 = run_logistic_irls_solver(z_mat, y_binary, beta_z, 0.0, penalize_from, 60)?;
     let (_, p1_probs, _) = eval_logistic_ll(z_mat, y_binary, beta_z, 0.0, penalize_from);
     // Only treat fitted probabilities as saturated separation when every event is near 1 AND
     // every non-event is near 0 (true perfect classification, not low/high base prevalence).
     let probs_saturated = p1_probs.iter().zip(y_binary.iter()).all(|(&pr, &yv)| if yv == 1.0 { pr > 1.0 - 1.0e-4 } else { pr < 1.0e-4 });
     let std_slope_diverged = beta_z.iter().skip(penalize_from).any(|b| b.abs() > 25.0);
-    let separated = p1_chol_failed || std_slope_diverged || probs_saturated || has_logistic_separation(z_mat, y_binary, beta_z, has_const_intercept);
+    let separated = p1.cholesky_failed
+        || p1.separated
+        || std_slope_diverged
+        || probs_saturated
+        || has_logistic_separation(z_mat, y_binary, beta_z, has_const_intercept);
 
     if !separated {
         let beta_p1 = uncenter_beta(beta_z, means, scales, has_const_intercept);
-        return Ok((beta_p1, p1_converged, false));
+        return Ok((beta_p1, p1.converged, false));
     }
 
     // Phase 2: Separation confirmed geometrically or by Fisher collapse — solve penalized IRLS

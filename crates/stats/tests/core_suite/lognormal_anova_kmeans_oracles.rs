@@ -1818,25 +1818,25 @@ fn formula_design_precheck_rejects_oversized_expansions_and_allows_exact_limit()
         assert_approx_eq(compiled_full.matrix.get(r, active_col).unwrap(), 1.0, 1e-12, 0.0, "4096-col active indicator");
     }
 
-    // 6. Exact-limit boundary: 5 rows x Interaction2(64, 64) = 4,096 columns succeeds cleanly.
+    // 6. Exact-limit boundary: 5 rows x 64 x 64 full level indicators = 4,096 columns succeeds cleanly.
     let levels_65: Vec<String> = (0..65).map(|i| format!("P{i}")).collect();
-    let idx_a = [0, 1, 2, 32, 64];
-    let idx_b = [1, 1, 64, 17, 64];
+    let levels_64 = &levels_65[..64];
+    let idx_a = [0, 1, 2, 32, 63];
+    let idx_b = [1, 0, 63, 17, 63];
     let compiled_i2 = compile_formula_design(
         &[
-            FormulaPredictorColumn::Categorical { name: "A", levels: &levels_65, level_indices: &idx_a },
-            FormulaPredictorColumn::Categorical { name: "B", levels: &levels_65, level_indices: &idx_b },
+            FormulaPredictorColumn::Categorical { name: "A", levels: levels_64, level_indices: &idx_a },
+            FormulaPredictorColumn::Categorical { name: "B", levels: levels_64, level_indices: &idx_b },
         ],
         &ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Interaction2(0, 1)] },
-        CategoricalCoding::ReferenceFirst,
+        CategoricalCoding::ReferenceFirstNoInterceptFull,
     )
     .unwrap();
     assert_eq!(compiled_i2.matrix.nrows(), 5);
     assert_eq!(compiled_i2.matrix.ncols(), MAX_FORMULA_DESIGN_COLS);
     for r in 0..5 {
         let row_sum: f64 = (0..MAX_FORMULA_DESIGN_COLS).map(|c| compiled_i2.matrix.get(r, c).unwrap()).sum();
-        let expected_sum = if idx_a[r] == 0 || idx_b[r] == 0 { 0.0 } else { 1.0 };
-        assert_approx_eq(row_sum, expected_sum, 1e-12, 0.0, "Interaction2(64,64) row sum");
+        assert_approx_eq(row_sum, 1.0, 1e-12, 0.0, "64 x 64 cell indicator row sum");
     }
 
     // 7. Interaction3 with an empty-contrast 3rd factor (64 x 64 x 0 over 100,000 rows) must short-circuit

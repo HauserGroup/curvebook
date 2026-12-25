@@ -1282,7 +1282,7 @@ fn regression_constant_y_weighted_oos_no_intercept_logistic_poisson_boundary_and
     assert!(oos_tab.footnotes.iter().any(|f| f.contains("MSE / w_new")));
 
     // 3. CB-1582 & CB-1586: Passing-Bablok preserves finite one-sided CI limits, never reports unbounded CIs as bias,
-    //    and computes paired-line confidence bands rather than crossing independent corners.
+    //    and its band spans all lines inside both parameter intervals (slope 0.9..1.2, intercept -4.5..2.5).
     let pb_tied = passing_bablok_regression(&[1.0, 1.0, 2.0, 3.0, 4.0], &[1.0, 1.1, 2.0, 3.0, 4.0], conf).unwrap();
     assert!((pb_tied.slope_ci.0 - 0.9).abs() < 1e-12, "finite lower slope bound 0.9 must be preserved, got {:?}", pb_tied.slope_ci);
     assert!(pb_tied.slope_ci.1.is_infinite() && pb_tied.slope_ci.1.is_sign_positive());
@@ -1296,8 +1296,8 @@ fn regression_constant_y_weighted_oos_no_intercept_logistic_poisson_boundary_and
     let sh_band = mv_num_sheet("pb-band", &[("X", &[10.0, 10.0, 20.0, 30.0, 40.0, 50.0]), ("Y", &[10.0, 11.0, 20.0, 31.0, 39.0, 51.0])]);
     let rs_band = run_kind(&sh_band, AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 })).unwrap();
     let mid_pt = rs_band.fitted_curves[0].points.iter().find(|pt| (pt.x - 30.0).abs() < 1e-9).expect("midpoint x=30");
-    assert_approx(mid_pt.ci_lower.unwrap(), 29.5, 1e-9, "PB paired-line band lower at x=30");
-    assert_approx(mid_pt.ci_upper.unwrap(), 31.5, 1e-9, "PB paired-line band upper at x=30");
+    assert_approx(mid_pt.ci_lower.unwrap(), -4.5 + 0.9 * 30.0, 1e-9, "PB band lower at x=30");
+    assert_approx(mid_pt.ci_upper.unwrap(), 2.5 + 1.2 * 30.0, 1e-9, "PB band upper at x=30");
 
     // 4. CB-1584: Logistic regression without intercept on X=1..6, Y=[0,0,0,1,1,1] converges to exact MLE (not separated).
     let x_noint = DenseMatrix::from_row_major(6, 1, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
@@ -1361,4 +1361,34 @@ fn regression_constant_y_weighted_oos_no_intercept_logistic_poisson_boundary_and
         assert_eq!(res_tab.rows[r][2], diag_tab.rows[r][2], "row {r} Pearson residual mismatch between residuals and diagnostics tabs");
         assert_eq!(res_tab.rows[r][3], diag_tab.rows[r][3], "row {r} Deviance residual mismatch between residuals and diagnostics tabs");
     }
+}
+
+#[test]
+fn quasi_separation_visible_only_in_the_step_direction_is_reported() {
+    // Every row of group A is an event while group B is mixed, so the group-A coefficient diverges
+    // (Albert & Anderson 1984). R `glm(y ~ 0 + a + b, binomial)` drives it past 20 with an SE near 8000.
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let y = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0];
+    let one_hot: Vec<f64> = (0..9).flat_map(|i| if i < 5 { [1.0, 0.0] } else { [0.0, 1.0] }).collect();
+    let fit = multiple_logistic_regression(&DenseMatrix::from_row_major(9, 2, one_hot).unwrap(), &y, &["A".into(), "B".into()], false, conf).unwrap();
+    assert!(fit.separation_detected && !fit.converged, "separation {} converged {}", fit.separation_detected, fit.converged);
+
+    // The same defect with an intercept: a covariate that overlaps within group B hides the separation from the coefficients.
+    let y2 = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+    let x2 = [-3.0, 2.0, 1.0, -2.0, 0.5, 1.0, 2.0, -1.0, -2.0, 0.0];
+    let rows: Vec<f64> = (0..10).flat_map(|i| [1.0, if i < 5 { 1.0 } else { 0.0 }, x2[i]]).collect();
+    let names = ["Intercept".to_owned(), "A".to_owned(), "X".to_owned()];
+    let fit = multiple_logistic_regression(&DenseMatrix::from_row_major(10, 3, rows).unwrap(), &y2, &names, false, conf).unwrap();
+    assert!(fit.separation_detected && !fit.converged, "separation {} converged {}", fit.separation_detected, fit.converged);
+}
+
+#[test]
+fn poisson_with_tiny_fitted_means_converges_when_the_maximum_exists() {
+    // Rows with positive counts already identify both coefficients, so the maximum is finite
+    // (Correia, Guimarães & Zylkin 2019, arXiv:1903.01633) however small the fitted means get.
+    let xs = [-30.0, -25.0, -20.0, -15.0, 0.0, 1.0, 2.0, 3.0];
+    let y = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 5.0, 12.0];
+    let x = DenseMatrix::from_row_major(8, 2, xs.iter().flat_map(|&v| [1.0, v]).collect()).unwrap();
+    let fit = multiple_poisson_regression(&x, &y, &["Intercept".into(), "x".into()], false, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(fit.converged);
 }
