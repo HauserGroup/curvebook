@@ -622,18 +622,27 @@ pub(super) fn legacy_limits_are_lower_first<'a>(columns: impl Iterator<Item = &'
     lower_first >= upper_first
 }
 
+/// Reorder summary subcolumns to CurveBook's `[Center, Lower, Upper]`.
+///
+/// Returns whether the file stores the upper limit first, so that titles kept outside the column can follow.
 pub(super) fn normalize_error_subcolumns(
     subcolumns: &mut Vec<Vec<Cell>>,
-    sub_titles: &mut [Option<String>],
+    sub_titles: &mut Vec<Option<String>>,
     meta: ErrorSubcolumnMeta,
     location: (&str, &str),
     warnings: &mut Vec<ImportWarning>,
-) {
+) -> bool {
     let (table_id, col_label) = location;
     if !meta.mode.is_pre_summarized() {
-        return;
+        return false;
     }
+    let s1 = sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref()));
+    let s2 = sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref()));
     let non_empty_count = subcolumns.len();
+    // `.pzfx` `upper-lower-limits` natively stores `[Center, Upper, Lower]`, unless the titles say otherwise.
+    let limits_upper_first = meta.mode == SubcolumnMode::UpperLowerLimits
+        && !meta.limits_lower_first
+        && !(s1 == Some(false) && (s2 == Some(true) || non_empty_count == 2));
     if meta.is_plus_minus && non_empty_count == 2 {
         if let Some(err_col) = subcolumns.get(1).cloned() {
             subcolumns.push(err_col);
@@ -642,43 +651,40 @@ pub(super) fn normalize_error_subcolumns(
             );
             warnings.push(ImportWarning::new(ImportWarningKind::CoercedValue, table_id, msg));
         }
-        return;
+        return limits_upper_first;
     }
     if non_empty_count == 2 && meta.mode.subcolumn_count() == 3 {
         if !meta.is_no_n {
             let msg = format!(
-                "table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; third subcolumn (N/limit) left empty",
-                meta.mode
+                "table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; {} left empty",
+                meta.mode,
+                if limits_upper_first { "lower limit" } else { "third subcolumn (N/limit)" }
             );
             warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, table_id, msg));
         }
-        return;
+        if !limits_upper_first {
+            return false;
+        }
+        let rows = subcolumns.get(1).map_or(0, Vec::len);
+        subcolumns.push(vec![Cell::empty(); rows]);
+        sub_titles.resize(sub_titles.len().max(3), None);
     }
-    if meta.mode == SubcolumnMode::UpperLowerLimits && subcolumns.len() >= 3 {
-        // `.pzfx` `upper-lower-limits` natively stores `[Center, Upper, Lower]`; CurveBook stores `[Mean, LowerLimit, UpperLimit]`.
-        let s1 = sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref()));
-        let s2 = sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref()));
-        if !meta.limits_lower_first && !(s1 == Some(false) && s2 == Some(true)) {
-            subcolumns.swap(1, 2);
-            if sub_titles.len() >= 3 {
-                sub_titles.swap(1, 2);
-            }
-        }
-    } else if meta.mode == SubcolumnMode::MeanLowHigh
-        && subcolumns.len() >= 3
-        && sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(true)
-        && sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(false)
-    {
-        subcolumns.swap(1, 2);
-        if sub_titles.len() >= 3 {
-            sub_titles.swap(1, 2);
-        }
+    let reorder_low_high = meta.mode == SubcolumnMode::MeanLowHigh && s1 == Some(true) && s2 == Some(false);
+    if !limits_upper_first && !reorder_low_high || subcolumns.len() < 3 {
+        return limits_upper_first;
+    }
+    subcolumns.swap(1, 2);
+    if sub_titles.len() >= 3 {
+        sub_titles.swap(1, 2);
+    }
+    if reorder_low_high {
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             table_id,
             format!("reordered asymmetric error subcolumns in table `{table_id}` column `{col_label}` to place Lower/-Error before Upper/+Error"),
         ));
     }
+    true
 }
 
 pub(super) fn warn_domain_and_non_numeric_anomalies(

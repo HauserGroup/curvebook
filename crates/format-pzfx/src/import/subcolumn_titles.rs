@@ -1,7 +1,7 @@
 //! `<SubColumnTitles>` parsing and assignment to table data sets, including the flattened layout
 //! written by older CurveBook releases.
 
-use curvebook_doc::{DataSetColumn, NestedTable, SubcolumnMode, TableArchetype};
+use curvebook_doc::{DataSetColumn, NestedTable, TableArchetype};
 use curvebook_format_core::error::ImportWarning;
 use curvebook_format_core::xml::XmlElement;
 
@@ -72,35 +72,30 @@ pub(super) fn build_optional_subcolumn_titles(sub_titles: &[Option<String>], exp
     (0..expected_subcols).map(|idx| sub_titles.get(idx).and_then(|o| o.clone()).unwrap_or_default()).collect()
 }
 
+/// `upper_limit_first` says, per Y column, whether the file stores the upper limit before the lower one.
 pub(super) fn apply_table_subcolumn_titles(
     arch: &mut TableArchetype,
     parsed_y: &[ParsedYColumn],
     sct: Option<&ParsedSubColumnTitles>,
-    limits_lower_first: bool,
+    upper_limit_first: &[bool],
 ) {
-    let swaps_limits = |mode: SubcolumnMode| mode == SubcolumnMode::UpperLowerLimits && !limits_lower_first;
-    match arch {
-        TableArchetype::Xy(t) => {
-            apply_dataset_subcolumn_titles(&mut t.data_sets, t.y_subcolumn_mode.subcolumn_count(), swaps_limits(t.y_subcolumn_mode), parsed_y, sct)
-        }
-        TableArchetype::Column(t) => {
-            apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), swaps_limits(t.subcolumn_mode), parsed_y, sct)
-        }
-        TableArchetype::Grouped(t) => {
-            apply_dataset_subcolumn_titles(&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), swaps_limits(t.subcolumn_mode), parsed_y, sct)
-        }
-        TableArchetype::Contingency(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, 1, false, parsed_y, sct),
-        TableArchetype::Survival(t) => apply_dataset_subcolumn_titles(&mut t.cohorts, 1, false, parsed_y, sct),
-        TableArchetype::PartsOfWhole(t) => apply_dataset_subcolumn_titles(&mut t.data_sets, 1, false, parsed_y, sct),
-        TableArchetype::MultipleVariables(_) => {}
-        TableArchetype::Nested(nested) => apply_nested_subcolumn_titles(nested, parsed_y, sct),
-    }
+    let (data_sets, expected_subcols, upper_limit_first) = match arch {
+        TableArchetype::Xy(t) => (&mut t.data_sets, t.y_subcolumn_mode.subcolumn_count(), upper_limit_first),
+        TableArchetype::Column(t) => (&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), upper_limit_first),
+        TableArchetype::Grouped(t) => (&mut t.data_sets, t.subcolumn_mode.subcolumn_count(), upper_limit_first),
+        TableArchetype::Contingency(t) => (&mut t.data_sets, 1, &[][..]),
+        TableArchetype::Survival(t) => (&mut t.cohorts, 1, &[][..]),
+        TableArchetype::PartsOfWhole(t) => (&mut t.data_sets, 1, &[][..]),
+        TableArchetype::MultipleVariables(_) => return,
+        TableArchetype::Nested(nested) => return apply_nested_subcolumn_titles(nested, parsed_y, sct),
+    };
+    apply_dataset_subcolumn_titles(data_sets, expected_subcols, upper_limit_first, parsed_y, sct);
 }
 
 fn apply_dataset_subcolumn_titles(
     data_sets: &mut [DataSetColumn],
     expected_subcols: usize,
-    swap_limits: bool,
+    upper_limit_first: &[bool],
     parsed_y: &[ParsedYColumn],
     sct: Option<&ParsedSubColumnTitles>,
 ) {
@@ -111,7 +106,7 @@ fn apply_dataset_subcolumn_titles(
         let mut resolved = vec![String::new(); expected_subcols];
         if let Some(spec) = sct {
             for (s_idx, slot) in resolved.iter_mut().enumerate() {
-                let wire_idx = if swap_limits {
+                let wire_idx = if upper_limit_first.get(c_idx) == Some(&true) {
                     match s_idx {
                         1 => 2,
                         2 => 1,

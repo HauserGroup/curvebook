@@ -22,14 +22,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use curvebook_doc::{
-    Cell, ConstantValue, DataSheet, DocError, FloatingNote, InfoSheet, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_SHEETS_PER_PROJECT, ProjectDocument,
-    RectPt, SheetId, SubcolumnMode, TableArchetype, TableFormatMetadata, TableKind, ValidationMode, VariableRole, XColumnMode, XTimeDisplayFormat,
-    default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
+    Cell, CellValue, ConstantValue, DataSheet, DocError, FloatingNote, InfoSheet, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_SHEETS_PER_PROJECT,
+    ProjectDocument, RectPt, SheetId, SubcolumnMode, TableArchetype, TableFormatMetadata, TableKind, ValidationMode, VariableRole, XColumnMode,
+    XTimeDisplayFormat, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
 };
 
 use super::export::{PZFX_ROOT_ELEMENT, is_legacy_curvebook_created_label};
 use super::richtext::{
-    attr_ci, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_plain_and_markup, pzfx_element_to_plain_text,
+    attr_ci, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup, pzfx_element_to_plain_and_markup,
+    pzfx_element_to_plain_text,
 };
 use curvebook_format_core::archive::{validate_archive_save_limits, validate_project_document_with_mode};
 use curvebook_format_core::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
@@ -48,7 +49,7 @@ mod summary_format;
 #[cfg(test)]
 mod tests;
 
-pub use sheet_id::{allocate_valid_unique_sheet_id, clamp_title};
+pub use sheet_id::{UnnamedConstantNames, allocate_valid_unique_sheet_id, clamp_title};
 
 use cell_parse::{
     CellParseOptions, DocImportContext, EvFormatRole, LoneCommaReading, NumericParseScope, SubcolumnNumericStats, TableNumericStatsView,
@@ -460,13 +461,15 @@ fn parse_info_element(
         explicit_decimal_comma: detect_decimal_separator_attr(info_el).or(doc_ctx.root_decimal_comma),
     };
     let mut constants: Vec<(String, ConstantValue, Option<String>)> = Vec::new();
-    let mut unnamed_idx = 0_usize;
-    for c_el in info_el.children_named("Constant") {
-        let name_raw = c_el
-            .first_child("Name")
+    let raw_name = |c_el: &XmlElement| {
+        c_el.first_child("Name")
             .map(|el| pzfx_element_to_plain_text(el).trim().to_owned())
             .or_else(|| c_el.attr("Name").map(|s| s.trim().to_owned()))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
+    let mut unnamed = UnnamedConstantNames::new(info_el.children_named("Constant").map(raw_name));
+    for c_el in info_el.children_named("Constant") {
+        let name_raw = raw_name(c_el);
         let (val_plain, val_markup) = match c_el.first_child("Value") {
             Some(el) => pzfx_element_to_plain_and_markup(el),
             None => {
@@ -484,7 +487,7 @@ fn parse_info_element(
             if val_trimmed.is_empty() && units.is_none() {
                 continue;
             }
-            let fallback = allocate_unnamed_constant_name(&constants, &mut unnamed_idx);
+            let fallback = unnamed.allocate();
             warnings.push(ImportWarning::new(
                 ImportWarningKind::MissingMetadata,
                 id.as_str(),
@@ -605,16 +608,6 @@ fn has_redundant_leading_zero(trimmed: &str) -> bool {
     bytes.first() == Some(&b'0') && bytes.get(1).is_some_and(u8::is_ascii_digit)
 }
 
-fn allocate_unnamed_constant_name(existing: &[(String, ConstantValue, Option<String>)], counter: &mut usize) -> String {
-    loop {
-        *counter = counter.saturating_add(1);
-        let candidate = format!("Constant {}", *counter);
-        if !existing.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(&candidate)) {
-            return candidate;
-        }
-    }
-}
-
 fn parse_mv_type_attr(y_el: &XmlElement) -> Option<VariableRole> {
     let raw = y_el.attr("MVType")?.trim();
     if raw.eq_ignore_ascii_case("categorical") {
@@ -695,9 +688,10 @@ fn parse_table_element(
     let limits_lower_first = doc_ctx.legacy_curvebook_layout && legacy_limits_are_lower_first(parsed_y.iter().map(|col| col.subcolumns.as_slice()));
     let y_err_meta =
         ErrorSubcolumnMeta { mode: subcolumn_mode, is_plus_minus: y_resolution.is_plus_minus, is_no_n: y_resolution.is_no_n, limits_lower_first };
-    for col in &mut parsed_y {
-        normalize_error_subcolumns(&mut col.subcolumns, &mut col.sub_titles, y_err_meta, (id.as_str(), &col.title), warnings);
-    }
+    let upper_limit_first: Vec<bool> = parsed_y
+        .iter_mut()
+        .map(|col| normalize_error_subcolumns(&mut col.subcolumns, &mut col.sub_titles, y_err_meta, (id.as_str(), &col.title), warnings))
+        .collect();
 
     let max_y_rows = parsed_y.iter().flat_map(|col| col.subcolumns.iter().map(Vec::len)).max().unwrap_or(0);
     let max_x_rows = parsed_x.cols.iter().map(Vec::len).max().unwrap_or(0);
@@ -756,7 +750,7 @@ fn parse_table_element(
     if let Some(spec) = subcol_titles_spec.as_mut().filter(|_| doc_ctx.legacy_curvebook_layout) {
         spec.unflatten_legacy(&arch);
     }
-    apply_table_subcolumn_titles(&mut arch, &parsed_y, subcol_titles_spec.as_ref(), limits_lower_first);
+    apply_table_subcolumn_titles(&mut arch, &parsed_y, subcol_titles_spec.as_ref(), &upper_limit_first);
     warn_domain_and_non_numeric_anomalies(id.as_str(), kind, &parsed_x.cols, &parsed_y, warnings);
 
     let format_metadata = build_pzfx_format_metadata(table_el, &parsed_x, &parsed_y, id.as_str(), row_count, warnings);
@@ -1020,6 +1014,11 @@ fn build_pzfx_format_metadata(
     (!meta.is_empty()).then_some(meta)
 }
 
+/// A finite number written exactly as CurveBook writes it, so reading it as a number loses nothing.
+fn canonical_number(raw: &str) -> Option<f64> {
+    raw.parse::<f64>().ok().filter(|v| v.is_finite() && v.to_string() == raw)
+}
+
 fn parse_x_advanced_time_display(
     table_el: &XmlElement,
     adv_el: &XmlElement,
@@ -1049,16 +1048,25 @@ fn parse_x_advanced_time_display(
     if formatted_labels.iter().all(|s| s.is_empty()) {
         formatted_labels.clear();
     }
-    let end_dates = raw_subs.next().and_then(|raw_col| {
-        let mut cells: Vec<Cell> = raw_col
-            .into_iter()
+    // Beside real dates, entries such as `9.10` are dates too; beside plain numbers they are numbers.
+    let first_is_numeric = !formatted_labels.is_empty() && formatted_labels.iter().all(|s| s.is_empty() || canonical_number(s).is_some());
+    let end_dates = adv_el.children_named("Subcolumn").nth(1).and_then(|sub_el| {
+        let sub_excluded = element_is_excluded(sub_el);
+        let mut cells: Vec<Cell> = sub_el
+            .children_named("d")
             .take(row_count)
-            .map(|raw| {
-                let s = clamp_title(raw.trim(), &format!("table `{table_id}` XAdvancedColumn"), warnings);
-                if s.is_empty() { Cell::empty() } else { Cell::text(s) }
+            .map(|d_el| {
+                let s = clamp_title(pzfx_element_to_markup(d_el).trim(), &format!("table `{table_id}` XAdvancedColumn"), warnings);
+                let number = canonical_number(&s).filter(|_| first_is_numeric);
+                let value = match number {
+                    Some(v) => CellValue::Number(v),
+                    None if s.is_empty() => CellValue::Empty,
+                    None => CellValue::Text(s),
+                };
+                Cell { value, excluded: sub_excluded || element_is_excluded(d_el) }
             })
             .collect();
-        if cells.iter().all(Cell::is_empty) {
+        if cells.iter().all(|c| c.is_empty() && !c.excluded) {
             return None;
         }
         cells.resize(row_count, Cell::empty());

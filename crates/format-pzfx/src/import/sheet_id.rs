@@ -237,3 +237,28 @@ pub fn clamp_title(raw: &str, source: &str, warnings: &mut Vec<ImportWarning>) -
     warnings.push(ImportWarning::new(ImportWarningKind::TruncatedTitle, source, format!("title exceeded {MAX_TITLE_BYTES} bytes and was truncated")));
     truncate_utf8_to_bytes(raw, MAX_TITLE_BYTES).to_owned()
 }
+
+/// Hands out `Constant N` names for unnamed info constants, skipping every name the sheet already uses.
+pub struct UnnamedConstantNames {
+    used: HashSet<String>,
+    last: usize,
+}
+
+impl UnnamedConstantNames {
+    /// Collect the names already used on one info sheet; blank names are ignored.
+    #[must_use]
+    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
+        let used = names.into_iter().map(|name| name.trim().to_ascii_lowercase()).filter(|name| name.starts_with("constant ")).collect();
+        Self { used, last: 0 }
+    }
+
+    /// Return the next free name.
+    pub fn allocate(&mut self) -> String {
+        loop {
+            self.last = self.last.saturating_add(1);
+            if !self.used.contains(&format!("constant {}", self.last)) {
+                return format!("Constant {}", self.last);
+            }
+        }
+    }
+}

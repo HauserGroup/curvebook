@@ -292,3 +292,145 @@ fn issue_644_archive_missing_x_dataset_never_invents_or_shifts_values() {
     let known = import(Some("y_errorbar"), b"1,0.1,10\n2,0.1,20\n");
     assert_eq!(x_y(&known), [(Some(1.0), Some(10.0)), (Some(2.0), Some(20.0))]);
 }
+
+fn pzfx_table(attrs: &str, body: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile PrismXMLVersion="5.00"><TableSequence/><Table ID="T0" {attrs}><Title>T</Title>{body}</Table></PrismFile>"#
+    )
+}
+
+#[test]
+fn issue_644_unnamed_constants_never_reuse_a_real_name() {
+    let names = |doc: &curvebook_doc::ProjectDocument| doc.info_sheets[0].constants.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile PrismXMLVersion="5.00"><Info ID="I0"><Title>Info</Title><Constant><Name></Name><Value>5</Value></Constant><Constant><Name>constant 1</Name><Value>7</Value></Constant><Constant><Name></Name><Value>9</Value></Constant></Info></PrismFile>"#;
+    assert_eq!(names(&import_pzfx_str(xml).unwrap().document), ["Constant 2", "constant 1", "Constant 3"]);
+
+    let zip = ExternalArchiveZipBuilder::new("Constants")
+        .info_sheet(
+            "info-1",
+            json!({ "uid": "info-1", "title": "Info", "constants": [
+                { "name": "", "value": "5" }, { "name": "constant 1", "value": "7" }, { "name": "", "value": "9" }
+            ] }),
+        )
+        .build();
+    assert_eq!(names(&import_prism_bytes(&zip).unwrap().document), ["Constant 2", "constant 1", "Constant 3"]);
+}
+
+#[test]
+fn issue_644_single_date_x_exports_to_archive_as_date() {
+    use curvebook_format::prism::export_prism_bytes;
+
+    let format_after_export = |x: [&str; 2]| {
+        let csv = format!("{},10\n{},20\n", x[0], x[1]);
+        let zip = ExternalArchiveZipBuilder::new("Dates")
+            .data_sheet_custom(
+                "d-1",
+                json!({ "uid": "d-1", "title": "Data", "table": {
+                    "uid": "t-1", "format": "xy", "dataFormat": "y_single", "xDataSet": "ds-x", "xDataSetFormat": "date", "dataSets": ["ds-y"]
+                } }),
+                Some(("t-1", csv.as_bytes())),
+            )
+            .json_entry("data/sets/ds-x.json", json!({ "title": "Day", "format": "date", "replicates": [{ "valueType": "date" }] }))
+            .json_entry("data/sets/ds-y.json", json!({ "title": "Y", "replicates": [{ "valueType": "real" }] }))
+            .build();
+        let exported = export_prism_bytes(&import_prism_bytes(&zip).unwrap().document).unwrap().bytes;
+        let archive = curvebook_format::ZipArchive::from_bytes(&exported).unwrap();
+        let format = archive
+            .iter()
+            .filter(|(name, _)| name.starts_with("data/sets/"))
+            .filter_map(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+            .find(|v| v["title"].to_string().contains("Day"))
+            .map(|v| (v["format"].as_str().unwrap().to_owned(), v["replicates"][0]["valueType"].as_str().unwrap().to_owned()));
+        let again = import_prism_bytes(&exported).unwrap().document;
+        let x0 = again.data_sheets[0].x_or_time_cell(0, 0).cloned();
+        (format, x0)
+    };
+    let (format, x0) = format_after_export(["2020-01-01", "2020-01-08"]);
+    assert_eq!(format, Some((String::from("date"), String::from("date"))));
+    assert_eq!(x0, Some(curvebook_doc::Cell::text("2020-01-01")));
+    // Elapsed values stay time spans, also beside a stray text entry.
+    assert_eq!(format_after_export(["01:00:00", "n/a"]).0.map(|f| f.0).as_deref(), Some("timeSpan"));
+}
+
+#[test]
+fn issue_644_limits_and_their_titles_stay_together() {
+    use curvebook_doc::{Cell, TableArchetype};
+
+    let import = |y_format: &str, titles: &str, column: &str| {
+        let body = format!(r#"{titles}<YColumn Subcolumns="3"><Title>A</Title>{column}</YColumn>"#);
+        let doc = import_pzfx_str(&pzfx_table(&format!(r#"TableType="OneWay" YFormat="{y_format}""#), &body)).unwrap().document;
+        let TableArchetype::Column(ref t) = doc.data_sheets[0].archetype else { panic!("expected Column") };
+        let col = &t.data_sets[0];
+        ((0..3).map(|s| col.cell(0, s).and_then(Cell::active_number)).collect::<Vec<_>>(), col.subcolumn_titles.clone())
+    };
+    let shared = |a: &str, b: &str| {
+        format!(
+            "<SubColumnTitles OwnSet=\"0\"><Subcolumn><d>Mid</d></Subcolumn><Subcolumn><d>{a}</d></Subcolumn><Subcolumn><d>{b}</d></Subcolumn></SubColumnTitles>"
+        )
+    };
+
+    // Only the upper limit is present: it must not land in the lower slot.
+    let (values, _) = import("upper-lower-limits", "", "<Subcolumn><d>50</d></Subcolumn><Subcolumn><d>62</d></Subcolumn>");
+    assert_eq!(values, [Some(50.0), None, Some(62.0)]);
+
+    // Inline titles say the values are already lower-first, so the shared titles must not be swapped either.
+    let lower_first =
+        "<Subcolumn><d>50</d></Subcolumn><Subcolumn><Title>Lower</Title><d>40</d></Subcolumn><Subcolumn><Title>Upper</Title><d>62</d></Subcolumn>";
+    let (values, titles) = import("upper-lower-limits", &shared("From", "To"), lower_first);
+    assert_eq!((values, titles), (vec![Some(50.0), Some(40.0), Some(62.0)], vec!["Mid".into(), "From".into(), "To".into()]));
+
+    // Without inline titles the file order is upper-first and both follow.
+    let plain = "<Subcolumn><d>50</d></Subcolumn><Subcolumn><d>62</d></Subcolumn><Subcolumn><d>40</d></Subcolumn>";
+    let (values, titles) = import("upper-lower-limits", &shared("To", "From"), plain);
+    assert_eq!((values, titles), (vec![Some(50.0), Some(40.0), Some(62.0)], vec!["Mid".into(), "From".into(), "To".into()]));
+
+    // Low/high columns reordered because of their inline titles take the shared titles along.
+    let upper_first =
+        "<Subcolumn><d>50</d></Subcolumn><Subcolumn><Title>Upper</Title><d>62</d></Subcolumn><Subcolumn><Title>Lower</Title><d>40</d></Subcolumn>";
+    let (values, titles) = import("low-high", &shared("To", "From"), upper_first);
+    assert_eq!((values, titles), (vec![Some(50.0), Some(40.0), Some(62.0)], vec!["Mid".into(), "From".into(), "To".into()]));
+}
+
+#[test]
+fn issue_644_second_x_column_keeps_numbers_and_exclusions_through_pzfx() {
+    use curvebook_doc::{Cell, CellValue};
+    use curvebook_format::pzfx::export_pzfx_bytes;
+
+    let second_column = |first: [&str; 2], second: [&str; 2]| {
+        let x = format!(
+            r#"<XColumn Subcolumns="1"><Title>Days</Title><Subcolumn><d>0</d><d>7</d></Subcolumn></XColumn><XAdvancedColumn Subcolumns="2"><Title>D</Title><Subcolumn><d>{}</d><d>{}</d></Subcolumn><Subcolumn><d Excluded="1">{}</d><d>{}</d></Subcolumn></XAdvancedColumn><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn>"#,
+            first[0], first[1], second[0], second[1]
+        );
+        let once = import_pzfx_str(&pzfx_table(r#"XFormat="startenddate" TableType="XY""#, &x)).unwrap().document;
+        let twice = import_pzfx_str(&String::from_utf8(export_pzfx_bytes(&once).unwrap().bytes).unwrap()).unwrap().document;
+        [once, twice].map(|doc| doc.data_sheets[0].format_metadata.as_ref().unwrap().x_error_cells.clone())
+    };
+    let excluded = |value: CellValue| Cell { value, excluded: true };
+    for cells in second_column(["0", "7"], ["0.5", "1.25"]) {
+        assert_eq!(cells, [excluded(CellValue::Number(0.5)), Cell::number(1.25)]);
+    }
+    // Beside real dates every entry stays exactly as written.
+    // The same holds when the start dates are blank.
+    for first in [["1-Jan-2020", "8-Jan-2020"], ["", ""]] {
+        for cells in second_column(first, ["2021", "9.5"]) {
+            assert_eq!(cells, [excluded(CellValue::Text("2021".into())), Cell::text("9.5")], "{first:?}");
+        }
+    }
+}
+
+#[test]
+fn issue_644_series_attribute_alone_warns_when_it_settles_grouped_cells() {
+    use curvebook_doc::Cell;
+
+    let import = |y1: &str| {
+        let body = format!(
+            r#"<XColumn Subcolumns="1"><Title>X</Title></XColumn><YColumn Subcolumns="1"><Title>A</Title><Subcolumn><d>51,024</d><d>{y1}</d></Subcolumn></YColumn>"#
+        );
+        let rep = import_pzfx_str(&pzfx_table(r#"TableType="XY" XFormat="series" StartAt="0.5" Interval="1""#, &body)).unwrap();
+        let curvebook_doc::TableArchetype::Xy(ref xy) = rep.document.data_sheets[0].archetype else { panic!("expected XY") };
+        (xy.data_sets[0].cell(0, 0).and_then(Cell::active_number), rep.warnings.iter().filter(|w| w.message.contains("thousands-grouped")).count())
+    };
+    assert_eq!(import("7"), (Some(51_024.0), 1));
+    // A dot decimal among the cells themselves is firm evidence.
+    assert_eq!(import("7.5"), (Some(51_024.0), 0));
+}

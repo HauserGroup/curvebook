@@ -24,7 +24,7 @@ use curvebook_format_core::import_common::{
     link_info_to_data_sheet,
 };
 use curvebook_format_core::zip::ZipIndex;
-use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
+use curvebook_format_pzfx::{UnnamedConstantNames, allocate_valid_unique_sheet_id, clamp_title};
 
 use super::MAX_PROJECT_CELLS;
 use super::legacy::accumulate_project_cells;
@@ -1047,7 +1047,7 @@ pub(super) fn import_external_info_sheets(
         let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
         let color_tag = attr.and_then(|a| a.highlight_color).or(info_meta.highlight_color);
-        let mut constants = Vec::with_capacity(info_meta.constants.len() + 1);
+        let mut constants: Vec<(String, ConstantValue, Option<String>)> = Vec::with_capacity(info_meta.constants.len() + 1);
 
         let has_exp_date_const = info_meta.constants.iter().any(|(k, _)| k.eq_ignore_ascii_case("Experiment Date"));
         if !has_exp_date_const && let Some(raw_date) = info_meta.experiment_date {
@@ -1058,16 +1058,10 @@ pub(super) fn import_external_info_sheets(
             constants.push((String::from("Experiment Date"), cval, None));
         }
 
-        let mut unnamed_idx = 0_usize;
+        let mut unnamed = UnnamedConstantNames::new(info_meta.constants.iter().map(|(name, _)| name.clone()));
         for (raw_name, raw_val) in info_meta.constants {
             let cname = if raw_name.trim().is_empty() {
-                let fallback = loop {
-                    unnamed_idx = unnamed_idx.saturating_add(1);
-                    let cand = format!("Constant {unnamed_idx}");
-                    if !constants.iter().any(|(n, _, _): &(String, ConstantValue, Option<String>)| n.eq_ignore_ascii_case(&cand)) {
-                        break cand;
-                    }
-                };
+                let fallback = unnamed.allocate();
                 warnings.push_with(|| {
                     ImportWarning::new(
                         ImportWarningKind::MissingMetadata,

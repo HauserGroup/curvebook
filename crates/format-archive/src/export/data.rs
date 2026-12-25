@@ -344,6 +344,12 @@ fn xy_exports_as_date_se(xy: &XyTable, format_metadata: Option<&TableFormatMetad
     has_calendar_x_labels(fm) && xy.x_cells.iter().filter_map(|r| r.first()).any(|c| matches!(c.value, CellValue::Text(_)))
 }
 
+/// Whether *X* holds only text, as calendar dates do; elapsed times are numbers.
+fn x_is_date_text(xy: &XyTable) -> bool {
+    let mut filled = xy.x_cells.iter().filter_map(|r| r.first()).filter(|c| !c.is_empty()).peekable();
+    filled.peek().is_some() && filled.all(|c| matches!(c.value, CellValue::Text(_)))
+}
+
 fn has_calendar_x_labels(fm: &TableFormatMetadata) -> bool {
     fm.x_time_display.as_ref().is_some_and(|td| td.is_calendar_date() && td.formatted_labels.iter().any(|s| !s.is_empty()))
 }
@@ -716,19 +722,20 @@ fn write_xy_x_dataset(
             let norm_units = normalize_datetime_unit(unit_label);
             let zero_date = format_metadata.and_then(|fm| fm.x_zero_date.as_deref());
             let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
+            let (format, value_type) = if x_is_date_text(xy) { ("date", "date") } else { ("timeSpan", "timespan") };
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
                 "uid": uid,
                 "fenID": fen,
-                "format": "timeSpan",
+                "format": format,
                 "attributes": ["DS_ATTR_X"],
                 "title": encode_rich_text_value(&xy.x_title),
                 "dateTimeConversion": build_datetime_conversion_json(norm_units, zero_date),
-                "replicates": [build_replicate_json("timespan", xy.x_display_decimals.map(|d| d.min(15)), row_count, &excl)]
+                "replicates": [build_replicate_json(value_type, xy.x_display_decimals.map(|d| d.min(15)), row_count, &excl)]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
-            Ok(ExportedXMeta { uid, format: "timeSpan", csv_width: 1 })
+            Ok(ExportedXMeta { uid, format, csv_width: 1 })
         }
         XColumnMode::Numbers { .. } | XColumnMode::DateOrElapsedTime { .. } => {
             let x_subs = xy.x_mode.subcolumn_count();

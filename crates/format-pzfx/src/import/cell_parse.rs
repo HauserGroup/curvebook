@@ -86,6 +86,8 @@ pub(super) struct DocImportContext {
 pub(super) struct DecimalEvidence {
     dot: usize,
     comma: usize,
+    /// Dots seen only in series attributes, which need not follow the separator of the cells.
+    attr_dot: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,10 +114,16 @@ impl DecimalEvidence {
     fn merge(&mut self, other: Self) {
         self.dot = self.dot.saturating_add(other.dot);
         self.comma = self.comma.saturating_add(other.comma);
+        self.attr_dot = self.attr_dot.saturating_add(other.attr_dot);
+    }
+
+    /// Read a lone `ddd,ddd` as thousands, flagged as a guess when only series attributes suggest it.
+    const fn thousands(self) -> AmbiguousCommaResolution {
+        AmbiguousCommaResolution::Thousands { warned_zero_context: self.dot == 0 }
     }
 
     const fn bias(self) -> EvidenceBias {
-        match (self.dot > 0, self.comma > 0) {
+        match (self.dot > 0 || self.attr_dot > 0, self.comma > 0) {
             (false, false) => EvidenceBias::None,
             (true, false) => EvidenceBias::Dot,
             (false, true) => EvidenceBias::Comma,
@@ -330,14 +338,14 @@ fn resolve_ambiguous_three_digit_comma(ctx: ColumnParseContext) -> AmbiguousComm
     for scope_ev in [ctx.col_ev, ctx.table_ev] {
         match scope_ev.bias() {
             EvidenceBias::Comma => return AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: false },
-            EvidenceBias::Dot => return AmbiguousCommaResolution::Thousands { warned_zero_context: false },
+            EvidenceBias::Dot => return scope_ev.thousands(),
             EvidenceBias::Conflicting => return AmbiguousCommaResolution::ConflictingKeepText,
             EvidenceBias::None => {}
         }
     }
     match ctx.doc_ev.bias() {
         EvidenceBias::Comma => return AmbiguousCommaResolution::Decimal { warned_via_decimals_attr: false },
-        EvidenceBias::Dot => return AmbiguousCommaResolution::Thousands { warned_zero_context: false },
+        EvidenceBias::Dot => return ctx.doc_ev.thousands(),
         // Values stored to three decimals look exactly like `ddd,ddd`, so the column settles it.
         EvidenceBias::Conflicting if ctx.col_decimals != Some(3) => return AmbiguousCommaResolution::ConflictingKeepText,
         EvidenceBias::Conflicting | EvidenceBias::None => {}
@@ -437,11 +445,13 @@ pub(super) fn collect_table_decimal_evidence(table_el: &XmlElement, kind: TableK
     let x_fmt = table_el.attr("XFormat").unwrap_or("").trim();
     if x_fmt.eq_ignore_ascii_case("series") || x_fmt.eq_ignore_ascii_case("start-step") || x_fmt.eq_ignore_ascii_case("sequence") {
         let x_el = table_el.first_child("XColumn");
+        let mut attr_ev = DecimalEvidence::default();
         for names in [&["StartAt", "X0", "Start"][..], &["Interval", "DeltaX", "Step"][..]] {
             if let Some(val) = table_attr_or_x_prop(table_el, x_el, names) {
-                ev.record(classify_pzfx_numeric_token(&val));
+                attr_ev.record(classify_pzfx_numeric_token(&val));
             }
         }
+        ev.merge(DecimalEvidence { dot: 0, comma: attr_ev.comma, attr_dot: attr_ev.dot });
     }
     if table_x_is_numeric_source(table_el, kind)
         && let Some(x_el) = table_el.first_child("XColumn").or_else(|| table_el.first_child("XAdvancedColumn"))
