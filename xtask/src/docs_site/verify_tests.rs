@@ -273,6 +273,10 @@ fn cb_1994_and_cb_1995_details_summary_raw_html_and_tex_symbol_enforcement() {
     // CB-1994: verify::check_unrendered_markup also rejects leaked escaped details/summary outside <code>/<pre>.
     assert!(super::check_unrendered_markup("page.html", "See &lt;details&gt; here").unwrap_err().contains("unrendered HTML tag"));
     assert!(super::check_unrendered_markup("page.html", "See &lt;/summary&gt; here").unwrap_err().contains("unrendered HTML tag"));
+    // Released manuals are frozen output of an older tool, so the rule applies only to the current manual.
+    assert!(super::check_unrendered_markup("latest/analyses/column.html", "&lt;details&gt;").is_err());
+    assert!(super::check_unrendered_markup("v0.3/analyses/column.html", "&lt;details&gt;").is_ok());
+    assert!(super::check_unrendered_markup("v0.3/analyses/column.html", "[!NOTE]").is_err());
 
     // CB-1995: \mid and \top render as Unicode symbols, while unknown TeX commands become errors.
     let math_ok =
