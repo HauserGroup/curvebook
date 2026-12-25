@@ -744,6 +744,17 @@ fn svg_resource_caps_stamp_dedup_and_crc32_collision_guard() {
     assert!(crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-0\"")) && crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-1\"")));
 }
 
+fn group_ids(svg: &str) -> Vec<&str> {
+    svg.split("<g id=\"").skip(1).filter_map(|chunk| chunk.split('"').next()).collect()
+}
+
+/// `true` when `svg` holds a semantic group `name` scoped as `cb-<12 hex>-<name>`.
+fn has_scoped_group(svg: &str, name: &str) -> bool {
+    group_ids(svg).iter().filter_map(|id| id.strip_prefix("cb-")).any(|rest| {
+        rest.split_at_checked(12).is_some_and(|(hex, tail)| hex.bytes().all(|b| b.is_ascii_hexdigit()) && tail.strip_prefix('-') == Some(name))
+    })
+}
+
 #[test]
 fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
     use std::collections::BTreeSet;
@@ -775,6 +786,7 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
 
     let make_scene = |sheet_id: &str, title: &str, color: Rgba8, clip: RectPt| {
         let mut s = ChartScene::new(sheet_id, title, 220.0, 140.0, Some(Rgba8::WHITE));
+        s.push_group("axes");
         s.primitives.push(ScenePrimitive::PushClip { rect: clip });
         s.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(RectPt::new(15.0, 15.0, 80.0, 50.0)),
@@ -785,6 +797,7 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
         s.primitives.push(ScenePrimitive::PopClip);
         let rgba = vec![color.r, color.g, color.b, 255, 255, 255, 255, 255, 0, 0, 0, 255, color.r, 0, color.b, 255];
         s.primitives.push(raster_prim("a1", (2, 2), rgba, RectPt::new(110.0, 20.0, 40.0, 40.0)));
+        s.pop_group();
         s
     };
 
@@ -796,11 +809,13 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
     validate_svg_structure(&svg1).expect("valid svg1");
     validate_svg_structure(&svg2).expect("valid svg2");
 
-    let defs_ids1: std::collections::BTreeSet<String> = extract_ids(&svg1).into_iter().filter(|id| id.starts_with("cb-")).collect();
-    let defs_ids2: std::collections::BTreeSet<String> = extract_ids(&svg2).into_iter().filter(|id| id.starts_with("cb-")).collect();
-    assert!(defs_ids1.len() >= 3 && defs_ids2.len() >= 3, "expected clip + image IDs in both documents");
-    assert!(defs_ids1.is_disjoint(&defs_ids2), "SVG <defs> element IDs must be disjoint across scenes: {defs_ids1:?} vs {defs_ids2:?}");
-    for (label, svg, ids) in [("svg1", &svg1, &defs_ids1), ("svg2", &svg2, &defs_ids2)] {
+    let ids1 = extract_ids(&svg1);
+    let ids2 = extract_ids(&svg2);
+    assert!(ids1.len() >= 4 && ids2.len() >= 4, "expected clip, image and group IDs in both documents");
+    // CB-2027: every ID, including semantic groups, must differ between figures on one page.
+    assert!(has_scoped_group(&svg1, "axes") && has_scoped_group(&svg2, "axes"));
+    assert!(ids1.is_disjoint(&ids2), "SVG element IDs must be disjoint across scenes: {ids1:?} vs {ids2:?}");
+    for (label, svg, ids) in [("svg1", &svg1, &ids1), ("svg2", &svg2, &ids2)] {
         for r in extract_refs(svg) {
             assert!(ids.contains(&r), "{label} dangling reference #{r} not in {ids:?}");
         }
@@ -952,13 +967,13 @@ fn xy_graph_with_fit_legend_and_error_bars_exports_semantic_svg_groups_and_uniqu
         let id = chunk.split('"').next().expect("closing quote");
         assert!(seen_ids.insert(id.to_owned()), "duplicate SVG id `{id}` in:\n{svg}");
     }
-    assert!(svg.contains("<g id=\"background\">"), "missing background group:\n{svg}");
-    assert!(svg.contains("<g id=\"axes\">"), "missing axes group:\n{svg}");
-    assert!(svg.contains("<g id=\"ticks\">"), "missing ticks group:\n{svg}");
-    assert!(svg.contains("<g id=\"titles\">"), "missing titles group:\n{svg}");
-    assert!(svg.contains("<g id=\"series-1"), "missing series group:\n{svg}");
-    assert!(svg.contains("<g id=\"error-bars\">"), "missing error-bars group:\n{svg}");
-    assert!(svg.contains("<g id=\"legend\">"), "missing legend group:\n{svg}");
+    assert!(has_scoped_group(&svg, "background"), "missing background group:\n{svg}");
+    assert!(has_scoped_group(&svg, "axes"), "missing axes group:\n{svg}");
+    assert!(has_scoped_group(&svg, "ticks"), "missing ticks group:\n{svg}");
+    assert!(has_scoped_group(&svg, "titles"), "missing titles group:\n{svg}");
+    assert!(group_ids(&svg).iter().any(|id| id.contains("-series-1")), "missing series group:\n{svg}");
+    assert!(has_scoped_group(&svg, "error-bars"), "missing error-bars group:\n{svg}");
+    assert!(has_scoped_group(&svg, "legend"), "missing legend group:\n{svg}");
 
     // Multi-panel layout must emit panel-1 / panel-2 groups and deduplicate repeated inner IDs.
     let mut layout_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
@@ -988,9 +1003,9 @@ fn xy_graph_with_fit_legend_and_error_bars_exports_semantic_svg_groups_and_uniqu
         let id = chunk.split('"').next().expect("closing quote");
         assert!(layout_ids.insert(id.to_owned()), "duplicate layout SVG id `{id}`");
     }
-    assert!(layout_svg.contains("<g id=\"panel-1\">"), "missing panel-1 group");
-    assert!(layout_svg.contains("<g id=\"panel-2\">"), "missing panel-2 group");
-    assert!(layout_svg.contains("<g id=\"axes\">") && layout_svg.contains("<g id=\"axes-2\">"), "expected deduplicated axes IDs across panels");
+    assert!(has_scoped_group(&layout_svg, "panel-1"), "missing panel-1 group");
+    assert!(has_scoped_group(&layout_svg, "panel-2"), "missing panel-2 group");
+    assert!(has_scoped_group(&layout_svg, "axes") && has_scoped_group(&layout_svg, "axes-2"), "expected deduplicated axes IDs across panels");
 }
 
 #[test]

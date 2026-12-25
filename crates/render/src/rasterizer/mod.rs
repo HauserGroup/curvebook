@@ -2,6 +2,7 @@
 
 mod image;
 mod mipmap;
+mod ortho_snap;
 mod session;
 mod supersample;
 #[cfg(test)]

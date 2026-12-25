@@ -548,7 +548,7 @@ pub fn commit_standard_inline_edit(app: &UiApp, ds: &DataSheet, target: GridInli
             }
             let mode = ds.column_parse_mode(coord.col);
             let mut parsed = parse_inline_cell_with_exclusion(app, &draft, mode);
-            if mode == curvebook_doc::CellParseMode::LiteralText
+            if mode != curvebook_doc::CellParseMode::Numeric
                 && cur_cell.is_some_and(|c| c.excluded)
                 && !matches!(parsed.value, serde_json::Value::Null)
             {

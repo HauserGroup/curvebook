@@ -392,9 +392,9 @@ fn r29_2_golden_dose_response_svg_unchanged_apart_from_labels() -> TestResult {
     }
     assert!(svg.contains("d=\"M56 216 H274\""), "expected compact X axis spine path in SVG:\n{svg}");
     assert!(svg.contains("d=\"M56 216 V32\""), "expected compact Y axis spine path in SVG:\n{svg}");
-    assert!(svg.contains("<g id=\"axes\">"), "expected semantic axes group in SVG");
-    assert!(svg.contains("<g id=\"ticks\">"), "expected semantic ticks group in SVG");
-    assert!(svg.contains("<g id=\"titles\">"), "expected semantic titles group in SVG");
+    assert!(svg.contains(&format!("<g id=\"cb-{hex_suffix}-axes\">")), "expected semantic axes group in SVG");
+    assert!(svg.contains(&format!("<g id=\"cb-{hex_suffix}-ticks\">")), "expected semantic ticks group in SVG");
+    assert!(svg.contains(&format!("<g id=\"cb-{hex_suffix}-titles\">")), "expected semantic titles group in SVG");
     let svg_repeat = render_svg(&scene, &SvgExportOptions::default()).map_err(|e| format!("repeat svg: {e}"))?;
     assert_eq!(sha256_bytes(svg.as_bytes()), sha256_bytes(svg_repeat.as_bytes()), "dose-response SVG must be byte-deterministic");
     Ok(())

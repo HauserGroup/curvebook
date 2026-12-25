@@ -881,7 +881,7 @@ pub(super) fn render_mv_formula_studio(
 
         render_mv_function_reference(ui, ds, state, ctx_in, meta);
     } else {
-        render_mv_role_and_levels_tab(ui, ds, mv, state, ctx_in, meta, intents);
+        render_mv_role_and_levels_tab(ui, ds, rcx.app.locale_preset.decimal_separator, state, ctx_in, meta, intents);
     }
 
     ui.add_space(tokens.metrics.space_lg);
@@ -915,12 +915,15 @@ pub(super) fn render_mv_formula_studio(
 fn render_mv_role_and_levels_tab(
     ui: &mut egui::Ui,
     ds: &DataSheet,
-    mv: &MultipleVariablesTable,
+    decimal_separator: char,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let curvebook_doc::TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return;
+    };
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let active_col = state.mv.selected_col;
@@ -957,7 +960,7 @@ fn render_mv_role_and_levels_tab(
         (Some(tr(locale, "studio.tip.mv_assign_role")), role_disabled_reason),
         role_enabled,
         |(_, role_slug)| {
-            intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "role": role_slug }));
+            intents.push_variable_role(&ds.id, active_col, role_slug, decimal_separator);
         },
     );
 

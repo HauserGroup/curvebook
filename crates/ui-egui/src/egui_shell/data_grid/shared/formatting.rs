@@ -258,7 +258,7 @@ pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &U
     if mode == CellParseMode::LiteralText {
         return ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false };
     }
-    if trimmed.starts_with('=') {
+    if mode == CellParseMode::Numeric && trimmed.starts_with('=') {
         return ParsedInlineCell { value: serde_json::Value::String(trimmed.to_owned()), excluded: false };
     }
     let preset = &app.locale_preset;
@@ -268,6 +268,9 @@ pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &U
         trimmed.replace(&preset.minus_sign, "-")
     };
     let cell = curvebook_doc::Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
+    if mode == CellParseMode::InferredText && (cell.excluded || !matches!(cell.value, curvebook_doc::CellValue::Number(_))) {
+        return ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false };
+    }
     match cell.value {
         curvebook_doc::CellValue::Empty => ParsedInlineCell { value: serde_json::Value::Null, excluded: cell.excluded },
         curvebook_doc::CellValue::Number(num) => ParsedInlineCell { value: json!(num), excluded: cell.excluded },

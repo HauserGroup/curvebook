@@ -768,6 +768,18 @@ impl PendingUiIntents {
         self.queue.push(UiIntent::EngineCommand { command_id: command_id.into(), params });
     }
 
+    /// Enqueue `table.setVariableRole` with the active locale's decimal separator, so text such as
+    /// `2,5` typed under a comma locale is re-read as 2.5 (`CB-1424`).
+    pub fn push_variable_role(&mut self, sheet_id: &SheetId, col: usize, role: &str, decimal_separator: char) {
+        self.push_exec(EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
+            sheet_id: sheet_id.as_str().to_owned(),
+            col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
+            title: None,
+            role: role.to_owned(),
+            decimal_separator: Some(decimal_separator.to_string()),
+        }));
+    }
+
     /// Enqueue a front-end `ui.*` / `app.*` shell command to execute once after layout settles.
     pub fn push_ui(&mut self, command_id: impl Into<String>, params: serde_json::Value) {
         self.queue.push(UiIntent::UiCommand { command_id: command_id.into(), params });

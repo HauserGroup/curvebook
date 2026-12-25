@@ -804,7 +804,7 @@ mod aud09_remediation_tests {
 
         use curvebook_doc::{TableKind, descriptor_by_ui_catalog_id};
 
-        use crate::dialogs_canvas::{ANALYSIS_CATALOG, curated_entry_ids_for_table_kind};
+        use crate::dialogs_canvas::{ANALYSIS_CATALOG, curated_entry_ids_for_table_kind, default_analysis_kind_for_table};
 
         // 1. Every catalog entry builds on ALL_ANALYSIS_DESCRIPTORS for identity, category, and coarse compatibility.
         for item in ANALYSIS_CATALOG {
@@ -815,7 +815,14 @@ mod aud09_remediation_tests {
             let default_kind = default_analysis_kind_for_id(item.id).expect("default kind for catalog entry");
             assert_eq!(default_kind.id(), item.kind_id, "kind_id mismatch for `{}`", item.id);
             for tk in TableKind::ALL {
-                assert_eq!(item.is_compatible_with(tk), default_kind.is_compatible_with(tk), "compatibility mismatch for `{}` on {tk:?}", item.id);
+                let table_kind_default = default_analysis_kind_for_table(item.id, Some(tk)).expect("table default for catalog entry");
+                assert_eq!(table_kind_default.id(), item.kind_id, "table default kind_id mismatch for `{}` on {tk:?}", item.id);
+                assert_eq!(
+                    item.is_compatible_with(tk),
+                    table_kind_default.is_compatible_with(tk),
+                    "compatibility mismatch for `{}` on {tk:?}",
+                    item.id
+                );
             }
         }
 

@@ -48,13 +48,7 @@ fn studio_trigger_shell(
     let m = tokens.metrics;
     let width = ui.available_width().max(110.0);
     let height = m.min_hit_target_pt;
-    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
-    let row_top = ui.cursor().top();
-    if !spec.open && (row_top >= vis_clip.bottom() || row_top + height <= vis_clip.top()) {
-        let (_, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-        return (resp, false);
-    }
-
+    // Measure the label before the off-screen exit so a wrapped row keeps one height while scrolling.
     let clean_label = spec.label.trim_end_matches([':', '：', ' ']);
     let combined_label = format!("{clean_label}: {}", spec.value_text);
     let has_label = !clean_label.is_empty();
@@ -66,6 +60,12 @@ fn studio_trigger_shell(
     } else {
         (None, false, height)
     };
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if !spec.open && (row_top >= vis_clip.bottom() || row_top + row_h <= vis_clip.top()) {
+        let (_, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+        return (resp, false);
+    }
 
     let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
     let trigger_rect = if has_label {
@@ -699,4 +699,46 @@ pub(in crate::egui_shell::trailing_studio) fn studio_axis_spinner_row(
         },
         on_commit,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapped_dropdown_row_keeps_its_height_when_scrolled_off_screen() {
+        let tokens = Tokens::default();
+        let spec = StudioTriggerShellSpec {
+            id_salt: "test",
+            widget_id: "test.wrapped",
+            label: "Outline thickness",
+            value_text: "Solid",
+            is_mixed: false,
+            tooltip: "",
+            swatch: SwatchPreview::None,
+            open: false,
+            enabled: true,
+            disabled_reason: None,
+            command_id: None,
+        };
+        let height_at = |top: f32| {
+            let ctx = egui::Context::default();
+            let mut meta = FrameInspectMeta::default();
+            let mut height = 0.0;
+            let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(220.0, 120.0));
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let row = egui::Rect::from_min_size(Pos2::new(0.0, top), Vec2::new(220.0, 200.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
+                    let start = ui.cursor().top();
+                    let _ = studio_trigger_shell(ui, &tokens, &mut meta, &spec);
+                    height = ui.min_rect().bottom() - start;
+                });
+            })
+            .drop_without_applying_deltas();
+            height
+        };
+        let on_screen = height_at(10.0);
+        assert!(on_screen > tokens.metrics.min_hit_target_pt, "label must wrap for this test, got {on_screen}");
+        assert!((height_at(400.0) - on_screen).abs() < 0.01);
+    }
 }

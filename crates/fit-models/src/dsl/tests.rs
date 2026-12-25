@@ -261,3 +261,24 @@ fn dsl_diagnostics_report_duplicate_definitions_and_unknown_fn_or_ident_hints() 
     }
     assert!(fit_err.to_string().contains("equation compile error at line 2, column 5"));
 }
+
+#[test]
+fn parse_errors_report_the_column_within_the_whole_line() {
+    let position = |src: &str| match CompiledDslModel::compile("m", src).unwrap_err() {
+        crate::error::FitError::DslCompileError { line, column, .. } => (line, column),
+        other => panic!("{other:?}"),
+    };
+    // An unclosed parenthesis is reported where it opens.
+    assert_eq!(position("Y = Bottom + (Top - Bottom"), (1, 14));
+    assert_eq!(position("Y = Top +"), (1, 10));
+    assert_eq!(position("Y = Top + )"), (1, 11));
+    assert_eq!(position("Y = Top $ 2").1, 9);
+}
+
+#[test]
+fn name_suggestions_do_not_depend_on_hash_order() {
+    let messages: BTreeSet<String> =
+        (0..32).map(|_| CompiledDslModel::compile("m", "[Transforms]\nZ = X * K3\n[Model]\nY = K1*X + K2").unwrap_err().to_string()).collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages.iter().all(|m| m.contains("K1")), "{messages:?}");
+}

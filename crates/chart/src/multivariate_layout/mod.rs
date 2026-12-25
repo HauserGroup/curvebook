@@ -6,6 +6,7 @@ mod diagnostics;
 mod layout_sheet;
 mod layout_vocab;
 mod multivariate;
+mod panel_order;
 mod protrusions;
 mod shared_legend;
 
@@ -17,6 +18,7 @@ pub(crate) use layout_sheet::compile_layout_scene_with_typography;
 pub use layout_sheet::{
     MAX_LAYOUT_PRIMITIVES, ResolvedLayoutPanelMetrics, compile_layout_scene, resolve_layout_panel_metrics, rotated_cropped_aabb_pt,
 };
+pub use panel_order::layout_panel_badges;
 
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::survival_cat::{draw_empty_open_frame, draw_graph_annotations};

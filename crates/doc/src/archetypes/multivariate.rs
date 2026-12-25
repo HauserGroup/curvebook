@@ -187,14 +187,14 @@ impl VariableColumn {
     /// Re-parse [`CellValue::Text`] cells that contain valid finite numbers (or inline `*`-excluded
     /// finite numbers such as `"45.6*"` / `"*12.5"`) into [`CellValue::Number`] while preserving
     /// existing `excluded` flags and leaving non-numeric text (`"Na"`, `"NA"`, `"*tag"`, free-form
-    /// notes) untouched (`R36.8`).
-    pub fn reparse_numeric_text_cells(&mut self) -> usize {
+    /// notes) untouched (`R36.8`). The separators are those of the locale the text was typed in.
+    pub fn reparse_numeric_text_cells(&mut self, decimal_separator: char, thousands_separator: Option<char>) -> usize {
         let mut converted = 0usize;
         for cell in &mut self.cells {
             let CellValue::Text(raw) = &cell.value else {
                 continue;
             };
-            if let Some((num, starred)) = crate::cell::parse_numeric_text_cell(raw) {
+            if let Some((num, starred)) = crate::cell::parse_numeric_text_cell(raw, decimal_separator, thousands_separator) {
                 cell.value = CellValue::Number(num);
                 cell.excluded |= starred;
                 converted += 1;

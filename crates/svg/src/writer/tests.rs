@@ -364,8 +364,10 @@ fn unclosed_push_group_and_extra_pop_group_emit_well_formed_svg() {
 
     let svg = render_svg(&scene, &SvgExportOptions::default()).expect("render svg");
     validate_svg_structure(&svg).expect("auto-closed groups must be valid XML");
-    assert!(svg.contains("<g id=\"outer\">"));
-    assert!(svg.contains("<g id=\"outer-2\">"));
+    let ids: Vec<&str> = svg.split("<g id=\"").skip(1).filter_map(|chunk| chunk.split('"').next()).collect();
+    assert_eq!(ids.len(), 2, "{svg}");
+    assert!(ids[0].starts_with("cb-") && ids[0].ends_with("-outer"), "{ids:?}");
+    assert_eq!(ids[1], format!("{}-2", ids[0]));
 }
 
 #[test]

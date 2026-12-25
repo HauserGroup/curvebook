@@ -1,7 +1,7 @@
 //! Legend entry merging (`merge`: scatter + fit curve + CI band -> one composite swatch),
 //! cross-panel deduplication (`unique`), and shared page-level legend layout/rendering (`F2.8`, `F6.4`).
 
-use curvebook_doc::{ProjectDocument, SharedLegendPosition, SharedLegendSpec, SheetId};
+use curvebook_doc::{ProjectDocument, SharedLegendPosition, SharedLegendSpec};
 use curvebook_palette::{FillPattern, Rgba8};
 use curvebook_text::{ExportTypography, RichText, measure_text_pt_with_typography, parse_markup};
 
@@ -179,11 +179,22 @@ pub struct PreparedSharedLegend {
     pub box_h_pt: f64,
 }
 
-fn parse_legend_rich(raw: &str, doc: &ProjectDocument, info_id: Option<&SheetId>) -> RichText {
-    let expanded = resolve_template_hooks_with_info(raw, doc, info_id);
-    if expanded.contains(['<', '\\', '^', '_', '*', '&', '$']) { parse_markup(&expanded) } else { RichText::plain(&expanded) }
+fn parse_legend_rich(label: &str) -> RichText {
+    if label.contains(['<', '\\', '^', '_', '*', '&', '$']) { parse_markup(label) } else { RichText::plain(label) }
 }
 
+/// Largest column count whose shared-legend grid stays within `avail_w` (at least one).
+fn fitting_cols(avail_w: f64, item_w: f64) -> usize {
+    let inner_avail = (avail_w - SHARED_LEGEND_PAD_PT * 2.0).max(item_w);
+    ((inner_avail + SHARED_LEGEND_COL_GAP_PT) / (item_w + SHARED_LEGEND_COL_GAP_PT)).floor().max(1.0) as usize
+}
+
+/// Merge, measure, and lay out page-level legend entries.
+///
+/// Entry labels must already have their template hooks expanded against their own panel's info
+/// sheet, because entries from different panels merge by label. A side-docked or free legend uses
+/// one column until `max_height_hint_pt` is exceeded, then as many as it needs within
+/// `max_width_hint_pt`.
 #[doc(hidden)]
 pub fn prepare_shared_legend(
     spec: &SharedLegendSpec,
@@ -191,6 +202,7 @@ pub fn prepare_shared_legend(
     doc: &ProjectDocument,
     style: &ResolvedFigureStyle,
     max_width_hint_pt: Option<f64>,
+    max_height_hint_pt: Option<f64>,
     typography: &ExportTypography,
 ) -> Option<PreparedSharedLegend> {
     if !spec.enabled || entries.is_empty() {
@@ -200,7 +212,7 @@ pub fn prepare_shared_legend(
     let prepared_entries: Vec<(LegendEntry, RichText)> = merged
         .into_iter()
         .filter_map(|e| {
-            let rich = parse_legend_rich(&e.label, doc, None);
+            let rich = parse_legend_rich(&e.label);
             (!rich.plain_text().trim().is_empty()).then_some((e, rich))
         })
         .collect();
@@ -229,13 +241,11 @@ pub fn prepare_shared_legend(
 
     let cols = if is_horizontal {
         let cap = spec.max_cols.map_or(n, |c| usize::from(c).max(1)).min(n).max(1);
-        if let Some(avail_w) = max_width_hint_pt {
-            let inner_avail = (avail_w - SHARED_LEGEND_PAD_PT * 2.0).max(item_w);
-            let fit_cols = ((inner_avail + SHARED_LEGEND_COL_GAP_PT) / (item_w + SHARED_LEGEND_COL_GAP_PT)).floor().max(1.0) as usize;
-            fit_cols.min(cap).max(1)
-        } else {
-            cap
-        }
+        max_width_hint_pt.map_or(cap, |avail_w| fitting_cols(avail_w, item_w).min(cap).max(1))
+    } else if let Some(avail_h) = max_height_hint_pt {
+        let max_rows = ((avail_h - SHARED_LEGEND_PAD_PT * 2.0 - title_h_pt + 1e-6) / row_h_pt).floor().max(1.0) as usize;
+        let cap = max_width_hint_pt.map_or(n, |avail_w| fitting_cols(avail_w, item_w)).min(n);
+        n.div_ceil(max_rows).min(cap).max(1)
     } else {
         1
     };
@@ -256,6 +266,22 @@ pub fn prepare_shared_legend(
         box_w_pt,
         box_h_pt,
     })
+}
+
+impl PreparedSharedLegend {
+    /// Number of entries that are not fully visible when drawn in a box of `width` x `height` points.
+    #[must_use]
+    pub fn hidden_entry_count(&self, width: f64, height: f64) -> usize {
+        const TOL_PT: f64 = 0.5;
+        (0..self.entries.len())
+            .filter(|idx| {
+                let (row, col) = (idx / self.cols.max(1), idx % self.cols.max(1));
+                let right = SHARED_LEGEND_PAD_PT + (col as f64) * (self.col_w_pt + SHARED_LEGEND_COL_GAP_PT) + self.col_w_pt;
+                let bottom = SHARED_LEGEND_PAD_PT + self.title_h_pt + ((row + 1) as f64) * self.row_h_pt;
+                right > width + TOL_PT || bottom > height + TOL_PT
+            })
+            .count()
+    }
 }
 
 #[doc(hidden)]

@@ -978,3 +978,23 @@ fn exported_figures_resolve_file_name_hooks_from_the_open_project() {
     let svg = export(&mut s, "after.svg");
     assert!(svg.contains("assay_7") && !svg.contains("{{file:"), "file name missing from the exported figure");
 }
+
+#[test]
+fn palette_change_recolours_series_even_when_the_patch_also_sets_point_overrides() {
+    let recoloured = |with_overrides: bool| {
+        let mut session =
+            session_with("Palette", vec![xy_sheet("d", "D", "X", &[1.0, 2.0, 3.0], &[("S1", &[1.0, 2.0, 3.0]), ("S2", &[2.0, 3.0, 4.0])])]);
+        ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d", "title": "G" }));
+        let before = gs(&session, "g").spec.series[0].gdo.clone();
+        let mut patch = json!({ "sheet_id": "g", "palette": "PaulTolMuted" });
+        if with_overrides {
+            patch["point_overrides"] = json!([{ "series_index": 0, "point_index": 1, "size_pt": 9.0 }]);
+        }
+        ok_cmd(&mut session, "graph.setSpec", patch);
+        let after = &gs(&session, "g").spec;
+        assert_eq!(after.point_overrides.len(), usize::from(with_overrides));
+        assert_ne!(after.series[0].gdo, before, "with_overrides={with_overrides}");
+        after.series.iter().map(|s| s.gdo.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(recoloured(true), recoloured(false));
+}

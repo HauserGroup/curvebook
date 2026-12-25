@@ -164,16 +164,23 @@ impl<'a> Parser<'a> {
         match op {
             ParseOp::UnaryPlus => Ok(()),
             ParseOp::Unary(uop) => {
-                let rhs = self
-                    .vals
-                    .pop()
-                    .ok_or_else(|| ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")))?;
+                let rhs = self.vals.pop().ok_or_else(|| {
+                    ParseError::new(
+                        self.line,
+                        self.eof_span().start.saturating_add(1),
+                        DslDiagnostic::new(self.eof_span(), "Unexpected end of expression"),
+                    )
+                })?;
                 self.vals.push(Expr::Unary { op: uop, rhs: Box::new(rhs) });
                 Ok(())
             }
             ParseOp::Binary(bop) => {
                 let (Some(rhs), Some(lhs)) = (self.vals.pop(), self.vals.pop()) else {
-                    return Err(ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")));
+                    return Err(ParseError::new(
+                        self.line,
+                        self.eof_span().start.saturating_add(1),
+                        DslDiagnostic::new(self.eof_span(), "Unexpected end of expression"),
+                    ));
                 };
                 self.vals.push(Expr::Binary { op: bop, lhs: Box::new(lhs), rhs: Box::new(rhs) });
                 Ok(())
@@ -504,7 +511,11 @@ impl<'a> Parser<'a> {
 
     fn parse(mut self) -> Result<Expr, ParseError> {
         if self.tokens.is_empty() {
-            return Err(ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")));
+            return Err(ParseError::new(
+                self.line,
+                self.eof_span().start.saturating_add(1),
+                DslDiagnostic::new(self.eof_span(), "Unexpected end of expression"),
+            ));
         }
         let mut expect_prefix = true;
         while self.pos < self.tokens.len() {
@@ -530,7 +541,7 @@ impl<'a> Parser<'a> {
                     _ => {}
                 }
             }
-            return Err(ParseError::new(self.line, 1, diag));
+            return Err(ParseError::new(self.line, self.eof_span().start.saturating_add(1), diag));
         }
         while let Some(op) = self.pop_op() {
             self.apply_op(op)?;
@@ -540,7 +551,11 @@ impl<'a> Parser<'a> {
         {
             Ok(expr)
         } else {
-            Err(ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")))
+            Err(ParseError::new(
+                self.line,
+                self.eof_span().start.saturating_add(1),
+                DslDiagnostic::new(self.eof_span(), "Unexpected end of expression"),
+            ))
         }
     }
 }
@@ -551,7 +566,11 @@ pub(crate) fn parse_expr_collecting_locs(
     col_offset: usize,
     ident_locs: Option<&mut HashMap<String, (usize, usize)>>,
 ) -> Result<Expr, FitError> {
-    let tokens = tokenize_with_diagnostic(input, line).map_err(|diag| diag.into_fit_error(line, diag.primary_span.start.saturating_add(1)))?;
+    // `input` starts at `col_offset` within its line, so shift reported positions back onto the line.
+    let tokens = tokenize_with_diagnostic(input, line).map_err(|diag| {
+        let diag = diag.offset_by(col_offset);
+        diag.into_fit_error(line, diag.primary_span.start.saturating_add(1))
+    })?;
     if let Some(locs) = ident_locs {
         for (idx, tok) in tokens.iter().enumerate() {
             if tok.kind == TokenKind::Ident
@@ -565,7 +584,10 @@ pub(crate) fn parse_expr_collecting_locs(
             }
         }
     }
-    Parser::new(&tokens, line, input.len()).parse().map_err(ParseError::into_fit_error)
+    Parser::new(&tokens, line, input.len()).parse().map_err(|err| {
+        ParseError { line: err.line, column: err.column.saturating_add(col_offset), diagnostic: err.diagnostic.offset_by(col_offset) }
+            .into_fit_error()
+    })
 }
 
 pub(in crate::dsl) fn parse_expr_with_diagnostic(input: &str, line: usize) -> Result<(Expr, Vec<Token>), DslDiagnostic> {

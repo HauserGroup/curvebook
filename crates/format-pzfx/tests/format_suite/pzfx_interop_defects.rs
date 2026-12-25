@@ -516,3 +516,30 @@ fn pzfx_script_numbers_ambiguous_commas_table_subcol_swap_large_roundtrip_prefli
     assert_eq!(re_ex.data_sets[0].cells[0][0], Cell::excluded_text("5*"));
     assert_eq!(re_ex.data_sets[0].cells[1][0], Cell::excluded_number(7.5));
 }
+
+#[test]
+fn single_replicate_parts_of_whole_and_unbalanced_nested_tables_import_without_false_warnings() {
+    let xml = PzfxXmlBuilder::new()
+        .table(Tbl::new("pow", "PartsOfWhole").y_format("replicates").replicates(1).y_col(&[("Subcolumns", "1")], Some("Share"), &[&["1", "2"]]))
+        .table(
+            Tbl::new("nested", "Nested")
+                .y_format("replicates")
+                .replicates(3)
+                .y_col(&[("Subcolumns", "3")], Some("Ctrl"), &[&["1", "2"], &["2", "3"], &["3", "4"]])
+                .y_col(&[("Subcolumns", "2")], Some("Drug"), &[&["4", "5"], &["5", "6"]]),
+        )
+        .build();
+    let report = import_pzfx_str(&xml).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue), "{:?}", report.warnings);
+
+    // More subcolumns than the table declares is still a contradiction worth reporting.
+    let contradicting = PzfxXmlBuilder::new()
+        .table(Tbl::new("nested", "Nested").y_format("replicates").replicates(1).y_col(
+            &[("Subcolumns", "2")],
+            Some("Drug"),
+            &[&["4", "5"], &["5", "6"]],
+        ))
+        .build();
+    let report = import_pzfx_str(&contradicting).unwrap();
+    assert!(report.warnings.iter().any(|w| w.message.contains("contradicts")), "{:?}", report.warnings);
+}

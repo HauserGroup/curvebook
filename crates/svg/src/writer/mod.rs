@@ -897,7 +897,8 @@ fn render_svg_core(
             }
             ScenePrimitive::PopClip => pop_svg_frame(&mut ctx, |f| matches!(f, SvgGroupFrame::Clip(_))),
             ScenePrimitive::PushGroup { id } => {
-                let unique_id = unique_group_id(&mut ctx.used_group_ids, id);
+                let scoped = format!("{}-{}", ctx.id_prefix, sanitize_svg_id(id));
+                let unique_id = unique_group_id(&mut ctx.used_group_ids, &scoped);
                 ctx.push_indent(0);
                 let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
                 ctx.push_newline();

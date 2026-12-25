@@ -120,8 +120,16 @@ pub(super) fn compute_column_bands(bounds: &[RectPt]) -> Vec<usize> {
     col_indices
 }
 
+/// Series label with its template hooks expanded against the graph's own info sheet (`F6.4`, `CB-2019`).
+fn resolve_series_vocab_label(doc: &ProjectDocument, gs: &GraphSheet, series: &SeriesSpec) -> Option<String> {
+    let label = resolve_series_trimmed_label(doc, series)?;
+    let expanded = crate::scales::resolve_template_hooks(&label, doc, Some(&gs.spec.primary_source_sheet_id));
+    let trimmed = expanded.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 /// Resolve a series's trimmed, case-sensitive label (`legend_label` if set, else dataset column title; `F6.4`).
-pub(super) fn resolve_series_trimmed_label(doc: &ProjectDocument, series: &SeriesSpec) -> Option<String> {
+fn resolve_series_trimmed_label(doc: &ProjectDocument, series: &SeriesSpec) -> Option<String> {
     if let Some(custom) = series.legend_label.as_deref() {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
@@ -160,7 +168,7 @@ pub(super) fn build_layout_visual_vocabulary(
         let Some(meta) = metas.get(idx) else { continue };
         let Some(gs) = doc.graph_sheet(meta.graph_sheet_id) else { continue };
         for series in &gs.spec.series {
-            let Some(label) = resolve_series_trimmed_label(doc, series) else { continue };
+            let Some(label) = resolve_series_vocab_label(doc, gs, series) else { continue };
             if let std::collections::hash_map::Entry::Vacant(e) = vocab.entry(label) {
                 e.insert((palette.color_at(next_slot), default_marker_shape(next_slot)));
                 next_slot = next_slot.saturating_add(1);
@@ -176,7 +184,7 @@ pub(super) fn apply_layout_visual_vocabulary(gs: &GraphSheet, doc: &ProjectDocum
     let mut effective = gs.clone();
     let graph_palette = effective.spec.palette;
     for (s_idx, series) in effective.spec.series.iter_mut().enumerate() {
-        let Some(label) = resolve_series_trimmed_label(doc, series) else { continue };
+        let Some(label) = resolve_series_vocab_label(doc, gs, series) else { continue };
         let Some(&(vocab_color, vocab_shape)) = vocab.get(&label) else { continue };
         let is_default_color = series
             .palette_slot

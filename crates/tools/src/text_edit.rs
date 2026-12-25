@@ -365,7 +365,7 @@ impl InlineTextSession {
                     style.color = Some(rgba);
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.insertion_style(sel_a));
                 style.color = Some(rgba);
                 self.pending_style = Some(style);
             }
@@ -379,7 +379,7 @@ impl InlineTextSession {
                     style.font_family = fam.clone();
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.insertion_style(sel_a));
                 style.font_family = fam;
                 self.pending_style = Some(style);
             }
@@ -393,7 +393,7 @@ impl InlineTextSession {
                     style.scale = next_base * script_scale(style.script);
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.insertion_style(sel_a));
                 style.scale = next_base * script_scale(style.script);
                 self.pending_style = Some(style);
             }
@@ -408,7 +408,7 @@ impl InlineTextSession {
                     style.scale = (next_pt / base_pt).clamp_or_lo(0.25, 4.0) * factor;
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.insertion_style(sel_a));
                 let factor = script_scale(style.script);
                 let cur_base = if style.scale.is_finite() && style.scale > 0.0 { style.scale / factor } else { 1.0 };
                 let cur_pt = (base_pt * cur_base).clamp_or_lo(4.0, 96.0);
@@ -428,7 +428,7 @@ impl InlineTextSession {
             if let Some(pending) = &self.pending_style {
                 return pending.has_toggle(toggle);
             }
-            return self.buffer.style_at(a).has_toggle(toggle);
+            return self.buffer.insertion_style(a).has_toggle(toggle);
         }
         self.buffer.range_has_style(a..b, toggle)
     }
@@ -443,7 +443,7 @@ impl InlineTextSession {
             self.sync_from_buffer();
             active
         } else {
-            let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(a));
+            let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.insertion_style(a));
             let turn_on = !style.has_toggle(toggle);
             style.apply_toggle(toggle, turn_on);
             self.pending_style = Some(style);

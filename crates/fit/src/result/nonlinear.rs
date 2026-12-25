@@ -521,9 +521,9 @@ fn populate_nonlinear_result_sheet(
         } else {
             result.checklist.push(ChecklistItem {
                 assumption: "Fit quality".to_owned(),
-                status: ChecklistStatus::Pass,
-                diagnostic_metric: Some("Pass".to_owned()),
-                explanation: "All configured automated fit-quality flag rules passed.".to_owned(),
+                status: ChecklistStatus::Info,
+                diagnostic_metric: Some("No rule triggered".to_owned()),
+                explanation: "None of the configured fit-quality rules flagged this fit.".to_owned(),
                 remediation: None,
             });
         }

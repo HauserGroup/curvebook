@@ -153,6 +153,16 @@ impl DslDiagnostic {
         self
     }
 
+    /// Shift the primary and secondary spans forward by `byte_offset`.
+    #[must_use]
+    pub fn offset_by(mut self, byte_offset: usize) -> Self {
+        self.primary_span = self.primary_span.offset_by(byte_offset);
+        if let Some((span, _)) = &mut self.secondary_span {
+            *span = span.offset_by(byte_offset);
+        }
+        self
+    }
+
     /// Construct a duplicate parameter or variable definition diagnostic pairing the offending
     /// redefinition span with the prior definition span.
     #[must_use]

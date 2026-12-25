@@ -1130,7 +1130,7 @@ fn reciprocal_major_minor(seg: &ResolvedSegment, target_major: usize, warnings: 
     }
 
     if selected.len() < 3 {
-        let (lin_majors, _, _) = compute_safe_linear_ticks(a_lo, a_hi, None, max_ticks, false, warnings);
+        let (lin_majors, _, _) = compute_safe_linear_ticks(a_lo, a_hi, None, max_ticks, seg.legacy_v1_axis_mode, warnings);
         for cand in lin_majors {
             if selected.len() >= MAX_TICKS_PER_SEGMENT {
                 break;

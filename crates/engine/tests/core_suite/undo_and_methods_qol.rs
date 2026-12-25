@@ -933,6 +933,8 @@ fn run_blocked_and_singular_reml_surface_in_methods_report() {
     let rep_rb = generate_methods_report(session.document(), &SheetId::new("r-rb"), ReportFormat::PlainText).unwrap();
     assert!(rep_rb.contains("Run-blocked unit of assignment"), "missing run-blocked checklist in report:\n{rep_rb}");
     assert!(rep_rb.contains("Day 1, Day 2, Day 3"), "missing contributing runs in report:\n{rep_rb}");
+    assert!(rep_rb.contains("compared each condition only with the reference condition"), "{rep_rb}");
+    assert!(!rep_rb.contains("across all pairs"), "run-blocked contrasts are not all-pairs:\n{rep_rb}");
 
     let rep_nt = generate_methods_report(session.document(), &SheetId::new("r-nt"), ReportFormat::PlainText).unwrap();
     assert!(rep_nt.contains("[WARN] REML convergence and variance boundaries"), "missing singular REML warn in report:\n{rep_nt}");

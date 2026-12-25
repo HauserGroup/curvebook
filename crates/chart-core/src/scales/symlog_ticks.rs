@@ -70,7 +70,7 @@ pub(super) fn symlog_or_asinh_major_minor(
     }
 
     if in_small_core {
-        let (majors, step, _) = compute_safe_linear_ticks(lo, hi, None, target_major, false, warnings);
+        let (majors, step, _) = compute_safe_linear_ticks(lo, hi, None, target_major, seg.legacy_v1_axis_mode, warnings);
         let minors = compute_linear_minors(lo, hi, &majors, step, seg.minor_ticks_per_interval);
         return (majors, minors, Some(step));
     }
@@ -107,7 +107,7 @@ pub(super) fn symlog_or_asinh_major_minor(
     }
 
     if majors.len() < 2 {
-        let (lin_maj, lin_step, _) = compute_safe_linear_ticks(lo, hi, None, 4, false, warnings);
+        let (lin_maj, lin_step, _) = compute_safe_linear_ticks(lo, hi, None, 4, seg.legacy_v1_axis_mode, warnings);
         if lin_maj.len() >= 2 {
             return (lin_maj, Vec::new(), Some(lin_step));
         }
@@ -301,5 +301,35 @@ mod tests {
             assert!((2e-4 - 1e-15..=1e6 + 1e-6).contains(&t), "symlog tick {t:e} lies outside [2e-4, 1e6]");
             assert_ne!(t, 0.0, "symlog tick must not include 0 when domain starts at 2e-4");
         }
+    }
+
+    #[test]
+    fn legacy_symlog_axes_keep_coarse_linear_fallback_ticks() {
+        // CB-1416: linear fallbacks refined the step even for `LegacyV1` axes.
+        let ticks = |scale, lo: f64, hi: f64, legacy| {
+            let seg = ResolvedSegment {
+                segment_index: 0,
+                scale,
+                domain_min: lo,
+                domain_max: hi,
+                length_fraction: 1.0,
+                span_start_pt: 200.0,
+                span_end_pt: 20.0,
+                major_tick_interval: None,
+                minor_ticks_per_interval: 0,
+                auto_log_minor_ticks: true,
+                legacy_v1_axis_mode: legacy,
+            };
+            compute_segment_tick_values(&seg, None, true, &mut Vec::new()).0
+        };
+        let linear = |lo, hi, legacy| ticks(AxisScale::Linear, lo, hi, legacy);
+        let symlog = |lo, hi, legacy| ticks(AxisScale::Symlog10 { linthresh: 100.0 }, lo, hi, legacy);
+        let mut saw_difference = false;
+        for (lo, hi) in [(0.0, 15.0), (-15.0, 15.0), (0.0, 30.0), (0.0, 50.0), (-5.0, 25.0), (0.0, 70.0)] {
+            assert_eq!(symlog(lo, hi, true), linear(lo, hi, true), "legacy [{lo}, {hi}]");
+            assert_eq!(symlog(lo, hi, false), linear(lo, hi, false), "unified [{lo}, {hi}]");
+            saw_difference |= symlog(lo, hi, true) != symlog(lo, hi, false);
+        }
+        assert!(saw_difference, "expected a domain where legacy and unified ticks differ");
     }
 }

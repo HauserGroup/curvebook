@@ -1,6 +1,6 @@
 use curvebook_doc::{
-    Cell, CellValue, ChecklistStatus, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind, PValueFormat,
-    PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, SurvivalStatus, VariableRole,
+    Cell, CellValue, ChecklistStatus, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, ObservationAccounting, ObservationAccountingKind,
+    PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, SurvivalStatus, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 
@@ -670,7 +670,9 @@ pub(super) fn append_km_endpoint_comparisons(
         .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
     let mut mr_rows = 0_usize;
 
-    let pw_adj_hdr = curvebook_stats_core::multiplicity::adjusted_p_column_header(Some(multiplicity.method), multiplicity.method.is_fdr());
+    // CB-1427: name the procedure that runs on log-rank P values, not the requested one.
+    let executed_mult = MultiplicitySpec { method: executed_survival_multiplicity_method(multiplicity), ..multiplicity.clone() };
+    let pw_adj_hdr = curvebook_stats_core::multiplicity::adjusted_p_column_header(Some(executed_mult.method), executed_mult.method.is_fdr());
     let mut pw_headers = vec![
         String::from("Chi-square"),
         String::from("Raw P"),
@@ -689,6 +691,7 @@ pub(super) fn append_km_endpoint_comparisons(
     let mut pw_rows = 0_usize;
     let mut pw_non_estimable = Vec::new();
     let mut pw_notes = Vec::new();
+    let mut pw_families: Vec<(Option<&str>, usize)> = Vec::new();
 
     let mult_family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(multiplicity)?;
     if multi_status {
@@ -800,6 +803,7 @@ pub(super) fn append_km_endpoint_comparisons(
                 }
                 _ => std::borrow::Cow::Borrowed(multiplicity),
             };
+            let non_estimable_before = pw_non_estimable.len();
             let (added, note) = append_survival_pairwise_rows(
                 out,
                 &mut pw_tab,
@@ -807,6 +811,10 @@ pub(super) fn append_km_endpoint_comparisons(
                 &KmPairwiseEndpoint { indices: &ep_indices, km_results: &ep_km, sorted_cohorts: &ep_sorted, mult: &ep_mult, fmt },
             )?;
             pw_rows += added;
+            let estimable = added.saturating_sub(pw_non_estimable.len() - non_estimable_before);
+            if estimable > 0 {
+                pw_families.push((ep_title.as_deref(), estimable));
+            }
             if let Some(n) = note {
                 pw_notes.push(n);
             }
@@ -842,13 +850,16 @@ pub(super) fn append_km_endpoint_comparisons(
         out.tabs.push(mr_tab.build());
     }
     if pw_rows > 0 {
-        pw_tab.push_footnote(curvebook_stats_core::multiplicity::format_sp8_6_family_footnote(
-            multiplicity,
-            pw_rows,
-            confidence,
-            true,
-            Some(curvebook_doc::IntervalCoverage::Marginal),
-        ));
+        for (title, m) in pw_families {
+            let footnote = curvebook_stats_core::multiplicity::format_sp8_6_family_footnote(
+                &executed_mult,
+                m,
+                confidence,
+                true,
+                Some(curvebook_doc::IntervalCoverage::Marginal),
+            );
+            pw_tab.push_footnote(title.map_or_else(|| footnote.clone(), |t| format!("{t}: {footnote}")));
+        }
         if !pw_non_estimable.is_empty() {
             pw_tab.push_footnote(format!(
                 "Pairwise log-rank comparisons unavailable and excluded from multiplicity adjustment for {} due to zero observed events.",
@@ -867,6 +878,43 @@ pub(super) fn append_km_endpoint_comparisons(
         out.tabs.push(pw_tab.build());
     }
     Ok(())
+}
+
+/// Multiplicity method executed on pairwise log-rank *P* values for a requested `mult`.
+///
+/// ANOVA and rank procedures are undefined on censored curves, so they fall back to Bonferroni
+/// (or Šidák for Tamhane's T2 on a targeted family); Fisher's LSD reports unadjusted *P* values.
+///
+/// References: Dunn, O. J. (1961). Multiple comparisons among means. *Journal of the American
+/// Statistical Association* 56(293), 52–64; Šidák, Z. (1967). Rectangular confidence regions for the
+/// means of multivariate normal distributions. *Journal of the American Statistical Association*
+/// 62(318), 626–633.
+#[must_use]
+pub fn executed_survival_multiplicity_method(mult: &MultiplicitySpec) -> MultiplicityMethod {
+    let targeted = mult.selected_pairs.is_some() || mult.effective_control_column().is_some();
+    match mult.method {
+        MultiplicityMethod::None | MultiplicityMethod::FisherLsd => MultiplicityMethod::None,
+        method @ (MultiplicityMethod::Bonferroni
+        | MultiplicityMethod::Sidak
+        | MultiplicityMethod::HolmBonferroni
+        | MultiplicityMethod::Hochberg
+        | MultiplicityMethod::Hommel
+        | MultiplicityMethod::HolmSidak
+        | MultiplicityMethod::BenjaminiHochbergFdr
+        | MultiplicityMethod::BenjaminiYekutieliFdr
+        | MultiplicityMethod::TwoStageBkyFdr) => method,
+        MultiplicityMethod::TamhaneT2 if targeted => MultiplicityMethod::Sidak,
+        MultiplicityMethod::TamhaneT2
+        | MultiplicityMethod::TukeyHsd
+        | MultiplicityMethod::Dunnett { .. }
+        | MultiplicityMethod::DunnettT3
+        | MultiplicityMethod::GamesHowell
+        | MultiplicityMethod::DunnRankSum
+        | MultiplicityMethod::LinearTrend
+        | MultiplicityMethod::NewmanKeuls
+        | MultiplicityMethod::Duncan
+        | MultiplicityMethod::Scheffe => MultiplicityMethod::Bonferroni,
+    }
 }
 
 struct SurvivalPairwisePlan {

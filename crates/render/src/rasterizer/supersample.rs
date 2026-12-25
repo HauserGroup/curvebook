@@ -13,7 +13,7 @@ use super::{MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError};
 /// Supersampling factor along each axis (2× width and 2× height = 4 samples per output pixel).
 pub(super) const SUPERSAMPLE_FACTOR: u32 = 2;
 
-/// Hard-edge coverage threshold (`>= 127/255`) used during supersampled rasterization.
+/// Hard-edge coverage threshold (`>= 127/255`) used for filled areas during supersampled rasterization.
 pub(super) const SUPERSAMPLE_ALIASING_THRESHOLD: u8 = 127;
 
 /// Return `Some((ss_w, ss_h))` when `(width_px * 2, height_px * 2)` fits within the global raster

@@ -460,6 +460,9 @@ fn run_blocked_emits_sphericity_footnote_and_honors_multiplicity_method() {
     let rs_bonf = run_with(MultiplicityMethod::Bonferroni);
     let tab_bonf = tab_by_id(&rs_bonf, "run-blocked-contrasts");
     assert!(tab_bonf.column_headers.iter().any(|h| h == "Adjusted P"), "headers={:?}", tab_bonf.column_headers);
+    let holm = run_with(MultiplicityMethod::HolmSidak);
+    let holm_notes = tab_by_id(&holm, "run-blocked-contrasts").footnotes.join(" ");
+    assert!(holm_notes.contains(MultiplicityMethod::HolmSidak.display_name()) && !holm_notes.contains("HolmSidak"), "{holm_notes}");
 
     let rs_dun = run_with(MultiplicityMethod::Dunnett { control_column: 0 });
     let tab_dun = tab_by_id(&rs_dun, "run-blocked-contrasts");

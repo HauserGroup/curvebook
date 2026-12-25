@@ -39,6 +39,15 @@ pub(super) const fn error_bar_metric_label(metric: ErrorBarMetric) -> &'static s
     }
 }
 
+/// Join labels as `"SD"`, `"SD or SEM"`, or `"SD, SEM or 95% CI"`.
+fn join_with_or(labels: &[&str]) -> String {
+    match labels.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_owned(),
+        None => String::new(),
+    }
+}
+
 fn nested_unit_points_fallback_gdo(fill_color: Rgba8, stroke_color: Rgba8) -> GraphicalDataObject {
     GraphicalDataObject::AlignedDotPlot {
         summary: SummaryMeasure::Median,
@@ -294,7 +303,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
     let mut shows_distributions = false;
     let mut has_dist_fallback = false;
     let mut single_unit_omitted_err = false;
-    let mut active_err_metric: Option<ErrorBarMetric> = None;
+    let mut err_metrics: Vec<ErrorBarMetric> = Vec::new();
 
     for (g_idx, group) in table.groups.iter().enumerate() {
         let n_units = nested_group_active_unit_count(group);
@@ -352,9 +361,9 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
             _ => {}
         }
         if let Some(eb) = effective_err
-            && active_err_metric.is_none()
+            && !err_metrics.contains(&eb.metric)
         {
-            active_err_metric = Some(eb.metric);
+            err_metrics.push(eb.metric);
         }
     }
 
@@ -377,20 +386,23 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         head.push_str(&format!(" (from {rep_plural})"));
     }
 
+    // Groups may carry different error bars, so name every type in use (`CB-2021`).
+    let err_labels = (!err_metrics.is_empty()).then(|| join_with_or(&err_metrics.iter().map(|&m| error_bar_metric_label(m)).collect::<Vec<_>>()));
+
     let mut parts = vec![head];
     if shows_points {
         parts.push(String::from("points are unit means"));
     }
     if shows_bars {
-        if let Some(metric) = active_err_metric {
-            parts.push(format!("bars show {} of unit means", error_bar_metric_label(metric)));
+        if let Some(labels) = &err_labels {
+            parts.push(format!("bars show {labels} of unit means"));
         } else if single_unit_omitted_err {
             parts.push(String::from("bars show unit means (inferential error bars omitted for n = 1)"));
         } else {
             parts.push(String::from("bars show unit means"));
         }
-    } else if let Some(metric) = active_err_metric {
-        parts.push(format!("error bars show {} of unit means", error_bar_metric_label(metric)));
+    } else if let Some(labels) = &err_labels {
+        parts.push(format!("error bars show {labels} of unit means"));
     } else if shows_distributions {
         if has_dist_fallback {
             parts.push(format!("distributions summarize unit means (points shown for n < {NESTED_DISTRIBUTION_MIN_UNITS})"));

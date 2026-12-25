@@ -225,12 +225,12 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
     {
         ChecklistItem {
             assumption: "Parameter identifiability".to_owned(),
-            status: ChecklistStatus::Pass,
+            status: ChecklistStatus::Info,
             diagnostic_metric: None,
             explanation: if partial {
-                "All free parameters in converged datasets are cleanly identifiable.".to_owned()
+                "No identifiability problem was detected for the free parameters in converged datasets.".to_owned()
             } else {
-                "All free parameters are cleanly identifiable.".to_owned()
+                "No identifiability problem was detected for the free parameters.".to_owned()
             },
             remediation: None,
         }
@@ -313,12 +313,12 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
                 let ds_name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
                 result.checklist.push(ChecklistItem {
                     assumption: format!("Runs test for systematic deviation ({ds_name})"),
-                    status: if ds_runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+                    status: if ds_runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Info },
                     diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(ds_runs.p_too_few_runs), ds_runs.runs)),
                     explanation: if ds_runs.deviates_significantly {
                         "Residuals show non-random runs along X within this dataset.".to_owned()
                     } else {
-                        "Residuals do not systematically deviate from the fitted curve within this dataset.".to_owned()
+                        "The runs test did not detect systematic deviation from the fitted curve within this dataset; this does not confirm the model.".to_owned()
                     },
                     remediation: None,
                 });
@@ -334,12 +334,12 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         };
         result.checklist.push(ChecklistItem {
             assumption,
-            status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(runs.p_too_few_runs), runs.runs)),
             explanation: if runs.deviates_significantly {
                 "Residuals show non-random runs along X.".to_owned()
             } else {
-                "Residuals do not systematically deviate from the fitted curve.".to_owned()
+                "The runs test did not detect systematic deviation from the fitted curve; this does not confirm the model.".to_owned()
             },
             remediation: None,
         });
@@ -348,10 +348,10 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
     for norm in [&fit.normality, &fit.normality_anderson_darling, &fit.normality_lilliefors_ks].into_iter().flatten() {
         result.checklist.push(ChecklistItem {
             assumption: format!("Normality of residuals ({})", norm.test_name),
-            status: if norm.passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            status: if norm.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             diagnostic_metric: Some(format!("stat = {}, {}", format_adaptive_scalar(norm.statistic, 4), format_p_eq_or_lt(norm.p_value))),
             explanation: if norm.passed {
-                "Residuals pass Gaussian normality check.".to_owned()
+                "The test did not detect a departure from normality; this does not confirm that the residuals are normally distributed.".to_owned()
             } else {
                 "Residuals depart significantly from Gaussian normality.".to_owned()
             },
@@ -362,10 +362,10 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
     if let Some(homo) = &fit.homoscedasticity {
         result.checklist.push(ChecklistItem {
             assumption: "Homoscedasticity (Spearman rank |residual| vs Y_hat)".to_owned(),
-            status: if homo.homoscedastic { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            status: if homo.homoscedastic { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             diagnostic_metric: Some(format!("rho = {}, {}", format_adaptive_scalar(homo.spearman_rho, 4), format_p_eq_or_lt(homo.p_value))),
             explanation: if homo.homoscedastic {
-                "Residual magnitude shows no significant trend with fitted response.".to_owned()
+                "The test did not detect a trend in residual magnitude with fitted response; this does not confirm equal variance.".to_owned()
             } else {
                 "Residual magnitude varies systematically with fitted response (heteroscedasticity); consider weighted regression.".to_owned()
             },
@@ -376,12 +376,12 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
     if let Some(lof) = &fit.lack_of_fit {
         result.checklist.push(ChecklistItem {
             assumption: "Replicates test for lack of fit".to_owned(),
-            status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             diagnostic_metric: Some(format!("F = {}, {}", format_adaptive_scalar(lof.f_stat, 4), format_p_eq_or_lt(lof.p_value))),
             explanation: if lof.significant_lack_of_fit {
                 "Model deviates significantly beyond pure replicate error.".to_owned()
             } else {
-                "Model fits within pure replicate error.".to_owned()
+                "The test did not detect lack of fit beyond pure replicate error; this does not confirm the model.".to_owned()
             },
             remediation: None,
         });

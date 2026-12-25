@@ -158,3 +158,31 @@ fn cld_source_caption_matches_executed_trimmed_means_dunnett_t3_fallback() {
         );
     }
 }
+
+#[test]
+fn survival_letter_caption_names_pairwise_log_rank_and_the_executed_adjustment() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, MultiplicityMethod, MultiplicitySpec, ResultSheet, SurvivalAnalysisSpec};
+
+    let kind = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: false,
+        gehan_breslow_wilcoxon: true,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..Default::default() },
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    });
+    let res = ResultSheet::new(AnalysisSpec::new("r", "d", kind).expect("spec")).expect("result sheet");
+    let caption = format!("{:?}", curvebook_stats::cld::describe_cld_source(&res, None));
+    assert!(caption.contains("pairwise log-rank") && caption.contains("Bonferroni"), "{caption}");
+    assert!(!caption.contains("Gehan") && !caption.contains("Tukey"), "{caption}");
+}

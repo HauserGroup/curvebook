@@ -732,20 +732,15 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
             spec.multiplicity.method.is_fdr(),
             "Means",
         ),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, log_rank_mantel_cox, gehan_breslow_wilcoxon, .. }) => {
-            let base = if *log_rank_mantel_cox {
-                "pairwise log-rank"
-            } else if *gehan_breslow_wilcoxon {
-                "pairwise Gehan\u{2013}Breslow\u{2013}Wilcoxon"
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            // Pairwise survival P values are always log-rank, whichever overall test was chosen.
+            let executed = curvebook_stats_survival::survival::executed_survival_multiplicity_method(multiplicity);
+            let name = if executed == MultiplicityMethod::None {
+                String::from("pairwise log-rank test")
             } else {
-                "pairwise survival"
+                format!("pairwise log-rank ({})", cld_multiplicity_test_name(executed))
             };
-            let name = if multiplicity.method == MultiplicityMethod::None {
-                format!("{base} test")
-            } else {
-                format!("{base} ({})", cld_multiplicity_test_name(multiplicity.method))
-            };
-            (name, multiplicity.threshold, multiplicity.method.is_fdr(), "Groups")
+            (name, multiplicity.threshold, executed.is_fdr(), "Groups")
         }
         _ => (sheet.analysis.kind.derive_auto_title(), default_alpha, false, "Means"),
     };

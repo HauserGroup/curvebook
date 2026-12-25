@@ -5,9 +5,9 @@ use curvebook_doc::{
     AnalysisKind, AnalysisKindDescriptor, AnalysisKindId, AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, BaselineOperation, BlandAltmanSpec,
     CmhSpec, CompetingRisksSpec, ContingencySpec, CoxTieMethod, CurveCalculusSpec, DescriptiveSpec, ErrorPropagationMode, FactorialAnovaSpec,
     FractionOfTotalSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MathTransformPreset,
-    MultipleRowTestsSpec, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OutlierSpec,
-    PValueStackSpec, PassingBablokSpec, RocSpec, RowStatisticsSpec, SimpleLogisticSpec, SplineLowessSpec, SurvivalAnalysisSpec, TableKind,
-    TransformAnalysisSpec, TwoGroupSpec,
+    MultipleRowTestsSpec, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod,
+    OutlierSpec, PValueStackSpec, PassingBablokSpec, RocSpec, RowStatisticsSpec, SimpleLogisticSpec, SplineLowessSpec, SurvivalAnalysisSpec,
+    TableKind, TransformAnalysisSpec, TwoGroupSpec,
 };
 
 // ============================================================================
@@ -71,7 +71,7 @@ impl AnalysisCatalogItem {
             return false;
         }
         if desc.has_method_specific_table_rules {
-            return default_analysis_kind_for_id(self.id).is_some_and(|kind| kind.is_compatible_with(table_kind));
+            return default_analysis_kind_for_table(self.id, Some(table_kind)).is_some_and(|kind| kind.is_compatible_with(table_kind));
         }
         true
     }
@@ -401,6 +401,18 @@ pub const fn curated_entry_ids_for_table_kind(table_kind: TableKind) -> &'static
 #[must_use]
 pub fn catalog_item_by_id(id: &str) -> Option<&'static AnalysisCatalogItem> {
     ANALYSIS_CATALOG.iter().find(|item| item.id == id)
+}
+
+/// Default [`AnalysisKind`] for catalog entry `id` opened on a `table_kind` source.
+///
+/// Matches [`default_analysis_kind_for_id`] except where the table allows only some methods: on a
+/// Grouped table one-way ANOVA is the run-blocked comparison, which needs repeated measures.
+#[must_use]
+pub fn default_analysis_kind_for_table(id: &str, table_kind: Option<TableKind>) -> Option<AnalysisKind> {
+    if id == "stats.one_way_anova" && table_kind == Some(TableKind::Grouped) {
+        return Some(AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })));
+    }
+    default_analysis_kind_for_id(id)
 }
 
 /// Map a static catalog identifier into its default [`AnalysisKind`].

@@ -326,7 +326,7 @@ pub(super) fn render_mv_role_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fs
 
     if let Some(hit) = out.clicked_entry {
         if let Some((slug, _)) = opts.get(hit) {
-            fstate.intents.push_engine("table.setVariableRole", json!({ "sheet_id": mctx.ds.id.as_str(), "col": col, "role": slug }));
+            fstate.intents.push_variable_role(&mctx.ds.id, col, slug, mctx.app.locale_preset.decimal_separator);
             fstate.aux.active_role_menu_col = None;
         } else if hit == opts.len() + 1 {
             fstate.intents.push(UiIntent::OpenManageVariables { sheet_id: mctx.ds.id.clone(), column: Some(col) });

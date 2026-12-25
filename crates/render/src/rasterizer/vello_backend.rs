@@ -20,6 +20,7 @@ use vello_cpu::peniko::{Extend, Fill, ImageAlphaType, ImageQuality, ImageSampler
 use vello_cpu::{Image, ImageSource, PixelFormat, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderMode, TargetInit};
 
 use super::mipmap;
+use super::ortho_snap::{snap_ortho_stroke_width_px, try_snap_orthogonal_bezpath_into};
 use super::session::{PreparedSession, SceneRenderer};
 use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, initial_background_fill, validate_raster_target_dims};
 
@@ -53,6 +54,8 @@ pub(super) struct AffineRenderSpec<'a> {
     pub(super) view_affine: [f64; 6],
     pub(super) options: RenderOptions,
     pub(super) aliasing_threshold: Option<u8>,
+    /// Raster pixels per output pixel along each axis (`2` while supersampling, else `1`).
+    pub(super) output_px: u32,
     pub(super) typography: &'a ExportTypography,
 }
 
@@ -82,7 +85,7 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
     spec: AffineRenderSpec<'_>,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<&'r Pixmap, RenderError> {
-    let AffineRenderSpec { width_px, height_px, dpi, view_affine, options, aliasing_threshold, typography } = spec;
+    let AffineRenderSpec { width_px, height_px, dpi, view_affine, options, aliasing_threshold, output_px, typography } = spec;
     let _ = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
     let width_u16 =
         u16::try_from(width_px).map_err(|_| RenderError::InvalidTarget { message: format!("raster width {width_px} exceeds backend u16 limit") })?;
@@ -111,7 +114,9 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
     };
 
     let PreparedSession { ctx, resources, pixmap, scratch_bez, scratch_flat_bez, text_ctx } = renderer.prepare(width_u16, height_u16);
-    ctx.set_aliasing_threshold(aliasing_threshold);
+    // Hard edges close seams between abutting filled areas and images. Strokes, markers and text stay
+    // anti-aliased so lines thinner than a sample cannot vanish (`CB-2026`).
+    ctx.set_aliasing_threshold(None);
 
     if initial_bg.a > 0 {
         ctx.set_transform(view);
@@ -151,7 +156,16 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
                             path,
                             *fill,
                             *stroke,
-                            DrawPathCtx { view, stroke_scale, clip: effective_clip, raw_bounds_px: bounds_px, scratch_bez, scratch_flat_bez },
+                            DrawPathCtx {
+                                view,
+                                stroke_scale,
+                                snap_grid_px: f64::from(output_px),
+                                aliasing_threshold,
+                                clip: effective_clip,
+                                raw_bounds_px: bounds_px,
+                                scratch_bez,
+                                scratch_flat_bez,
+                            },
                         );
                     }
                 }
@@ -168,7 +182,9 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
                 if !effective_clip.is_empty() && raster_image_intersects_clip(raster, view, effective_clip) {
                     circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                    ctx.set_aliasing_threshold(aliasing_threshold);
                     draw_raster_image(ctx, raster, view, options.image_mips);
+                    ctx.set_aliasing_threshold(None);
                 }
             }
             ScenePrimitive::PushClip { rect } => {
@@ -228,7 +244,7 @@ pub(super) fn unpremultiply_pixel(px: PremulRgba8) -> [u8; 4] {
 }
 
 #[inline]
-fn map_pt_affine(view: Affine, x_pt: f64, y_pt: f64) -> Option<Point> {
+pub(super) fn map_pt_affine(view: Affine, x_pt: f64, y_pt: f64) -> Option<Point> {
     if !x_pt.is_finite() || !y_pt.is_finite() {
         return None;
     }
@@ -634,145 +650,6 @@ fn fill_bezpath_px_into(path: &Path2D, view: Affine, bez: &mut BezPath) {
             }
         }
     }
-}
-
-#[inline]
-fn snap_ortho_stroke_width_px(raw_width_px: f64) -> f64 {
-    raw_width_px.round().max(1.0)
-}
-
-#[inline]
-fn snap_ortho_center_px(c: f64, w_px: f64) -> f64 {
-    if !c.is_finite() {
-        return c;
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let w_int = w_px.round().max(1.0) as u32;
-    if w_int % 2 == 1 { c.floor() + 0.5 } else { c.round() }
-}
-
-fn snap_orthogonal_points(pts: &mut [Point], closed: bool, snapped_w: f64, cap: LineCap) {
-    let n = pts.len();
-    if n < 2 {
-        return;
-    }
-    let seg_count = if closed { n } else { n - 1 };
-    let mut touches_h = vec![false; n];
-    let mut touches_v = vec![false; n];
-    for i in 0..seg_count {
-        let j = (i + 1) % n;
-        let (Some(&a), Some(&b)) = (pts.get(i), pts.get(j)) else { continue };
-        let dx = (b.x - a.x).abs();
-        let dy = (b.y - a.y).abs();
-        if dx <= 1e-9 && dy > 1e-9 {
-            for idx in [i, j] {
-                if let Some(f) = touches_v.get_mut(idx) {
-                    *f = true;
-                }
-            }
-        } else if dy <= 1e-9 && dx > 1e-9 {
-            for idx in [i, j] {
-                if let Some(f) = touches_h.get_mut(idx) {
-                    *f = true;
-                }
-            }
-        }
-    }
-    for i in 0..n {
-        let h = touches_h.get(i).copied().unwrap_or(false);
-        let v = touches_v.get(i).copied().unwrap_or(false);
-        let Some(p) = pts.get_mut(i) else { continue };
-        if v {
-            p.x = snap_ortho_center_px(p.x, snapped_w);
-        } else if h {
-            p.x = match cap {
-                LineCap::Butt => p.x.round(),
-                LineCap::Square => snap_ortho_center_px(p.x, snapped_w),
-                LineCap::Round => p.x,
-            };
-        }
-        if h {
-            p.y = snap_ortho_center_px(p.y, snapped_w);
-        } else if v {
-            p.y = match cap {
-                LineCap::Butt => p.y.round(),
-                LineCap::Square => snap_ortho_center_px(p.y, snapped_w),
-                LineCap::Round => p.y,
-            };
-        }
-    }
-}
-
-/// If `path` consists solely of horizontal and vertical straight segments in pixel space,
-/// populate `out` with a pixel-snapped `BezPath` using `snapped_w` and `cap` (`F2.10`).
-fn try_snap_orthogonal_bezpath_into(path: &Path2D, view: Affine, snapped_w: f64, cap: LineCap, out: &mut BezPath) -> bool {
-    let mut subpaths: Vec<(Vec<Point>, bool)> = Vec::new();
-    let mut cur: Vec<Point> = Vec::new();
-    let mut saw_any_segment = false;
-    for cmd in &path.commands {
-        match *cmd {
-            PathCmd::MoveTo(p) => {
-                if !cur.is_empty() {
-                    subpaths.push((std::mem::take(&mut cur), false));
-                }
-                let Some(pt) = map_pt_affine(view, p.x, p.y) else { return false };
-                cur.push(pt);
-            }
-            PathCmd::LineTo(p) => {
-                let Some(pt) = map_pt_affine(view, p.x, p.y) else { return false };
-                if let Some(&prev) = cur.last() {
-                    let dx = (pt.x - prev.x).abs();
-                    let dy = (pt.y - prev.y).abs();
-                    if dx > 1e-9 && dy > 1e-9 {
-                        return false;
-                    }
-                    if dx > 1e-9 || dy > 1e-9 {
-                        saw_any_segment = true;
-                    }
-                }
-                cur.push(pt);
-            }
-            PathCmd::Close => {
-                if !cur.is_empty() {
-                    if let (Some(&first), Some(&last)) = (cur.first(), cur.last())
-                        && cur.len() >= 2
-                    {
-                        let dx = (first.x - last.x).abs();
-                        let dy = (first.y - last.y).abs();
-                        if dx > 1e-9 && dy > 1e-9 {
-                            return false;
-                        }
-                        if dx > 1e-9 || dy > 1e-9 {
-                            saw_any_segment = true;
-                        }
-                    }
-                    subpaths.push((std::mem::take(&mut cur), true));
-                }
-            }
-            PathCmd::QuadTo { .. } | PathCmd::CubicTo { .. } => return false,
-        }
-    }
-    if !cur.is_empty() {
-        subpaths.push((cur, false));
-    }
-    if subpaths.is_empty() || !saw_any_segment {
-        return false;
-    }
-
-    out.truncate(0);
-    for (mut pts, closed) in subpaths {
-        snap_orthogonal_points(&mut pts, closed, snapped_w, cap);
-        if let Some((first, rest)) = pts.split_first() {
-            out.move_to(*first);
-            for &p in rest {
-                out.line_to(p);
-            }
-            if closed {
-                out.close_path();
-            }
-        }
-    }
-    true
 }
 
 fn path_has_curves(path: &Path2D) -> bool {
@@ -1185,6 +1062,10 @@ fn blend_premul_over(src: PremulRgba8, dst: PremulRgba8) -> PremulRgba8 {
 struct DrawPathCtx<'a> {
     view: Affine,
     stroke_scale: f64,
+    /// Output-pixel size in raster pixels (`2.0` while supersampling) used to snap straight lines.
+    snap_grid_px: f64,
+    /// Hard-edge threshold for filled areas; strokes are always anti-aliased.
+    aliasing_threshold: Option<u8>,
     clip: ClipRectPx,
     raw_bounds_px: Option<ClipRectPx>,
     scratch_bez: &'a mut BezPath,
@@ -1192,7 +1073,7 @@ struct DrawPathCtx<'a> {
 }
 
 fn draw_path(ctx: &mut RenderContext, path: &Path2D, fill: Option<FillPaint>, stroke: Option<StrokePaint>, draw: DrawPathCtx<'_>) {
-    let DrawPathCtx { view, stroke_scale, clip, raw_bounds_px, scratch_bez, scratch_flat_bez } = draw;
+    let DrawPathCtx { view, stroke_scale, snap_grid_px, aliasing_threshold, clip, raw_bounds_px, scratch_bez, scratch_flat_bez } = draw;
     let needs_fill = fill.is_some_and(|f| f.color.a > 0);
     let needs_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
     if !needs_fill && !needs_stroke {
@@ -1235,8 +1116,8 @@ fn draw_path(ctx: &mut RenderContext, path: &Path2D, fill: Option<FillPaint>, st
             if sp.color.a == 0 || !sp.width_pt.is_finite() || sp.width_pt <= 0.0 || !sp.dash.dash_multipliers().is_empty() {
                 return None;
             }
-            let snapped_w = snap_ortho_stroke_width_px((sp.width_pt * stroke_scale).max(0.5));
-            try_snap_orthogonal_bezpath_into(path, view, snapped_w, sp.cap, scratch_bez).then_some(snapped_w)
+            let snapped_w = snap_ortho_stroke_width_px((sp.width_pt * stroke_scale).max(0.5), snap_grid_px);
+            try_snap_orthogonal_bezpath_into(path, view, snapped_w, sp.cap, snap_grid_px, scratch_bez).then_some(snapped_w)
         })
     };
 
@@ -1258,7 +1139,9 @@ fn draw_path(ctx: &mut RenderContext, path: &Path2D, fill: Option<FillPaint>, st
             FillRule::EvenOdd => Fill::EvenOdd,
         });
         ctx.set_paint(rgba8_to_vello_color(fill_paint.color));
+        ctx.set_aliasing_threshold(aliasing_threshold);
         ctx.fill_path(scratch_bez);
+        ctx.set_aliasing_threshold(None);
     }
 
     if let Some(sp) = stroke
@@ -1316,7 +1199,8 @@ pub(super) fn small_text_snap_delta_px(tx_pt: f64, ty_pt: f64, font_size_pt: f64
     let Some(origin_px) = map_pt_affine(view, tx_pt, ty_pt) else {
         return (0.0, 0.0);
     };
-    (origin_px.x.round() - origin_px.x, origin_px.y.round() - origin_px.y)
+    // `floor(v + 0.5)` shifts by whole pixels on both sides of zero, unlike `round()` (`CB-2025`).
+    ((origin_px.x + 0.5).floor() - origin_px.x, (origin_px.y + 0.5).floor() - origin_px.y)
 }
 
 fn draw_text(

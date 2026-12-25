@@ -554,6 +554,9 @@ pub fn parse_delimited_token_with_mode(
             let trimmed = raw.trim();
             if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
         }
+        crate::cell::CellParseMode::InferredText => {
+            Cell::parse_import_token_with_mode(raw, decimal_separator, thousands_separator, parse_asterisk_exclusions, mode)
+        }
     }
 }
 
@@ -613,7 +616,10 @@ pub fn parse_delimited_field_cell_with_mode(
         crate::cell::CellParseMode::Numeric => {
             parse_delimited_field_cell(text, quoted, decimal_separator, thousands_separator, parse_asterisk_exclusions, missing_sentinels)
         }
-        crate::cell::CellParseMode::LiteralText => {
+        crate::cell::CellParseMode::InferredText if crate::cell::parse_import_number(text, decimal_separator, thousands_separator).is_some() => {
+            Cell::parse_import_token_with_mode(text, decimal_separator, thousands_separator, parse_asterisk_exclusions, mode)
+        }
+        crate::cell::CellParseMode::LiteralText | crate::cell::CellParseMode::InferredText => {
             if quoted {
                 if parse_asterisk_exclusions && let Some(cell) = decode_quoted_excluded_or_escaped_text(text) {
                     return cell;
@@ -763,7 +769,7 @@ mod tests {
         }
         assert_eq!(Cell::parse_import_token_with_thousands("*45.6*", '.', None, true), Cell::excluded_number(45.6));
         assert_eq!(super::parse_delimited_token("*45.6*", '.', None, true, &sentinels), Cell::excluded_number(45.6));
-        assert_eq!(crate::cell::parse_numeric_text_cell("*45.6*"), Some((45.6, true)));
+        assert_eq!(crate::cell::parse_numeric_text_cell("*45.6*", '.', None), Some((45.6, true)));
     }
 
     #[test]

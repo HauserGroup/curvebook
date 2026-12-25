@@ -12,7 +12,7 @@ use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, ResetOptions, Reso
 
 use crate::RenderTargetSpec;
 
-use super::supersample::{SUPERSAMPLE_ALIASING_THRESHOLD, downsample_2x_premul_to_rgba, supersampled_dims};
+use super::supersample::{SUPERSAMPLE_ALIASING_THRESHOLD, SUPERSAMPLE_FACTOR, downsample_2x_premul_to_rgba, supersampled_dims};
 use super::vello_backend::{AffineRenderSpec, render_scene_pixmap_with_affine, render_scene_with_affine, unpremultiply_pixel};
 use super::{RasterImage, RasterWords, RenderError, RenderOptions, validate_raster_target_dims};
 
@@ -156,6 +156,7 @@ impl SceneRenderer {
                     view_affine: ss_affine,
                     options,
                     aliasing_threshold: Some(SUPERSAMPLE_ALIASING_THRESHOLD),
+                    output_px: SUPERSAMPLE_FACTOR,
                     typography,
                 },
                 fallbacks,
@@ -173,6 +174,7 @@ impl SceneRenderer {
                 view_affine: affine,
                 options,
                 aliasing_threshold: None,
+                output_px: 1,
                 typography,
             },
             fallbacks,
@@ -208,6 +210,7 @@ impl SceneRenderer {
                 view_affine,
                 options: RenderOptions { image_mips: true, snap_small_text: true, ..RenderOptions::default() },
                 aliasing_threshold: None,
+                output_px: 1,
                 typography: ExportTypography::global_default(),
             },
             None,
@@ -249,6 +252,7 @@ impl SceneRenderer {
                 view_affine: affine,
                 options: RenderOptions::default(),
                 aliasing_threshold: None,
+                output_px: 1,
                 typography: ExportTypography::global_default(),
             },
             None,

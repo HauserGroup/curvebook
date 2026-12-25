@@ -593,11 +593,14 @@ pub(crate) fn parse_grid_scalar_value_with_mode(final_text: &str, preset: &Local
     if mode == curvebook_doc::CellParseMode::LiteralText {
         return Value::String(final_text.to_owned());
     }
-    if trimmed.starts_with('=') {
+    if mode == curvebook_doc::CellParseMode::Numeric && trimmed.starts_with('=') {
         return Value::String(trimmed.to_owned());
     }
     let normalized = normalize_custom_minus(trimmed, &preset.minus_sign);
     let cell = Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
+    if mode == curvebook_doc::CellParseMode::InferredText && (cell.excluded || !matches!(cell.value, CellValue::Number(_))) {
+        return Value::String(final_text.to_owned());
+    }
     match cell.value {
         CellValue::Empty => Value::Null,
         CellValue::Number(num) if cell.excluded => json!({ "value": num, "excluded": true }),
