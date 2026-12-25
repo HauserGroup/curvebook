@@ -427,8 +427,9 @@ fn background_blocked_cell_entry_comes_back_exactly_as_typed() -> Result<(), Str
 }
 
 #[test]
-fn opening_preferences_during_a_run_leaves_the_document_and_open_edit_alone() -> Result<(), String> {
+fn opening_and_saving_preferences_during_a_run_leaves_the_document_and_open_edit_alone() -> Result<(), String> {
     use curvebook_ui_egui::GridCellCoord;
+    use curvebook_ui_egui::egui_shell::UiIntent;
     use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditBuffer, GridInlineEditTarget};
 
     let mut session = Session::new();
@@ -450,6 +451,15 @@ fn opening_preferences_during_a_run_leaves_the_document_and_open_edit_alone() ->
     let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
     assert!(win.app().egui_views.app_modals.preferences_open);
     assert_eq!(win.app().mutation_seq(), seq_before, "a document change here would discard the run's result");
+    assert_eq!(win.app().egui_views.column_grid.inline_edit.as_ref().map(|e| e.draft.as_str()), Some("7.5"));
+
+    // Changing the language and saving the dialog must not touch the document either.
+    app.live.pending_intents.push(UiIntent::SetLocale(String::from("de")));
+    app.live.pending_intents.push(UiIntent::ClosePreferences { save: true });
+    app.commit_pending_intents(&egui::Context::default(), win_id, false);
+    let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
+    assert!(!win.app().egui_views.app_modals.preferences_open);
+    assert_eq!(win.app().mutation_seq(), seq_before, "saving Preferences would discard the run's result");
     assert_eq!(win.app().egui_views.column_grid.inline_edit.as_ref().map(|e| e.draft.as_str()), Some("7.5"));
     Ok(())
 }
