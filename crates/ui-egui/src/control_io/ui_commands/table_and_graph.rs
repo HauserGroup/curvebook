@@ -64,6 +64,10 @@ pub(super) fn dispatch_ui_grid_exclude_with_reason(app: &mut UiApp, params: &Val
     let doc = app.document();
     let sheet_id = resolve_target_data_id(doc, params)?;
     let ds = doc.data_sheet(&sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
+    if app.grid.active_x_cell_for_sheet(&sheet_id).is_some() {
+        // Exclusion notes address Y cells only, so refuse before the analyst types a reason that would be lost.
+        return Err("a reason cannot be saved for an X value; use Exclude Cells to exclude it without one".into());
+    }
     let mut coords = app.grid.all_selected_coords(ds);
     if coords.is_empty()
         && let Some(active) = app.grid.active_cell_for_sheet(&sheet_id)
