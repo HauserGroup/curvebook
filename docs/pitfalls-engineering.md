@@ -46,6 +46,7 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Test every new guard with a failing violation case** (`xtask/src/layers.rs`, `crates/ui-egui/src/i18n.rs`).
 - **Verify mocked OS/kernel filesystem layouts against real systems.** Unit tests that invent mock paths (e.g., `/sys/class/drm/card0-eDP-1/device/vendor` instead of real Linux `/sys/class/drm/card0/device/vendor`) can pass while failing on every real host.
 - **A skipped test is not a pass.** Read test output and PR check conclusions, not only exit status; gates delegating to tests should assert the expected test count ran (`cmd_i18n_report`).
+- **Check that an assertion can fail.** Compare small *P* values with a relative tolerance (an absolute one accepts `0`), require confidence limits to have width, check the exact error of an invalid file, and confirm the test reaches the code it is named for.
 - **Keep comments, assertions, and test names self-contained** — never embed untracked local-only audit IDs that cannot be resolved from the repository.
 
 ## Errors and failure reporting
@@ -61,6 +62,7 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **One owner per persisted file; secondary writers merge with disk** (`save_shortcut_preferences` in `apps/curvebook/src/main.rs`).
 - **Only `NotFound` means nothing to lose.** Never overwrite an unreadable, busy, or newer-version file with defaults (`read_regular_file_bytes_if_exists`, `ensure_existing_preferences_not_newer` in `crates/format/src/versioned.rs`).
 - **Persist to disk first; update in-memory state only after success** (`run_project_save` in `crates/engine/src/cmd/project.rs`).
+- **Report what happened to the file, not to the last step.** Once the rename succeeds, a failed folder sync, metadata read, or recovery step is a warning, not a retryable save failure. Clear cells on Cut only after the copy succeeds.
 - **Create private files with final permissions on first open** via `curvebook_platform::private_fs::write_private_secret_file` (`0o600` on Unix, protected NTFS DACL on Windows).
 - **Create lock directories first and treat only `AlreadyExists` as held** (`crates/format/src/recovery/`).
 - **Treat externally editable files (`.curvebook.d/`) as untrusted** and name the offending file and remediation (`crates/format/src/archive/unpacked.rs`).
@@ -75,6 +77,7 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Report truncation alongside the full count** (e.g., `"Showing first N of M stored rows"` in `crates/engine/src/methods_report/results.rs`).
 - **Keep readable content and report skipped/unknown data via typed warnings** (`ImportReport` / `ImportWarning` in `crates/format/src/error.rs`); never treat partial reads as complete.
 - **Keep sender/receiver frame limits aligned** (`MAX_REQUEST_BYTES`, `MAX_CONTROL_RESPONSE_BYTES`, `MAX_CONTROL_LINE_BYTES`).
+- **Anything that can be saved must open again.** Apply the reader's limits before writing, and test files at the limit from this and the previous release whenever a limit or pre-check changes.
 - **Partial updates change only provided fields** (`merge_json_struct` / `de_present_opt` in `crates/engine/src/cmd/analysis/mod.rs`); test omitted, null, and explicit values.
 - **An empty filter selects nothing or errors—never "everything"** (`handle_enable_toolset` in `crates/mcp/src/toolsets.rs`).
 
@@ -146,6 +149,7 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Verify theme contrast numerically in both themes** (`WCAG_AA_UI_MIN_RATIO` in `crates/ui-egui/src/theme.rs`).
 - **Trigger scroll-into-view on selection change only**, never per frame (`ensure_coord_visible`).
 - **Never drive production layout from `FrameInspectMeta::entries`**, which is disabled on normal desktop frames; use lightweight per-pass `ctx.data` hints and look up `egui` temp caches in place via `ctx.data_mut` instead of cloning via `ctx.data().get_temp()` ([pitfalls.md #33](pitfalls.md#33-inspection-coupled-ui-layout-focusdrag-gating-and-importexport-pipeline-ordering)).
+- **Clip marks and curves at axis limits and breaks; do not drop or flatten them.** Test shortened, broken, log, and reversed axes, and warn about points that cannot be shown.
 - **Preserve pre-BiDi logical UTF-8 slices for PDF `/ActualText`** rather than reconstructing strings from post-BiDi shaped glyph codepoints (which reverses RTL text and drops ligature codepoints).
 - **Gate `consume_key` on `ActiveModalKind` and filter overlays by `ov.enabled`.** Never steal key events from an open modal or focused text editor, and always check `ov.enabled` before treating a regression overlay as active ([pitfalls.md #21](pitfalls.md#21-egui-consume_key-modal-stealing-and-ovenabled-gating)).
 - **Pass explicit axis/style policy flags rather than `thread_local!` toggles** (`crates/chart-core/src/scales/`), and test rendered scenes and preflight checks under unmodified current defaults as well as `LegacyV1` fixtures.
