@@ -172,7 +172,22 @@ impl EditAnalysisParametersState {
                 crate::modal_predicates::sanitize_two_group_method_options(t);
             }
             AnalysisKind::FactorialAnova(f) => {
-                f.repeated_measures = if matched { RepeatedMeasuresDesign::RowFactorMatched } else { RepeatedMeasuresDesign::None };
+                if matched {
+                    if f.three_way && !f.multifactor_columns.is_empty() {
+                        f.repeated_measures = RepeatedMeasuresDesign::None;
+                        if f.three_way_rm_factors.is_none() {
+                            f.three_way_rm_factors = Some([false, false, true]);
+                        }
+                    } else {
+                        f.repeated_measures = RepeatedMeasuresDesign::RowFactorMatched;
+                        if f.three_way && f.three_way_rm_factors.is_none() {
+                            f.three_way_rm_factors = Some([false, false, true]);
+                        }
+                    }
+                } else {
+                    f.repeated_measures = RepeatedMeasuresDesign::None;
+                    f.three_way_rm_factors = None;
+                }
             }
             _ => {}
         });

@@ -23,6 +23,7 @@ use crate::egui_shell::widgets::dropdown;
 use crate::egui_shell::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
+pub(super) use super::factorial_three_way::{factorial_rm_enablements, render_factorial_three_way_rm_controls};
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
 use super::linear_regression::{
     NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
@@ -49,6 +50,7 @@ pub(super) fn render_factorial_anova_design(
     if form.modal_checkbox("edit.paired_or_matched", tr(tokens.locale, "stat_params.label.paired_matched"), ep.paired_or_matched, &paired_en) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
     }
+    super::factorial_three_way::render_factorial_three_way_design_controls(&mut form, doc, spec, f, intents);
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
         "Factorial & Sum of Squares Structure",
@@ -109,6 +111,10 @@ pub(super) fn render_factorial_anova_design(
                             if let AnalysisKind::FactorialAnova(fa) = kind {
                                 fa.response_column = Some(idx);
                                 fa.multifactor_columns.retain(|&c| c != idx);
+                                if fa.three_way && fa.multifactor_columns.len() != 3 {
+                                    fa.three_way = false;
+                                    fa.three_way_rm_factors = None;
+                                }
                             }
                         });
                     }
@@ -121,6 +127,10 @@ pub(super) fn render_factorial_anova_design(
                         edit_analysis_draft(spec, intents, |kind| {
                             if let AnalysisKind::FactorialAnova(fa) = kind {
                                 toggle_sorted_col(&mut fa.multifactor_columns, idx);
+                                if fa.three_way && fa.multifactor_columns.len() != 3 {
+                                    fa.three_way = false;
+                                    fa.three_way_rm_factors = None;
+                                }
                             }
                         });
                     }

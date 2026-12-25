@@ -8,6 +8,7 @@ mod curve_ops;
 mod data_generation;
 mod descriptive_outlier;
 mod factorial_mv;
+mod factorial_three_way;
 mod helpers;
 mod linear_regression;
 mod model_formula;
@@ -446,14 +447,33 @@ impl StatsModalPredicateCache {
                 )
             }
             curvebook_doc::AnalysisKind::FactorialAnova(f) => {
-                if f.repeated_measures == curvebook_doc::RepeatedMeasuresDesign::None {
+                let any_rm = f.repeated_measures != curvebook_doc::RepeatedMeasuresDesign::None
+                    || (f.three_way && f.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&v| v)));
+                if !any_rm {
                     return false;
                 }
-                if f.mixed_effects_reml || f.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry || f.three_way {
+                if spec
+                    .source_sheet_id
+                    .as_ref()
+                    .and_then(|src| helpers::resolve_source_data_sheet(doc, src))
+                    .is_some_and(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)))
+                {
+                    return false;
+                }
+                if f.mixed_effects_reml
+                    || f.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry
+                    || (f.three_way && f.three_way_rm_factors.is_none() && f.sphericity_correction == curvebook_doc::RmSphericityCorrection::None)
+                {
                     return true;
                 }
                 f.fit_reml_on_missing
-                    && self.has_incomplete_rm_blocks(mutation_seq, doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets, f.repeated_measures)
+                    && self.has_incomplete_rm_blocks(
+                        mutation_seq,
+                        doc,
+                        spec.source_sheet_id.as_ref(),
+                        &spec.selected_data_sets,
+                        if f.three_way { curvebook_doc::RepeatedMeasuresDesign::BothFactorsMatched } else { f.repeated_measures },
+                    )
             }
             _ => false,
         }

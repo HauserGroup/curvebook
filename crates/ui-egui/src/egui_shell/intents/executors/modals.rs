@@ -437,6 +437,11 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::SetAnalyzeQuery { query } => app.canvas_dialogs.analyze.search_query = query,
         UiIntent::SetAnalyzeSelectedDatasets { cols } => {
             app.canvas_dialogs.analyze.selected_data_sets = cols;
+            if app.canvas_dialogs.analyze.factorial_three_way
+                && !crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.three_way").enabled
+            {
+                app.canvas_dialogs.analyze.factorial_three_way = false;
+            }
         }
         UiIntent::SetEditParamsDraft { spec } => {
             app.canvas_dialogs.edit_params.draft = Some(*spec);

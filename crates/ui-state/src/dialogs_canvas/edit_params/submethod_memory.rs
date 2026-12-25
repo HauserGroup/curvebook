@@ -252,8 +252,12 @@ pub fn draft_forces_reml_mode(spec: &AnalysisSpec) -> bool {
                 && (a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry)
         }
         AnalysisKind::FactorialAnova(f) => {
-            f.repeated_measures != RepeatedMeasuresDesign::None
-                && (f.mixed_effects_reml || f.residual_covariance != ResidualCovariance::CompoundSymmetry || f.three_way)
+            let any_rm = f.repeated_measures != RepeatedMeasuresDesign::None
+                || (f.three_way && f.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&v| v)));
+            any_rm
+                && (f.mixed_effects_reml
+                    || f.residual_covariance != ResidualCovariance::CompoundSymmetry
+                    || (f.three_way && f.three_way_rm_factors.is_none() && f.sphericity_correction == curvebook_doc::RmSphericityCorrection::None))
         }
         _ => false,
     }

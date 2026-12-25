@@ -87,6 +87,12 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         AnalyzePickerIntent::SetEquationId { equation_id } => {
             app.canvas_dialogs.analyze.set_equation_id(equation_id);
         }
+        AnalyzePickerIntent::ToggleFactorialThreeWay => {
+            let gate = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.three_way");
+            if gate.enabled || app.canvas_dialogs.analyze.factorial_three_way {
+                app.canvas_dialogs.analyze.factorial_three_way = !app.canvas_dialogs.analyze.factorial_three_way;
+            }
+        }
     }
     Ok(UiIntentOutcome::ShellUpdated)
 }
@@ -193,6 +199,15 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
         if spec.selected_data_sets.len() == total {
             spec.selected_data_sets.clear();
         }
+    }
+    let effective_cols = if spec.selected_data_sets.is_empty() { total } else { spec.selected_data_sets.len() };
+    if let AnalysisKind::FactorialAnova(f) = &mut spec.kind
+        && f.three_way
+        && f.multifactor_columns.is_empty()
+        && effective_cols != 4
+    {
+        f.three_way = false;
+        f.three_way_rm_factors = None;
     }
 }
 
