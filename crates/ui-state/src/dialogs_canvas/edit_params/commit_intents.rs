@@ -87,7 +87,7 @@ fn push_ranked_column_graph(
 
     let (col_titles, max_rows, edits): (Vec<String>, usize, Vec<serde_json::Value>) = match two_method {
         TwoGroupMethod::WilcoxonSignedRank => {
-            // Rank non-zero absolute paired differences |B - A|, separating positive (W+) vs negative (W-) ranks (CB-1938).
+            // Rank non-zero absolute paired differences |A - B|, separating positive (W+) vs negative (W-) ranks (CB-1938).
             let mut entries: Vec<(usize, usize, f64)> = Vec::new();
             let mut pos_row = 0usize;
             let mut neg_row = 0usize;
@@ -96,7 +96,8 @@ fn push_ranked_column_graph(
                     col_table.data_sets.get(col_a).map_or(0, |c| c.cells.len()).max(col_table.data_sets.get(col_b).map_or(0, |c| c.cells.len()));
                 for r in 0..rows {
                     if let (Some(a), Some(b)) = (active_col_value(col_table, col_a, r), active_col_value(col_table, col_b, r)) {
-                        let diff = b - a;
+                        // Same sign convention as the test itself, so the columns sum to the reported W+ and W-.
+                        let diff = a - b;
                         if diff > 0.0 {
                             entries.push((0, pos_row, diff.abs()));
                             pos_row += 1;
@@ -399,7 +400,7 @@ mod tests {
     fn cb_1938_wilcoxon_graph_ranks_ranks_paired_absolute_differences_not_pooled_values() {
         let mut doc = ProjectDocument::new("Wilcoxon Ranks").expect("doc");
         let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 4).expect("col");
-        // Differences (B - A): +10, -2, +5, 0 (zero diff excluded -> 3 non-zero |diffs|: 2, 5, 10 -> ranks 1, 2, 3)
+        // Differences (A - B, as the test computes them): -10, +2, -5, 0 (zero diff excluded -> 3 non-zero |diffs|: 2, 5, 10 -> ranks 1, 2, 3)
         for (r, (a, b)) in [(100.0, 110.0), (50.0, 48.0), (10.0, 15.0), (20.0, 20.0)].into_iter().enumerate() {
             col.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(a);
             col.data_sets[1].cells[r][0] = curvebook_doc::Cell::number(b);
@@ -422,10 +423,10 @@ mod tests {
         assert_eq!(titles_intent.params["titles"], json!(["Positive |Diff| Ranks (W+)", "Negative |Diff| Ranks (W-)"]));
         let cells_intent = intents.iter().find(|i| i.command_id == "table.setCells").expect("cells intent");
         let edits = cells_intent.params["edits"].as_array().expect("edits array");
-        // Zero difference excluded -> exactly 3 ranked edits: |diff|=2 (col 1, rank 1), |diff|=5 (col 0, rank 2), |diff|=10 (col 0, rank 3).
+        // Zero difference excluded -> exactly 3 ranked edits: |diff|=2 (col 0, rank 1), |diff|=5 (col 1, rank 2), |diff|=10 (col 1, rank 3).
         assert_eq!(edits.len(), 3);
-        assert!(edits.iter().any(|e| e["col"] == 1 && e["value"] == 1.0));
-        assert!(edits.iter().any(|e| e["col"] == 0 && e["value"] == 2.0));
-        assert!(edits.iter().any(|e| e["col"] == 0 && e["value"] == 3.0));
+        assert!(edits.iter().any(|e| e["col"] == 0 && e["value"] == 1.0));
+        assert!(edits.iter().any(|e| e["col"] == 1 && e["value"] == 2.0));
+        assert!(edits.iter().any(|e| e["col"] == 1 && e["value"] == 3.0));
     }
 }

@@ -187,10 +187,14 @@ fn navigator_drag_reorder_split_divider_drag_and_ime_unicode_commits() -> Result
     h = h.with_scale(2.0);
     h.settle(2);
 
-    // 1. Navigator pointer drag-reorder (`CB-1890`: drop indicator sits above target, so dragging `data-col` onto `data-xy` moves `data-col` to index 0).
+    // 1. Navigator pointer drag-reorder: dragging the first row down onto the second swaps them, and so does dragging it back up.
     let ds0 = h.app.inspect_meta().find_by_widget_id("nav.sheet.data-xy").ok_or("missing data-xy")?.clipped_rect.center();
     let ds1 = h.app.inspect_meta().find_by_widget_id("nav.sheet.data-col").ok_or("missing data-col")?.clipped_rect.center();
+    h.drag_between(ds0, ds1);
+    assert_eq!(h.app.runtime().window(win)?.app().document().data_sheets[0].id.as_str(), "data-col");
     h.drag_between(ds1, ds0);
+    assert_eq!(h.app.runtime().window(win)?.app().document().data_sheets[0].id.as_str(), "data-xy");
+    h.drag_between(ds0, ds1);
     assert_eq!(h.app.runtime().window(win)?.app().document().data_sheets[0].id.as_str(), "data-col");
 
     // 2. Split pane divider drag.

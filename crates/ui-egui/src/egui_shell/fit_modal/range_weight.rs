@@ -196,12 +196,9 @@ pub(super) fn render_fit_weight_tab(
             |m| std::mem::discriminant(&nl.method) == std::mem::discriminant(m),
         ) && std::mem::discriminant(&nl.method) != std::mem::discriminant(&method)
         {
-            edit_fit_draft(spec, intents, |fit| {
-                fit.method = method;
-                if matches!(method, FitMethod::RoutOutlierElimination { .. }) && fit.outlier_handling == OutlierHandling::None {
-                    fit.outlier_handling = OutlierHandling::Eliminate;
-                }
-            });
+            // `effective_outlier_handling` already treats ROUT without a stored choice as Eliminate, so
+            // storing it here would only keep removing points after a switch back to least squares.
+            edit_fit_draft(spec, intents, |fit| fit.method = method);
         }
 
         if rout_active {

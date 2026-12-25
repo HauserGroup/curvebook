@@ -759,3 +759,24 @@ fn cb_1915_and_cb_1916_pharmacology_clears_k_op_and_simulate_keeps_mode() {
     let built = validate_and_build_simulate_spec(&sim_st, &crate::i18n::LocalePreset::for_locale("en")).expect("valid 2x2 sim");
     assert!(matches!(built, TransformAnalysisSpec::Simulate { simulation_mode: m, .. } if m == mode));
 }
+
+#[test]
+fn michaelis_menten_simulation_preset_covers_only_possible_concentrations() {
+    use super::simulate::{choose_simulate_preset, validate_and_build_simulate_spec};
+
+    let preset = crate::i18n::LocalePreset::for_locale("en");
+    let mut state = TransformModalsEguiState::default();
+    choose_simulate_preset(&mut state.simulate, "michaelis_menten", &preset);
+    let TransformAnalysisSpec::Simulate { x_min, x_max, .. } = validate_and_build_simulate_spec(&state, &preset).expect("spec") else {
+        panic!("expected a simulation spec");
+    };
+    // The log-dose default of -9..-3 also passes through x = -Km, where the model is undefined.
+    assert!(x_min >= 0.0 && x_max > x_min, "X range {x_min}..{x_max}");
+
+    // Going back restores the untouched log-dose range; a range typed by the user is kept.
+    choose_simulate_preset(&mut state.simulate, "hill_4pl", &preset);
+    assert_eq!((state.simulate.x_min_draft.as_str(), state.simulate.x_max_draft.as_str()), ("-9", "-3"));
+    state.simulate.x_min_draft = String::from("1");
+    choose_simulate_preset(&mut state.simulate, "michaelis_menten", &preset);
+    assert_eq!((state.simulate.x_min_draft.as_str(), state.simulate.x_max_draft.as_str()), ("1", "-3"));
+}

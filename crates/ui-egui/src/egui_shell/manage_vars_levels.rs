@@ -134,8 +134,7 @@ pub(super) fn render_levels_inspector(
             };
             let is_selected = state.selected_level.as_deref() == Some(item.level.as_str());
             if is_selected && state.synced_level_key.as_deref() != Some(item.level.as_str()) {
-                state.synced_level_key = Some(item.level.clone());
-                state.rename_draft = item.level.clone();
+                state.begin_level_rename(&(ds.id.clone(), col), &item.level);
             }
             let frame_fill = if is_selected { tokens.active_bg } else { tokens.panel_bg };
             let resp_frame = egui::Frame::new()
@@ -158,8 +157,7 @@ pub(super) fn render_levels_inspector(
                         FormCtx::modal(h, tokens, meta).record_modal_button(&lvl_r, &format!("mv_formula.vars.level.{idx}"), &title_lbl, true);
                         if lvl_r.clicked() {
                             state.selected_level = Some(item.level.clone());
-                            state.synced_level_key = Some(item.level.clone());
-                            state.rename_draft = item.level.clone();
+                            state.begin_level_rename(&(ds.id.clone(), col), &item.level);
                         }
 
                         h.label(
@@ -248,8 +246,7 @@ pub(super) fn render_levels_inspector(
         && let Some(item) = levels.get(idx)
     {
         if state.synced_level_key.as_deref() != Some(item.level.as_str()) {
-            state.synced_level_key = Some(item.level.clone());
-            state.rename_draft = item.level.clone();
+            state.begin_level_rename(&(ds.id.clone(), col), &item.level);
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|edit_row| {
@@ -302,6 +299,9 @@ pub(super) fn render_levels_inspector(
                         to: trimmed.to_owned(),
                     }]),
                 }));
+                if let Some(pending) = state.staged_level_renames.get_mut(&(ds.id.clone(), col)) {
+                    pending.retain(|(from, _)| *from != item.level);
+                }
                 state.selected_level = Some(trimmed.to_owned());
                 state.synced_level_key = None;
             }

@@ -549,8 +549,16 @@ pub(super) fn overlay_pending_heatmap_labels(gs_id: &SheetId, hm: HeatmapLabelSp
 }
 
 /// Overlay any matching pending volcano threshold or display edit onto [`VolcanoSpec`].
+///
+/// `drawn` is the fold-change cutoff pair the figure shows. A spec may leave one or both sides
+/// implicit, so stepping one side stores the other as drawn.
 #[must_use]
-pub(super) fn overlay_pending_volcano(gs_id: &SheetId, vol: &VolcanoSpec, pending: Option<&PendingStudioEdit>) -> VolcanoSpec {
+pub(super) fn overlay_pending_volcano(
+    gs_id: &SheetId,
+    vol: &VolcanoSpec,
+    drawn: Option<(f64, f64)>,
+    pending: Option<&PendingStudioEdit>,
+) -> VolcanoSpec {
     let mut out = vol.clone();
     if let Some(p) = pending
         && let PendingStudioEditOp::GraphSpec { sheet_id, field, value, .. } = &p.op
@@ -564,14 +572,14 @@ pub(super) fn overlay_pending_volcano(gs_id: &SheetId, vol: &VolcanoSpec, pendin
                 let lo = value.clamp_or_lo(-20.0, 0.0);
                 out.fc_lower = Some(lo);
                 if out.fc_upper.is_none() {
-                    out.fc_upper = Some(1.0);
+                    out.fc_upper = Some(drawn.map_or(1.0, |(_, upper)| upper));
                 }
             }
             "volcano_fc_cutoff" => {
                 let hi = value.clamp_or_lo(0.0, 20.0);
                 out.fc_upper = Some(hi);
                 if out.fc_lower.is_none() {
-                    out.fc_lower = Some(if hi <= 1e-9 { 0.0 } else { -1.0 });
+                    out.fc_lower = Some(if hi <= 1e-9 { 0.0 } else { drawn.map_or(-1.0, |(lower, _)| lower) });
                 }
             }
             "volcano_top_n" => {
@@ -700,7 +708,8 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                     Some(("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": next })))
                 }
                 "volcano_p_threshold" | "volcano_fc_lower" | "volcano_fc_cutoff" | "volcano_top_n" | "volcano_ns_alpha" => {
-                    let next = overlay_pending_volcano(&gs.id, &gs.spec.volcano, Some(&dummy_pending_edit(op)));
+                    let drawn = curvebook_chart::resolve_volcano_fc_cutoffs(gs, doc);
+                    let next = overlay_pending_volcano(&gs.id, &gs.spec.volcano, drawn, Some(&dummy_pending_edit(op)));
                     (next != gs.spec.volcano).then(|| ("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next })))
                 }
                 "figure_tick_pt" | "figure_axis_title_pt" => graph_inspector::build_figure_style_spec_intent(gs, field, *value),
@@ -854,14 +863,15 @@ impl TrailingStudioEguiState {
             .fold(hm, |acc, p| overlay_pending_heatmap_labels(gs_id, acc, Some(p)))
     }
 
-    /// Overlay all queued and active pending volcano edits onto `vol` in FIFO order.
+    /// Overlay all queued and active pending volcano edits onto the volcano spec of `gs` in FIFO order.
     #[must_use]
-    pub(super) fn overlay_volcano(&self, gs_id: &SheetId, vol: &VolcanoSpec) -> VolcanoSpec {
+    pub(super) fn overlay_volcano(&self, doc: &ProjectDocument, gs: &curvebook_doc::GraphSheet) -> VolcanoSpec {
+        let drawn = curvebook_chart::resolve_volcano_fc_cutoffs(gs, doc);
         self.buffered
             .queued_pending_edits
             .iter()
             .chain(self.buffered.pending_edit.iter())
-            .fold(vol.clone(), |acc, p| overlay_pending_volcano(gs_id, &acc, Some(p)))
+            .fold(gs.spec.volcano.clone(), |acc, p| overlay_pending_volcano(&gs.id, &acc, drawn, Some(p)))
     }
 
     /// Overlay any queued or active pending layout margin edits onto `ls` items.

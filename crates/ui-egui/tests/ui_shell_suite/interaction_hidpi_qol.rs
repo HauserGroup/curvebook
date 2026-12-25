@@ -169,10 +169,12 @@ fn navigator_drag_reorder_info_sheet_and_canvas_title_inline_edit() {
     app.nav.welcome.open = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.5));
 
-    // CB-1890 / CB-1980: the drop line sits immediately above the hovered row, so dragging
-    // `data-grp` up onto `data-xy` moves `data-grp` into slot 0.
-    h.driver.drag(widget_center(&h.driver, "nav.sheet.data-grp").unwrap(), widget_center(&h.driver, "nav.sheet.data-xy").unwrap()).unwrap();
-    assert_eq!(h.app().document().data_sheets[0].id.as_str(), "data-grp");
+    // Dragging the first row down onto the second swaps them; so do the drags back up and down again.
+    for first in ["data-grp", "data-xy", "data-grp"] {
+        let (from, to) = (widget_center(&h.driver, "nav.sheet.data-xy").unwrap(), widget_center(&h.driver, "nav.sheet.data-grp").unwrap());
+        h.driver.drag(from, to).unwrap();
+        assert_eq!(h.app().document().data_sheets[0].id.as_str(), first);
+    }
 
     h.select_nav_kind_filter("nav.chip.info").unwrap();
     h.click("nav.sheet.info-1").unwrap();
@@ -826,4 +828,38 @@ fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
     assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_none());
     h.click("inspector.results.why_default_toggle").unwrap();
     assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_some());
+}
+
+#[test]
+fn a_dispatched_canvas_pan_moves_the_figure_on_screen_and_stays_with_its_sheet() {
+    let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
+    app.nav.welcome.open = false;
+    app.execute_command("sheet.select", json!({ "sheet_id": "graph-xy" })).unwrap();
+    let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, metrics);
+    let paper = |h: &crate::human_wf_common::EguiWfHarness| h.app().egui_views.canvas_view.last_paper_rect_pt.unwrap().center();
+    let start = paper(&h);
+    let pan = |h: &mut crate::human_wf_common::EguiWfHarness, delta_x: f64, step_coast: bool| {
+        let event = UiInputEvent::InertialPan { delta_x, delta_y: 0.0, dt_sec: 0.016, step_coast };
+        let out = h.app_mut().dispatch_ui_event(event, metrics).unwrap();
+        // The desktop host draws from `app.egui_views`; this harness draws from its own copy.
+        let state = h.driver.state_mut();
+        state.views = state.app.egui_views.clone();
+        h.driver.run_settled();
+        out.command_result.unwrap()["pan_pt"][0].as_f64().unwrap() as f32
+    };
+
+    let reported = pan(&mut h, 60.0, false);
+    assert!((paper(&h).x - start.x - 60.0).abs() < 1.0, "figure moved by {}", paper(&h).x - start.x);
+    assert!((paper(&h).x - start.x - reported).abs() < 1.0);
+    let coasted = pan(&mut h, 0.0, true);
+    assert!(coasted > reported && (paper(&h).x - start.x - coasted).abs() < 1.0, "coasting must move the figure too");
+
+    // A pan past the limit reports where the figure stopped, not where it was asked to go.
+    let limited = pan(&mut h, 1e6, false);
+    assert!(limited < 1e5 && (paper(&h).x - start.x - limited).abs() < 1.0);
+
+    h.app_mut().execute_command("sheet.select", json!({ "sheet_id": "layout-1" })).unwrap();
+    h.driver.run_settled();
+    assert_eq!(h.app().egui_views.canvas_view.pan_pt, [0.0, 0.0], "the other sheet keeps its own position");
 }

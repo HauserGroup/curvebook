@@ -403,14 +403,13 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert_eq!(driver.state().app.document().data_sheets[0].title, "Kinetic Updated");
 
-    // CB-1890 / CB-1980: the drop line sits immediately above the hovered row, so dragging `data-2`
-    // up onto `data-1` moves `data-2` above `data-1` -> `("data-2", "data-1")`.
-    let (from, to) = (widget_center(&driver, "nav.sheet.data-2")?, widget_center(&driver, "nav.sheet.data-1")?);
-    driver.drag(from, to)?;
-    assert_eq!(
-        (driver.state().app.document().data_sheets[0].id.as_str(), driver.state().app.document().data_sheets[1].id.as_str()),
-        ("data-2", "data-1")
-    );
+    // Dragging one row down (from data-1), up (back to the top), then down again swaps the two rows each time.
+    for order in [["data-2", "data-1"], ["data-1", "data-2"], ["data-2", "data-1"]] {
+        let (from, to) = (widget_center(&driver, "nav.sheet.data-1")?, widget_center(&driver, "nav.sheet.data-2")?);
+        driver.drag(from, to)?;
+        let ids: Vec<&str> = driver.state().app.document().data_sheets.iter().take(2).map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, order);
+    }
 
     driver.click_widget_id("nav.section.info")?;
     let (res_from, ds2_to) = (widget_center(&driver, "nav.sheet.res-1")?, widget_center(&driver, "nav.sheet.data-2")?);
@@ -923,7 +922,7 @@ fn r1_s11_11_navigator_drag_preserves_sheet_id_under_mid_drag_edits() -> TestRes
     let mut app = UiApp::from_session(Session::from_document(seed_three_col_doc("Pointer Drag Reorder")));
     app.nav.welcome.open = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::default());
-    let p_start = widget_center(&h.driver, "nav.sheet.data-a")?;
+    let (p_start, p_drop) = (widget_center(&h.driver, "nav.sheet.data-a")?, widget_center(&h.driver, "nav.sheet.data-c")?);
     h.driver.dispatch_events(vec![
         Event::PointerMoved(p_start),
         Event::PointerButton { pos: p_start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
@@ -932,11 +931,11 @@ fn r1_s11_11_navigator_drag_preserves_sheet_id_under_mid_drag_edits() -> TestRes
     exec(h.app_mut(), "sheet.reorder", json!({ "sheet_id": "data-b", "index": 0 }))?;
     h.driver.run_settled();
     h.driver.dispatch_events(vec![
-        Event::PointerMoved(p_start),
-        Event::PointerButton { pos: p_start, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        Event::PointerMoved(p_drop),
+        Event::PointerButton { pos: p_drop, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
     ]);
     let order: Vec<&str> = h.app().document().data_sheets.iter().map(|s| s.id.as_str()).collect();
-    ensure(order == vec!["data-a", "data-b", "data-c"], format!("unexpected order: {order:?}"))
+    ensure(order == vec!["data-b", "data-c", "data-a"], format!("unexpected order: {order:?}"))
 }
 
 #[test]

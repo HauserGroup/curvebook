@@ -87,7 +87,8 @@ impl ProjectReopenRollup {
 }
 
 fn external_linked_region_changed(app: &UiApp, reg: &LinkedDataRegion) -> bool {
-    if !reg.spec.source.is_external() {
+    // A project can name any file: never open one for comparison before the user has allowed it.
+    if !reg.spec.source.is_external() || !crate::egui_shell::app_modals::is_external_link_authorized(app, &reg.spec.source) {
         return false;
     }
     let Some(resolved) = crate::egui_shell::app_modals::external_links::resolve_external_link_display_path(app, &reg.spec.source) else {
@@ -483,5 +484,30 @@ mod tests {
             "CB-1888: zooming out from 45% must decrease below 45%, got {}",
             app.canvas_dialogs.canvas.zoom
         );
+    }
+
+    #[test]
+    fn changed_linked_file_is_not_read_for_the_reopen_rollup_before_it_is_authorized() {
+        let dir = curvebook_testkit::TempDirGuard::new("rollup_unauthorized").unwrap();
+        let csv_path = dir.path().join("linked.csv");
+        std::fs::write(&csv_path, "1\n2\n").unwrap();
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "title": "Linked", "kind": "column", "cols": 1, "rows": 2 }))
+            .unwrap();
+        app.execute_command(
+            "table.importCsv",
+            serde_json::json!({ "sheet_id": "ds-1", "path": csv_path.display().to_string(), "link": true, "has_header": false }),
+        )
+        .unwrap();
+        std::fs::write(&csv_path, "10\n20\n").unwrap();
+
+        // Reporting a change would prove the file was opened and hashed.
+        app.session_mut().clear_authorized_external_link_paths();
+        let unauthorized = super::collect_project_reopen_rollup(&app);
+        assert!(unauthorized.linked_changes.is_empty(), "{unauthorized:?}");
+
+        app.session_mut().authorize_external_link_path(&csv_path).unwrap();
+        let authorized = super::collect_project_reopen_rollup(&app);
+        assert_eq!(authorized.linked_changes.len(), 1, "{authorized:?}");
     }
 }

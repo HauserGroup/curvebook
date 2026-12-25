@@ -252,3 +252,66 @@ fn cb_1899_1900_1901_1902_power_wizard_family_effect_survival_and_one_sided_less
     assert!(pw_less.standardized_effect < 0.0);
     assert!(pw_less.recalculate().is_ok(), "one-sided Less should solve cleanly: {:?}", pw_less.validation_error);
 }
+
+fn log_rank_wizard(hazard_ratio: f64) -> PowerWizardState {
+    let mut wizard = PowerWizardState::default();
+    wizard.set_family(PowerTestFamily::LogRankSurvival);
+    wizard.survival_hazard_ratio = hazard_ratio;
+    wizard.sync_survival_proportions();
+    wizard
+}
+
+fn set_tail(wizard: &mut PowerWizardState, two_tailed: bool, greater: bool) {
+    wizard.two_tailed = two_tailed;
+    wizard.one_sided_greater = greater;
+    wizard.align_effect_direction_for_tail();
+}
+
+#[test]
+fn inverting_the_hazard_ratio_for_a_one_sided_test_recomputes_the_group_two_event_probability() {
+    let mut wizard = log_rank_wizard(0.65);
+    set_tail(&mut wizard, false, true);
+    assert!((wizard.survival_hazard_ratio - 1.0 / 0.65).abs() < 1e-12);
+
+    // Same plan entered directly with the inverted ratio.
+    let mut direct = log_rank_wizard(1.0 / 0.65);
+    direct.two_tailed = false;
+    direct.one_sided_greater = true;
+    assert_eq!(wizard.survival_event_prob_group2, direct.survival_event_prob_group2);
+    let (got, want) = (wizard.recalculate().expect("inverted"), direct.recalculate().expect("direct"));
+    assert_eq!(got.total_n, want.total_n);
+}
+
+#[test]
+fn returning_to_two_sided_restores_the_original_hazard_ratio_even_after_clamping() {
+    // 1 / 0.15 exceeds the wizard's upper limit of 5, so the inversion alone cannot be reversed.
+    for hazard_ratio in [0.65, 0.15] {
+        let mut wizard = log_rank_wizard(hazard_ratio);
+        let before = (wizard.survival_hazard_ratio, wizard.survival_event_prob_group2, wizard.recalculate().expect("before").total_n);
+        set_tail(&mut wizard, false, true);
+        assert!(wizard.survival_hazard_ratio > 1.0 && wizard.survival_hazard_ratio <= 5.0);
+        set_tail(&mut wizard, true, true);
+        let after = (wizard.survival_hazard_ratio, wizard.survival_event_prob_group2, wizard.recalculate().expect("after").total_n);
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn a_hazard_ratio_edited_while_one_sided_is_kept_when_returning_to_two_sided() {
+    let mut wizard = log_rank_wizard(0.65);
+    set_tail(&mut wizard, false, true);
+    wizard.survival_hazard_ratio = 2.0;
+    wizard.sync_survival_proportions();
+    set_tail(&mut wizard, true, true);
+    assert!((wizard.survival_hazard_ratio - 2.0).abs() < 1e-12);
+}
+
+#[test]
+fn inverting_the_hazard_ratio_leaves_an_events_only_plan_without_event_probabilities() {
+    let mut wizard = log_rank_wizard(0.65);
+    wizard.survival_event_prob_set = false;
+    wizard.survival_event_prob_group2 = None;
+    set_tail(&mut wizard, false, true);
+    assert!(!wizard.survival_event_prob_set);
+    assert_eq!(wizard.survival_event_prob_group2, None);
+}

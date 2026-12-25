@@ -52,6 +52,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 w.origin_kind = kind;
                 if matches!(kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
                     w.set_header_rows(0);
+                    w.header_rows_chosen = false;
+                } else {
+                    w.redetect_header_rows();
                 }
                 if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
                 {
@@ -312,7 +315,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 true,
             );
             if tr_edit.changed() {
-                wiz.to_mut().raw_text = state.raw_source_draft.clone();
+                let w = wiz.to_mut();
+                w.raw_text = state.raw_source_draft.clone();
+                w.redetect_header_rows();
                 dirty = true;
             }
         }
@@ -332,7 +337,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if dr.clicked() {
-                    wiz.to_mut().delimiter = delim;
+                    let w = wiz.to_mut();
+                    w.delimiter = delim;
+                    w.redetect_header_rows();
                     dirty = true;
                 }
             }
@@ -351,7 +358,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if r.clicked() {
-                    wiz.to_mut().decimal_separator = dec;
+                    let w = wiz.to_mut();
+                    w.decimal_separator = dec;
+                    w.redetect_header_rows();
                     dirty = true;
                 }
             }
@@ -367,7 +376,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 &ControlEnablement::enabled(),
                 tr(tokens.locale, "tooltip.import.wizard.propagate_headers"),
             ) {
-                wiz.to_mut().set_header_rows(usize::from(!hdr));
+                wiz.to_mut().choose_header_rows(usize::from(!hdr));
                 dirty = true;
             }
             if render_header_rows_selector(row, wiz, tokens, meta) {
@@ -445,7 +454,7 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tok
             true,
         );
         if hrn.clicked() {
-            wiz.to_mut().set_header_rows(n);
+            wiz.to_mut().choose_header_rows(n);
             dirty = true;
         }
     }

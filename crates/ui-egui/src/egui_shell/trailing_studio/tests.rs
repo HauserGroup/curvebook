@@ -275,7 +275,7 @@ fn cb_1808_volcano_fc_cutoffs_handle_difference_asymmetry_and_no_cutoff() {
     assert_eq!(graph_inspector::resolve_volcano_fc_cutoffs_for_test(&doc, &gs, &asym), Some((-0.5, 2.0)));
     // Stepping upper side preserves asymmetric lower side.
     let op = PendingStudioEditOp::GraphSpec { sheet_id: gs.id.clone(), field: "volcano_fc_cutoff", value: 2.5, anchor: 2.0 };
-    let overlaid = overlay_pending_volcano(&gs.id, &asym, Some(&dummy_pending_edit(&op)));
+    let overlaid = overlay_pending_volcano(&gs.id, &asym, Some((-0.5, 2.0)), Some(&dummy_pending_edit(&op)));
     assert_eq!((overlaid.fc_lower, overlaid.fc_upper), (Some(-0.5), Some(2.5)));
 }
 
@@ -679,4 +679,31 @@ fn cb_1816_custom_legend_position_and_unclamped_mv_color_state() {
         Some(serde_json::json!({ "selected": false })),
         "CB-1816: clicking Clamp with empty drafts must stay unselected while domain_clamp is None"
     );
+}
+
+#[test]
+fn stepping_one_volcano_cutoff_keeps_the_other_side_where_it_is_drawn() {
+    let mut doc = ProjectDocument::new("Volcano").expect("doc");
+    let ds = DataSheet::new(SheetId::new("ds"), "D", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 2).expect("col")))
+        .expect("ds");
+    let volcano_graph = |volcano: VolcanoSpec| GraphSheet {
+        id: SheetId::new("gs"),
+        title: String::from("V"),
+        initialized: true,
+        spec: GraphSpec { kind: GraphKind::Diagnostic(DiagnosticPlotKind::Volcano), volcano, ..GraphSpec::default_for_data_sheet(&ds) },
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc.data_sheets.push(ds.clone());
+    // Only one side is stored; the figure mirrors it to -2..2.
+    let only_upper = VolcanoSpec { fc_upper: Some(2.0), ..VolcanoSpec::default() };
+    let only_lower = VolcanoSpec { fc_lower: Some(-2.0), ..VolcanoSpec::default() };
+    for (stored, field, value, expected) in [(only_upper, "volcano_fc_cutoff", 2.1, (-2.0, 2.1)), (only_lower, "volcano_fc_lower", -2.1, (-2.1, 2.0))]
+    {
+        doc.graph_sheets = vec![volcano_graph(stored)];
+        let op = PendingStudioEditOp::GraphSpec { sheet_id: SheetId::new("gs"), field, value, anchor: 2.0 };
+        let (_, params) = build_pending_op_command(&doc, &op).expect("command");
+        assert_eq!((params["volcano"]["fc_lower"].as_f64(), params["volcano"]["fc_upper"].as_f64()), (Some(expected.0), Some(expected.1)), "{field}");
+    }
 }

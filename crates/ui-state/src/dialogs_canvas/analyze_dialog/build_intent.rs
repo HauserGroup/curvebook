@@ -413,4 +413,36 @@ mod tests {
         let kind = dlg.build_analysis_kind().expect("pca kind");
         assert!(matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: None, .. })));
     }
+
+    #[test]
+    fn leaving_pcr_restores_the_response_column_the_model_had_before() {
+        let mv = MultipleVariablesTable::new(8, 4).expect("mv");
+        let ds = DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let open = || {
+            let mut dlg = AnalyzeDialogState::default();
+            dlg.open_for_data_sheet(&ds);
+            dlg
+        };
+
+        // The untouched default response is the same with and without a detour through PCR.
+        for model in ["stats.multiple_regression", "stats.ancova"] {
+            let mut direct = open();
+            direct.select_catalog_entry(model);
+            let mut detour = open();
+            detour.select_catalog_entry("stats.pcr");
+            detour.select_pcr_outcome(1).expect("pcr outcome");
+            detour.select_catalog_entry(model);
+            assert_eq!(detour.build_analysis_kind(), direct.build_analysis_kind(), "{model} after PCR");
+        }
+
+        // A response picked by the user survives the detour too.
+        let mut dlg = open();
+        dlg.select_catalog_entry("stats.multiple_regression");
+        dlg.set_response_column(2);
+        let before = dlg.build_analysis_kind();
+        dlg.select_catalog_entry("stats.pcr");
+        dlg.select_pcr_outcome(1).expect("pcr outcome");
+        dlg.select_catalog_entry("stats.multiple_regression");
+        assert_eq!(dlg.build_analysis_kind(), before);
+    }
 }

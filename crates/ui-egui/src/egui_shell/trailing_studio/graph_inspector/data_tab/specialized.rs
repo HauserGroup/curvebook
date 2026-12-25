@@ -182,7 +182,7 @@ pub(super) fn render_volcano_controls(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let cur_vol = state.overlay_volcano(&gs.id, &gs.spec.volcano);
+    let cur_vol = state.overlay_volcano(app.document(), gs);
 
     studio_section_header_with_tooltip(
         ui,
