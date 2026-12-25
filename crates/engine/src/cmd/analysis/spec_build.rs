@@ -626,6 +626,7 @@ fn parse_analysis_kind(
     source_ds: &DataSheet,
     path_policy: &ExternalPathPolicy,
 ) -> Result<AnalysisKind, EngineError> {
+    let kind_is_explicit_object = kind_val.is_some_and(Value::is_object);
     let mut kind = if let Some(kv) = kind_val
         && kv.is_object()
     {
@@ -638,6 +639,10 @@ fn parse_analysis_kind(
         }
     };
     apply_kind_patch_and_overrides(&mut kind, params)?;
+    if !kind_is_explicit_object {
+        let explicit_sph = params.get("sphericity_correction").is_some_and(|v| !v.is_null());
+        compare_groups::apply_factorial_rm_sphericity_default(&mut kind, true, explicit_sph);
+    }
     validate_map_keys_for_kind(&kind, extra, KeyValidationMode::Create, "parameter")?;
     Ok(kind)
 }

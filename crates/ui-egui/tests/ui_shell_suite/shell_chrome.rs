@@ -4364,15 +4364,21 @@ fn quick_t_test_respects_paired_and_unpaired_column_design_hint() -> TestRes {
             _ => None,
         })
     };
-    for (name, design, expected_label, expected_p) in [
-        ("paired", ColumnDesignHint::PairedRepeatedMeasures, "Paired t", 0.00388254_f64),
-        ("unpaired", ColumnDesignHint::UnpairedReplicates, "Unpaired t", 0.90746048_f64),
+    for (name, design, expected_label, expected_method, expected_p) in [
+        ("paired", ColumnDesignHint::PairedRepeatedMeasures, "Paired t", curvebook_doc::TwoGroupMethod::PairedT, 0.00388254_f64),
+        ("unpaired", ColumnDesignHint::UnpairedReplicates, "Unpaired t", curvebook_doc::TwoGroupMethod::WelchT, 0.90746048_f64),
     ] {
         let mut driver = ShellFixture::driver_for_locale(make_col_app(design), "en", 1.0, 1440.0, 900.0);
         driver.run_settled();
         assert_eq!(widget_label(&driver, "toolbar.quick_analyze.t_test")?, expected_label, "[{name}]");
         driver.click_widget_id("toolbar.quick_analyze.t_test")?;
         assert_eq!(driver.state().last_intent_error, None, "[{name}]");
+        let last_rs = driver.state().app.document().result_sheets.last().ok_or_else(|| format!("[{name}] missing result sheet"))?;
+        assert!(
+            matches!(&last_rs.analysis.kind, AnalysisKind::TwoGroupComparison(s) if s.method == expected_method),
+            "[{name}] expected {expected_method:?}, got {:?}",
+            last_rs.analysis.kind
+        );
         let p = extract_p(&driver.state().app).ok_or_else(|| format!("[{name}] missing P value"))?;
         assert!((p - expected_p).abs() < 1e-6, "[{name}] expected P ~= {expected_p}, got {p}");
     }

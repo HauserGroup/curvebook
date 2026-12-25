@@ -763,10 +763,16 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     if let Some(ref patch_val) = cleaned_patch_val {
         apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
     }
+    let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
+    if !kind_is_explicit_object {
+        let is_new_shorthand = parsed.kind.is_some();
+        let explicit_sph = combined.get("sphericity_correction").is_some_and(|v| !v.is_null())
+            || cleaned_patch_val.as_ref().is_some_and(|p| p.get("sphericity_correction").is_some_and(|v| !v.is_null()));
+        compare_groups::apply_factorial_rm_sphericity_default(&mut next_kind, is_new_shorthand, explicit_sph);
+    }
     regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
     // CB-1685: clear inherited auto-populated MV columns when `selected_data_sets` changes on a partial update,
     // but preserve MV columns explicitly provided inside a full `kind` object (e.g. GUI Edit Parameters modals).
-    let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
     if explicit_sel && !kind_is_explicit_object && source_kind == curvebook_doc::TableKind::MultipleVariables {
         clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, &combined, cleaned_patch_val.as_ref());
     }

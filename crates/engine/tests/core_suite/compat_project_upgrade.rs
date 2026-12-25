@@ -1093,3 +1093,242 @@ fn graph_update_figure_style_upgrades_layouts_multivariate_error_bars_and_annota
     assert_eq!(session.document().graph_sheet(&SheetId::new("g-leg-mv")).unwrap().spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
     assert_eq!(session.document().layout_sheet(&SheetId::new("ls-leg-2")).unwrap().spec.style_profile, FigureStyleProfile::UnifiedV1);
 }
+
+fn build_pr2_defaults_fixture_doc() -> ProjectDocument {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, GroupedTable, SubcolumnMode, TableArchetype, ThreeWayColumnGrouping};
+
+    let mut doc = ProjectDocument::new("PR2 Defaults & Saved Reopen").unwrap();
+
+    // Column table for one-way ANOVA.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).unwrap();
+    for (c, vals) in [(0, [10.0, 11.2, 9.8, 10.5, 10.9]), (1, [14.0, 16.5, 13.2, 15.8, 14.9]), (2, [21.0, 24.5, 19.0, 22.8, 23.1])] {
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("col-ow", "Column Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    // 2x3 Grouped table for row tests and 2-way RM ANOVA.
+    let mut grp2 = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 3).unwrap();
+    grp2.row_titles = vec![String::from("T1"), String::from("T2"), String::from("T3")];
+    grp2.data_sets[0].title = String::from("Ctrl");
+    grp2.data_sets[1].title = String::from("Drug");
+    let g2_vals: [[[f64; 4]; 2]; 3] = [
+        [[10.0, 10.5, 9.5, 10.2], [11.0, 14.0, 18.0, 22.0]],
+        [[12.0, 12.2, 11.8, 12.1], [15.0, 20.0, 25.0, 31.0]],
+        [[13.0, 13.4, 12.8, 13.1], [19.0, 26.0, 33.0, 41.0]],
+    ];
+    for (r, row) in g2_vals.iter().enumerate() {
+        for (c, reps) in row.iter().enumerate() {
+            for (s, &v) in reps.iter().enumerate() {
+                grp2.data_sets[c].cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("grp-2way", "Grouped 2Way", TableArchetype::Grouped(grp2)).unwrap()).unwrap();
+
+    // 2x2x3 Grouped table for 3-way RM ANOVA via three_way_rm_factors.
+    let mut grp3 = GroupedTable::new(SubcolumnMode::RawReplicates(4), 4, 3).unwrap();
+    grp3.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: String::from("Drug"),
+        factor_1_levels: [String::from("Ctrl"), String::from("Active")],
+        factor_2_name: String::from("Sex"),
+        factor_2_levels: [String::from("F"), String::from("M")],
+    });
+    grp3.row_factor_title = String::from("Time");
+    grp3.row_titles = vec![String::from("T1"), String::from("T2"), String::from("T3")];
+    for r in 0..3 {
+        for c in 0..4 {
+            for s in 0..4 {
+                let v = 10.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s as f64) * 1.1 + (((r * 3 + c + s) % 4) as f64) * 0.4;
+                grp3.data_sets[c].cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("grp-3way", "Grouped 3Way", TableArchetype::Grouped(grp3)).unwrap()).unwrap();
+    doc
+}
+
+#[test]
+fn analysis_defaults_command_gg_and_update_params() {
+    use curvebook_doc::{RepeatedMeasuresDesign, RmSphericityCorrection};
+
+    let mut session = Session::from_document(build_pr2_defaults_fixture_doc());
+
+    session.execute("analysis.run", json!({ "sheet_id": "new-row", "source_sheet_id": "grp-2way", "kind": "multiple_row_t_tests" })).unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-row")).unwrap().analysis.kind,
+        AnalysisKind::MultipleRowTTests(ref s) if !s.assume_equal_sd
+    ));
+
+    session.execute("analysis.run", json!({ "sheet_id": "new-ow", "source_sheet_id": "col-ow", "kind": "one_way_anova" })).unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-ow")).unwrap().analysis.kind,
+        AnalysisKind::OneWayAnova(ref s) if s.compute_effect_sizes
+    ));
+
+    session
+        .execute(
+            "analysis.run",
+            json!({ "sheet_id": "new-rm2-gg", "source_sheet_id": "grp-2way", "kind": "two_way_anova", "repeated_measures": "row_factor_matched" }),
+        )
+        .unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-rm2-gg")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(ref s)
+            if s.repeated_measures == RepeatedMeasuresDesign::RowFactorMatched
+                && s.sphericity_correction == RmSphericityCorrection::GreenhouseGeisser
+    ));
+
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "new-rm2-none",
+                "source_sheet_id": "grp-2way",
+                "kind": "two_way_anova",
+                "repeated_measures": "row_factor_matched",
+                "sphericity_correction": "none"
+            }),
+        )
+        .unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-rm2-none")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(ref s) if s.sphericity_correction == RmSphericityCorrection::None
+    ));
+
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "new-rm2-hf",
+                "source_sheet_id": "grp-2way",
+                "kind": "two_way_anova",
+                "repeated_measures": "row_factor_matched",
+                "sphericity_correction": "huynh_feldt"
+            }),
+        )
+        .unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-rm2-hf")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(ref s) if s.sphericity_correction == RmSphericityCorrection::HuynhFeldt
+    ));
+
+    // Three-way RM via three_way_rm_factors gets GG by default.
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "new-rm3-gg",
+                "source_sheet_id": "grp-3way",
+                "kind": "three_way_anova",
+                "three_way_rm_factors": [false, false, true]
+            }),
+        )
+        .unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-rm3-gg")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(ref s)
+            if s.three_way_rm_factors == Some([false, false, true])
+                && s.sphericity_correction == RmSphericityCorrection::GreenhouseGeisser
+    ));
+
+    // Switching RM back to None via updateParams clears GG back to None.
+    session.execute("analysis.updateParams", json!({ "sheet_id": "new-rm2-gg", "repeated_measures": "none" })).unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-rm2-gg")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(ref s)
+            if s.repeated_measures == RepeatedMeasuresDesign::None
+                && s.sphericity_correction == RmSphericityCorrection::None
+    ));
+
+    // Editing an existing saved RM analysis with sphericity_correction: None NEVER silently adds GG.
+    session.execute("analysis.updateParams", json!({ "sheet_id": "new-rm2-none", "ss_type": "type_i" })).unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("new-rm2-none")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(ref s) if s.sphericity_correction == RmSphericityCorrection::None
+    ));
+}
+
+#[test]
+fn saved_projects_reopen_and_recalculate_identically_after_default_changes() {
+    use curvebook_doc::{FactorialAnovaSpec, OneWayAnovaSpec, RepeatedMeasuresDesign, RmSphericityCorrection};
+
+    let mut legacy_session = Session::from_document(build_pr2_defaults_fixture_doc());
+    legacy_session
+        .execute(
+            "analysis.run",
+            json!({ "sheet_id": "old-row", "source_sheet_id": "grp-2way", "kind": "multiple_row_t_tests", "assume_equal_sd": true }),
+        )
+        .unwrap();
+    legacy_session
+        .execute("analysis.run", json!({ "sheet_id": "old-ow", "source_sheet_id": "col-ow", "kind": "one_way_anova", "compute_effect_sizes": false }))
+        .unwrap();
+    legacy_session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "old-rm",
+                "source_sheet_id": "grp-2way",
+                "kind": "two_way_anova",
+                "repeated_measures": "row_factor_matched",
+                "sphericity_correction": "none"
+            }),
+        )
+        .unwrap();
+
+    let snapshot_scalars = |s: &Session, id: &str| -> Vec<(String, f64)> {
+        s.document().result_sheet(&SheetId::new(id)).unwrap().scalars.iter().map(|sc| (sc.key.clone(), sc.value)).collect()
+    };
+    let expected_old_row = snapshot_scalars(&legacy_session, "old-row");
+    let expected_old_ow = snapshot_scalars(&legacy_session, "old-ow");
+    let expected_old_rm = snapshot_scalars(&legacy_session, "old-rm");
+
+    // Strip legacy-defaulted fields from JSON before saving to simulate a pre-PR2 saved archive.
+    let mut raw_doc = serde_json::to_value(legacy_session.document()).unwrap();
+    for rs in raw_doc["result_sheets"].as_array_mut().unwrap() {
+        if rs["id"] == "old-row"
+            && let Some(mr) = rs["analysis"]["kind"].get_mut("MultipleRowTTests").and_then(Value::as_object_mut)
+        {
+            mr.remove("assume_equal_sd");
+        }
+        if rs["id"] == "old-rm"
+            && let Some(fac) = rs["analysis"]["kind"].get_mut("FactorialAnova").and_then(Value::as_object_mut)
+        {
+            fac.remove("sphericity_correction");
+        }
+    }
+    let stripped_doc: ProjectDocument = serde_json::from_value(raw_doc).unwrap();
+    let dir = TempDir::new("pr2-saved-reopen");
+    let archive_path = dir.child("legacy.curvebook");
+    fs::write(&archive_path, save_project_bytes(&stripped_doc).unwrap()).unwrap();
+
+    let mut reopened = Session::new().with_path_policy(ExternalPathPolicy::workdir(dir.path()).unwrap());
+    reopened.execute("project.open", json!({ "path": "legacy.curvebook" })).unwrap();
+
+    for id in ["old-row", "old-ow", "old-rm"] {
+        reopened.execute("analysis.run", json!({ "sheet_id": id })).unwrap();
+        assert_eq!(reopened.document().result_sheet(&SheetId::new(id)).unwrap().status, ResultStatus::UpToDate);
+    }
+
+    assert!(matches!(
+        reopened.document().result_sheet(&SheetId::new("old-row")).unwrap().analysis.kind,
+        AnalysisKind::MultipleRowTTests(ref s) if s.assume_equal_sd
+    ));
+    assert!(matches!(
+        reopened.document().result_sheet(&SheetId::new("old-ow")).unwrap().analysis.kind,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { compute_effect_sizes: false, .. })
+    ));
+    assert!(matches!(
+        reopened.document().result_sheet(&SheetId::new("old-rm")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            sphericity_correction: RmSphericityCorrection::None,
+            ..
+        })
+    ));
+
+    assert_eq!(snapshot_scalars(&reopened, "old-row"), expected_old_row, "recalculated saved Student row tests must match exactly");
+    assert_eq!(snapshot_scalars(&reopened, "old-ow"), expected_old_ow, "recalculated saved one-way ANOVA must match exactly");
+    assert_eq!(snapshot_scalars(&reopened, "old-rm"), expected_old_rm, "recalculated saved uncorrected RM ANOVA must match exactly");
+}

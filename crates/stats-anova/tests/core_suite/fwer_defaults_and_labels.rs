@@ -510,3 +510,75 @@ fn factorial_reml_rejects_unequal_variance_follow_ups() {
         assert!(!run(method).expect("supported follow-up").pairwise_comparisons.is_empty(), "{method:?}");
     }
 }
+
+#[test]
+fn analysis_defaults_row_tests_one_way_effect_sizes_and_rationales() {
+    use curvebook_doc::{
+        ALL_STATISTICAL_DEFAULT_RATIONALES, FactorialAnovaSpec, RepeatedMeasuresDesign, RmSphericityCorrection, default_rationales_for_kind,
+        statistical_default_rationale,
+    };
+
+    // 1. MultipleRowTestsSpec::default() defaults to Welch (assume_equal_sd = false).
+    let mr_default = MultipleRowTestsSpec::default();
+    assert!(!mr_default.assume_equal_sd, "new MultipleRowTestsSpec must default to Welch (assume_equal_sd = false)");
+    let mr_student = MultipleRowTestsSpec { assume_equal_sd: true, ..MultipleRowTestsSpec::default() };
+
+    // 2. OneWayAnovaSpec::for_method enables compute_effect_sizes by default.
+    let ow_default = OneWayAnovaSpec::default();
+    assert!(ow_default.compute_effect_sizes, "OneWayAnovaSpec::default() must enable compute_effect_sizes");
+    for method in [
+        OneWayMethod::WelchAnova,
+        OneWayMethod::OrdinaryAnova,
+        OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        OneWayMethod::KruskalWallis,
+        OneWayMethod::Friedman,
+    ] {
+        assert!(OneWayAnovaSpec::for_method(method).compute_effect_sizes, "for_method({method:?}) must enable compute_effect_sizes");
+    }
+    let sheet = col_sheet("ow-es-default", &[("A", &[10.0, 11.0, 12.0, 10.5]), ("B", &[15.0, 16.0, 14.5, 15.5]), ("C", &[22.0, 21.0, 23.0, 22.5])]);
+    let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    assert!(
+        rs.scalars.iter().any(|s| s.key == "Eta squared") && rs.scalars.iter().any(|s| s.key == "Omega squared"),
+        "default OneWayAnova must compute effect sizes; scalars={:?}",
+        rs.scalars.iter().map(|s| &s.key).collect::<Vec<_>>()
+    );
+
+    // 3. Rationale registry includes Greenhouse-Geisser sphericity and MultipleRowTTests Welch.
+    let gg_rat = statistical_default_rationale("greenhouse_geisser_sphericity").expect("missing greenhouse_geisser_sphericity rationale");
+    assert!(ALL_STATISTICAL_DEFAULT_RATIONALES.contains(gg_rat));
+    assert!(!gg_rat.brief_rationale.is_empty() && !gg_rat.reviewer_sentence.is_empty());
+
+    let mr_welch_ids: Vec<&str> = default_rationales_for_kind(&AnalysisKind::MultipleRowTTests(mr_default)).iter().map(|r| r.id).collect();
+    assert!(mr_welch_ids.contains(&"welch_unpaired"), "default MultipleRowTTests must show welch_unpaired rationale, got {mr_welch_ids:?}");
+    let mr_student_ids: Vec<&str> = default_rationales_for_kind(&AnalysisKind::MultipleRowTTests(mr_student)).iter().map(|r| r.id).collect();
+    assert!(!mr_student_ids.contains(&"welch_unpaired"), "Student MultipleRowTTests must not show welch_unpaired rationale");
+
+    let ow_rm_gg_ids: Vec<&str> =
+        default_rationales_for_kind(&AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures {
+            geisser_greenhouse: true,
+        })))
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert!(ow_rm_gg_ids.contains(&"greenhouse_geisser_sphericity"), "RM one-way GG must include sphericity rationale: {ow_rm_gg_ids:?}");
+
+    let fac_rm_gg_ids: Vec<&str> = default_rationales_for_kind(&AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+        ..FactorialAnovaSpec::default()
+    }))
+    .iter()
+    .map(|r| r.id)
+    .collect();
+    assert!(fac_rm_gg_ids.contains(&"greenhouse_geisser_sphericity"), "RM factorial GG must include sphericity rationale: {fac_rm_gg_ids:?}");
+
+    let fac_rm_none_ids: Vec<&str> = default_rationales_for_kind(&AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        sphericity_correction: RmSphericityCorrection::None,
+        ..FactorialAnovaSpec::default()
+    }))
+    .iter()
+    .map(|r| r.id)
+    .collect();
+    assert!(!fac_rm_none_ids.contains(&"greenhouse_geisser_sphericity"));
+}

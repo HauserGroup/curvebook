@@ -56,7 +56,7 @@ pub(super) fn render_misc_stats_design(
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
         AnalysisKind::MultipleRowTTests(m) => {
-            render_row_t_design(ui, rcx, spec, m);
+            render_row_t_design(ui, rcx, state, spec, m);
         }
         AnalysisKind::DescriptiveStats(d) => {
             render_descriptive_design(ui, rcx, state, spec, d);
@@ -389,7 +389,13 @@ fn render_pvalue_stack_design(
     }
 }
 
-fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, m: &curvebook_doc::MultipleRowTestsSpec) {
+fn render_row_t_design(
+    ui: &mut Ui,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    m: &curvebook_doc::MultipleRowTestsSpec,
+) {
     let app = rcx.app;
     let tokens = rcx.tokens;
     let meta = &mut *rcx.meta;
@@ -423,15 +429,37 @@ fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<
             });
         },
     );
-    if !m.nonparametric
-        && !m.paired
-        && form.modal_checkbox("edit.row_t.equal_sd", "Assume equal SD (pooled Student t)", m.assume_equal_sd, &ControlEnablement::enabled())
-    {
-        edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::MultipleRowTTests(mr) = kind {
-                mr.assume_equal_sd = !m.assume_equal_sd;
-            }
-        });
+    if !m.nonparametric && !m.paired {
+        if form.modal_checkbox("edit.row_t.equal_sd", "Assume equal SD (pooled Student t)", m.assume_equal_sd, &ControlEnablement::enabled()) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::MultipleRowTTests(mr) = kind {
+                    mr.assume_equal_sd = !m.assume_equal_sd;
+                }
+            });
+        }
+        if form.modal_info_disclosure_with_tooltip(
+            "edit.row_t.why_welch_toggle",
+            tr(locale, "welch_default.why_title"),
+            state.two_group_why_welch_open,
+            "Explains why Welch's t-test is the default unpaired comparison instead of assuming equal variances.",
+        ) {
+            state.two_group_why_welch_open = !state.two_group_why_welch_open;
+        }
+        if state.two_group_why_welch_open {
+            let mt = form.tokens.metrics;
+            form.ui.add_space(mt.space_xs);
+            form.ui.add(
+                egui::Label::new(egui::RichText::new(tr(locale, "welch_default.why_body")).size(mt.font_ui_small_pt).color(form.tokens.text_muted))
+                    .wrap(),
+            );
+            form.ui.add_space(mt.space_xxs);
+            form.ui.add(
+                egui::Label::new(
+                    egui::RichText::new(tr(locale, "welch_default.fold_change_hint")).size(mt.font_ui_small_pt).color(form.tokens.text_muted),
+                )
+                .wrap(),
+            );
+        }
     }
     form.ui.add_space(6.0);
     form.section_title_with_tooltip(

@@ -625,7 +625,7 @@ fn new_analysis_specs_compatibility_auto_titles_and_copy_traits() {
 
     assert_eq!(BlandAltmanSpec::default(), BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None });
     assert_eq!(PassingBablokSpec::default(), PassingBablokSpec { x_column: 0, y_column: 1 });
-    assert!(MultipleRowTestsSpec::default().assume_equal_sd);
+    assert!(!MultipleRowTestsSpec::default().assume_equal_sd);
     assert!(NonlinearFitSpec::new("four_pl").emit_residuals_tab);
 
     // MultiplicityMethod::NewmanKeuls & FisherLsd, ContingencyMethod::BarnardExact
@@ -836,7 +836,10 @@ fn legacy_json_deserializes_without_new_schema_fields() {
     assert_eq!(decoded_axis, AxisSpec::linear("Dose"));
 
     assert_eq!(serde_json::from_str::<BlandAltmanSpec>("{}").unwrap(), BlandAltmanSpec::default());
-    assert_eq!(serde_json::from_str::<MultipleRowTestsSpec>("{}").unwrap(), MultipleRowTestsSpec::default());
+    assert_eq!(
+        serde_json::from_str::<MultipleRowTestsSpec>("{}").unwrap(),
+        MultipleRowTestsSpec { assume_equal_sd: true, ..MultipleRowTestsSpec::default() }
+    );
     assert_eq!(serde_json::from_str::<PassingBablokSpec>("{}").unwrap(), PassingBablokSpec::default());
     assert_eq!(serde_json::from_str::<AdditionalTick>(r#"{"value":3.5}"#).unwrap(), AdditionalTick { value: 3.5, label: None, draw_gridline: false });
 }

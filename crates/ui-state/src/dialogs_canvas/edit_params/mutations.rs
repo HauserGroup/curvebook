@@ -174,18 +174,18 @@ impl EditAnalysisParametersState {
             AnalysisKind::FactorialAnova(f) => {
                 if matched {
                     if f.three_way && !f.multifactor_columns.is_empty() {
-                        f.repeated_measures = RepeatedMeasuresDesign::None;
+                        f.set_repeated_measures_design(RepeatedMeasuresDesign::None, this.pending_create);
                         if f.three_way_rm_factors.is_none() {
                             f.three_way_rm_factors = Some([false, false, true]);
                         }
                     } else {
-                        f.repeated_measures = RepeatedMeasuresDesign::RowFactorMatched;
+                        f.set_repeated_measures_design(RepeatedMeasuresDesign::RowFactorMatched, this.pending_create);
                         if f.three_way && f.three_way_rm_factors.is_none() {
                             f.three_way_rm_factors = Some([false, false, true]);
                         }
                     }
                 } else {
-                    f.repeated_measures = RepeatedMeasuresDesign::None;
+                    f.set_repeated_measures_design(RepeatedMeasuresDesign::None, this.pending_create);
                     f.three_way_rm_factors = None;
                 }
             }

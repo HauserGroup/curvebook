@@ -105,7 +105,7 @@ impl AnalyzeDialogState {
                 if fac.three_way {
                     fac.max_interaction_order = fac.max_interaction_order.max(3);
                 }
-                fac.repeated_measures = self.factorial_repeated_measures;
+                fac.set_repeated_measures_design(self.factorial_repeated_measures, true);
                 fac.residual_covariance = self.factorial_residual_covariance;
                 fac.ss_type = self.factorial_ss_type;
                 fac.multiplicity.method = self.factorial_multiplicity;

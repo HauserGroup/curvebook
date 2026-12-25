@@ -3,7 +3,7 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AncovaSpec, CmhSpec, ContingencyMethod, ContingencySpec, DataSheet, FactorialAnovaSpec, KappaWeighting, LeveneCenter,
     LeveneTestSpec, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec,
-    OneWayMethod, RepeatedMeasuresDesign, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    OneWayMethod, RepeatedMeasuresDesign, RmSphericityCorrection, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use serde_json::Value;
 
@@ -741,6 +741,22 @@ pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {
         ss_type: SumOfSquaresType::TypeIII,
         repeated_measures: RepeatedMeasuresDesign::None,
         ..FactorialAnovaSpec::default()
+    }
+}
+
+/// Apply the new-analysis Greenhouse–Geisser sphericity default for factorial repeated-measures
+/// commands without altering explicit choices or silently adding GG to existing saved analyses.
+pub(super) fn apply_factorial_rm_sphericity_default(kind: &mut AnalysisKind, is_new_shorthand: bool, explicit_sphericity: bool) {
+    let AnalysisKind::FactorialAnova(spec) = kind else {
+        return;
+    };
+    if explicit_sphericity {
+        return;
+    }
+    if !spec.has_repeated_measures() {
+        spec.sphericity_correction = RmSphericityCorrection::None;
+    } else if is_new_shorthand && spec.sphericity_correction == RmSphericityCorrection::None {
+        spec.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
     }
 }
 
