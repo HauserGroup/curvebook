@@ -63,6 +63,7 @@
         <div class="hero home-hero">
           <section class="intro" aria-labelledby="intro-title" itemscope itemtype="https://schema.org/SoftwareApplication">
             <meta itemprop="name" content="CurveBook">
+            <meta itemprop="softwareVersion" content="0.3.0">
             <meta itemprop="description" content="Free, open-source biostatistics, nonlinear regression, and scientific graphing application for macOS, Windows, and Linux. Runs offline with zero telemetry and opens .pzfx and .prism files.">
             <meta itemprop="applicationCategory" content="ScientificApplication">
             <meta itemprop="operatingSystem" content="macOS, Windows, Linux, FreeBSD">
@@ -98,7 +99,7 @@
             <h1 id="intro-title">Open-source biostatistics and scientific figures.</h1>
             <p class="lead">Free, offline desktop software for lab data, curve fitting, and publication graphs on macOS, Windows, and Linux.</p>
             <div class="action-row">
-              <a class="button primary" href="#downloads">Download</a>
+              <a class="button primary" href="#downloads">Download <span class="button-version">v0.3.0</span></a>
               <a class="button secondary" href="compare.html">Compare</a>
             </div>
             <p class="hero-meta">
@@ -179,7 +180,7 @@
             </table>
           </div>
           <div class="download-actions">
-            <a class="button primary" href="compare.html">Read the full comparison</a>
+            <a class="button secondary" href="compare.html">Read the full comparison</a>
             <div class="download-links">
               <a href="open-pzfx-files.html">Opening .pzfx &amp; .prism files</a>
               <a href="statistical-methods.html">Statistical methods</a>
@@ -190,7 +191,7 @@
 
         <section id="downloads" class="home-section downloads" aria-labelledby="downloads-title" tabindex="-1">
           <div class="section-head">
-            <h2 id="downloads-title">Get CurveBook <span class="badge-beta">v0.3</span></h2>
+            <h2 id="downloads-title">Get CurveBook <span class="badge-beta">v0.3.0</span></h2>
           </div>
           <p class="beta-note"><strong>Pre-1.0 release.</strong> Turns out it’s easier to get nonlinear curve fitting to match R to six decimal places than to make a tooltip display properly. The math works and the interface is catching up fast. Spot something wonky? <a href="https://github.com/HauserGroup/curvebook/issues/new/choose">Report it on GitHub</a>.</p>
           <div class="platform-grid is-instrument" role="region" aria-label="Downloads by operating system">
@@ -227,20 +228,75 @@
               </p>
             </div>
           </div>
-          <p class="download-footnote">Every download includes the command-line tool and local AI assistant server. <a href="releases.html">Release notes</a> · <a href="manual/latest/get-started.html">Install guide</a> · <a href="manual/latest/troubleshooting.html#known-issues">Known issues</a> · <a href="https://github.com/HauserGroup/curvebook/releases">FreeBSD, checksums and older releases <span aria-hidden="true">↗</span></a></p>
+          <p class="download-footnote">Every download includes the command-line tool and local AI assistant server. <a href="manual/latest/get-started.html">Install guide</a> · <a href="manual/latest/troubleshooting.html#known-issues">Known issues</a> · <a href="https://github.com/HauserGroup/curvebook/releases">FreeBSD, checksums and older releases <span aria-hidden="true">↗</span></a></p>
+        </section>
+
+        <section id="release" class="home-section release-section" aria-labelledby="release-title" tabindex="-1">
+          <div class="release-card">
+            <div class="release-card-head">
+              <div>
+                <p class="release-kicker">Latest release · 2026-12-21</p>
+                <h2 id="release-title">What’s new in CurveBook v0.3.0</h2>
+              </div>
+              <a class="button secondary" href="releases.html">Full release notes <span aria-hidden="true">→</span></a>
+            </div>
+            <p class="release-summary">CurveBook v0.3.0 upgrades publication figures, desktop responsiveness, and numerical accuracy across macOS, Windows, and Linux.</p>
+            <ul class="release-highlights">
+              <li><strong>Expanded publication figures:</strong> raincloud plots, bi-symmetric axes, fill patterns, layout gutters, and full style transfer.</li>
+              <li><strong>Frozen result sheets:</strong> lock any result snapshot against upstream edits and tag sheets with colour badges.</li>
+              <li><strong>Faster desktop workspace:</strong> smoother canvas rendering, Actual Print Size zoom, and unified toolbars with hover tooltips.</li>
+              <li><strong>Hardened numerical accuracy:</strong> cancellation-free curve fitting, cubic-Bezier fits, and compact vector SVG and PDF exports.</li>
+            </ul>
+          </div>
         </section>
 
         <section id="features" class="home-section features-section" aria-labelledby="features-title" tabindex="-1">
           <div class="section-head">
             <h2 id="features-title">What CurveBook includes</h2>
           </div>
-          <ul class="capability-list">
-            <li><a href="manual/latest/analyses.html">Biostatistics:</a> <em>t</em>-tests, ANOVA, nested models, survival, contingency, and ROC curves.</li>
-            <li><a href="manual/latest/fitting.html">Curve fitting:</a> dose-response, enzyme kinetics, binding, or custom equations.</li>
-            <li><a href="manual/latest/graphs.html#graph-families">Publication figures:</a> vector PDF/SVG, significance brackets, multi-panel layouts, and Word (<code>.docx</code>) or PowerPoint (<code>.pptx</code>) export.</li>
-            <li><a href="open-pzfx-files.html">File compatibility:</a> import Excel (<code>.xlsx</code>), CSV, <code>.pzfx</code>, and <code>.prism</code> offline, and export data-only <code>.pzfx</code> and <code>.prism</code> copies.</li>
-            <li><a href="manual/latest/mcp-for-beginners.html">AI assistants:</a> connect Claude or ChatGPT to your local files.</li>
-            <li><a href="manual/latest/automation/cli.html">Command-line automation:</a> run repeatable batch analyses from scripts.</li>
+          <ul class="feature-instrument-grid">
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-statistics.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/analyses.html">Biostatistics</a></h3>
+              </div>
+              <p>Welch-first <em>t</em>-tests, ANOVA, nested models, survival, contingency, and ROC curves, validated against NIST StRD, R, and Python.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-fitting.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/fitting.html">Curve fitting</a></h3>
+              </div>
+              <p>Dose-response, enzyme kinetics, binding, and custom equations with confidence bands, residual checks, and outlier marking.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-figures.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/graphs.html#graph-families">Publication figures</a></h3>
+              </div>
+              <p>Dot plots, raincloud and estimation plots, significance brackets, multi-panel layouts, and vector PDF, SVG, Word, or PowerPoint export.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-import.svg" width="36" height="36" alt="">
+                <h3><a href="open-pzfx-files.html">File compatibility</a></h3>
+              </div>
+              <p>Open <code>.prism</code>, <code>.pzfx</code>, Excel, and CSV files offline, save open <code>.curvebook</code> projects, and freeze result snapshots.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-assistant.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/mcp-for-beginners.html">AI assistants</a></h3>
+              </div>
+              <p>Connect Claude or ChatGPT directly to your local workspace with separate read and write folder permissions.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-automation.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/automation/cli.html">Command-line automation</a></h3>
+              </div>
+              <p>Run repeatable analyses, curve fits, and figure exports from scripts or batch recipes without opening the desktop app.</p>
+            </li>
           </ul>
         </section>
       </div>
