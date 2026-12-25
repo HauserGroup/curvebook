@@ -5,6 +5,7 @@
 use curvebook_doc::{SheetId, SheetSection, TableArchetype, XColumnMode};
 use curvebook_ui_egui::control_io::host_routing::resolve_renderable_sheet_id;
 use curvebook_ui_egui::egui_shell::PendingUiIntents;
+use curvebook_ui_egui::grid_view::{parse_grid_scalar_value, plan_x_column_paste};
 use curvebook_ui_egui::interaction::InlineEditorTarget;
 use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, GridCellCoord, OsAdapterStatus, UiOsError};
 use serde_json::{Value, json};
@@ -13,21 +14,6 @@ use super::DesktopHostError;
 use super::runtime::DesktopHostRuntime;
 use super::session::DesktopWindowSession;
 use super::types::{DesktopEventOutcome, DesktopWindowId};
-
-fn parse_clipboard_scalar_value(raw: &str, decimal_separator: char) -> Value {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Value::Null;
-    }
-    let normalized =
-        if decimal_separator == ',' && trimmed.contains(',') && !trimmed.contains('.') { trimmed.replace(',', ".") } else { trimmed.to_owned() };
-    if let Ok(num) = normalized.parse::<f64>()
-        && num.is_finite()
-    {
-        return json!(num);
-    }
-    Value::String(trimmed.to_owned())
-}
 
 fn isolated_clipboard_status() -> Result<OsAdapterStatus, UiOsError> {
     Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
@@ -510,7 +496,7 @@ impl DesktopHostRuntime {
         text: &str,
         os_note: Option<Value>,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let x_subcol_count = {
+        let plan = {
             let Some(ds) = win.app.document().data_sheet(sheet_id) else {
                 return Err(DesktopHostError::InvalidInput(format!("data sheet `{}` not found", sheet_id.as_str())));
             };
@@ -521,82 +507,36 @@ impl DesktopHostRuntime {
                 TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) => {
                     return Err(DesktopHostError::InvalidInput(String::from("X column is a generated sequence (read-only).")));
                 }
-                TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
-                TableArchetype::Survival(_) => 1,
+                TableArchetype::Xy(_) | TableArchetype::Survival(_) => {}
                 _ => return Err(DesktopHostError::InvalidInput(String::from("active sheet does not have an X/Time column"))),
             }
+            (text.contains('\n') || text.contains('\t'))
+                .then(|| plan_x_column_paste(ds, x_row, x_subcol, text, &win.app.locale_preset))
+                .transpose()?
         };
 
-        let dec_char = win.app.locale_preset.decimal_separator;
-        let dec = if dec_char == ',' { "," } else { "." };
-        let payload = if text.contains('\n') || text.contains('\t') {
-            const MAX_X_PASTE_BYTES: usize = 16 * 1024 * 1024;
-            if text.len() > MAX_X_PASTE_BYTES {
-                return Err(DesktopHostError::InvalidInput(format!(
-                    "X-column paste payload ({} bytes) exceeds maximum allowed size ({MAX_X_PASTE_BYTES} bytes)",
-                    text.len()
-                )));
-            }
-            let avail_x_cols = x_subcol_count.saturating_sub(x_subcol);
-            let mut x_edits = Vec::new();
-            let mut y_lines = Vec::new();
-            let mut has_y_cols = false;
-            for (dr, line) in text.lines().enumerate() {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                let cols: Vec<&str> = line.split('\t').collect();
-                for (dc, token) in cols.iter().take(avail_x_cols).enumerate() {
-                    x_edits.push(json!({
-                        "row": x_row + dr,
-                        "subcol": x_subcol + dc,
-                        "value": parse_clipboard_scalar_value(token, dec_char),
-                        "decimal_separator": dec,
-                    }));
-                }
-                if cols.len() > avail_x_cols {
-                    has_y_cols = true;
-                    y_lines.push(cols.get(avail_x_cols..).unwrap_or_default().join("\t"));
-                } else {
-                    y_lines.push(String::new());
-                }
-            }
-            let sheet_str = sheet_id.as_str().to_owned();
+        let dec = if win.app.locale_preset.decimal_separator == ',' { "," } else { "." };
+        let payload = if let Some(plan) = plan {
             win.with_rollback_checkpoint(
                 |app| {
-                    let out = app
+                    let payload = app
                         .session_mut()
                         .execute_atomic_group(|sess| {
-                            if has_y_cols {
-                                let _ = sess.execute(
-                                    "table.paste",
-                                    json!({
-                                        "sheet_id": sheet_str,
-                                        "text": y_lines.join("\n"),
-                                        "start_row": x_row,
-                                        "start_col": 0,
-                                        "start_subcol": 0,
-                                        "delimiter": "\t",
-                                        "decimal_separator": dec,
-                                    }),
-                                )?;
+                            let mut payload = Value::Null;
+                            for (command_id, params) in plan.commands {
+                                payload = sess.execute(command_id, params)?.payload;
                             }
-                            if x_edits.is_empty() {
-                                sess.execute(
-                                    "table.setXCells",
-                                    json!({ "sheet_id": sheet_str, "start_row": x_row, "subcol": x_subcol, "values": [] }),
-                                )
-                            } else {
-                                sess.execute("table.setXCells", json!({ "sheet_id": sheet_str, "edits": x_edits }))
-                            }
+                            Ok::<_, curvebook_engine::EngineError>(payload)
                         })
                         .map_err(DesktopHostError::from)?;
                     app.grid.select_x_cell_for_sheet(sheet_id, x_row, x_subcol);
                     app.sync_views();
-                    Ok((out.payload, Some(String::from("table.setXCells"))))
+                    Ok((payload, Some(String::from("table.setXCells"))))
                 },
                 |err| err,
             )?
         } else {
-            let scalar = parse_clipboard_scalar_value(text, dec_char);
+            let scalar = parse_grid_scalar_value(text, &win.app.locale_preset);
             let outcome = win.execute_and_journal(
                 "table.setXCells",
                 json!({
@@ -761,6 +701,46 @@ mod tests {
         assert_eq!(ds.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), Some(44.0));
         assert_eq!(ds.cell(CellCoord::new(2, 0, 0)).and_then(|c| c.active_number()), Some(88.0));
         assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty));
+        Ok(())
+    }
+
+    fn paste_into_empty_x_column(
+        text: &str,
+        rows: usize,
+        preset: curvebook_ui_egui::LocalePreset,
+    ) -> Result<Vec<Option<f64>>, Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+        use curvebook_engine::Session;
+
+        let mut doc = ProjectDocument::new("XY Paste")?;
+        doc.add_data_sheet(DataSheet::new("xy-1", "Curve", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, rows)?))?)?;
+        let sid = SheetId::from("xy-1");
+        doc.active_sheet_id = Some(sid.clone());
+        let stub = Arc::new(StubPlatformClipboardAdapter::new());
+        stub.seed_text(text);
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt =
+            DesktopHostRuntime::new(DesktopHostConfig { clipboard_adapter: Some(stub), initial_viewport: vp, ..DesktopHostConfig::default() });
+        let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
+        rt.window_mut(wid)?.app.locale_preset = preset;
+        rt.window_mut(wid)?.app.grid.select_x_cell_for_sheet(&sid, 0, 0);
+        assert!(rt.handle_clipboard_paste(wid, None)?.handled);
+        let ds = rt.window(wid)?.app.document().data_sheet(&sid).ok_or("missing xy-1")?;
+        Ok((0..ds.archetype.row_count()).map(|r| ds.x_or_time_cell(r, 0).and_then(Cell::active_number)).collect())
+    }
+
+    #[test]
+    fn x_only_paste_longer_than_the_table_adds_rows() -> Result<(), Box<dyn std::error::Error>> {
+        let xs = paste_into_empty_x_column("1\n2\n3\n4\n5\n", 4, curvebook_ui_egui::LocalePreset::for_locale("en"))?;
+        assert_eq!(xs, (1..=5).map(|v| Some(f64::from(v))).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    #[test]
+    fn x_paste_reads_grouped_numbers_in_comma_locales() -> Result<(), Box<dyn std::error::Error>> {
+        let de = curvebook_ui_egui::LocalePreset::for_locale("de");
+        assert_eq!(paste_into_empty_x_column("1.234\n2,5", 2, de.clone())?, vec![Some(1234.0), Some(2.5)]);
+        assert_eq!(paste_into_empty_x_column("1.234", 1, de)?, vec![Some(1234.0)]);
         Ok(())
     }
 

@@ -522,6 +522,20 @@ impl UiApp {
         Ok(self.clipboard_adapter.adapter.read_text()?)
     }
 
+    /// Text to paste: the system clipboard, or the last text copied inside the app when the system
+    /// clipboard is absent or empty.
+    ///
+    /// # Errors
+    /// Returns the clipboard error when a clipboard exists but could not be read. The last internal
+    /// copy may then be out of date, so it is not used.
+    pub(crate) fn read_paste_text(&self) -> Result<Option<String>, UiError> {
+        let status = self.read_clipboard_text()?;
+        Ok(status
+            .text
+            .filter(|text| status.available && !text.is_empty())
+            .or_else(|| self.interaction.last_clipboard_text.clone().filter(|text| !text.is_empty())))
+    }
+
     pub(crate) fn read_clipboard_image(&self) -> Result<Option<Vec<u8>>, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(None);

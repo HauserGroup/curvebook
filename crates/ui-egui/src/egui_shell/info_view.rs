@@ -89,6 +89,9 @@ pub struct InfoViewEguiState {
     pub editing_units: String,
     pub editing_kind: InfoConstantKind,
     pub editing_focus_seen: bool,
+    /// Value, units and type the open constant editor started from. An editor that still shows them
+    /// was not touched and must not write them back over a newer stored value.
+    pub editing_baseline: Option<(String, String, InfoConstantKind)>,
     pub notes_preview_mode: bool,
     pub notes_dirty: bool,
     pub notes_focus_seen: bool,
@@ -108,6 +111,7 @@ impl Default for InfoViewEguiState {
             editing_units: String::new(),
             editing_kind: InfoConstantKind::Auto,
             editing_focus_seen: false,
+            editing_baseline: None,
             notes_preview_mode: false,
             notes_dirty: false,
             notes_focus_seen: false,
@@ -154,10 +158,25 @@ impl InfoViewEguiState {
         if self.editing_value.trim() == orig_val.trim() && self.editing_units.trim() == orig_units && self.editing_kind == orig_kind {
             return None;
         }
+        if self.constant_draft_is_untouched() {
+            return None;
+        }
         Some(build_constant_commit_params(info, constant, self, locale_preset))
     }
 
+    fn constant_draft_is_untouched(&self) -> bool {
+        self.editing_baseline.as_ref().is_some_and(|(value, units, kind)| {
+            self.editing_value.trim() == value.trim() && self.editing_units.trim() == units.trim() && self.editing_kind == *kind
+        })
+    }
+
+    /// Treat the current draft as stored, so only further typing counts as a change.
+    pub(crate) fn rebase_constant_draft(&mut self) {
+        self.editing_baseline = self.editing_key.is_some().then(|| (self.editing_value.clone(), self.editing_units.clone(), self.editing_kind));
+    }
+
     pub(crate) fn clear_constant_edit_state(&mut self) {
+        self.editing_baseline = None;
         self.editing_key = None;
         self.editing_sheet_id = None;
         self.editing_value.clear();
@@ -604,6 +623,7 @@ fn begin_constant_edit(
     state.editing_units = constant.units.clone().unwrap_or_default();
     state.editing_kind = InfoConstantKind::from_value(&constant.value);
     state.editing_focus_seen = false;
+    state.rebase_constant_draft();
 }
 
 fn render_inline_constant_editor(
@@ -806,7 +826,9 @@ fn render_inline_constant_editor(
         let orig_val = format_localized_constant_value(&constant.value, locale_preset);
         let orig_units = constant.units.as_deref().unwrap_or("").trim();
         let orig_kind = InfoConstantKind::from_value(&constant.value);
-        if state.editing_value.trim() != orig_val.trim() || state.editing_units.trim() != orig_units || state.editing_kind != orig_kind {
+        let differs_from_stored =
+            state.editing_value.trim() != orig_val.trim() || state.editing_units.trim() != orig_units || state.editing_kind != orig_kind;
+        if differs_from_stored && !state.constant_draft_is_untouched() {
             commit_constant_edit(info, constant, state, locale_preset, intents);
         } else {
             state.clear_constant_edit_state();

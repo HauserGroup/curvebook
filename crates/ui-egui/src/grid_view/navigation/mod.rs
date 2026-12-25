@@ -23,7 +23,9 @@ pub(crate) use coords::{data_set_subcolumn_count, flat_index_for_coord, resolve_
 pub(super) use coords::{find_linked_region_at, selection_flat_bounds};
 
 pub(super) use input::grid_disabled_err;
-pub use input::{handle_grid_key_down, handle_grid_text_input, linked_region_for_cell, linked_region_for_cell_subcol};
+pub use input::{
+    XPastePlan, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell, linked_region_for_cell_subcol, plan_x_column_paste,
+};
 pub(crate) use input::{jump_boundary_step, paste_text_into_active_x_cell, range_overlaps_linked_region};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -688,9 +690,7 @@ impl GridViewState {
         let target = self.clipboard_target(sheet);
         let tsv = match &target {
             GridClipboardTarget::Range(range) => ClipboardBundle::tsv_from_datasheet_range(sheet, *range, decimal_separator),
-            GridClipboardTarget::Ranges(ranges) => {
-                ranges.iter().map(|range| ClipboardBundle::tsv_from_datasheet_range(sheet, *range, decimal_separator)).collect::<Vec<_>>().join("\n")
-            }
+            GridClipboardTarget::Ranges(ranges) => coords::format_ranges_tsv(sheet, ranges, decimal_separator)?,
             GridClipboardTarget::Cells(coords) => format_discontiguous_cells_tsv(sheet, coords, decimal_separator),
             GridClipboardTarget::XCell { row, subcol } => {
                 let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };

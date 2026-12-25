@@ -137,4 +137,29 @@ mod tests {
         ));
         Ok(())
     }
+
+    #[test]
+    fn clear_and_exclude_params_cover_every_block_of_a_large_ctrl_click_selection() -> Result<(), String> {
+        use curvebook_tools::GridCellCoord;
+
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "kind": "column", "cols": 3, "rows": 5000, "auto_graph": false }))
+            .map_err(|e| e.to_string())?;
+        let sid = curvebook_doc::SheetId::new("ds-1");
+        let ds = app.document().data_sheet(&sid).cloned().ok_or("missing sheet")?;
+        app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+        app.grid.extend_shift_range(&ds, GridCellCoord::new(4999, 0, 0));
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(2500, 0, 0));
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(7, 2, 0));
+
+        let count = |params: &serde_json::Value| params["cells"].as_array().map_or(0, Vec::len);
+        for cmd in ["table.clearCells", "table.excludeCells"] {
+            assert_eq!(count(&contextual_command_params(&app, cmd)), 5000, "contextual `{cmd}`");
+            let HostCommandRoute::EngineCommand { params, .. } = resolve_host_command_route(&app, None, cmd)? else {
+                return Err(format!("`{cmd}` must route to the engine"));
+            };
+            assert_eq!(count(&params), 5000, "host route `{cmd}`");
+        }
+        Ok(())
+    }
 }

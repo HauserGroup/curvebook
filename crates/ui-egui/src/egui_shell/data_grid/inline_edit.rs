@@ -15,16 +15,49 @@ use super::shared::{
     parse_inline_cell_with_exclusion, pending_commit_key, pressed_key_event_modifiers, push_select_x_if_needed, record_meta_if_enabled,
 };
 use super::shortcuts::{extract_multiline_or_tab_x_input, push_x_cell_text_paste_intents, step_cell_horiz};
-use super::{GridInlineEditBuffer, GridInlineEditTarget};
+use super::{DataGridScrollTarget, GridInlineEditBuffer, GridInlineEditTarget};
 
 /// Commit any currently open standard or auxiliary inline edit on `fstate` before replacing it
 /// so a scrolled-away or interrupted edit never silently drops its draft (`CB-1825`).
 pub(super) fn flush_open_inline_edits(mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>) {
     if let Some(prev) = fstate.state.inline_edit.take() {
-        commit_standard_inline_edit(mctx.app, mctx.ds, prev.target, prev.draft, fstate.intents);
+        commit_and_remember_draft(mctx, fstate, &prev);
     }
     if let Some((prev_target, prev_draft, _)) = fstate.aux.aux_edit.take() {
         commit_aux_inline_edit(mctx.app, mctx.ds, fstate.aux, &prev_target, prev_draft, fstate.intents);
+    }
+}
+
+/// Emit the commit for `edit` and keep its draft, so a host that refuses the commit can reopen the
+/// editor with exactly what the user typed.
+fn commit_and_remember_draft(mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, edit: &GridInlineEditBuffer) {
+    commit_standard_inline_edit(mctx.app, mctx.ds, edit.target, edit.draft.clone(), fstate.intents);
+    fstate.state.last_committed_edit = Some(edit.clone());
+}
+
+/// Scroll position that shows the edited cell or title, or `None` when no scrolling can show it.
+fn scroll_target_for_standard(geom: &MultiGridGeom, target: &GridInlineEditTarget) -> Option<DataGridScrollTarget> {
+    match *target {
+        GridInlineEditTarget::Cell(c) => (c.row < geom.row_count && c.col < geom.col_count).then_some(DataGridScrollTarget::Cell(c)),
+        GridInlineEditTarget::ColumnTitle { col } => (col < geom.col_count).then_some(DataGridScrollTarget::ColumnTitle { col }),
+        GridInlineEditTarget::RowTitle { row } => (row < geom.row_count && geom.row_title_w > 0.0).then_some(DataGridScrollTarget::RowTitle { row }),
+    }
+}
+
+/// Auxiliary-editor counterpart of [`scroll_target_for_standard`].
+fn scroll_target_for_aux(geom: &MultiGridGeom, scroll_offset: Vec2, target: &AuxInlineTarget) -> Option<DataGridScrollTarget> {
+    const X_COL: usize = crate::egui_shell::sheet_find_bar::X_OR_TIME_COL_SENTINEL;
+    match *target {
+        AuxInlineTarget::XCell { row, subcol } => {
+            (row < geom.row_count && subcol < geom.x_subcols).then_some(DataGridScrollTarget::Cell(GridCellCoord::new(row, X_COL, subcol)))
+        }
+        AuxInlineTarget::XTitle { subcol } => (subcol < geom.x_subcols).then_some(DataGridScrollTarget::ColumnTitle { col: X_COL }),
+        AuxInlineTarget::SubcolumnTitle { col, subcol } => {
+            // Name the first fully visible row so that only the horizontal position changes.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let top_row = (scroll_offset.y / geom.row_h).ceil().max(0.0) as usize;
+            (col < geom.col_count && geom.h_tier2 > 0.0).then_some(DataGridScrollTarget::Cell(GridCellCoord::new(top_row, col, subcol)))
+        }
     }
 }
 
@@ -36,6 +69,12 @@ pub(super) fn begin_inline_edit(
     initial: String,
 ) {
     flush_open_inline_edits(mctx, fstate);
+    fstate.state.last_committed_edit = None;
+    if !rect_for_standard_target(mctx.geom, fstate.state.scroll_offset_pt, &target).is_some_and(|r| r.is_positive())
+        && let Some(scroll_to) = scroll_target_for_standard(mctx.geom, &target)
+    {
+        fstate.state.scroll_to_target(scroll_to);
+    }
     fstate.state.inline_edit = Some(GridInlineEditBuffer { target, draft: initial, focused_once: false });
     ui.ctx().request_repaint();
 }
@@ -48,6 +87,12 @@ pub(super) fn begin_aux_inline_edit(
     initial: String,
 ) {
     flush_open_inline_edits(mctx, fstate);
+    let scroll_offset = fstate.state.scroll_offset_pt;
+    if !rect_for_aux_target(mctx.geom, scroll_offset, &target).is_some_and(|r| r.is_positive())
+        && let Some(scroll_to) = scroll_target_for_aux(mctx.geom, scroll_offset, &target)
+    {
+        fstate.state.scroll_to_target(scroll_to);
+    }
     fstate.aux.aux_edit = Some((target, initial, true));
     ui.ctx().request_repaint();
 }
@@ -233,6 +278,14 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
     let Some(rect) = rect_opt.filter(|r| r.is_positive()) else {
         if ui.ctx().will_discard() {
             fstate.state.inline_edit = Some(edit);
+        } else if !edit.focused_once
+            && let Some(scroll_to) = scroll_target_for_standard(mctx.geom, &edit.target)
+        {
+            // The user has not seen this editor yet: bring it into view instead of committing the
+            // first keystroke on its own.
+            fstate.state.scroll_to_target(scroll_to);
+            fstate.state.inline_edit = Some(edit);
+            ui.ctx().request_repaint();
         } else {
             // Commit and close when the edited cell scrolls out of view so it neither blocks grid
             // shortcuts nor loses its draft when another cell is edited (`CB-1825`).
@@ -242,7 +295,7 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
                 GridInlineEditTarget::RowTitle { row } => format!("grid.row_title.{row}"),
             };
             let te_id = ui.make_persistent_id(("multi_std_inline", mctx.ds.id.as_str(), &wid));
-            commit_standard_inline_edit(mctx.app, mctx.ds, edit.target, edit.draft, fstate.intents);
+            commit_and_remember_draft(mctx, fstate, &edit);
             ui.data_mut(|d| d.remove::<bool>(pending_commit_key(&mctx.ds.id)));
             ui.memory_mut(|m| m.surrender_focus(te_id));
             ui.ctx().request_repaint();
@@ -268,7 +321,7 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
     match run_inline_editor_shell(ui, mctx, fstate, spec, &mut edit.draft) {
         InlineEditOutcome::Cancel => true,
         InlineEditOutcome::Commit { enter, tab, retry_discard } => {
-            commit_standard_inline_edit(mctx.app, mctx.ds, edit.target, edit.draft.clone(), fstate.intents);
+            commit_and_remember_draft(mctx, fstate, &edit);
             if let GridInlineEditTarget::Cell(coord) = edit.target {
                 if let Some(mods) = enter
                     && mctx.geom.row_count > 0
@@ -309,6 +362,10 @@ fn render_aux_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut M
     let Some(rect) = rect_opt.filter(|r| r.is_positive()) else {
         if ui.ctx().will_discard() {
             fstate.aux.aux_edit = Some((target, draft, just_focused));
+        } else if just_focused && let Some(scroll_to) = scroll_target_for_aux(mctx.geom, scroll_offset, &target) {
+            fstate.state.scroll_to_target(scroll_to);
+            fstate.aux.aux_edit = Some((target, draft, just_focused));
+            ui.ctx().request_repaint();
         } else {
             let wid = match &target {
                 AuxInlineTarget::XCell { row, subcol } => format!("grid.xcell.{row}.{subcol}"),

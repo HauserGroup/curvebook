@@ -2560,7 +2560,7 @@ fn fa_sec13_modal_keyboard_clipboard_x_spill_and_formula_bar() -> TestRes {
         ensure(app.canvas_dialogs.checkpoints.note_draft == "fresh_copy", "pasted cut text mismatch")?;
     }
 
-    // SEC-13-08 & SEC-13-14: Cmd+V on active X cell pastes X+spills Y, and rolls back atomically on invalid X.
+    // SEC-13-08 & SEC-13-14: Cmd+V on active X cell pastes X+spills Y, adds rows, and rolls back atomically on failure.
     {
         let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
         let stub = Arc::new(StubPlatformClipboardAdapter::new());
@@ -2575,11 +2575,17 @@ fn fa_sec13_modal_keyboard_clipboard_x_spill_and_formula_bar() -> TestRes {
             ensure(cell_number(sheet, row, 0) == Some(exp_y), format!("y[{row}] mismatch"))?;
         }
         let (before_doc, before_undo, before_seq) = (app.document().clone(), app.session().undo_depth(), app.mutation_seq());
-        stub.seed_text("11.0\t999.0\n22.0");
+        // More Y columns than a table can hold: fails after the extra X row was already added.
+        stub.seed_text(format!("11.0{}\n22.0", "\t999.0".repeat(curvebook_doc::MAX_DATA_SETS + 1)));
         app.grid.select_x_cell_for_sheet(&ds_id, 3, 0);
-        ensure(key_down(&mut app, "v", cmd_key_modifiers()).is_err(), "out-of-bounds X row paste must fail")?;
+        ensure(key_down(&mut app, "v", cmd_key_modifiers()).is_err(), "paste wider than a table can be must fail")?;
         ensure(app.document() == &before_doc, format!("Y partially mutated: {:?}", app.document().data_sheet(&ds_id)))?;
         ensure(app.session().undo_depth() == before_undo && app.mutation_seq() == before_seq, "session state drifted after rollback")?;
+        stub.seed_text("11.0\t999.0\n22.0");
+        ensure(key_down(&mut app, "v", cmd_key_modifiers())?.handled, "X paste past the last row must add rows")?;
+        let sheet = data_sheet(&app, ds_id.as_str())?;
+        ensure(sheet.x_or_time_cell(4, 0).map(|c| &c.value) == Some(&CellValue::Number(22.0)), "added X row mismatch")?;
+        ensure(cell_number(sheet, 3, 0) == Some(999.0), "spilled Y mismatch")?;
     }
 
     // SEC-13-10: Tab not swallowed when formula bar active but unfocused.

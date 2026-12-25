@@ -1148,4 +1148,91 @@ mod sheet_delete_confirm_tests {
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    fn column_project(sheet_id: &str) -> Result<curvebook_doc::ProjectDocument, Box<dyn std::error::Error>> {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+        let mut doc = ProjectDocument::new("Shared")?;
+        doc.add_data_sheet(DataSheet::new(
+            sheet_id,
+            sheet_id,
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+        )?)?;
+        Ok(doc)
+    }
+
+    #[test]
+    fn reopening_an_open_file_that_changed_on_disk_reloads_it_or_asks() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::SheetId;
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("cb-reopen-changed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("shared.curvebook");
+        curvebook_format::save_project_file(&path, &column_project("first")?)?;
+
+        let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let win = rt.open_window(Some(path.clone()), vp)?;
+        let has_sheet = |rt: &DesktopHostRuntime, id: &str| rt.window(win).is_ok_and(|w| w.app().document().data_sheet(&SheetId::from(id)).is_some());
+
+        // No unsaved edits: every way of opening the file shows what is on disk now.
+        for (round, sheet) in ["dropped", "opened", "os"].into_iter().enumerate() {
+            curvebook_format::save_project_file(&path, &column_project(sheet)?)?;
+            let _ = match round {
+                0 => rt.dispatch(DesktopHostEvent::FileDropped { window_id: win, path: path.clone() })?,
+                1 => rt
+                    .dispatch_native_file_command_with_params(win, "project.open", &json!({ "path": path.to_string_lossy() }))?
+                    .ok_or("expected outcome")?,
+                _ => rt.handle_os_open_file(win, path.clone(), false)?,
+            };
+            assert!(has_sheet(&rt, sheet), "`{sheet}`: the window must show the file's current content");
+            assert_eq!(rt.window_count(), 1);
+            assert!(!rt.window(win)?.has_unsaved_changes());
+        }
+
+        // Unsaved edits are kept and the user is asked.
+        rt.window_mut(win)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "mine", "title": "Mine" }))?;
+        curvebook_format::save_project_file(&path, &column_project("theirs")?)?;
+        let _ = rt.dispatch(DesktopHostEvent::FileDropped { window_id: win, path: path.clone() })?;
+        assert!(has_sheet(&rt, "mine") && !has_sheet(&rt, "theirs"));
+        let dialog = &rt.window(win)?.app().canvas_dialogs.active_dialog;
+        assert!(
+            matches!(dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. }),
+            "a changed file must raise the open prompt over unsaved edits: {dialog:?}"
+        );
+        assert_eq!(rt.window_count(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn forced_exit_keeps_unsaved_work_of_a_separate_instance_for_recovery() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::SheetId;
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("cb-forced-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let config = DesktopHostConfig { recovery_root: Some(dir.clone()), new_instance: true, ..DesktopHostConfig::default() };
+
+        let mut rt = DesktopHostRuntime::new(config.clone());
+        let dirty = rt.open_window(None, vp)?;
+        let clean = rt.open_window(None, vp)?;
+        let dirty_dir = rt.window(dirty)?.recovery_dir().ok_or("missing recovery dir")?.to_path_buf();
+        let clean_dir = rt.window(clean)?.recovery_dir().ok_or("missing recovery dir")?.to_path_buf();
+        rt.window_mut(dirty)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "unsaved", "title": "Unsaved" }))?;
+        rt.close_all_force()?;
+        assert!(!clean_dir.exists(), "a window without unsaved work leaves nothing behind");
+        assert!(dirty_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "unsaved work must stay on disk");
+
+        let mut next = DesktopHostRuntime::new(DesktopHostConfig { new_instance: false, ..config });
+        let recovered = next.recover_window_from_dir(dirty_dir, vp, crate::desktop_host::current_epoch_ms())?;
+        assert!(next.window(recovered)?.app().document().data_sheet(&SheetId::from("unsaved")).is_some());
+        next.close_all_force()?;
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

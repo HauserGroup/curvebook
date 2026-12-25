@@ -144,17 +144,6 @@ fn try_handle_workspace_copy_shortcut(app: &mut UiApp, metrics: ViewportMetrics)
     Ok(None)
 }
 
-fn read_clipboard_text_for_paste(app: &UiApp) -> Option<String> {
-    if let Ok(status) = app.read_clipboard_text()
-        && status.available
-        && let Some(text) = status.text
-        && !text.is_empty()
-    {
-        return Some(text);
-    }
-    app.interaction.last_clipboard_text.clone().filter(|t| !t.is_empty())
-}
-
 fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEventOutcome>, UiError> {
     if app.nav.welcome.open || app.nav.gallery.open {
         return Ok(None);
@@ -162,7 +151,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     let Some(ds_id) = resolve_data_sheet_for_shortcut(app).filter(|id| app.document().data_sheet(id).is_some_and(|ds| !ds.frozen)) else {
         return Ok(None);
     };
-    let Some(clip) = read_clipboard_text_for_paste(app) else {
+    let Some(clip) = app.read_paste_text()? else {
         return Ok(None);
     };
     if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&ds_id) {
@@ -258,7 +247,7 @@ pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &s
 
     if !modal_open && app.inline_editor.active {
         if (modifiers.meta || modifiers.ctrl) && !modifiers.shift && !modifiers.alt && trimmed.eq_ignore_ascii_case("v") {
-            if let Some(clip) = read_clipboard_text_for_paste(app) {
+            if let Some(clip) = app.read_paste_text()? {
                 app.inline_editor.insert_text(&clip);
                 if matches!(app.inline_editor.target, Some(InlineEditorTarget::GridCell { .. } | InlineEditorTarget::GridXCell { .. })) {
                     app.grid.tool.editing_buffer = Some(app.inline_editor.buffer.clone());
@@ -604,7 +593,7 @@ fn handle_textbox_key(
         return Ok(Some(UiEventOutcome { handled: true, action: String::from("textbox.cut"), ..Default::default() }));
     }
     if (modifiers.ctrl || modifiers.meta) && key.eq_ignore_ascii_case("v") {
-        if let Some(clip) = read_clipboard_text_for_paste(app) {
+        if let Some(clip) = app.read_paste_text()? {
             if let Some(b) = app.interaction.text_field_buffers.get_mut(fid) {
                 b.insert_text(&clip);
             }

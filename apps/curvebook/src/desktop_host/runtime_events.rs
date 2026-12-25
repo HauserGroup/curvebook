@@ -807,11 +807,7 @@ impl DesktopHostRuntime {
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
-            let _ = self.focus_window(existing_id)?;
-            return Ok(DesktopEventOutcome {
-                opened_window_id: (existing_id != window_id).then_some(existing_id),
-                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
-            });
+            return self.focus_or_refresh_open_file(window_id, existing_id, &resolved_path, "file.focused_existing_window");
         }
         if !is_unpacked_project_target(&resolved_path) && curvebook_ui_egui::SpreadsheetFileKind::from_path(&resolved_path).is_some() {
             return self.handle_spreadsheet_import_request(
@@ -860,11 +856,7 @@ impl DesktopHostRuntime {
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
-            let _ = self.focus_window(existing_id)?;
-            return Ok(DesktopEventOutcome {
-                opened_window_id: (existing_id != window_id).then_some(existing_id),
-                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
-            });
+            return self.focus_or_refresh_open_file(window_id, existing_id, &resolved_path, "file.focused_existing_window");
         }
         if !self.config.new_instance
             && !is_unpacked_project_target(&resolved_path)
@@ -1007,8 +999,7 @@ impl DesktopHostRuntime {
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
-            let _ = self.focus_window(existing_id)?;
-            return Ok(DesktopEventOutcome::window_action(true, existing_id, "os_open_file.focused_existing"));
+            return self.focus_or_refresh_open_file(window_id, existing_id, &resolved_path, "os_open_file.focused_existing");
         }
         let is_native_project_or_template = is_unpacked_project_target(&resolved_path)
             || resolved_path
@@ -1052,12 +1043,56 @@ impl DesktopHostRuntime {
             win.hovered_files.clear();
         }
         if let Some(existing_id) = self.find_open_window_for_path(&path) {
-            let _ = self.focus_window(existing_id)?;
-            return Ok(DesktopEventOutcome {
-                opened_window_id: (existing_id != window_id).then_some(existing_id),
-                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
-            });
+            return self.focus_or_refresh_open_file(window_id, existing_id, &path, "file.focused_existing_window");
         }
+        let win = self.window(window_id)?;
+        let open_new = force_new_window || self.config.new_instance || win.has_unsaved_changes() || win.app().has_open_modal();
+        self.load_path_into_window(window_id, path, open_new)
+    }
+
+    /// Focus `existing_id`, which already has `path` open. When the file changed on disk since that
+    /// window read or saved it, also reload it, or raise the open prompt if the window has unsaved
+    /// changes. `focus_action` names the outcome when there is nothing to refresh.
+    fn focus_or_refresh_open_file(
+        &mut self,
+        window_id: DesktopWindowId,
+        existing_id: DesktopWindowId,
+        path: &Path,
+        focus_action: &'static str,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let _ = self.focus_window(existing_id)?;
+        let opened_window_id = (existing_id != window_id).then_some(existing_id);
+        let win = self.window_mut(existing_id)?;
+        let changed_on_disk = win.app().session().file_fingerprint().is_some_and(|known| {
+            curvebook_engine::capture_project_fingerprint(path, is_unpacked_project_target(path)).is_some_and(|now| !known.matches_on_disk(&now))
+        });
+        if !changed_on_disk {
+            return Ok(DesktopEventOutcome { opened_window_id, ..DesktopEventOutcome::window_action(true, existing_id, focus_action) });
+        }
+        if win.app().has_open_modal() {
+            return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
+        }
+        if !win.has_unsaved_changes() {
+            let outcome = self.load_path_into_window(existing_id, path.to_path_buf(), false)?;
+            return Ok(DesktopEventOutcome { opened_window_id, ..outcome });
+        }
+        let command_id = drop_import_mode_command_for_path(path).unwrap_or("project.open");
+        match open_import_mode_prompt_if_needed(win, command_id, path) {
+            ImportModePrompt::Opened => Ok(DesktopEventOutcome {
+                opened_window_id,
+                ..DesktopEventOutcome::command(
+                    existing_id,
+                    format!("file.changed_confirm_import_mode:{command_id}"),
+                    command_id,
+                    Some(json!({ "path": path.to_string_lossy(), "prompted": true })),
+                )
+            }),
+            ImportModePrompt::Blocked | ImportModePrompt::NotNeeded => Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE)),
+        }
+    }
+
+    /// Load `path` into `window_id`, replacing its project, or into a new window when `open_new`.
+    fn load_path_into_window(&mut self, window_id: DesktopWindowId, path: PathBuf, open_new: bool) -> Result<DesktopEventOutcome, DesktopHostError> {
         match classify_and_load_path(&path)? {
             LoadedPathPayload::DelimitedTable { title, is_tsv, .. } => {
                 let mut params = json!({
@@ -1085,10 +1120,7 @@ impl DesktopHostRuntime {
                 import_warnings,
                 import_command_id,
             } => {
-                let (open_new, viewport) = {
-                    let win = self.window(window_id)?;
-                    (force_new_window || self.config.new_instance || win.has_unsaved_changes() || win.app().has_open_modal(), win.viewport)
-                };
+                let viewport = self.window(window_id)?.viewport;
                 let session = session_from_loaded_project(*doc, archive_path, file_fingerprint, clean_archive);
                 if open_new {
                     let new_id = self.open_window_internal(

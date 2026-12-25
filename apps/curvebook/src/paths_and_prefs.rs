@@ -464,6 +464,9 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
             let text = serde_json::to_string(&prefs.shortcuts).map_err(|err| err.to_string())?;
             return app.shortcuts.import_overrides_json(&text);
         }
+        if prefs.extra.contains_key(SHORTCUTS_RESET_KEY) {
+            return Ok(0);
+        }
     }
     if paths.shortcuts_file.is_file() {
         let raw = curvebook_platform::fs::read_regular_file_utf8(&paths.shortcuts_file, MAX_PREFERENCES_FILE_BYTES)
@@ -477,6 +480,9 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
 pub(crate) fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String> {
     save_shortcut_preferences_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, paths)
 }
+
+/// Preference recorded once the user has cleared all shortcut overrides.
+const SHORTCUTS_RESET_KEY: &str = "shortcuts_reset";
 
 fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, paths: &AppPaths) -> Result<(), String> {
     let mut prefs = if paths.preferences_file.is_file() {
@@ -502,6 +508,12 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
     prefs.version = CURRENT_PREFERENCES_VERSION;
     if shortcuts != baseline.shortcuts || (prefs.shortcuts.is_empty() && !shortcuts.is_empty()) {
         prefs.shortcuts = shortcuts;
+        // An empty map alone means "nothing saved yet" and falls back to a standalone shortcuts file.
+        if prefs.shortcuts.is_empty() {
+            prefs.extra.insert(String::from(SHORTCUTS_RESET_KEY), serde_json::Value::Bool(true));
+        } else {
+            prefs.extra.remove(SHORTCUTS_RESET_KEY);
+        }
     }
     if (app.ui_scale() - baseline.ui_scale).abs() > 0.001 || !prefs.extra.contains_key("ui_scale") {
         write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
@@ -612,5 +624,23 @@ mod shortcuts_persistence_tests {
         let saved2 = load_preferences_file(&paths2.preferences_file).expect("read updated preferences.json");
         assert_eq!(saved2.shortcuts.get("ui.palette.open").map(String::as_str), Some("F7"));
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn reset_all_shortcuts_survives_relaunch_with_a_standalone_shortcuts_file() {
+        let dir = temp_dir("reset-all");
+        let paths = resolve_app_paths(None, Some(&dir)).expect("resolve portable paths");
+        std::fs::create_dir_all(&paths.config_dir).expect("create config dir");
+        std::fs::write(&paths.shortcuts_file, r#"{"ui.palette.open":"F7"}"#).expect("write shortcuts.json");
+
+        let mut app = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app, &paths).expect("load shortcuts.json"), 1);
+        app.shortcuts.reset_all();
+        save_shortcut_preferences(&app, &paths).expect("save reset");
+
+        let mut relaunched = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut relaunched, &paths).expect("reload"), 0);
+        assert_ne!(relaunched.shortcuts.active_combo("ui.palette.open"), Some("F7"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

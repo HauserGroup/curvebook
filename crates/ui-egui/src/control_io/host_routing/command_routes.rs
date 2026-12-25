@@ -7,6 +7,7 @@ use curvebook_engine::cmd;
 use serde_json::{Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::data_grid::resolve_grid_selection;
 use crate::import_state::ImportOriginKind;
 use crate::interaction::{InlineEditorTarget, KeyModifiers, build_shortcut_candidates};
 use crate::menus::{TOOLBAR_BUTTONS, is_desktop_host_routed_command};
@@ -325,45 +326,15 @@ pub(crate) fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocumen
     let max_subcol = crate::grid_view::data_set_subcolumn_count(&ds.archetype, col).saturating_sub(1);
     let subcol = active.subcol.min(max_subcol);
 
-    use crate::egui_shell::data_grid::shortcuts::{ResolvedGridSelection, resolve_grid_selection};
-    if let Some(selection) = resolve_grid_selection(app, ds) {
-        match selection {
-            ResolvedGridSelection::Discontiguous(coords) if !coords.is_empty() => {
-                let next_excl = !ds.cell(CellCoord::from(coords[0])).is_some_and(|c| c.excluded);
-                let cells: Vec<Value> = coords.iter().map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol })).collect();
-                Ok(json!({ "sheet_id": id.as_str(), "cells": cells, "excluded": next_excl }))
-            }
-            ResolvedGridSelection::Ranges(ranges) if !ranges.is_empty() => {
-                let next_excl = !ds.cell(ranges[0].start).is_some_and(|c| c.excluded);
-                if let [single] = ranges.as_slice() {
-                    Ok(json!({ "sheet_id": id.as_str(), "excluded": next_excl, "range": single }))
-                } else {
-                    let mut cells = Vec::new();
-                    for range in &ranges {
-                        let r_end = range.end.row.min(total_rows - 1);
-                        let c_end = range.end.col.min(total_cols - 1);
-                        for r in range.start.row..=r_end {
-                            for c in range.start.col..=c_end {
-                                let max_sc = crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).saturating_sub(1);
-                                let sc_end = range.end.subcol.min(max_sc);
-                                for sc in range.start.subcol..=sc_end {
-                                    cells.push(json!({ "row": r, "col": c, "subcol": sc }));
-                                }
-                            }
-                        }
-                    }
-                    Ok(json!({ "sheet_id": id.as_str(), "cells": cells, "excluded": next_excl }))
-                }
-            }
-            _ => {
-                let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
-                Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
-            }
-        }
-    } else {
-        let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
-        Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
+    if let Some(selection) = resolve_grid_selection(app, ds)
+        && let Some(first) = selection.first_coord()
+    {
+        let next_excl = !ds.cell(first).is_some_and(|c| c.excluded);
+        let (target, cells) = selection.command_target();
+        return Ok(json!({ "sheet_id": id.as_str(), target: cells, "excluded": next_excl }));
     }
+    let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
+    Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
 }
 
 fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<Value, String> {
@@ -406,8 +377,9 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
             Ok(json!({ "sheet_id": id.as_str(), "edits": [{ "row": row, "col": col, "subcol": subcol, "value": existing }] }))
         }
         "table.clearCells" => {
-            if let Some(first_req) = app.grid.clipboard_target(ds).clear_cells_requests(ds).into_iter().next() {
-                Ok(first_req)
+            if let Some(selection) = resolve_grid_selection(app, ds) {
+                let (target, cells) = selection.command_target();
+                Ok(json!({ "sheet_id": id.as_str(), target: cells }))
             } else {
                 Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol }))
             }

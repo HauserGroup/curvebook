@@ -89,6 +89,9 @@ pub struct ColumnGridEguiState {
     pub scroll_offset_pt: Vec2,
     pub row_titles_collapsed: bool,
     pub inline_edit: Option<GridInlineEditBuffer>,
+    /// Draft of the most recently committed inline edit, exactly as typed. A host that blocks the
+    /// commit (a background run is active) reopens the editor with it.
+    pub last_committed_edit: Option<GridInlineEditBuffer>,
     pub(crate) factor_title_edit: Option<headers::FactorTitleEditBuffer>,
     pub active_link_popover: Option<LinkedRegionPopover>,
     pub(super) context_menu: Option<shared::ContextMenuState>,
@@ -113,6 +116,7 @@ impl Default for ColumnGridEguiState {
             scroll_offset_pt: Vec2::ZERO,
             row_titles_collapsed: false,
             inline_edit: None,
+            last_committed_edit: None,
             factor_title_edit: None,
             active_link_popover: None,
             context_menu: None,
@@ -154,6 +158,7 @@ impl ColumnGridEguiState {
     /// [`multi_archetype`] `aux_edit` / X-selection state stale for reset.
     pub(crate) fn clear_ephemeral_state(&mut self) {
         self.inline_edit = None;
+        self.last_committed_edit = None;
         self.factor_title_edit = None;
         self.active_link_popover = None;
         self.context_menu = None;
