@@ -673,8 +673,8 @@ fn m2_gui_window_remediation_guards_drag_alias_hover_and_pinch() -> Result<(), S
     h.app.runtime_mut().window_mut(h.win_id)?.app_mut().canvas_dialogs.open_power_wizard();
     let _ = h.step(Vec::new());
     h.send_ok(json!({"id":"hb","method":"ui.pointer_gesture","params":{"action":"hover","widget_id":"dialog.button.back"}}), "disabled hover")?;
-    for _ in 0..3 {
-        h.send_ok(json!({"id":"nxt","method":"ui.pointer_gesture","params":{"action":"click","widget_id":"dialog.button.next"}}), "next")?;
+    for wid in ["dialog.button.next", "power.pilot.preset.medium", "dialog.button.next", "dialog.button.next"] {
+        h.send_ok(json!({"id":"nxt","method":"ui.pointer_gesture","params":{"action":"click","widget_id":wid}}), wid)?;
         let _ = h.step(Vec::new());
     }
     h.send_ok(json!({"id":"pt","method":"ui.pointer_gesture","params":{"action":"click","widget_id":"power.tab.curve"}}), "power tab")?;

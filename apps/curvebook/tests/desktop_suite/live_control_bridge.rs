@@ -211,6 +211,7 @@ fn shared_live_window_shares_human_and_agent_state() -> Result<(), Box<dyn std::
             json!({"id": "g2", "method": "ui.state"}),
             json!({"id": "g3", "method": "ui.invoke_menu", "params": {"path": "Analyze/Power and Sample Size"}}),
             json!({"id": "n0", "method": "ui.pointer_gesture", "params": {"action": "click", "widget_id": "dialog.button.next"}}),
+            json!({"id": "e0", "method": "ui.pointer_gesture", "params": {"action": "click", "widget_id": "power.pilot.preset.medium"}}),
             json!({"id": "n1", "method": "ui.pointer_gesture", "params": {"action": "click", "widget_id": "dialog.button.next"}}),
             json!({"id": "n2", "method": "ui.pointer_gesture", "params": {"action": "click", "widget_id": "dialog.button.next"}}),
             json!({"id": "g4", "method": "ui.pointer_gesture", "params": {"action": "click", "widget_id": "dialog.button.create"}}),
