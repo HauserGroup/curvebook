@@ -533,8 +533,18 @@ pub fn find_stale_recovery_dirs(recovery_root: &Path, now_epoch_ms: u64) -> Vec<
     scan_recovery_root(recovery_root, now_epoch_ms).stale_crash_dirs.into_iter().filter(|path| path != recovery_root).collect()
 }
 
+/// Check whether `candidate` contains a left-behind recovery snapshot kept by a forced exit.
+#[must_use]
+pub fn dir_has_kept_recovery_snapshot(candidate: &Path) -> bool {
+    if !candidate.is_dir() {
+        return false;
+    }
+    let snap_path = candidate.join(curvebook_format::SNAPSHOT_FILE_NAME);
+    std::fs::symlink_metadata(&snap_path).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+}
+
 /// Allocate a fresh, collision-free isolated recovery directory under `root` without
-/// touching any active lease or unrecovered crash journal.
+/// touching any active lease, unrecovered crash journal, or left-behind forced-exit snapshot.
 ///
 /// # Errors
 /// Returns an error if creating the chosen directory fails.
@@ -542,7 +552,7 @@ pub fn allocate_fresh_isolated_journal_dir(root: &Path, window_id: DesktopWindow
     let chosen = loop {
         let seq = allocate_instance_seq();
         let candidate = root.join(format!("instance-{}-s{}-win-{}", std::process::id(), seq, window_id.0));
-        if !dir_has_active_lease(&candidate, now_epoch_ms) && !dir_has_unrecovered_crash(&candidate, now_epoch_ms) {
+        if !dir_occupies_journal(&candidate, now_epoch_ms) {
             break candidate;
         }
     };
@@ -551,7 +561,7 @@ pub fn allocate_fresh_isolated_journal_dir(root: &Path, window_id: DesktopWindow
 }
 
 fn dir_occupies_journal(candidate: &Path, now_epoch_ms: u64) -> bool {
-    dir_has_active_lease(candidate, now_epoch_ms) || dir_has_unrecovered_crash(candidate, now_epoch_ms)
+    dir_has_active_lease(candidate, now_epoch_ms) || dir_has_unrecovered_crash(candidate, now_epoch_ms) || dir_has_kept_recovery_snapshot(candidate)
 }
 
 /// Claim a crash-recovery directory under `root`, isolating `--new-instance` processes and

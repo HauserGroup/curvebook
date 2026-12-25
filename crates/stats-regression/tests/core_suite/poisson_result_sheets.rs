@@ -265,3 +265,95 @@ fn poisson_and_negbin_rare_event_means_below_1e12_are_not_clamped() {
     assert!(!nb_metric.contains("P = <"), "NB2 checklist must never emit 'P = <': {nb_metric}");
     assert!(!nb_metric.contains("NaN"), "NB2 checklist must never print raw NaN: {nb_metric}");
 }
+
+#[test]
+fn issue_647_poisson_rare_design_converges_when_mle_exists() {
+    use curvebook_doc::ChecklistStatus;
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_math::linalg::DenseMatrix;
+    use curvebook_stats_regression::regression::multiple_poisson_regression;
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. 1-predictor rare Poisson design: only 1 positive count (rank(X_+) = 1 < 2), strictly inside
+    //    the convex hull of the zero counts, with eta(-100) < -25 (Correia, Guimarães & Zylkin 2019).
+    //    oracle: exact analytical Poisson score equation X^T(y - mu) = 0 and Fisher info (McCullagh & Nelder 1989).
+    let x1 = [-100.0, -10.0, 0.0, 0.05];
+    let y1 = [0.0, 0.0, 1.0, 0.0];
+    let xm1 = DenseMatrix::from_row_major(4, 2, x1.iter().flat_map(|&v| [1.0, v]).collect()).unwrap();
+    let fit1 = multiple_poisson_regression(&xm1, &y1, &["Intercept".into(), "X".into()], false, conf).unwrap();
+    assert!(fit1.converged, "1D rare Poisson design with finite MLE must converge");
+    assert!(fit1.terms.iter().all(|t| t.beta.is_finite() && t.se.is_finite() && t.se > 0.0));
+    let s0: f64 = y1.iter().zip(fit1.predicted_means.iter()).map(|(&yi, &mi)| yi - mi).sum();
+    let s1: f64 = x1.iter().zip(y1.iter().zip(fit1.predicted_means.iter())).map(|(&xi, (&yi, &mi))| xi * (yi - mi)).sum();
+    assert!(s0.abs() < 1e-7 && s1.abs() < 1e-7, "1D Poisson score must vanish: ({s0:e}, {s1:e})");
+
+    // 2. 2-predictor rare Poisson design with rank(X_+) = 2 < 3 (dim(ker(X_+)) = 1), zeros on both
+    //    sides of x2 = 0, and eta(-50) < -25.
+    let x2_a = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.5];
+    let x2_b = [0.0, 0.0, -50.0, -5.0, 0.05, 0.05, -2.0];
+    let y2 = [2.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let xm2 = DenseMatrix::from_row_major(7, 3, (0..7).flat_map(|i| [1.0, x2_a[i], x2_b[i]]).collect()).unwrap();
+    let fit2 = multiple_poisson_regression(&xm2, &y2, &["Intercept".into(), "X1".into(), "X2".into()], false, conf).unwrap();
+    assert!(fit2.converged, "2D rare Poisson design (k=1) with finite MLE must converge");
+    assert!(fit2.terms.iter().all(|t| t.beta.is_finite() && t.se.is_finite() && t.se > 0.0));
+    for col in 0..3 {
+        let sc: f64 = (0..7).map(|r| xm2.get(r, col).unwrap() * (y2[r] - fit2.predicted_means[r])).sum();
+        assert!(sc.abs() < 1e-7, "2D (k=1) Poisson score col {col} must vanish: {sc:e}");
+    }
+
+    // 3. 2-predictor rare Poisson design with only 1 positive count (rank(X_+) = 1 < 3, dim(ker(X_+)) = 2)
+    //    strictly inside the 2D convex hull of the zero counts, with eta < -25.
+    let x3_a = [0.0, -50.0, -5.0, -5.0, 0.1, 0.1];
+    let x3_b = [0.0, 0.0, 1.0, -1.0, 1.0, -1.0];
+    let y3 = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let xm3 = DenseMatrix::from_row_major(6, 3, (0..6).flat_map(|i| [1.0, x3_a[i], x3_b[i]]).collect()).unwrap();
+    let fit3 = multiple_poisson_regression(&xm3, &y3, &["Intercept".into(), "X1".into(), "X2".into()], false, conf).unwrap();
+    assert!(fit3.converged, "2D rare Poisson design (k=2) with finite MLE must converge");
+    assert!(fit3.terms.iter().all(|t| t.beta.is_finite() && t.se.is_finite() && t.se > 0.0));
+    for col in 0..3 {
+        let sc: f64 = (0..6).map(|r| xm3.get(r, col).unwrap() * (y3[r] - fit3.predicted_means[r])).sum();
+        assert!(sc.abs() < 1e-7, "2D (k=2) Poisson score col {col} must vanish: {sc:e}");
+    }
+
+    // 4. Genuinely quasi-separated 2-predictor Poisson (k = 2, positive count on boundary of zeros)
+    //    must STILL report converged == false.
+    let xs_a = [0.0, 0.0, 0.0, -1.0, -2.0];
+    let xs_b = [0.0, 1.0, -1.0, 0.0, 0.5];
+    let ys = [1.0, 0.0, 0.0, 0.0, 0.0];
+    let xms = DenseMatrix::from_row_major(5, 3, (0..5).flat_map(|i| [1.0, xs_a[i], xs_b[i]]).collect()).unwrap();
+    let fit_sep = multiple_poisson_regression(&xms, &ys, &["Intercept".into(), "X1".into(), "X2".into()], false, conf).unwrap();
+    assert!(!fit_sep.converged, "quasi-separated 2D Poisson design must not report converged");
+
+    // 5. End-to-end GLM sheet reports converged == 1 and Info checklist on the rare design.
+    let mut mv = MultipleVariablesTable::new(2, x1.len()).unwrap();
+    mv.variables[0].title = String::from("Y");
+    mv.variables[1].title = String::from("X");
+    for i in 0..x1.len() {
+        mv.variables[0].cells[i] = Cell::number(y1[i]);
+        mv.variables[1].cells[i] = Cell::number(x1[i]);
+    }
+    let sh = DataSheet::new(SheetId::new("pois-647"), "Rare Poisson 647", TableArchetype::MultipleVariables(mv)).unwrap();
+    let rs = run_analysis(
+        &sh,
+        &AnalysisSpec::new(
+            SheetId::new("pois-647-res"),
+            sh.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Poisson,
+                response_column: 0,
+                predictor_columns: vec![1],
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scalar_val(&rs, "Converged"), Some(1.0));
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Poisson IRLS convergence" && c.status == ChecklistStatus::Info));
+
+    // 6. Degenerate edge cases remain rejected cleanly.
+    assert!(multiple_poisson_regression(&xm1, &[0.0, 0.0, 0.0, 0.0], &["I".into(), "X".into()], false, conf).is_err());
+    assert!(multiple_poisson_regression(&xm1, &[0.0, f64::NAN, 1.0, 0.0], &["I".into(), "X".into()], false, conf).is_err());
+    assert!(multiple_poisson_regression(&xm1, &[0.0, f64::INFINITY, 1.0, 0.0], &["I".into(), "X".into()], false, conf).is_err());
+}

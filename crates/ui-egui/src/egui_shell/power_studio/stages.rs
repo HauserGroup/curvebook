@@ -133,6 +133,17 @@ pub(super) fn render_stage1_design(
     }
 }
 
+const fn standardized_effect_allows_negative(family: PowerTestFamily) -> bool {
+    matches!(
+        family,
+        PowerTestFamily::TwoSampleUnpairedT
+            | PowerTestFamily::TwoSamplePairedT
+            | PowerTestFamily::OneSampleT
+            | PowerTestFamily::TwoProportions
+            | PowerTestFamily::Correlation
+    )
+}
+
 pub(super) fn render_stage2_effect(
     ui: &mut Ui,
     app: &UiApp,
@@ -232,6 +243,8 @@ pub(super) fn render_stage2_effect(
     let one_sided_less = !pw.two_tailed && !pw.one_sided_greater && pw.family.supports_one_sided();
     if pw.effect_mode == PowerEffectInputMode::Standardized {
         let hi = if pw.family == PowerTestFamily::Correlation { 0.95 } else { 5.0 };
+        let lo = if pw.family == PowerTestFamily::SimpleLinearRegression { 0.01 } else { 0.05 };
+        let allow_negative_std = one_sided_less && standardized_effect_allows_negative(pw.family);
         let eff_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.standardized_effect), preset);
         render_pilot_stepper(
             &mut form,
@@ -240,7 +253,7 @@ pub(super) fn render_stage2_effect(
             intents,
             move |next, d| {
                 let raw = next.standardized_effect + f64::from(d) * 0.05;
-                next.standardized_effect = if one_sided_less { raw.clamp_or_lo(-hi, -0.05) } else { raw.clamp_or_lo(0.05, hi) };
+                next.standardized_effect = if allow_negative_std { raw.clamp_or_lo(-hi, -lo) } else { raw.clamp_or_lo(lo, hi) };
             },
         );
     } else {

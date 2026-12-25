@@ -7,7 +7,7 @@ use egui::{Color32, FontId, Response, Ui};
 use crate::UiApp;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ModalButtonSpec, TooltipMode, button};
+use super::super::ui_kit::{ButtonBorder, ButtonRole, ButtonSpec, ButtonWidth, ModalButtonSpec, TooltipMode, button};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::state::{GraphModalEguiState, GraphTypeFamily};
@@ -81,7 +81,7 @@ pub(super) fn record_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: But
             radius: Some(tokens.metrics.radius_md),
             selected: entry.selected,
             enabled: entry.enabled,
-            border_override: (!entry.selected).then_some(tokens.divider),
+            border: if entry.selected { ButtonBorder::None } else { ButtonBorder::QuietHairline },
             disabled_reason: entry.disabled_reason,
             value: Some(serde_json::json!({ "selected": entry.selected })),
             z_layer: ZLayer::ModalDialog,

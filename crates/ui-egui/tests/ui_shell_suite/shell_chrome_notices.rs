@@ -253,3 +253,137 @@ fn transform_hook_picker_syncs_edit_draft_and_normalize_disables_duplicate_graph
     assert!(!chk.enabled, "normalize.create_graph must be disabled when linked graph already exists");
     Ok(())
 }
+
+#[test]
+fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
+    use curvebook_ui_egui::ActiveModalKind;
+    use curvebook_ui_egui::egui_shell::app_modals::{LeftBehindRecoveryItem, RecoveryPromptAction};
+    use curvebook_ui_egui::theme::UiThemeMode;
+
+    let sample_items = vec![
+        LeftBehindRecoveryItem {
+            id: String::from("instance-41001-win-1"),
+            title: String::from("Dose-Response Assay"),
+            source_file_name: Some(String::from("ic50_plate4.curvebook")),
+            sheet_count: Some(3),
+            unreadable: false,
+        },
+        LeftBehindRecoveryItem {
+            id: String::from("instance-41001-win-2"),
+            title: String::from("Kinetic Binding Study"),
+            source_file_name: None,
+            sheet_count: Some(1),
+            unreadable: false,
+        },
+        LeftBehindRecoveryItem {
+            id: String::from("instance-41002-win-1"),
+            title: String::new(),
+            source_file_name: None,
+            sheet_count: None,
+            unreadable: true,
+        },
+    ];
+
+    for (locale, expected_title, expected_close) in
+        [("en", "Recovered Unsaved Work", "Decide Later"), ("de", "Wiederhergestellte ungespeicherte Arbeit", "Später entscheiden")]
+    {
+        for mode in [UiThemeMode::Light, UiThemeMode::Dark] {
+            let mut app = UiApp::new();
+            app.theme.mode = mode;
+            app.egui_views.app_modals.open_recovery_prompt(sample_items.clone());
+            assert_eq!(app.active_modal_kind(), Some(ActiveModalKind::RecoveryPrompt));
+
+            let mut driver = ShellFixture::driver_for_locale(app, locale, 1.0, 1280.0, 800.0);
+            driver.run_settled();
+
+            let dlg = settled_widget(&driver, "dialog.recovery_prompt")?;
+            assert_eq!(dlg.label, expected_title, "dialog title must be localized for `{locale}`");
+            assert!(!dlg.label.contains("instance-") && !dlg.label.contains("recovery_prompt"), "dialog title must not leak internal names (I6.8)");
+
+            // Check every item's Restore/Discard controls and disabled_reason on unreadable item.
+            for idx in 0..3 {
+                let restore = settled_widget(&driver, &format!("recovery_prompt.restore.{idx}"))?;
+                let discard = settled_widget(&driver, &format!("recovery_prompt.discard.{idx}"))?;
+                assert!(!restore.label.is_empty() && !discard.label.is_empty());
+                assert!(discard.enabled, "Discard must stay enabled even for unreadable items");
+                if idx == 2 {
+                    assert!(!restore.enabled, "Restore must be disabled for unreadable snapshot");
+                    assert!(
+                        restore.disabled_reason.as_deref().is_some_and(|r| !r.is_empty()),
+                        "unreadable Restore must expose disabled_reason (I5.9, §9.1)"
+                    );
+                } else {
+                    assert!(restore.enabled, "Restore must be enabled for readable item {idx}");
+                }
+            }
+            let close_btn = settled_widget(&driver, "recovery_prompt.close")?;
+            assert_eq!(close_btn.label, expected_close);
+
+            // Run full AccessKit + frame parity + ui_inspect checks (docs/interface-design.md §9.1).
+            let parity = curvebook_ui_egui::egui_shell::driver::verify_egui_frame_parity(
+                driver.accesskit_tree(),
+                driver.frame_meta(),
+                &[],
+                driver.viewport_rect(),
+                TextBleedPolicy::AllowVerticalScrollClip,
+            );
+            assert!(parity.is_clean(), "[{locale}/{mode:?}] frame parity failed: {parity:?}");
+
+            let tree = driver.accesskit_tree().ok_or("missing AccessKit tree for recovery prompt")?;
+            let ak_button_names: Vec<String> = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .collect();
+            assert!(
+                ak_button_names.iter().any(|name| name == expected_close),
+                "AccessKit tree must expose `{expected_close}` button, got: {ak_button_names:?}"
+            );
+
+            let snap = driver.state_mut().app.inspect_egui_shell_snapshot(ViewportMetrics::new(1280.0, 800.0, 1.0), None, true);
+            assert_eq!(snap.active_dialog, "recovery_prompt");
+            let snap_dlg = snap.dialog.as_ref().ok_or("missing dialog snapshot in ui_inspect")?;
+            assert_eq!(snap_dlg.dialog_kind, "recovery_prompt");
+            assert_eq!(snap_dlg.title, expected_title);
+            let snap_unreadable = snap.find_widget("recovery_prompt.restore.2").ok_or("missing recovery_prompt.restore.2 in ui_inspect")?;
+            assert!(!snap_unreadable.enabled && snap_unreadable.disabled_reason.as_deref().is_some_and(|r| !r.is_empty()));
+
+            // Bare Return/Enter must NEVER emit Discard (I5.2).
+            let _ = driver.press_key("Enter", KeyModifiers::default());
+            driver.run_settled();
+            assert!(
+                driver.state().app.egui_views.app_modals.pending_recovery_prompt_action.is_none(),
+                "bare Enter must not trigger Discard or Restore"
+            );
+
+            // Optional full-window screenshot capture for visual QA.
+            if locale == "en"
+                && mode == UiThemeMode::Light
+                && let Ok(shot_path) = std::env::var("CB_ISSUE_647_SHOT_PATH")
+            {
+                let (png, w, h) = driver
+                    .state_mut()
+                    .app
+                    .render_egui_shell_screenshot_png(
+                        RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 },
+                        ScreenshotRegionTarget::FullWindow,
+                    )
+                    .map_err(|e| format!("screenshot render failed: {e}"))?;
+                assert_eq!((w, h), (1280, 800));
+                std::fs::write(&shot_path, png).map_err(|e| format!("write screenshot `{shot_path}`: {e}"))?;
+            }
+
+            // Escape closes without discarding anything.
+            let _ = driver.press_key("Escape", KeyModifiers::default());
+            driver.run_settled();
+            assert_eq!(
+                driver.state().app.egui_views.app_modals.pending_recovery_prompt_action,
+                Some(RecoveryPromptAction::Close),
+                "Escape must emit RecoveryPromptAction::Close"
+            );
+            assert!(driver.state().app.egui_views.app_modals.recovery_prompt.is_none(), "Escape must close recovery prompt modal");
+        }
+    }
+    Ok(())
+}

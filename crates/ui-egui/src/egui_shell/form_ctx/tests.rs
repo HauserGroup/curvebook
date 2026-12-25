@@ -262,6 +262,7 @@ fn p9_stepper_row_uses_true_minus_and_descriptive_accesskit_names() {
                 label: "Alpha:",
                 value_text: "0.05",
                 enablement: ControlEnablement::enabled(),
+                label_width: None,
             });
         },
     );
@@ -437,6 +438,7 @@ fn numeric_errors_and_stepper_names_follow_the_interface_language() {
                 label: "Alfa:",
                 value_text: "0,05",
                 enablement: ControlEnablement::enabled(),
+                label_width: None,
             });
         },
     );

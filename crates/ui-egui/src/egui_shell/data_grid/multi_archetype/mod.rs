@@ -74,7 +74,6 @@ pub(super) fn render_multi_archetype_grid(
     }
     if prev_sheet.as_ref().is_some_and(|prev| prev != &ds.id) {
         state.inline_edit = None;
-        state.factor_title_edit = None;
         state.active_link_popover = None;
         state.context_menu = None;
     }

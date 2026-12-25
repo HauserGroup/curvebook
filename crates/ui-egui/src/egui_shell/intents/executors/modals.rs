@@ -202,6 +202,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdatePreferencesDraft(_)
         | UiIntent::ResolveUnsavedChanges { .. }
         | UiIntent::ResolveWriteConflict { .. }
+        | UiIntent::ResolveRecoveryPrompt { .. }
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
         | UiIntent::CloseShellActionModal
@@ -767,6 +768,14 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
         UiIntent::ResolveWriteConflict { action } => {
             if let Some(prompt) = app.egui_views.app_modals.write_conflict_prompt.take() {
                 app.egui_views.app_modals.pending_write_conflict_action = Some((action, prompt));
+            }
+        }
+        UiIntent::ResolveRecoveryPrompt { action } => {
+            if app.egui_views.app_modals.recovery_prompt.is_some() {
+                if matches!(action, crate::egui_shell::app_modals::RecoveryPromptAction::Close) {
+                    app.egui_views.app_modals.recovery_prompt = None;
+                }
+                app.egui_views.app_modals.pending_recovery_prompt_action = Some(action);
             }
         }
         UiIntent::OpenFindReplace { initial_query } => {

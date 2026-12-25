@@ -925,17 +925,36 @@ impl DesktopHostRuntime {
         path: PathBuf,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
-        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
-            let _ = self.focus_window(existing_id)?;
-            if let Ok(orig_win) = self.window_mut(window_id)
-                && matches!(orig_win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. })
-            {
-                orig_win.app_mut().canvas_dialogs.close_dialog();
-            }
-            return Ok(DesktopEventOutcome {
-                opened_window_id: Some(existing_id),
-                ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+        let answering_import_mode = self.window(window_id).ok().is_some_and(|w| {
+            matches!(
+                &w.app().canvas_dialogs.active_dialog,
+                curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { path: dialog_path, .. }
+                    if paths_equal(Path::new(dialog_path), &resolved_path)
+            )
+        });
+        if !answering_import_mode && let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
+            let existing_diverged = self.window(existing_id).ok().is_some_and(|win| {
+                win.has_unsaved_changes()
+                    && win.app().session().file_fingerprint().is_some_and(|known| {
+                        curvebook_engine::capture_project_fingerprint(&resolved_path, is_unpacked_project_target(&resolved_path))
+                            .is_some_and(|now| !known.matches_on_disk(&now))
+                    })
             });
+            if !existing_diverged {
+                let _ = self.focus_window(existing_id)?;
+                if let Ok(orig_win) = self.window_mut(window_id)
+                    && matches!(
+                        orig_win.app().canvas_dialogs.active_dialog,
+                        curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. }
+                    )
+                {
+                    orig_win.app_mut().canvas_dialogs.close_dialog();
+                }
+                return Ok(DesktopEventOutcome {
+                    opened_window_id: Some(existing_id),
+                    ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
+                });
+            }
         }
         let viewport = self.window(window_id)?.viewport;
         let LoadedPathPayload::Project {

@@ -417,6 +417,7 @@ fn launch_application_with_env_and_reexec(
             let warn_payload = StartupImportWarnings { path: app_paths.recovery_dir.clone(), command_id: Some("recovery.scan"), warnings };
             runtime_guard.get_mut()?.record_startup_import_warnings(initial_win_id, &warn_payload);
         }
+        let _ = runtime_guard.get_mut()?.scan_and_offer_kept_recovery_work(initial_win_id, current_epoch_ms());
         if !startup_files.is_empty() {
             let _ = runtime_guard.get_mut()?.focus_window(initial_win_id);
         }

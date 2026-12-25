@@ -15,14 +15,14 @@ use crate::inspect::ZLayer;
 use super::super::super::ui_kit::{TooltipSpec, show_tooltip_for_control};
 use super::super::super::{FrameInspectEntryInput, Tokens, UiIntent};
 use super::super::GridInlineEditTarget;
-use super::super::inline_edit::{begin_aux_inline_edit, begin_inline_edit};
+use super::super::inline_edit::begin_inline_edit;
 use super::super::linked_regions::open_link_popover;
 use super::super::shared::{
-    AuxInlineTarget, CellTextStyle, ContextCellTarget, ContextMenuState, GridContextMenuKind, GridDragOutcome, LinkedEdgePaint, MultiGridCtx,
-    MultiGridFrameState, MultiGridGeom, SelectionFastLookup, alt_row_fill, compute_visible_range, effective_column_display_decimals,
-    format_calc_cell_auto_into, format_cell_into_with_decimals, initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit,
-    link_border_color32, multi_text_style, paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges,
-    paint_selection_perimeter_overlay, render_ellipsized_text, render_ellipsized_text_in_layout, set_grid_focus_active, table_display_decimals,
+    CellTextStyle, ContextCellTarget, ContextMenuState, GridContextMenuKind, GridDragOutcome, LinkedEdgePaint, MultiGridCtx, MultiGridFrameState,
+    MultiGridGeom, SelectionFastLookup, alt_row_fill, compute_visible_range, effective_column_display_decimals, format_calc_cell_auto_into,
+    format_cell_into_with_decimals, initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit, link_border_color32, multi_text_style,
+    paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges, paint_selection_perimeter_overlay, render_ellipsized_text,
+    render_ellipsized_text_in_layout, set_grid_focus_active, table_display_decimals,
 };
 
 pub(super) struct MultiBodyOut {
@@ -324,7 +324,7 @@ fn render_single_multi_x_cell(
     let ds = mctx.ds;
     let tokens = mctx.tokens;
     let MultiXCellDraw { row, subcol, clipped } = cell;
-    let editing_this = fstate.aux.aux_edit.as_ref().is_some_and(|(t, _, _)| *t == AuxInlineTarget::XCell { row, subcol });
+    let editing_this = fstate.state.inline_edit.as_ref().is_some_and(|e| e.target == GridInlineEditTarget::XCell { row, subcol });
     if editing_this {
         return true;
     }
@@ -422,11 +422,11 @@ fn render_single_multi_x_cell(
         set_grid_focus_active(body_ui, true);
         body_ui.ctx().request_repaint();
         if is_multi_click_edit(&resp) && editable {
-            begin_aux_inline_edit(
+            begin_inline_edit(
                 body_ui,
                 mctx,
                 fstate,
-                AuxInlineTarget::XCell { row, subcol },
+                GridInlineEditTarget::XCell { row, subcol },
                 initial_edit_text_for_cell(cell_opt.as_deref(), &app.locale_preset),
             );
         }

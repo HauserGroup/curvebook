@@ -78,7 +78,9 @@ pub(super) struct StudioChipSpec<'a> {
     /// When `true` (pick-one option, `C5`), clicking while already `selected` reports no click.
     pub(super) pick_one: bool,
     pub(super) enabled: bool,
-    pub(super) border_override: Option<Color32>,
+    pub(super) border: crate::egui_shell::ui_kit::ButtonBorder,
+    /// Optional `1 pt` formula-operand highlight color (strictly for MV formula variable chips).
+    pub(super) operand_highlight: Option<Color32>,
     pub(super) widget_id: &'a str,
     pub(super) role: &'a str,
     pub(super) command_id: Option<&'a str>,
@@ -94,7 +96,8 @@ impl<'a> StudioChipSpec<'a> {
             selected: false,
             pick_one: false,
             enabled,
-            border_override: None,
+            border: crate::egui_shell::ui_kit::ButtonBorder::None,
+            operand_highlight: None,
             widget_id,
             role: "button",
             command_id: None,
@@ -112,8 +115,13 @@ impl<'a> StudioChipSpec<'a> {
         self
     }
 
-    pub(super) const fn with_border(mut self, border: Option<Color32>) -> Self {
-        self.border_override = border;
+    pub(super) const fn with_border(mut self, border: crate::egui_shell::ui_kit::ButtonBorder) -> Self {
+        self.border = border;
+        self
+    }
+
+    pub(super) const fn with_operand_highlight(mut self, color: Option<Color32>) -> Self {
+        self.operand_highlight = color;
         self
     }
 
@@ -176,7 +184,7 @@ fn studio_chip_inner(
         tip
     });
     let role = if spec.selected { crate::egui_shell::ui_kit::ButtonRole::Toggle } else { crate::egui_shell::ui_kit::ButtonRole::Ghost };
-    let (_, clicked) = crate::egui_shell::ui_kit::button(
+    let (resp_opt, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
         Some(meta),
@@ -195,7 +203,7 @@ fn studio_chip_inner(
             break_anywhere: true,
             selected: spec.selected,
             enabled: spec.enabled,
-            border_override: spec.border_override,
+            border: spec.border,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: eff_disabled_reason,
             clip_interact_to_viewport: true,
@@ -203,6 +211,18 @@ fn studio_chip_inner(
             ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)
         },
     );
+    if let (Some(hl), Some(resp)) = (spec.operand_highlight, resp_opt.as_ref())
+        && spec.enabled
+        && !resp.has_focus()
+    {
+        crate::egui_shell::ui_kit::paint_rect_stroke_snapped(
+            ui.painter(),
+            resp.rect,
+            egui::CornerRadius::same(tokens.metrics.radius_md),
+            egui::Stroke::new(tokens.metrics.stroke_thin_pt, hl),
+            egui::StrokeKind::Inside,
+        );
+    }
     clicked && !(spec.pick_one && spec.selected)
 }
 
@@ -294,7 +314,6 @@ pub(super) fn studio_sized_button_with_shortcut(
     } else {
         crate::egui_shell::ui_kit::ButtonRole::Ghost
     };
-    let border_override = None;
     let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
@@ -310,7 +329,6 @@ pub(super) fn studio_sized_button_with_shortcut(
             break_anywhere: true,
             selected: spec.selected,
             enabled: spec.enabled,
-            border_override,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: eff_disabled_reason,
             clip_interact_to_viewport: true,

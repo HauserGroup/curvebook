@@ -101,8 +101,14 @@ pub struct ImportState {
     // --- Delimited & Header Parsing ---
     #[serde(default = "default_delimiter")]
     pub delimiter: char,
+    /// Whether the user explicitly picked `delimiter`, so later text edits leave it alone.
+    #[serde(skip)]
+    pub delimiter_chosen: bool,
     #[serde(default = "default_decimal_separator")]
     pub decimal_separator: char,
+    /// Whether the user explicitly picked `decimal_separator`, so later text edits leave it alone.
+    #[serde(skip)]
+    pub decimal_separator_chosen: bool,
     #[serde(default = "default_header_rows")]
     pub header_rows: usize,
     #[serde(default = "default_header_rows")]
@@ -181,7 +187,9 @@ impl Default for ImportState {
             source_tab_id: None,
             source_range: SheetCellRange::default(),
             delimiter: default_delimiter(),
+            delimiter_chosen: false,
             decimal_separator: default_decimal_separator(),
+            decimal_separator_chosen: false,
             header_rows: default_header_rows(),
             detected_header_rows: default_header_rows(),
             header_rows_chosen: false,

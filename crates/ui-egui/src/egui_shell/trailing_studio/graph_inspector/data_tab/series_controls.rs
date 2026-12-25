@@ -127,7 +127,11 @@ pub(super) fn render_regression_overlay_controls(
                         ctx_in.enabled,
                     )
                     .with_selected(selected)
-                    .with_border(Some(tokens.divider))
+                    .with_border(if selected {
+                        crate::egui_shell::ui_kit::ButtonBorder::None
+                    } else {
+                        crate::egui_shell::ui_kit::ButtonBorder::QuietHairline
+                    })
                     .with_command_id(Some("graph.setRegressionOverlay")),
                 ) {
                     if selected {
@@ -205,7 +209,7 @@ pub(super) fn render_regression_overlay_controls(
                         120.0,
                         ctx_in.enabled,
                     )
-                    .with_border(Some(tokens.divider))
+                    .with_border(crate::egui_shell::ui_kit::ButtonBorder::QuietHairline)
                     .with_command_id(Some("graph.setRegressionOverlay")),
                 )
             {

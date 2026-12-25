@@ -527,11 +527,11 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
         );
         assert_eq!(control_stroke(&tokens, true, true, false), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent));
         assert_eq!(
-            role_colors(&tokens, ButtonRole::Toggle, true, true, false, false, None).1,
+            role_colors(&tokens, ButtonRole::Toggle, true, true, false, false, ButtonBorder::None).1,
             Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
         );
         assert_eq!(
-            role_colors(&tokens, ButtonRole::Picker, true, true, false, false, None).1,
+            role_colors(&tokens, ButtonRole::Picker, true, true, false, false, ButtonBorder::None).1,
             Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
         );
 
@@ -1303,4 +1303,60 @@ fn p8_p12_modal_shell_dual_shadow_dark_surface_why_popup_and_term_def_has_popup(
     let (_, td_node) = td_ak.nodes.iter().find(|(id, _)| *id == td_entry.accesskit_id).expect("trigger AccessKit node");
     assert_eq!(td_node.role(), Role::Button, "term_definition_trigger must expose Role::Button");
     assert_eq!(td_node.has_popup(), Some(egui::accesskit::HasPopup::Dialog), "term_definition_trigger must expose HasPopup::Dialog");
+}
+
+#[test]
+fn button_role_colors_never_exceed_thin_stroke_outside_focus() {
+    let roles =
+        [ButtonRole::Primary, ButtonRole::Ghost, ButtonRole::Secondary, ButtonRole::DestructiveSecondary, ButtonRole::Toggle, ButtonRole::Picker];
+    let borders = [ButtonBorder::None, ButtonBorder::QuietHairline, ButtonBorder::HighContrastOnly, ButtonBorder::DestructiveAccent];
+    for mode in UiThemeMode::ALL {
+        let tokens = Tokens::for_mode(mode);
+        let thin = tokens.metrics.stroke_thin_pt;
+        for role in roles {
+            for border in borders {
+                for selected in [false, true] {
+                    for enabled in [false, true] {
+                        for hovered in [false, true] {
+                            for pressed in [false, true] {
+                                let (_, stroke) = role_colors(&tokens, role, selected, enabled, hovered, pressed, border);
+                                assert!(
+                                    stroke.width <= thin + 1e-4,
+                                    "mode={mode:?} role={role:?} border={border:?} sel={selected} en={enabled} hov={hovered} prs={pressed}: stroke width {} exceeds stroke_thin_pt ({thin})",
+                                    stroke.width
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn v6_3_default_buttons_have_no_resting_border_in_light_and_dark() {
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark] {
+        let tokens = Tokens::for_mode(mode);
+        for role in
+            [ButtonRole::Primary, ButtonRole::Secondary, ButtonRole::DestructiveSecondary, ButtonRole::Ghost, ButtonRole::Toggle, ButtonRole::Picker]
+        {
+            let (_, stroke) = role_colors(&tokens, role, false, true, false, false, ButtonBorder::None);
+            assert_eq!(stroke, Stroke::NONE, "mode={mode:?} role={role:?} must have Stroke::NONE at rest");
+        }
+        assert_eq!(
+            role_colors(&tokens, ButtonRole::Ghost, false, true, false, false, ButtonBorder::HighContrastOnly).1,
+            Stroke::NONE,
+            "mode={mode:?} HighContrastOnly must produce Stroke::NONE in Light/Dark"
+        );
+    }
+    let hc = Tokens::for_mode(UiThemeMode::HighContrast);
+    for role in [ButtonRole::Secondary, ButtonRole::DestructiveSecondary, ButtonRole::Toggle, ButtonRole::Picker] {
+        let (_, stroke) = role_colors(&hc, role, false, true, false, false, ButtonBorder::None);
+        assert_eq!(stroke.width, hc.metrics.stroke_thin_pt, "HighContrast role={role:?} must draw stroke_thin_pt resting border");
+    }
+    assert_eq!(
+        role_colors(&hc, ButtonRole::Ghost, false, true, false, false, ButtonBorder::HighContrastOnly).1,
+        Stroke::new(hc.metrics.stroke_thin_pt, hc.button_border)
+    );
 }

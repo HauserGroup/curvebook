@@ -301,6 +301,43 @@ impl CurveBookNativeApp {
         }
     }
 
+    pub(super) fn apply_egui_recovery_prompt_action(
+        &mut self,
+        window_id: DesktopWindowId,
+        action: curvebook_ui_egui::egui_shell::app_modals::RecoveryPromptAction,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::RecoveryPromptAction;
+
+        let now_ms = crate::desktop_host::current_epoch_ms();
+        match action {
+            RecoveryPromptAction::Restore { id } => {
+                let viewport = self
+                    .runtime
+                    .window(window_id)
+                    .map(|w| w.viewport())
+                    .unwrap_or_else(|_| curvebook_ui_egui::interaction::ViewportMetrics::new(1280.0, 800.0, 1.0));
+                match self.runtime.restore_kept_recovery_work(window_id, &id, viewport, now_ms) {
+                    Ok(new_id) => {
+                        self.on_active_window_switched();
+                        self.clear_window_notice_if_key(new_id, &NoticeKey::RecoveryJournal);
+                    }
+                    Err(err) => {
+                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
+                    }
+                }
+            }
+            RecoveryPromptAction::Discard { id } => match self.runtime.discard_kept_recovery_work(window_id, &id, now_ms) {
+                Ok(()) => self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal),
+                Err(err) => {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
+                }
+            },
+            RecoveryPromptAction::Close => {
+                self.runtime.dismiss_kept_recovery_prompt(window_id);
+            }
+        }
+    }
+
     pub(super) fn maybe_resume_pending_post_save_action(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
         let conflict_open = self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
         if conflict_open {

@@ -435,3 +435,69 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
         hr_tab.footnotes
     );
 }
+
+#[test]
+fn issue_647_cox_nested_model_check_resists_1e9_offsets() {
+    use curvebook_doc::{FormulaTerm, ModelFormulaSpec};
+
+    // Cox PH partial likelihood absorbs constant covariate shifts into h0(t); a non-nested ~1e9-offset
+    // covariate must NOT be treated as nested, while a truly nested ~1e9-offset covariate must match unshifted LRT.
+    let n = 10_usize;
+    let times = [2.0, 4.0, 5.0, 7.0, 8.0, 10.0, 12.0, 15.0, 18.0, 20.0];
+    let events = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
+    let x1_raw = [4.0, 1.0, 7.0, 2.0, 9.0, 3.0, 6.0, 8.0, 5.0, 10.0];
+    let x2_raw = [5.0, 10.0, 2.0, 8.0, 1.0, 9.0, 3.0, 6.0, 7.0, 4.0];
+    let x3_raw = [2.0, 1.0, 4.0, 3.0, 6.0, 5.0, 8.0, 7.0, 10.0, 9.0];
+
+    let build_sheet = |offset: f64| {
+        let mut mv = MultipleVariablesTable::new(5, n).unwrap();
+        for (i, t) in ["Time", "Status", "X1", "X2", "X3"].into_iter().enumerate() {
+            mv.variables[i].title = String::from(t);
+        }
+        for r in 0..n {
+            mv.variables[0].cells[r] = Cell::number(times[r]);
+            mv.variables[1].cells[r] = Cell::number(events[r]);
+            mv.variables[2].cells[r] = Cell::number(offset + x1_raw[r]);
+            mv.variables[3].cells[r] = Cell::number(offset + x2_raw[r]);
+            mv.variables[4].cells[r] = Cell::number(x3_raw[r]);
+        }
+        DataSheet::new(SheetId::new("cox-647-1e9"), "Cox 1e9", TableArchetype::MultipleVariables(mv)).unwrap()
+    };
+
+    let cox_spec = |sheet_id: &SheetId, nested_col: usize| {
+        AnalysisSpec::new(
+            SheetId::new("cox-647-res"),
+            sheet_id.clone(),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                time_column: 0,
+                status_column: 1,
+                predictor_columns: vec![2, 3, 4],
+                tie_method: CoxTieMethod::Efron,
+                formula: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(2), FormulaTerm::Main(4)] }),
+                covariate_profiles: Vec::new(),
+                nested_comparison: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(nested_col)] }),
+                emit_cox_snell_residuals: false,
+                ci_method: curvebook_doc::RegressionCiMethod::Wald,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+                reference_levels: Vec::new(),
+            }),
+        )
+        .unwrap()
+    };
+
+    let sh_1e9 = build_sheet(1.0e9);
+    let rs_nn = run_analysis(&sh_1e9, &cox_spec(&sh_1e9.id, 3)).unwrap();
+    let cmp_nn = tab_by_id(&rs_nn, "cox-nested-comparison").expect("cox-nested-comparison tab");
+    assert!(cmp_nn.footnotes.iter().any(|f| f.contains("not nested")), "1e9-offset non-nested Cox must report not nested: {:?}", cmp_nn.footnotes);
+    assert!(scalar_val(&rs_nn, "Cox nested LRT P").is_none(), "1e9-offset non-nested Cox LRT P must be omitted");
+
+    let sh_0 = build_sheet(0.0);
+    let rs_nested_0 = run_analysis(&sh_0, &cox_spec(&sh_0.id, 2)).unwrap();
+    let rs_nested_1e9 = run_analysis(&sh_1e9, &cox_spec(&sh_1e9.id, 2)).unwrap();
+    let p_0 = scalar_val(&rs_nested_0, "Cox nested LRT P").expect("unshifted nested Cox LRT P");
+    let p_1e9 = scalar_val(&rs_nested_1e9, "Cox nested LRT P").expect("1e9 nested Cox LRT P");
+    // oracle: exact Cox partial-likelihood translation invariance under constant covariate offset (Cox 1972).
+    assert!((p_1e9 - p_0).abs() < 1e-6, "nested Cox LRT P must be shift-invariant: unshifted={p_0}, 1e9={p_1e9}");
+}

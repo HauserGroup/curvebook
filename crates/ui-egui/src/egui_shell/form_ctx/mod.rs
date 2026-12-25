@@ -141,19 +141,27 @@ pub(super) struct StepperRowSpec<'a> {
     pub label: &'a str,
     pub value_text: &'a str,
     pub enablement: ControlEnablement,
+    pub label_width: Option<f32>,
 }
 
 impl<'a> StepperRowSpec<'a> {
     /// Construct an enabled `- [value] +` stepper row spec.
     #[must_use]
     pub fn new(id_prefix: &'a str, label: &'a str, value_text: &'a str) -> Self {
-        Self { id_prefix, label, value_text, enablement: ControlEnablement::enabled() }
+        Self { id_prefix, label, value_text, enablement: ControlEnablement::enabled(), label_width: None }
     }
 
     /// Override the default enabled state with an explicit [`ControlEnablement`].
     #[must_use]
     pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
         self.enablement = enablement;
+        self
+    }
+
+    /// Align the stepper's leading edge to an explicit two-column rail width (`V4.11`).
+    #[must_use]
+    pub fn with_label_width(mut self, width: f32) -> Self {
+        self.label_width = Some(width);
         self
     }
 }
@@ -492,9 +500,11 @@ impl<'a> FormCtx<'a> {
             let natural_galley = row.ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
             let val_w = (natural_galley.size().x + m.space_md * 2.0).clamp_or_lo(44.0, 104.0);
             let stepper_w = val_w + btn_w * 2.0;
-            let gap = m.space_md;
+            let gap = if spec.label_width.is_some() { super::unit_spinners::studio_two_col_gap(row.tokens) } else { m.space_md };
             row.ui.spacing_mut().item_spacing.x = gap;
-            let lbl_w = if avail_w >= 260.0 {
+            let lbl_w = if let Some(explicit_w) = spec.label_width {
+                explicit_w.min((avail_w - stepper_w - gap).max(40.0))
+            } else if avail_w >= 260.0 {
                 (avail_w - stepper_w - gap).clamp_or_lo(80.0, 280.0)
             } else {
                 (row.ui.available_width() - stepper_w - gap).max(60.0)

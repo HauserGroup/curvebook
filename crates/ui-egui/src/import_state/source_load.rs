@@ -22,13 +22,52 @@ impl ImportState {
     pub fn apply_pasted_clipboard_text(&mut self, text: String) {
         let detected = CsvOptions::detect(&text);
         self.delimiter = detected.delimiter;
+        self.delimiter_chosen = false;
         self.decimal_separator = detected.decimal_separator;
+        self.decimal_separator_chosen = false;
         let detected_hdr = detect_delimited_header_rows(&text, &detected);
         self.set_header_rows(detected_hdr);
         self.detected_header_rows = detected_hdr;
         self.header_rows_chosen = false;
         self.raw_text = text;
         self.touch();
+    }
+
+    /// Record an explicit delimiter choice from the wizard UI and re-evaluate headers.
+    pub fn choose_delimiter(&mut self, delim: char) {
+        self.delimiter = delim;
+        self.delimiter_chosen = true;
+        self.redetect_header_rows();
+    }
+
+    /// Record an explicit decimal separator choice from the wizard UI and re-evaluate headers.
+    pub fn choose_decimal_separator(&mut self, sep: char) {
+        self.decimal_separator = sep;
+        self.decimal_separator_chosen = true;
+        self.redetect_header_rows();
+    }
+
+    /// Auto-detect delimiter and decimal separator for keyboard-pasted or typed source text
+    /// whenever a delimiter cue is present and the user has not explicitly picked those options,
+    /// then refresh header detection.
+    pub fn redetect_pasted_or_typed_format(&mut self) {
+        let has_delim_cue = self.raw_text.contains(['\t', ',', ';']) || self.raw_text.trim_start_matches('\u{FEFF}').starts_with("sep=");
+        if has_delim_cue && (!self.delimiter_chosen || !self.decimal_separator_chosen) {
+            let detected = CsvOptions::detect(&self.raw_text);
+            if !self.delimiter_chosen {
+                self.delimiter = detected.delimiter;
+            }
+            if !self.decimal_separator_chosen {
+                self.decimal_separator = if self.delimiter == detected.delimiter {
+                    detected.decimal_separator
+                } else if self.delimiter == ',' {
+                    '.'
+                } else {
+                    detected.decimal_separator
+                };
+            }
+        }
+        self.redetect_header_rows();
     }
 
     /// Detect the header rows of the typed or pasted source text under the current delimiter and

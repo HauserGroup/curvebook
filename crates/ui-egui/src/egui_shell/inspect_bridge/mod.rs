@@ -157,7 +157,9 @@ impl HybridCoexistenceArbiter {
     pub fn evaluate_with_views(app: &UiApp, views: &EguiShellViewState, host_close_dialog_open: bool) -> HybridCoexistenceDecision {
         let modal_surface = match app.active_modal_kind_with_views(views, host_close_dialog_open) {
             None => HybridModalSurface::None,
-            Some(crate::ActiveModalKind::WriteConflict | crate::ActiveModalKind::ShellAction) => HybridModalSurface::EguiAppModal,
+            Some(crate::ActiveModalKind::WriteConflict | crate::ActiveModalKind::RecoveryPrompt | crate::ActiveModalKind::ShellAction) => {
+                HybridModalSurface::EguiAppModal
+            }
             Some(crate::ActiveModalKind::UnsavedChanges) => HybridModalSurface::HostUnsavedClose,
             Some(crate::ActiveModalKind::Preferences) => HybridModalSurface::EguiPreferences,
             Some(crate::ActiveModalKind::FindReplace) => HybridModalSurface::EguiFindReplace,

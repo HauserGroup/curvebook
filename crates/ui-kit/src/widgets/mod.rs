@@ -75,9 +75,9 @@ mod working_indicator;
 #[cfg(any(test, feature = "test-support"))]
 pub use buttons::layout_toolbar_action_galley;
 pub use buttons::{
-    ButtonRole, ButtonSpec, ButtonTextAlign, ButtonWidth, InteractiveChromeSpec, ToolbarActionSpec, button, control_stroke, ghost_button,
-    measure_button_fit_width, measure_toolbar_action_width, paint_interactive_chrome, paint_interactive_chrome_with_focus, picker_button,
-    primary_button, secondary_button, toggle_button, toolbar_action_button,
+    ButtonBorder, ButtonRole, ButtonSpec, ButtonTextAlign, ButtonWidth, InteractiveChromeSpec, ToolbarActionSpec, button, control_stroke,
+    ghost_button, measure_button_fit_width, measure_toolbar_action_width, paint_interactive_chrome, paint_interactive_chrome_with_focus,
+    picker_button, primary_button, secondary_button, toggle_button, toolbar_action_button,
 };
 pub use buttons::{egui_button, role_colors};
 

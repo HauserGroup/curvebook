@@ -187,7 +187,7 @@ fn route_inline_ime_and_clipboard_events(ui: &egui::Ui, session: &mut InlineText
 
 /// Paint toggle chrome matching `ButtonRole::Toggle` (`V2.3`, `V3.6`, `V7.2`, `V7.4`).
 fn paint_toggle_cell_chrome(ui: &egui::Ui, rect: Rect, tokens: &Tokens, radius: CornerRadius, hovered: bool, pressed: bool, selected: bool) {
-    let (bg, stroke) = role_colors(tokens, ButtonRole::Toggle, selected, true, hovered, pressed, None);
+    let (bg, stroke) = role_colors(tokens, ButtonRole::Toggle, selected, true, hovered, pressed, crate::egui_shell::ui_kit::ButtonBorder::None);
     if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
         paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
     }

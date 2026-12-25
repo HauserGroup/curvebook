@@ -6,11 +6,13 @@
 use crate::prelude::*;
 
 use curvebook_doc::MultipleRowTestsSpec;
+use curvebook_ui_egui::dialogs_canvas::ExportFigureFormat;
 use curvebook_ui_egui::egui_shell::ActionRank;
 use curvebook_ui_egui::egui_shell::app_modals::{WriteConflictKind, WriteConflictPrompt};
 use curvebook_ui_egui::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
 use curvebook_ui_egui::egui_shell::ui_kit;
 use curvebook_ui_egui::egui_shell::ui_kit::SegmentedOption;
+use curvebook_ui_egui::power_wizard::PowerWizardStage;
 
 fn seed_dialog_hygiene_doc() -> ProjectDocument {
     let mut doc = ProjectDocument::new("Dialog Hygiene Fixtures").expect("project");
@@ -1064,5 +1066,221 @@ fn archive_import_warnings_modal_shows_visual_summary_escapes_and_passes_a11y() 
     driver.press_key("Escape", KeyModifiers::default())?;
     driver.run_settled();
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    Ok(())
+}
+
+#[test]
+fn issue_647_cohens_f2_stepper_never_goes_negative() -> TestRes {
+    for (locale, preset, expected_sep) in [("en", LocalePreset::period_comma("en"), '.'), ("de", LocalePreset::comma_semicolon("de"), ',')] {
+        let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 900.0);
+        {
+            let app = &mut driver.state_mut().app;
+            app.locale = String::from(locale);
+            app.locale_preset = preset.clone();
+            app.canvas_dialogs.open_power_wizard();
+            let pw = &mut app.canvas_dialogs.power_wizard;
+            pw.set_family(curvebook_stats::power::PowerTestFamily::SimpleLinearRegression);
+            pw.two_tailed = false;
+            pw.one_sided_greater = false;
+            pw.align_effect_direction_for_tail();
+            pw.stage = PowerWizardStage::EffectSize;
+        }
+        driver.run_settled();
+
+        for _ in 0..6 {
+            driver.click_widget_id("power.pilot.std.dec")?;
+            let val = driver.state().app.canvas_dialogs.power_wizard.standardized_effect;
+            assert!(val > 0.0, "locale={locale}: Cohen's f² must stay positive after decrement, got {val}");
+        }
+        driver.click_widget_id("power.pilot.std.inc")?;
+        let val = driver.state().app.canvas_dialogs.power_wizard.standardized_effect;
+        assert!(val > 0.0, "locale={locale}: Cohen's f² must stay positive after increment, got {val}");
+
+        let summary = widget_label(&driver, "power.effect.derived_summary")?;
+        assert!(summary.contains(expected_sep), "locale={locale}: expected decimal `{expected_sep}` in `{summary}`");
+        assert!(!summary.contains('-'), "locale={locale}: Cohen's f² summary must not be negative: `{summary}`");
+
+        // Signed effect families (unpaired t-test Cohen's d) still allow negative stepping for one-sided Less.
+        {
+            let pw = &mut driver.state_mut().app.canvas_dialogs.power_wizard;
+            pw.set_family(curvebook_stats::power::PowerTestFamily::TwoSampleUnpairedT);
+            pw.two_tailed = false;
+            pw.one_sided_greater = false;
+            pw.align_effect_direction_for_tail();
+            pw.stage = PowerWizardStage::EffectSize;
+        }
+        driver.run_settled();
+        driver.click_widget_id("power.pilot.std.dec")?;
+        assert!(
+            driver.state().app.canvas_dialogs.power_wizard.standardized_effect < 0.0,
+            "locale={locale}: one-sided Less Cohen's d must stay negative"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_647_import_wizard_keyboard_paste_detects_delimiter() -> TestRes {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 900.0);
+
+    // Semicolon-delimited numeric rows pasted via keyboard must detect `;` and 0 header rows.
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    paste_into_source_box(&mut driver, "1;10\n2;20\n")?;
+    assert_eq!(driver.state().app.grid.import.delimiter, ';', "keyboard paste should detect semicolon delimiter");
+    assert_eq!(driver.state().app.grid.import.header_rows, 0, "numeric rows should not be treated as header");
+
+    // European semicolon + comma-decimal paste via keyboard must detect `;`, `,` decimal, and 1 header row.
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    paste_into_source_box(&mut driver, "Dose;Response\n1,5;10,25\n2,5;20,75\n")?;
+    assert_eq!(driver.state().app.grid.import.delimiter, ';', "European keyboard paste should detect semicolon delimiter");
+    assert_eq!(driver.state().app.grid.import.decimal_separator, ',', "European keyboard paste should detect comma decimal");
+    assert_eq!(driver.state().app.grid.import.header_rows, 1, "titled European rows should detect 1 header row");
+
+    // Comma-delimited paste via keyboard must detect `,` and 1 header row.
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    paste_into_source_box(&mut driver, "Group,Value\n1,10\n2,20\n")?;
+    assert_eq!(driver.state().app.grid.import.delimiter, ',', "keyboard paste should detect comma delimiter");
+    assert_eq!(driver.state().app.grid.import.header_rows, 1);
+
+    // Explicit user delimiter choice must never be overwritten by a subsequent keyboard paste.
+    open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
+    driver.click_widget_id("import_paste.delim.comma")?;
+    paste_into_source_box(&mut driver, "A;B\n1;2\n")?;
+    assert_eq!(driver.state().app.grid.import.delimiter, ',', "manual delimiter choice must stick");
+    Ok(())
+}
+
+#[test]
+fn issue_647_export_figure_shows_clamped_dimensions_note() -> TestRes {
+    for (locale, preset) in [("en", LocalePreset::period_comma("en")), ("de", LocalePreset::comma_semicolon("de"))] {
+        let mut doc = seed_dialog_hygiene_doc();
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.locale = String::from(locale);
+        app.locale_preset = preset.clone();
+        app.execute_command("graph.create", json!({ "sheet_id": "gs-clamp", "data_sheet_id": "ds-tg", "title": "Clamp Graph" })).map_err(err_str)?;
+        app.execute_command("graph.setSpec", json!({ "sheet_id": "gs-clamp", "spec": { "canvas_size_pt": { "width": 432.0, "height": 288.0 } } }))
+            .map_err(err_str)?;
+        doc = app.document().clone();
+
+        let mut driver = make_doc_driver(doc, 1280.0, 900.0);
+        {
+            let a = &mut driver.state_mut().app;
+            a.locale = String::from(locale);
+            a.locale_preset = preset;
+            a.canvas_dialogs.export_figure.format = ExportFigureFormat::Png;
+            a.canvas_dialogs.export_figure.dpi = 2400;
+            let cur_doc = a.document().clone();
+            a.canvas_dialogs.open_export_figure_for_doc(&cur_doc, &SheetId::new("gs-clamp"));
+        }
+        driver.run_settled();
+
+        // 6x4 in at 2400 DPI = 14400x9600 -> clamped to 9600x6400 with visible clamp note.
+        assert_eq!(
+            (driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px),
+            (9600, 6400),
+            "locale={locale}: seeded size must clamp proportionally"
+        );
+        let note = driver
+            .frame_meta()
+            .find_by_widget_id("export.dimensions.clamp_note")
+            .ok_or_else(|| format!("locale={locale}: missing export.dimensions.clamp_note widget"))?;
+        assert_eq!(note.role, "status");
+        assert!(note.label.contains("9600"), "locale={locale}: note must mention limit: `{}`", note.label);
+        audit_dialog_inspect_sec91(&driver.state().app, &format!("export_clamp_note_{locale}"));
+        if locale == "en"
+            && let Ok(shot_dir) = std::env::var("CB_ISSUE_647_SHOT_DIR")
+        {
+            let out_dir = PathBuf::from(shot_dir);
+            std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+            capture_dialog_png(&mut driver.state_mut().app, UiThemeMode::Light, &out_dir, "export_figure_clamp_note")?;
+        }
+
+        // Journal 174 mm preset at 2400 DPI (16441 px > 9600) must also clamp and display the note.
+        driver.click_widget_id("export.journal_width")?;
+        driver.click_widget_id("export.journal_width.174mm")?;
+        assert!(
+            driver.frame_meta().find_by_widget_id("export.dimensions.clamp_note").is_some(),
+            "locale={locale}: 174 mm preset at 2400 DPI must show clamp note"
+        );
+
+        // Lowering DPI to 300 in inches mode clears the clamp note; raising DPI back to 2400 restores it with aspect preserved.
+        driver.click_widget_id("export.unit.in")?;
+        driver.state_mut().app.canvas_dialogs.export_figure.dpi = 300;
+        let cur_doc = driver.state().app.document().clone();
+        driver.state_mut().app.canvas_dialogs.export_figure.seed_from_sheet(&cur_doc, &SheetId::new("gs-clamp"));
+        driver.run_settled();
+        assert!(
+            driver.frame_meta().find_by_widget_id("export.dimensions.clamp_note").is_none(),
+            "locale={locale}: unclamped 300 DPI dimensions must hide clamp note"
+        );
+
+        driver.click_widget_id("export.dpi")?;
+        driver.press_egui_key(Key::A, Modifiers::COMMAND);
+        driver.type_text("2400")?;
+        driver.press_egui_key(Key::Enter, Modifiers::NONE);
+        driver.run_settled();
+        assert_eq!(
+            (driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px),
+            (9600, 6400),
+            "locale={locale}: raising DPI to 2400 must preserve 3:2 aspect ratio"
+        );
+        assert!(
+            driver.frame_meta().find_by_widget_id("export.dimensions.clamp_note").is_some(),
+            "locale={locale}: raising DPI past 9600 px must show clamp note"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_647_manage_vars_typing_original_title_cancels_staged_title() -> TestRes {
+    let mut mv = MultipleVariablesTable::new(2, 2).map_err(err_str)?;
+    mv.variables[0].title = String::from("Sex");
+    mv.variables[1].title = String::from("Dose (uM)");
+    let mut doc = ProjectDocument::new("Staged Titles").map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new("ds-mv", "MV", TableArchetype::MultipleVariables(mv)).map_err(err_str)?).map_err(err_str)?;
+    let mut driver = make_doc_driver(doc, 1280.0, 900.0);
+    let sid = SheetId::new("ds-mv");
+    push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: sid.clone(), column: Some(0) })?;
+    let seq_before = driver.state().app.mutation_seq();
+
+    // Edit col 0 title, visit col 1, come back, then type the original title back.
+    set_textbox(&mut driver, "mv_formula.vars.title_input", "Gender")?;
+    click_seq(&mut driver, &["mv_formula.vars.col.1", "mv_formula.vars.col.0"])?;
+    assert_eq!(driver.state().views.manage_vars_modal.title_draft, "Gender");
+    set_textbox(&mut driver, "mv_formula.vars.title_input", "Sex")?;
+    assert!(
+        !driver.state().views.manage_vars_modal.staged_title_unit_drafts.contains_key(&(sid.clone(), 0)),
+        "typing the original title back must cancel the staged title"
+    );
+
+    // Edit col 1 unit, visit col 0, come back, then type the original unit back.
+    driver.click_widget_id("mv_formula.vars.col.1")?;
+    set_textbox(&mut driver, "mv_formula.vars.unit_input", "mM")?;
+    click_seq(&mut driver, &["mv_formula.vars.col.0", "mv_formula.vars.col.1"])?;
+    assert_eq!(driver.state().views.manage_vars_modal.unit_draft, "mM");
+    set_textbox(&mut driver, "mv_formula.vars.unit_input", "uM")?;
+    assert!(
+        !driver.state().views.manage_vars_modal.staged_title_unit_drafts.contains_key(&(sid.clone(), 1)),
+        "typing the original unit back must cancel the staged title+unit"
+    );
+
+    // Staging a title, visiting another variable, returning, and clearing to blank must cancel the staged rename.
+    driver.click_widget_id("mv_formula.vars.col.0")?;
+    set_textbox(&mut driver, "mv_formula.vars.title_input", "Temporary")?;
+    click_seq(&mut driver, &["mv_formula.vars.col.1", "mv_formula.vars.col.0"])?;
+    set_textbox(&mut driver, "mv_formula.vars.title_input", "")?;
+    driver.click_widget_id("mv_formula.vars.col.1")?;
+    assert!(
+        !driver.state().views.manage_vars_modal.staged_title_unit_drafts.contains_key(&(sid.clone(), 0)),
+        "clearing the title back to blank must cancel the staged rename"
+    );
+
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(driver.state().app.mutation_seq(), seq_before, "no table.setTitles command should fire after cancelling all staged titles");
+    let ds = data_sheet(&driver.state().app, "ds-mv")?;
+    let TableArchetype::MultipleVariables(mv_after) = &ds.archetype else { panic!("expected mv") };
+    assert_eq!(mv_after.variables[0].title, "Sex");
+    assert_eq!(mv_after.variables[1].title, "Dose (uM)");
     Ok(())
 }

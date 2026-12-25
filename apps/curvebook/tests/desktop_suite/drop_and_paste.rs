@@ -919,3 +919,52 @@ fn desktop_paste_uses_top_left_of_multicell_selection_and_save_flushes_grid_edit
     assert!(h.ui_app(win_id)?.egui_views.column_grid.inline_edit.is_none());
     Ok(())
 }
+
+#[test]
+fn issue_647_reopen_prompt_open_in_new_window_opens_second_window() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-issue-647-reopen-new-win")?;
+    let shared_path = dir.child("shared.curvebook");
+    save_project_file(&shared_path, &build_col_doc("original", "Original", &[("A", &[1.0, 2.0])])?)?;
+
+    let vp = ViewportMetrics::new(1120.0, 720.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let w1 = rt.open_window(Some(shared_path.clone()), vp)?;
+    rt.window_mut(w1)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "mine", "title": "Mine" }))?;
+    assert!(rt.window(w1)?.has_unsaved_changes());
+
+    // Modify the already-open project on disk, then reopen it to trigger the reopen prompt.
+    save_project_file(&shared_path, &build_col_doc("theirs", "Theirs", &[("A", &[9.0, 10.0])])?)?;
+    let prompt_out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: shared_path.clone() })?;
+    assert_eq!(prompt_out.action, "file.changed_confirm_import_mode:project.open");
+    assert!(matches!(
+        &rt.window(w1)?.app().canvas_dialogs.active_dialog,
+        ActiveDialog::ImportProjectMode { command_id, has_unsaved_changes: true, .. } if command_id == "project.open"
+    ));
+
+    // Render the real modal in `CurveBookNativeApp` and click "Open in new window".
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, w1, None), egui::vec2(1120.0, 720.0));
+    h.settle(2);
+    assert!(h.app.inspect_meta().find_by_widget_id("import_project_mode.new_window").is_some(), "reopen prompt must render Open in new window");
+    let _ = h.click_widget("import_project_mode.new_window")?;
+    h.settle(2);
+
+    assert_eq!(
+        h.app.runtime().window_count(),
+        2,
+        "clicking Open in new window in the reopen prompt must open a second window instead of only focusing the current window"
+    );
+    let active_id = h.app.runtime().focused_window_id().ok_or("missing focused window")?;
+    assert_ne!(active_id, w1, "newly opened window must become active");
+    assert!(
+        h.ui_app(active_id)?.document().data_sheet(&SheetId::new("theirs")).is_some()
+            && h.ui_app(active_id)?.document().data_sheet(&SheetId::new("mine")).is_none(),
+        "new window must load the updated on-disk project"
+    );
+    assert!(
+        h.ui_app(w1)?.document().data_sheet(&SheetId::new("mine")).is_some()
+            && h.ui_app(w1)?.document().data_sheet(&SheetId::new("theirs")).is_none(),
+        "original window must keep its unsaved edits untouched"
+    );
+    assert_eq!(h.ui_app(w1)?.canvas_dialogs.active_dialog, ActiveDialog::None, "reopen prompt must close on original window");
+    Ok(())
+}

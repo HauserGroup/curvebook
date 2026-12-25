@@ -451,7 +451,6 @@ pub(in crate::egui_shell::data_grid) fn prepare_grid_drag_and_autoscroll(
     }
 
     let can_start_drag = fstate.state.inline_edit.is_none()
-        && fstate.aux.aux_edit.is_none()
         && !factor_title_editing
         && fstate.state.context_menu.is_none()
         && fstate.aux.active_role_menu_col.is_none()

@@ -303,7 +303,11 @@ pub(super) fn render_axes_bounds_controls(
             meta,
             &StudioChipSpec::new("inspector.graph.axes.auto", auto_lbl, tr(locale, "studio.tip.axis_auto_range"), 64.0, ctx_in.enabled)
                 .with_selected(is_auto)
-                .with_border((!is_auto).then_some(tokens.divider))
+                .with_border(if is_auto {
+                    crate::egui_shell::ui_kit::ButtonBorder::None
+                } else {
+                    crate::egui_shell::ui_kit::ButtonBorder::QuietHairline
+                })
                 .with_command_id(Some("graph.setAxes")),
         ) {
             auto_toggled = true;

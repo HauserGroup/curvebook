@@ -503,7 +503,6 @@ fn render_compact_split_flip_header(
                 command_id: Some("ui.split.toggle"),
                 enabled,
                 accent_text_when_selected: true,
-                border_override: Some(tokens.divider),
                 width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                     min_w: tokens.metrics.min_hit_target_pt,
                     max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -899,7 +898,6 @@ fn render_split_pane_header(
                 command_id: Some("ui.split.toggle"),
                 enabled,
                 accent_text_when_selected: true,
-                border_override: Some(tokens.divider),
                 width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                     min_w: tokens.metrics.min_hit_target_pt,
                     max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -930,7 +928,6 @@ fn render_split_pane_header(
                         "Open two sheets to swap panes"
                     }),
                     accent_text_when_selected: true,
-                    border_override: Some(tokens.divider),
                     width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                         min_w: tokens.metrics.min_hit_target_pt,
                         max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -969,7 +966,6 @@ fn render_split_pane_header(
                     value: Some(json!({ "sheet_id": ds_id.as_str() })),
                     tooltip: Some(arch_tip),
                     enabled,
-                    border_override: Some(tokens.divider),
                     width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                         min_w: tokens.metrics.min_hit_target_pt,
                         max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),

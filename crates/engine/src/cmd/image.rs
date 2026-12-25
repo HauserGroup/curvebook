@@ -298,3 +298,90 @@ pub(super) fn parse_rotation_deg(val: Option<f64>, current: f64) -> Result<f64, 
     }
     Ok(deg)
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{GraphAnnotation, LayoutItem, SheetId};
+    use curvebook_format::{open_project_bytes_with_warnings, save_project_bytes};
+    use curvebook_platform::base64::encode as encode_base64;
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn sideways_phone_jpeg_4x2() -> Vec<u8> {
+        use image::{ExtendedColorType, Rgb, RgbImage, codecs::jpeg::JpegEncoder};
+
+        let mut img = RgbImage::from_pixel(4, 2, Rgb([10, 20, 240]));
+        img.put_pixel(0, 0, Rgb([250, 10, 10]));
+        let mut base = Vec::new();
+        JpegEncoder::new_with_quality(&mut base, 100).encode(img.as_raw(), 4, 2, ExtendedColorType::Rgb8).expect("encode jpeg");
+        let mut exif = Vec::new();
+        exif.extend_from_slice(b"Exif\0\0II");
+        exif.extend_from_slice(&42u16.to_le_bytes());
+        exif.extend_from_slice(&8u32.to_le_bytes());
+        exif.extend_from_slice(&1u16.to_le_bytes());
+        exif.extend_from_slice(&0x0112u16.to_le_bytes());
+        exif.extend_from_slice(&3u16.to_le_bytes());
+        exif.extend_from_slice(&1u32.to_le_bytes());
+        exif.extend_from_slice(&6u16.to_le_bytes()); // Orientation = 6 (Rotate 90 CW)
+        exif.extend_from_slice(&0u16.to_le_bytes());
+        exif.extend_from_slice(&0u32.to_le_bytes());
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&exif);
+        out.extend_from_slice(&base[2..]);
+        out
+    }
+
+    #[test]
+    fn issue_647_image_import_commands_store_upright_rotated_pixels_and_bounds() {
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "rows": 2, "cols": 1 })).unwrap();
+        session.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1" })).unwrap();
+        session.execute("layout.create", json!({ "sheet_id": "l1", "title": "Layout" })).unwrap();
+
+        let b64 = encode_base64(&sideways_phone_jpeg_4x2());
+        let g_out = session.execute("graph.insertImage", json!({ "sheet_id": "g1", "bytes_base64": b64 })).unwrap();
+        let l_out = session.execute("layout.insertImage", json!({ "sheet_id": "l1", "bytes_base64": b64 })).unwrap();
+        let p_out = session.execute("edit.pasteImage", json!({ "target_sheet_id": "g1", "bytes_base64": b64 })).unwrap();
+
+        for (label, out) in [("graph.insertImage", g_out), ("layout.insertImage", l_out), ("edit.pasteImage", p_out)] {
+            assert_eq!(out.payload["pixel_size"], json!([2, 4]), "{label} must report upright pixel_size");
+        }
+
+        let gs = session.document().graph_sheet(&SheetId::new("g1")).unwrap();
+        let GraphAnnotation::EmbeddedImage { asset_id, bounds_pt, .. } = &gs.spec.annotations[0] else {
+            panic!("expected EmbeddedImage annotation");
+        };
+        assert!(bounds_pt.height > bounds_pt.width, "default bounds for upright 2x4 photo must be portrait, got {bounds_pt:?}");
+
+        let ls = session.document().layout_sheet(&SheetId::new("l1")).unwrap();
+        let LayoutItem::EmbeddedImage { bounds_pt: lay_bounds, .. } = &ls.spec.items[0] else {
+            panic!("expected EmbeddedImage layout item");
+        };
+        assert!(lay_bounds.height > lay_bounds.width, "default layout bounds must be portrait, got {lay_bounds:?}");
+
+        // Stored asset renders upright once (no double rotation) and survives archive save/reopen.
+        let asset = session.document().image_asset(asset_id).unwrap();
+        assert_eq!(asset.pixel_size, (2, 4));
+        let scene = crate::cmd::export::compile_scene_for_sheet(session.document(), &SheetId::new("g1")).unwrap();
+        let raster = scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                curvebook_chart::ScenePrimitive::RasterImage(img) if img.asset_id == *asset_id => Some(img),
+                _ => None,
+            })
+            .expect("compiled scene must contain embedded RasterImage");
+        assert_eq!(raster.pixel_size, (2, 4));
+        // Red marker at (x=1, y=0) -> pixel index 1 -> bytes [4..8].
+        let rgba = raster.rgba.as_slice();
+        assert!(rgba[4] > 180 && rgba[6] < 80, "decoded pixel (1,0) must be red, got {:?}", &rgba[4..8]);
+
+        let archive = save_project_bytes(session.document()).unwrap();
+        let (reopened, warnings) = open_project_bytes_with_warnings(&archive).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let reopened_asset = reopened.image_asset(asset_id).unwrap();
+        assert_eq!(reopened_asset.pixel_size, (2, 4));
+    }
+}

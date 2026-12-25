@@ -665,29 +665,97 @@ pub(super) fn render_layout_media_controls(
 
 /// Infer a layout sheet's current outer page margin in millimetres (`2..=40`, rounded to an even
 /// mm step) from its placed grid panels so switching layouts shows that page's margin (`CB-1812`).
-pub(super) fn infer_layout_margin_mm(spec: &curvebook_doc::LayoutSpec) -> u16 {
+///
+/// Graphs smaller than their grid cells are centred inside each cell (`fit_size_in_cell`), so
+/// measuring outer edges alone confuses centring slack with page margins. When a multi-row or
+/// multi-column `grid_template` is active, recover the margin from off-centre cell centres (where
+/// centring slack cancels), falling back to edge distance when no off-centre slot exists or panels
+/// were moved off the grid.
+pub(super) fn infer_layout_margin_mm(doc: Option<&curvebook_doc::ProjectDocument>, spec: &curvebook_doc::LayoutSpec) -> u16 {
+    const PT_PER_MM: f64 = 72.0 / 25.4;
+    const MAX_MARGIN_PT: f64 = 40.0 * PT_PER_MM;
+
     let page = spec.page_size_pt();
+    let mut panels = Vec::new();
     let mut min_edge_pt = f64::INFINITY;
+    let mut single_graph_unshrunk = false;
     for item in &spec.items {
-        let b = match item {
-            curvebook_doc::LayoutItem::LiveGraph { bounds_pt, .. } | curvebook_doc::LayoutItem::LiveTable { bounds_pt, .. } => *bounds_pt,
+        let (b, unshrunk) = match item {
+            curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, .. } => {
+                let unshrunk = doc.and_then(|d| d.graph_sheet(graph_sheet_id)).is_some_and(|gs| {
+                    let nat = gs.spec.canvas_size_pt;
+                    nat.width.is_finite() && nat.height.is_finite() && bounds_pt.width + 0.5 >= nat.width && bounds_pt.height + 0.5 >= nat.height
+                });
+                (*bounds_pt, unshrunk)
+            }
+            curvebook_doc::LayoutItem::LiveTable { bounds_pt, .. } => (*bounds_pt, false),
             curvebook_doc::LayoutItem::TextCallout { .. } | curvebook_doc::LayoutItem::EmbeddedImage { .. } => continue,
         };
         if b.x.is_finite() && b.y.is_finite() && b.width.is_finite() && b.height.is_finite() {
+            panels.push(b);
+            single_graph_unshrunk = unshrunk;
             min_edge_pt = min_edge_pt.min(b.x).min(b.y).min(page.width - (b.x + b.width)).min(page.height - (b.y + b.height));
         }
     }
-    if !min_edge_pt.is_finite() || min_edge_pt < 0.0 {
+    if panels.is_empty() || !min_edge_pt.is_finite() || min_edge_pt < 0.0 {
         return 8;
     }
-    let raw_mm = (min_edge_pt * (25.4 / 72.0)).round();
+
+    if let Some((rows_u8, cols_u8)) = spec.grid_template {
+        let cols = usize::from(cols_u8.max(1));
+        let rows = usize::from(rows_u8.max(1)).max(panels.len().div_ceil(cols));
+        let col_gutter = if spec.col_gutter_pt.is_finite() { spec.col_gutter_pt.max(0.0) } else { 12.0 };
+        let row_gutter = if spec.row_gutter_pt.is_finite() { spec.row_gutter_pt.max(0.0) } else { 12.0 };
+        let mut estimates = Vec::new();
+        for (slot, b) in panels.iter().enumerate() {
+            let col = slot % cols;
+            let row = slot / cols;
+            if cols > 1 {
+                let k_x = (2 * col + 1) as f64 - (cols as f64);
+                if k_x.abs() > 1e-6 {
+                    let cx = b.x + b.width * 0.5;
+                    let step_x = (cx - page.width * 0.5) / (k_x * 0.5);
+                    let m_x = 0.5 * (page.width + col_gutter - (cols as f64) * step_x);
+                    if m_x.is_finite() && (0.0..=MAX_MARGIN_PT + 2.0).contains(&m_x) {
+                        estimates.push(m_x);
+                    }
+                }
+            }
+            if rows > 1 {
+                let k_y = (2 * row + 1) as f64 - (rows as f64);
+                if k_y.abs() > 1e-6 {
+                    let cy = b.y + b.height * 0.5;
+                    let step_y = (cy - page.height * 0.5) / (k_y * 0.5);
+                    let m_y = 0.5 * (page.height + row_gutter - (rows as f64) * step_y);
+                    if m_y.is_finite() && (0.0..=MAX_MARGIN_PT + 2.0).contains(&m_y) {
+                        estimates.push(m_y);
+                    }
+                }
+            }
+        }
+        if !estimates.is_empty() {
+            estimates.sort_by(f64::total_cmp);
+            let median_pt = estimates[estimates.len() / 2];
+            if estimates.iter().all(|&m| (m - median_pt).abs() <= 4.0) {
+                let raw_mm = (median_pt / PT_PER_MM).round();
+                return (((raw_mm / 2.0).round() * 2.0).clamp_or_lo(2.0, 40.0)) as u16;
+            }
+        }
+    }
+
+    if min_edge_pt > MAX_MARGIN_PT + 1.0 || (panels.len() == 1 && single_graph_unshrunk && min_edge_pt > 8.0 * PT_PER_MM) {
+        return 8;
+    }
+    let raw_mm = (min_edge_pt / PT_PER_MM).round();
     let stepped = ((raw_mm / 2.0).round() * 2.0).clamp_or_lo(2.0, 40.0);
     stepped as u16
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_grid_labels, parse_grid_labels};
+    use curvebook_doc::{LayoutItem, LayoutSpec, PageOrientation, RectPt, SheetId};
+
+    use super::{format_grid_labels, infer_layout_margin_mm, parse_grid_labels};
 
     #[test]
     fn cb_1520_grid_labels_roundtrip_preserves_commas_quotes_and_blanks() {
@@ -707,5 +775,63 @@ mod tests {
         // Plain human-typed comma list still parses identically.
         assert_eq!(parse_grid_labels("Curve A, Curve B"), vec![String::from("Curve A"), String::from("Curve B")]);
         assert_eq!(parse_grid_labels(", Treated"), vec![String::new(), String::from("Treated")]);
+    }
+
+    #[test]
+    fn issue_647_page_layout_margin_ignores_centring_slack() {
+        let make_small_panel = |idx: usize| LayoutItem::LiveGraph {
+            id: format!("p-{idx}"),
+            graph_sheet_id: SheetId::new(format!("g-{idx}")),
+            bounds_pt: RectPt::new(0.0, 0.0, 120.0, 90.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        };
+
+        // Centred graphs smaller than their grid cells add large centring slack; the inferred margin
+        // must still recover the exact grid margin across multi-column and multi-row layouts.
+        for (rows, cols, count) in [(1_u8, 2_u8, 2_usize), (2, 1, 2), (2, 2, 4), (2, 3, 6)] {
+            for margin_mm in [6_u16, 8, 16, 24] {
+                let mut spec = LayoutSpec {
+                    width: 215.9,
+                    height: 279.4,
+                    orientation: PageOrientation::Portrait,
+                    grid_template: Some((rows, cols)),
+                    items: (0..count).map(make_small_panel).collect(),
+                    ..LayoutSpec::default()
+                };
+                spec.items = super::super::arrange_layout_grid_items_with_doc(None, &spec, rows, cols, margin_mm);
+                assert_eq!(infer_layout_margin_mm(None, &spec), margin_mm, "grid {rows}x{cols} at {margin_mm} mm must ignore centring slack");
+            }
+        }
+
+        // Single 1x1 small centred graph whose slack exceeds max margin (40 mm) must fall back to default 8 mm, not clamp to 40 mm.
+        let mut small_single = LayoutSpec {
+            width: 215.9,
+            height: 279.4,
+            orientation: PageOrientation::Portrait,
+            grid_template: Some((1, 1)),
+            items: vec![make_small_panel(0)],
+            ..LayoutSpec::default()
+        };
+        small_single.items = super::super::arrange_layout_grid_items_with_doc(None, &small_single, 1, 1, 8);
+        assert_eq!(infer_layout_margin_mm(None, &small_single), 8, "1x1 small centred graph should not report 40 mm from page centring slack");
+
+        // Single 1x1 wide graph constrained by 20 mm margin still recovers 20 mm.
+        let mut wide_single = LayoutSpec {
+            width: 215.9,
+            height: 279.4,
+            orientation: PageOrientation::Portrait,
+            grid_template: Some((1, 1)),
+            items: vec![LayoutItem::LiveGraph {
+                id: String::from("p-wide"),
+                graph_sheet_id: SheetId::new("g-wide"),
+                bounds_pt: RectPt::new(0.0, 0.0, 560.0, 340.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            }],
+            ..LayoutSpec::default()
+        };
+        wide_single.items = super::super::arrange_layout_grid_items_with_doc(None, &wide_single, 1, 1, 20);
+        assert_eq!(infer_layout_margin_mm(None, &wide_single), 20, "1x1 edge-constrained graph must still recover 20 mm");
     }
 }

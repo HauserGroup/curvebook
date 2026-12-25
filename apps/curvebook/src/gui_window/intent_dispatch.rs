@@ -18,6 +18,7 @@ struct RemainingUiIntentOutcome {
     unsaved_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
     write_conflict_action:
         Option<(curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction, curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt)>,
+    recovery_prompt_action: Option<curvebook_ui_egui::egui_shell::app_modals::RecoveryPromptAction>,
 }
 
 #[derive(Default)]
@@ -300,10 +301,22 @@ impl CurveBookNativeApp {
         now_secs: f64,
     ) -> RemainingUiIntentOutcome {
         if remaining_intents.is_empty() {
-            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
+            return RemainingUiIntentOutcome {
+                committed: false,
+                unsaved_action: None,
+                unsaved_context: None,
+                write_conflict_action: None,
+                recovery_prompt_action: None,
+            };
         }
         let Ok(win) = self.runtime.window_mut(window_id) else {
-            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
+            return RemainingUiIntentOutcome {
+                committed: false,
+                unsaved_action: None,
+                unsaved_context: None,
+                write_conflict_action: None,
+                recovery_prompt_action: None,
+            };
         };
         match win.commit_ui_intent_batch(&mut remaining_intents) {
             Ok(batch) => {
@@ -320,6 +333,7 @@ impl CurveBookNativeApp {
                 let unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
                 let unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
                 let write_conflict_action = win.app_mut().egui_views.app_modals.pending_write_conflict_action.take();
+                let recovery_prompt_action = win.app_mut().egui_views.app_modals.pending_recovery_prompt_action.take();
                 if !batch_had_error {
                     // `commit_ui_intent_batch` already published any new notice (errors, export summaries,
                     // warnings, analysis failures) directly onto this window's `UiApp`. Only clear a prior
@@ -327,7 +341,7 @@ impl CurveBookNativeApp {
                     // notices so Copied state and AccessKit event IDs remain stable (`R10.58`).
                     self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal);
                 }
-                RemainingUiIntentOutcome { committed: true, unsaved_action, unsaved_context, write_conflict_action }
+                RemainingUiIntentOutcome { committed: true, unsaved_action, unsaved_context, write_conflict_action, recovery_prompt_action }
             }
             Err(journal_err) => {
                 win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
@@ -336,7 +350,13 @@ impl CurveBookNativeApp {
                         Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.to_string()));
                 }
                 self.set_window_notice(window_id, NoticeSeverity::Error, journal_err, None, Some(NoticeKey::RecoveryJournal));
-                RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }
+                RemainingUiIntentOutcome {
+                    committed: false,
+                    unsaved_action: None,
+                    unsaved_context: None,
+                    write_conflict_action: None,
+                    recovery_prompt_action: None,
+                }
             }
         }
     }
@@ -407,9 +427,15 @@ impl CurveBookNativeApp {
         } else {
             false
         };
-        let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action } =
+        let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action, recovery_prompt_action } =
             if offloaded_to_background {
-                RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }
+                RemainingUiIntentOutcome {
+                    committed: false,
+                    unsaved_action: None,
+                    unsaved_context: None,
+                    write_conflict_action: None,
+                    recovery_prompt_action: None,
+                }
             } else {
                 self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs)
             };
@@ -419,6 +445,9 @@ impl CurveBookNativeApp {
         }
         if let Some((action, prompt)) = write_conflict_action {
             self.apply_egui_write_conflict_action(Some(ctx), window_id, action, prompt);
+        }
+        if let Some(action) = recovery_prompt_action {
+            self.apply_egui_recovery_prompt_action(window_id, action);
         }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
         self.dispatch_donor_browse_requests(ctx, window_id, donor_browse_requests);

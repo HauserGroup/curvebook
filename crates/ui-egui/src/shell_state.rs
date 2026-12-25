@@ -53,6 +53,7 @@ pub const fn bundled_fonts_enabled() -> bool {
 pub enum ActiveModalKind {
     WriteConflict,
     UnsavedChanges,
+    RecoveryPrompt,
     Preferences,
     FindReplace,
     ShellAction,

@@ -15,8 +15,7 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
 use super::{GlmFitOpts, GlmTermEstimate, MultipleLogisticResult};
 use crate::glm_ext::{
-    HosmerLemeshowBin, accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins,
-    profile_ci_logistic_cancellable,
+    HosmerLemeshowBin, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, profile_ci_logistic_cancellable,
 };
 use curvebook_stats_categorical::roc::{RocCiMethod, RocResult, roc_curve_analysis};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
@@ -26,28 +25,96 @@ use curvebook_stats_core::primitives::regression::compute_vifs;
 // Multiple Logistic Regression (IRLS + Separation Safeguard)
 // ============================================================================
 
-fn eval_logistic_ll(x: &DenseMatrix, y_binary: &[f64], b: &[f64], ridge: f64, penalize_from: usize) -> (f64, Vec<f64>, Vec<f64>) {
+fn logistic_row_terms(eta: f64, y: f64) -> (f64, f64, f64, f64) {
+    // Numerically stable binomial log-likelihood, probability mu, score residual (y - mu),
+    // and Fisher weight w = mu * (1 - mu) across all finite linear predictors eta
+    // (McCullagh & Nelder 1989).
+    if eta >= 0.0 {
+        let e = (-eta).exp();
+        let inv = 1.0 / (1.0 + e);
+        let mu = inv;
+        let one_minus_mu = e * inv;
+        let ll_i = (y - 1.0) * eta - e.ln_1p();
+        let resid = if y == 1.0 { one_minus_mu } else { -mu };
+        (ll_i, mu, resid, mu * one_minus_mu)
+    } else {
+        let e = eta.exp();
+        let inv = 1.0 / (1.0 + e);
+        let mu = e * inv;
+        let one_minus_mu = inv;
+        let ll_i = y * eta - e.ln_1p();
+        let resid = if y == 1.0 { one_minus_mu } else { -mu };
+        (ll_i, mu, resid, mu * one_minus_mu)
+    }
+}
+
+fn eval_logistic_ll(x: &DenseMatrix, y_binary: &[f64], b: &[f64], ridge: f64, penalize_from: usize) -> (f64, Vec<f64>, Vec<f64>, Vec<f64>) {
     let n = y_binary.len();
-    let mut ll = 0.0_f64;
+    let mut ll = NeumaierSum::new();
     let mut probs = Vec::with_capacity(n);
+    let mut resids = Vec::with_capacity(n);
     let mut weights = Vec::with_capacity(n);
     for (r, &yr) in y_binary.iter().enumerate() {
         let mut eta = 0.0_f64;
         for (c, &bc) in b.iter().enumerate() {
             eta += x.get(r, c).unwrap_or(0.0) * bc;
         }
-        eta = eta.clamp_or_lo(-30.0, 30.0);
-        let mu = 1.0 / (1.0 + (-eta).exp());
-        let muc = mu.clamp_or_lo(1e-12, 1.0 - 1e-12);
-        ll += yr * muc.ln() + (1.0 - yr) * (1.0 - muc).ln();
+        if !eta.is_finite() {
+            return (f64::NEG_INFINITY, probs, resids, weights);
+        }
+        let (ll_i, mu, resid, w) = logistic_row_terms(eta, yr);
+        if !ll_i.is_finite() {
+            return (f64::NEG_INFINITY, probs, resids, weights);
+        }
+        ll.add(ll_i);
         probs.push(mu);
-        weights.push((muc * (1.0 - muc)).max(1e-12));
+        resids.push(resid);
+        weights.push(w);
     }
+    let mut total_ll = ll.total();
     if ridge > 0.0 {
         let pen: f64 = b.iter().skip(penalize_from).map(|&v| v * v).sum();
-        ll -= 0.5 * ridge * pen;
+        total_ll -= 0.5 * ridge * pen;
     }
-    (ll, probs, weights)
+    (total_ll, probs, resids, weights)
+}
+
+fn accumulate_logistic_grad_and_info(
+    x: &DenseMatrix,
+    resids: &[f64],
+    weights: &[f64],
+    ridge_penalty: Option<(f64, &[f64], usize)>,
+) -> Result<(Vec<f64>, DenseMatrix), StatsError> {
+    let n = x.nrows();
+    let p = x.ncols();
+    let mut grad = vec![0.0_f64; p];
+    let mut info = vec![0.0_f64; p * p];
+    for r in 0..n {
+        let resid = resids[r];
+        let w = weights[r];
+        for j in 0..p {
+            let xrj = x.get(r, j).unwrap_or(0.0);
+            grad[j] += xrj * resid;
+            let wx = w * xrj;
+            for k in j..p {
+                info[j * p + k] += wx * x.get(r, k).unwrap_or(0.0);
+            }
+        }
+    }
+    for j in 0..p {
+        for k in 0..j {
+            info[j * p + k] = info[k * p + j];
+        }
+    }
+    if let Some((ridge, beta, penalize_from)) = ridge_penalty
+        && ridge > 0.0
+    {
+        for j in penalize_from..p {
+            grad[j] -= ridge * beta[j];
+            info[j * p + j] += ridge;
+        }
+    }
+    Ok((grad, DenseMatrix::from_row_major(p, p, info)?))
 }
 
 fn has_logistic_separation(x: &DenseMatrix, y_binary: &[f64], dir: &[f64], has_intercept: bool) -> bool {
@@ -257,18 +324,16 @@ fn run_logistic_irls_solver(
     penalize_from: usize,
     max_iters: usize,
 ) -> Result<LogisticIrlsStatus, StatsError> {
+    let n = y_binary.len();
     let p = beta.len();
-    let (mut ll_curr, mut probs, _) = eval_logistic_ll(x, y_binary, beta, ridge, penalize_from);
+    let (mut ll_curr, _, mut resids, mut weights) = eval_logistic_ll(x, y_binary, beta, ridge, penalize_from);
     let mut converged = false;
     let mut cholesky_failed = false;
     let mut separated = false;
 
     for _iter in 0..max_iters {
         let ridge_opt = (ridge > 0.0).then_some((ridge, &*beta, penalize_from));
-        let (grad, info_mat) = accumulate_glm_grad_and_info(x, y_binary, &probs, ridge_opt, |yr, mu| {
-            let muc = mu.clamp_or_lo(1e-12, 1.0 - 1e-12);
-            (yr - mu, (muc * (1.0 - muc)).max(1e-12))
-        })?;
+        let (grad, info_mat) = accumulate_logistic_grad_and_info(x, &resids, &weights, ridge_opt)?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad)?
         } else {
@@ -280,19 +345,29 @@ fn run_logistic_irls_solver(
             ls.coefficients
         };
 
+        let max_eta_jump = (0..n).map(|r| (0..p).map(|j| x.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
         let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        let mut scale = if max_step > 3.0 { 3.0 / max_step } else { 1.0 };
+        if !max_eta_jump.is_finite() || !max_step.is_finite() {
+            cholesky_failed = true;
+            break;
+        }
+        // Damp steps in linear-predictor (`eta`) space rather than coefficient space so correlated
+        // predictors with large finite standardized slopes still take full Newton steps.
+        let mut scale = if max_eta_jump > 10.0 { 10.0 / max_eta_jump } else { 1.0 };
         let mut accepted = false;
-        for _ in 0..16 {
+        let ll_tol = 1.0e-10 * ll_curr.abs().max(1.0);
+        for _ in 0..20 {
             let cand: Vec<f64> = (0..p).map(|j| beta[j] + scale * step[j]).collect();
-            let (ll_cand, p_cand, _) = eval_logistic_ll(x, y_binary, &cand, ridge, penalize_from);
-            if ll_cand.is_finite() && ll_cand >= ll_curr - 1.0e-10 {
+            let (ll_cand, _, r_cand, w_cand) = eval_logistic_ll(x, y_binary, &cand, ridge, penalize_from);
+            if ll_cand.is_finite() && ll_cand >= ll_curr - ll_tol {
                 let delta = (ll_cand - ll_curr).abs();
                 beta.copy_from_slice(&cand);
                 ll_curr = ll_cand;
-                probs = p_cand;
+                resids = r_cand;
+                weights = w_cand;
                 accepted = true;
-                if delta < 1.0e-9 && max_step * scale < 1.0e-7 {
+                let beta_scale = beta.iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
+                if delta < 1.0e-9 * ll_curr.abs().max(1.0) && max_eta_jump * scale < 1.0e-7 && max_step * scale < 1.0e-7 * beta_scale {
                     converged = true;
                 }
                 break;
@@ -302,7 +377,7 @@ fn run_logistic_irls_solver(
         let has_intercept = penalize_from > 0;
         if ridge <= 0.0 {
             separated = has_logistic_separation(x, y_binary, beta, has_intercept) || has_logistic_separation(x, y_binary, &step, has_intercept);
-            if separated || beta.iter().skip(penalize_from).any(|b| b.abs() > 25.0) {
+            if separated {
                 break;
             }
         }
@@ -325,19 +400,17 @@ fn logistic_irls_loop(
     let init_b0 = if has_const_intercept && p > 0 { beta_z[0] } else { 0.0 };
     let penalize_from = usize::from(has_const_intercept);
 
-    // Phase 1: Pure unpenalized IRLS on affine-standardized coordinates so predictor unit
-    // rescaling cannot trigger spurious separation or ridge bias on well-specified fits.
-    let p1 = run_logistic_irls_solver(z_mat, y_binary, beta_z, 0.0, penalize_from, 60)?;
-    let (_, p1_probs, _) = eval_logistic_ll(z_mat, y_binary, beta_z, 0.0, penalize_from);
+    // Phase 1: Pure unpenalized IRLS on affine-standardized coordinates. Separation is diagnosed
+    // geometrically via Albert & Anderson (1984) (`has_logistic_separation` on `beta` and `step`),
+    // Fisher information collapse (`cholesky_failed`), or complete probability saturation—never by
+    // an arbitrary standardized-slope cap, which falsely flags finite fits with correlated or
+    // heavy-tailed predictors.
+    let p1 = run_logistic_irls_solver(z_mat, y_binary, beta_z, 0.0, penalize_from, 80)?;
+    let (_, p1_probs, _, _) = eval_logistic_ll(z_mat, y_binary, beta_z, 0.0, penalize_from);
     // Only treat fitted probabilities as saturated separation when every event is near 1 AND
     // every non-event is near 0 (true perfect classification, not low/high base prevalence).
     let probs_saturated = p1_probs.iter().zip(y_binary.iter()).all(|(&pr, &yv)| if yv == 1.0 { pr > 1.0 - 1.0e-4 } else { pr < 1.0e-4 });
-    let std_slope_diverged = beta_z.iter().skip(penalize_from).any(|b| b.abs() > 25.0);
-    let separated = p1.cholesky_failed
-        || p1.separated
-        || std_slope_diverged
-        || probs_saturated
-        || has_logistic_separation(z_mat, y_binary, beta_z, has_const_intercept);
+    let separated = p1.cholesky_failed || p1.separated || probs_saturated || has_logistic_separation(z_mat, y_binary, beta_z, has_const_intercept);
 
     if !separated {
         let beta_p1 = uncenter_beta(beta_z, means, scales, has_const_intercept);
@@ -449,9 +522,8 @@ pub(super) fn multiple_logistic_regression_with_options(
     // Recompute unpenalized log-likelihood & Fisher information covariance matrix I_z(theta)^{-1}
     // in standardized coordinates (McCullagh & Nelder 1989, §2.5 & §4.3; Albert & Anderson 1984)
     // and back-transform Cov(beta) = J I_z^{-1} J^T so shifted predictors never fail conditioning.
-    let (ll_unpen, probs_final, _weights_final) = eval_logistic_ll(&z_mat, y_binary, &beta_z, 0.0, usize::from(has_const_intercept));
-    let info_weights: Vec<f64> = probs_final.iter().map(|&pr| (pr * (1.0 - pr)).max(0.0)).collect();
-    let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
+    let (ll_unpen, probs_final, _resids_final, weights_final) = eval_logistic_ll(&z_mat, y_binary, &beta_z, 0.0, usize::from(has_const_intercept));
+    let info_z_mat = accumulate_weighted_xtx(&z_mat, &weights_final)?;
     let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
     let (cov_z_effective, cov_effective) = if dispersion_mode == GlmDispersionMode::RobustSandwich {

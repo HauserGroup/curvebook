@@ -889,7 +889,7 @@ fn render_glyph_row_button(
             spec.enabled,
             spec.enabled && resp.hovered(),
             spec.enabled && resp.is_pointer_button_down_on(),
-            None,
+            super::ui_kit::ButtonBorder::None,
         );
         if spec.enabled && resp.has_focus() {
             stroke = Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring);

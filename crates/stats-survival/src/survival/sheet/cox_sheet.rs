@@ -215,14 +215,17 @@ pub(super) fn append_cox_profile_curves(
     Ok(())
 }
 
+/// Build `[1, X]` for Cox nested-model subspace comparison: the baseline hazard `h_0(t)` absorbs
+/// constant covariate shifts (Cox 1972), so nesting holds iff `col([1, X_red]) <= col([1, X_full])`.
 fn subjects_design_matrix(subjects: &[CoxSubject]) -> Result<DenseMatrix, StatsError> {
     let n = subjects.len();
     let p = subjects.first().map_or(0, |s| s.x.len());
-    let mut flat = Vec::with_capacity(n * p);
+    let mut flat = Vec::with_capacity(n * (p + 1));
     for s in subjects {
+        flat.push(1.0);
         flat.extend_from_slice(&s.x);
     }
-    Ok(DenseMatrix::from_row_major(n, p, flat)?)
+    Ok(DenseMatrix::from_row_major(n, p + 1, flat)?)
 }
 
 pub(super) fn append_cox_nested_comparison(

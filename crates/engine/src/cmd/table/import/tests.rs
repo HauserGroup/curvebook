@@ -81,3 +81,101 @@ fn aud_02_05_merge_imported_document_preserves_images_and_remaps_outliers() {
         "eliminated_outliers.sheet_id must be remapped on sheet ID collision"
     );
 }
+
+#[test]
+fn issue_647_linked_csv_bom_and_utf16_source_digest_matches_disk_fingerprint() {
+    use curvebook_platform::fs::FileFingerprint;
+    use curvebook_platform::sha256::digest_to_hex;
+    use serde_json::json;
+
+    fn encode_utf16(text: &str, big_endian: bool) -> Vec<u8> {
+        let mut out = if big_endian { vec![0xFE, 0xFF] } else { vec![0xFF, 0xFE] };
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&if big_endian { unit.to_be_bytes() } else { unit.to_le_bytes() });
+        }
+        out
+    }
+
+    let dir = curvebook_testkit::harness::TempDirGuard::new("issue_647_csv_bom_utf16").unwrap();
+    let v1_text = "A,B\n1,2\n3,4\n";
+    let v2_text = "A,B\n10,20\n30,40\n";
+
+    let encodings: [(&str, Vec<u8>, Vec<u8>); 3] = [
+        ("utf8_bom", [b"\xEF\xBB\xBF".as_slice(), v1_text.as_bytes()].concat(), [b"\xEF\xBB\xBF".as_slice(), v2_text.as_bytes()].concat()),
+        ("utf16_le", encode_utf16(v1_text, false), encode_utf16(v2_text, false)),
+        ("utf16_be", encode_utf16(v1_text, true), encode_utf16(v2_text, true)),
+    ];
+
+    for (label, v1_bytes, v2_bytes) in encodings {
+        for replace in [false, true] {
+            let csv_path = dir.path().join(format!("{label}_replace_{replace}.csv"));
+            std::fs::write(&csv_path, &v1_bytes).unwrap();
+            let fp_v1 = FileFingerprint::capture(&csv_path).unwrap().expect("v1 fingerprint");
+            let hex_v1 = digest_to_hex(&fp_v1.sha256);
+
+            let mut session = Session::new();
+            session.execute("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Linked", "kind": "column", "cols": 2, "rows": 2 })).unwrap();
+            session
+                .execute(
+                    "table.importCsv",
+                    json!({
+                        "sheet_id": "ds-1",
+                        "path": csv_path.display().to_string(),
+                        "link": true,
+                        "replace": replace,
+                        "has_header": true,
+                    }),
+                )
+                .unwrap();
+
+            let ds = session.document().data_sheet(&SheetId::new("ds-1")).unwrap();
+            let digest_after_import = ds.linked_regions[0].source_digest.as_deref().expect("source_digest must be recorded");
+            assert!(
+                hex_v1.starts_with(digest_after_import),
+                "{label} (replace={replace}): source_digest `{digest_after_import}` must match raw file SHA-256 `{hex_v1}`"
+            );
+
+            // Modify file on disk in the same encoding: fingerprint must now differ until refreshed.
+            std::fs::write(&csv_path, &v2_bytes).unwrap();
+            let fp_v2 = FileFingerprint::capture(&csv_path).unwrap().expect("v2 fingerprint");
+            let hex_v2 = digest_to_hex(&fp_v2.sha256);
+            assert!(!hex_v2.starts_with(digest_after_import), "{label} (replace={replace}): edit must invalidate digest");
+
+            session.execute("project.recalculate", json!({ "include_external_links": true })).unwrap();
+            let ds_after = session.document().data_sheet(&SheetId::new("ds-1")).unwrap();
+            let digest_after_refresh = ds_after.linked_regions[0].source_digest.as_deref().expect("refreshed digest");
+            assert!(
+                hex_v2.starts_with(digest_after_refresh),
+                "{label} (replace={replace}): refreshed digest `{digest_after_refresh}` must match `{hex_v2}`"
+            );
+            let cell = ds_after.archetype.data_cell(curvebook_doc::CellCoord::new(0, 0, 0)).unwrap();
+            assert_eq!(cell.active_number(), Some(10.0), "{label} (replace={replace}): refreshed cell value");
+        }
+
+        // Also verify `table.pasteLink` and `table.relinkSource` record raw-byte digests for BOM / UTF-16.
+        let p1 = dir.path().join(format!("{label}_paste_v1.csv"));
+        let p2 = dir.path().join(format!("{label}_paste_v2.csv"));
+        std::fs::write(&p1, &v1_bytes).unwrap();
+        std::fs::write(&p2, &v2_bytes).unwrap();
+        let hex_p1 = digest_to_hex(&FileFingerprint::capture(&p1).unwrap().unwrap().sha256);
+        let hex_p2 = digest_to_hex(&FileFingerprint::capture(&p2).unwrap().unwrap().sha256);
+
+        let mut s_pl = Session::new();
+        s_pl.execute("sheet.createData", json!({ "sheet_id": "ds-pl", "title": "PL", "kind": "column", "cols": 2, "rows": 2 })).unwrap();
+        s_pl.execute(
+            "table.pasteLink",
+            json!({ "target_sheet_id": "ds-pl", "source_path": p1.display().to_string(), "propagate_title_header": true }),
+        )
+        .unwrap();
+        let reg_id = {
+            let ds = s_pl.document().data_sheet(&SheetId::new("ds-pl")).unwrap();
+            let d = ds.linked_regions[0].source_digest.as_deref().unwrap();
+            assert!(hex_p1.starts_with(d), "{label} pasteLink digest `{d}` must match `{hex_p1}`");
+            ds.linked_regions[0].id.clone()
+        };
+        s_pl.execute("table.relinkSource", json!({ "sheet_id": "ds-pl", "region_id": reg_id, "path": p2.display().to_string() })).unwrap();
+        let ds_rel = s_pl.document().data_sheet(&SheetId::new("ds-pl")).unwrap();
+        let d2 = ds_rel.linked_regions[0].source_digest.as_deref().unwrap();
+        assert!(hex_p2.starts_with(d2), "{label} relinkSource digest `{d2}` must match `{hex_p2}`");
+    }
+}

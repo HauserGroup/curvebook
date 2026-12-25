@@ -266,3 +266,62 @@ fn restore_checkpoint_uses_normalize_streaming_decoder_and_save_writes_fs() {
     let mean = s_fast.document().result_sheet(&SheetId::new("r-fast")).unwrap().lookup_scalar("mean", Some(0)).unwrap();
     assert!((mean - 3.0).abs() < 1e-9);
 }
+
+#[test]
+fn issue_647_unpacked_project_save_surfaces_folder_flush_warning() {
+    use curvebook_platform::fs::with_dir_sync_error_for_test;
+
+    let temp = curvebook_testkit::harness::TempDirGuard::new("issue_647_unpacked_flush_warn").unwrap();
+    let unpacked_plain = temp.path().join("study_plain.curvebook.d");
+    let unpacked_confined = temp.path().join("study_confined.curvebook.d");
+
+    // 1. Unconstrained path policy: a post-commit directory fsync failure must still succeed,
+    //    surface the folder-flush warning through `project.save`, clear dirty, and record fingerprint.
+    let mut session = new_session("Unpacked Flush Warning");
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    assert!(session.is_dirty());
+
+    let outcome = with_dir_sync_error_for_test(&unpacked_plain, std::io::ErrorKind::StorageFull, || {
+        exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": unpacked_plain.to_string_lossy(), "unpacked": true }))
+    })
+    .expect("project.save must succeed with warning when post-commit folder fsync fails");
+    assert!(
+        outcome.warnings.iter().any(|w| w.contains("folder could not be flushed to disk")),
+        "expected folder-flush warning from project.save, got {:?}",
+        outcome.warnings
+    );
+    assert!(!session.is_dirty(), "committed unpacked save must clear dirty flag");
+    assert!(session.file_fingerprint().is_some(), "committed unpacked save must capture post-save fingerprint");
+    assert!(!unpacked_plain.join(".curvebook.tx").exists(), "transaction staging dir must be cleaned up");
+
+    // Reopening yields the committed document and a follow-up edit + save works without ModifiedExternally.
+    let reopened = curvebook_format::open_project_unpacked_dir(&unpacked_plain).expect("reopen unpacked dir");
+    assert_eq!(reopened.title, "Unpacked Flush Warning");
+    exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 })).unwrap();
+    let follow_up = exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": unpacked_plain.to_string_lossy(), "unpacked": true }))
+        .expect("subsequent save after flush warning must not fail with ModifiedExternally");
+    assert!(follow_up.warnings.is_empty(), "healthy follow-up save should emit no warnings: {:?}", follow_up.warnings);
+
+    // 2. Confined WorkdirGuard path policy: same warning propagation through `save_project_unpacked_dir_in_guarded`.
+    let mut confined_session = Session::new().with_path_policy(crate::ExternalPathPolicy::workdir(temp.path()).unwrap());
+    exec_cmd(&mut confined_session, "project.new", Caller::Mcp, json!({ "title": "Confined Unpacked" })).unwrap();
+    let confined_outcome = with_dir_sync_error_for_test(&unpacked_confined, std::io::ErrorKind::StorageFull, || {
+        exec_cmd(&mut confined_session, "project.save", Caller::Mcp, json!({ "path": "study_confined.curvebook.d", "unpacked": true }))
+    })
+    .expect("confined project.save must succeed with folder-flush warning");
+    assert!(
+        confined_outcome.warnings.iter().any(|w| w.contains("folder could not be flushed to disk")),
+        "expected folder-flush warning under WorkdirGuard, got {:?}",
+        confined_outcome.warnings
+    );
+    assert!(!confined_session.is_dirty());
+
+    // 3. Ignorable directory fsync errors (e.g. Unsupported on virtual/network FS) must NOT warn.
+    let unpacked_ignorable = temp.path().join("study_ignorable.curvebook.d");
+    let mut s3 = new_session("Ignorable Sync Error");
+    let ignorable_outcome = with_dir_sync_error_for_test(&unpacked_ignorable, std::io::ErrorKind::Unsupported, || {
+        exec_cmd(&mut s3, "project.save", Caller::Cli, json!({ "path": unpacked_ignorable.to_string_lossy(), "unpacked": true }))
+    })
+    .expect("ignorable dir sync error must succeed");
+    assert!(ignorable_outcome.warnings.is_empty(), "Unsupported dir fsync must not warn: {:?}", ignorable_outcome.warnings);
+}

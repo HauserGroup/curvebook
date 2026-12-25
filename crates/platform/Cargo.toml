@@ -15,6 +15,7 @@ workspace = true
 default = ["confined-fs", "control-auth"]
 confined-fs = ["dep:cap-std"]
 control-auth = ["dep:subtle"]
+test-support = []
 
 [dependencies]
 cap-std = { version = "4", optional = true }

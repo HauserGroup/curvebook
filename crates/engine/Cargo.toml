@@ -36,6 +36,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+curvebook-platform = { workspace = true, features = ["test-support"] }
 curvebook-testkit = { workspace = true }
 flate2 = { workspace = true }
 image = { workspace = true }
