@@ -1114,7 +1114,7 @@ fn render_stat_rm_tab(
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::FactorialAnova(fa) = kind {
-                        fa.repeated_measures = rm;
+                        fa.set_repeated_measures_design(rm, ep.pending_create);
                     }
                 });
             }

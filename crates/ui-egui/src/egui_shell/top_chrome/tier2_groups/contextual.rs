@@ -50,11 +50,8 @@ fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet, locale: &str) -> Vec<(&'st
                         && t.subcolumn_mode == curvebook_doc::SubcolumnMode::Single
             );
             if ds.archetype.column_count() == 2 {
-                let (t_label, t_preset) = if is_paired {
-                    (tr(locale, "toolbar.quick.paired_t"), "paired_t")
-                } else {
-                    (tr(locale, "toolbar.quick.unpaired_t"), "unpaired_t")
-                };
+                let (t_label, t_preset) =
+                    if is_paired { (tr(locale, "toolbar.quick.paired_t"), "paired_t") } else { (tr(locale, "toolbar.quick.unpaired_t"), "welch_t") };
                 vec![
                     ("t_test", t_label, t_preset, IconId::BarChart),
                     ("descriptive", tr(locale, "toolbar.quick.desc"), "descriptive_stats", IconId::Histogram),

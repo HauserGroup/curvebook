@@ -476,7 +476,7 @@ fn quick_analysis_preset_for_sheet(ds: &curvebook_doc::DataSheet) -> &'static st
                         if t.design_hint == curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures
                             && t.subcolumn_mode == curvebook_doc::SubcolumnMode::Single
                 );
-                if is_paired { "paired_t" } else { "unpaired_t" }
+                if is_paired { "paired_t" } else { "welch_t" }
             } else if ds.archetype.column_count() >= 3 {
                 "one_way_anova"
             } else {

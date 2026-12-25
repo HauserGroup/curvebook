@@ -162,7 +162,7 @@ impl OneWayAnovaSpec {
             mixed_effects_reml: false,
             df_method: MixedModelDfMethod::default(),
             residual_covariance: ResidualCovariance::default(),
-            compute_effect_sizes: false,
+            compute_effect_sizes: true,
             multiplicity: MultiplicitySpec { method: method.default_all_pairs_multiplicity(), ..MultiplicitySpec::default() },
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             sphericity_correction: None,
@@ -358,6 +358,31 @@ pub struct FactorialAnovaSpec {
     /// When `true`, emits a consolidated tidy data tab for downstream inspection/graphing of three-way tables.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emit_consolidated_data_tab: bool,
+}
+
+impl FactorialAnovaSpec {
+    /// Return `true` when this specification includes at least one repeated-measures factor
+    /// (via two-way [`Self::repeated_measures`] or explicit [`Self::three_way_rm_factors`]).
+    #[must_use]
+    pub const fn has_repeated_measures(&self) -> bool {
+        !matches!(self.repeated_measures, RepeatedMeasuresDesign::None)
+            || matches!(self.three_way_rm_factors, Some([true, _, _] | [_, true, _] | [_, _, true]))
+    }
+
+    /// Update [`Self::repeated_measures`] while applying the new-analysis Greenhouse–Geisser
+    /// sphericity default (`SP4.4`): sets [`RmSphericityCorrection::GreenhouseGeisser`] when a new
+    /// analysis transitions from non-RM to RM without an explicit correction, clears back to
+    /// [`RmSphericityCorrection::None`] when RM returns to non-RM, and preserves existing choices
+    /// when editing saved analyses or switching between RM axes.
+    pub const fn set_repeated_measures_design(&mut self, design: RepeatedMeasuresDesign, is_new_analysis: bool) {
+        let was_rm = self.has_repeated_measures();
+        self.repeated_measures = design;
+        if !self.has_repeated_measures() {
+            self.sphericity_correction = RmSphericityCorrection::None;
+        } else if is_new_analysis && !was_rm && matches!(self.sphericity_correction, RmSphericityCorrection::None) {
+            self.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
+        }
+    }
 }
 
 impl Default for FactorialAnovaSpec {

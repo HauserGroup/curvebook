@@ -173,3 +173,134 @@ fn row_statistics_and_fraction_of_total_desktop_ui() -> BoxRes {
     assert!(fot_after.tabs.len() >= 3);
     Ok(())
 }
+
+#[test]
+fn new_factorial_rm_defaults_to_gg_and_existing_saved_rm_never_shifts() -> BoxRes {
+    let mut doc = ProjectDocument::new("New vs Saved Factorial RM GG")?;
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 3)?;
+    let vals = [
+        [[10.0, 12.0, 14.0], [15.0, 18.0, 22.0], [21.0, 26.0, 31.0]],
+        [[11.0, 13.0, 16.0], [17.0, 21.0, 25.0], [24.0, 29.0, 36.0]],
+        [[9.0, 11.5, 13.5], [14.5, 19.0, 23.0], [22.0, 27.5, 34.0]],
+    ];
+    for r in 0..3 {
+        for c in 0..3 {
+            for rep in 0..3 {
+                grp.data_sets[c].cells[r][rep] = Cell::number(vals[r][c][rep]);
+            }
+        }
+    }
+    let ds_id = SheetId::new("grp-new-gg");
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Dose x Time", TableArchetype::Grouped(grp))?)?;
+
+    // 1. AnalyzeDialogState::build_analysis_kind directly sets GG when factorial_repeated_measures != None.
+    let mut az = curvebook_ui_egui::dialogs_canvas::AnalyzeDialogState::default();
+    az.open_for_data_sheet(doc.data_sheet(&ds_id).ok_or("missing ds")?);
+    az.select_catalog_entry("stats.factorial_anova");
+    az.factorial_repeated_measures = RepeatedMeasuresDesign::RowFactorMatched;
+    let built_rm = az.build_analysis_kind().ok_or("expected built factorial RM kind")?;
+    assert!(matches!(
+        built_rm,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+            ..
+        })
+    ));
+
+    // 2. New analysis via Analyze picker -> Edit Parameters (pending_create == true):
+    // enabling RM sets GG, disabling RM clears to None, enabling RM via RM tab sets GG,
+    // explicit None is preserved across RM axis switches.
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&doc_snap, &ds_id));
+    let mut drv = make_commit_driver(app);
+    drv.click_widget_id("analyze.entry.stats.factorial_anova")?;
+    drv.click_widget_id("modal.ok")?;
+    assert!(drv.state().app.canvas_dialogs.edit_params.pending_create);
+
+    drv.click_widget_id("edit.paired_or_matched")?;
+    assert!(matches!(
+        drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|s| &s.kind),
+        Some(AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+            ..
+        }))
+    ));
+
+    // Returning RM to None clears sphericity_correction back to None.
+    drv.click_widget_id("edit.paired_or_matched")?;
+    assert!(matches!(
+        drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|s| &s.kind),
+        Some(AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::None,
+            sphericity_correction: RmSphericityCorrection::None,
+            ..
+        }))
+    ));
+
+    // Enabling RM again defaults to GG and commits with GG.
+    drv.click_widget_id("edit.paired_or_matched")?;
+    drv.click_widget_id("modal.ok")?;
+    let rs_gg = drv.state().app.document().result_sheets.last().ok_or("missing created GG result")?;
+    assert!(matches!(
+        rs_gg.analysis.kind,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+            ..
+        })
+    ));
+
+    // 3. New analysis where user explicitly overrides sphericity to None, then switches RM axis -> stays None.
+    let doc_snap2 = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_analyze_dialog(&doc_snap2, &ds_id));
+    sync_app_to_driver(&mut drv);
+    drv.click_widget_id("analyze.entry.stats.factorial_anova")?;
+    drv.click_widget_id("modal.ok")?;
+    if matches!(drv.state().app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::DuplicateAnalysisPrompt { .. }) {
+        drv.click_widget_id("modal.ok")?;
+    }
+    assert!(drv.state().app.canvas_dialogs.edit_params.pending_create);
+    drv.click_widget_id("edit.paired_or_matched")?;
+    drv.click_widget_id("edit.tab.repeated_measures")?;
+    drv.click_widget_id("edit.fac.sphericity.none")?;
+    drv.click_widget_id("edit.fac.rm.col")?;
+    assert!(matches!(
+        drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|s| &s.kind),
+        Some(AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
+            sphericity_correction: RmSphericityCorrection::None,
+            ..
+        }))
+    ));
+    drv.click_widget_id("modal.ok")?;
+    let saved_none_id = drv.state().app.document().result_sheets.last().ok_or("missing explicit None result")?.id.clone();
+    assert!(matches!(
+        drv.state().app.document().result_sheet(&saved_none_id).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
+            sphericity_correction: RmSphericityCorrection::None,
+            ..
+        })
+    ));
+
+    // 4. Editing an existing saved RM analysis with sphericity_correction: None NEVER silently adds GG.
+    let doc_snap3 = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_snap3, &saved_none_id));
+    sync_app_to_driver(&mut drv);
+    assert!(!drv.state().app.canvas_dialogs.edit_params.pending_create);
+    drv.click_widget_id("edit.tab.repeated_measures")?;
+    drv.click_widget_id("edit.fac.rm.row")?;
+    drv.click_widget_id("modal.ok")?;
+    assert!(matches!(
+        drv.state().app.document().result_sheet(&saved_none_id).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            sphericity_correction: RmSphericityCorrection::None,
+            ..
+        })
+    ));
+    Ok(())
+}

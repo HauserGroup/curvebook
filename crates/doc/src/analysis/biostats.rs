@@ -666,7 +666,9 @@ pub struct MultipleRowTestsSpec {
     /// When `true`, runs nonparametric rank tests (`MannWhitneyU` or `WilcoxonSignedRank`) per row instead of parametric *t*-tests.
     #[serde(default)]
     pub nonparametric: bool,
-    /// When `true` (and `!paired && !nonparametric`), pools within-row variance across the two groups (`Student` *t*); when `false`, uses row-wise Welch–Satterthwaite *df*.
+    /// When `true` (and `!paired && !nonparametric`), pools within-row variance across the two groups (`Student` *t*); when `false` (default for new analyses), uses row-wise Welch–Satterthwaite *df*.
+    ///
+    /// Legacy saved projects and partial raw JSON specs omitting this field continue to deserialize as `true` via `default_true` (`SP4.3`).
     #[serde(default = "default_true")]
     pub assume_equal_sd: bool,
     /// Multiplicity or FDR procedure applied across the family of tested rows (commonly `BenjaminiHochbergFdr`, `TwoStageBkyFdr`, or `HolmSidak` for Volcano plots).
@@ -682,7 +684,7 @@ impl Default for MultipleRowTestsSpec {
         Self {
             paired: false,
             nonparametric: false,
-            assume_equal_sd: true,
+            assume_equal_sd: false,
             multiplicity: MultiplicitySpec::fdr_default(),
             lognormal_mode: LognormalRowTestMode::None,
         }

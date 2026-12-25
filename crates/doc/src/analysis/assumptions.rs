@@ -589,6 +589,13 @@ pub const ALL_STATISTICAL_DEFAULT_RATIONALES: &[StatisticalDefaultRationale] = &
         reviewer_sentence: "Repeated-measures and mixed-effects models were fitted by restricted maximum likelihood (REML) with Kenward-Roger denominator degrees of freedom (Kenward & Roger, 1997).",
     },
     StatisticalDefaultRationale {
+        id: "greenhouse_geisser_sphericity",
+        title: "Greenhouse-Geisser sphericity correction for RM ANOVA",
+        brief_rationale: "Repeated-measures F-tests assume equal variances of pairwise differences (sphericity). Greenhouse-Geisser epsilon adjustment controls Type I error without relying on a preliminary Mauchly test (Greenhouse & Geisser, 1959; Maxwell, Delaney, & Kelley, 2017).",
+        when_it_applies: "Applies to classical repeated-measures one-way and factorial ANOVA with 3+ within-subject levels (at 2 levels epsilon = 1). Huynh-Feldt, uncorrected F, and REML mixed models remain one choice away.",
+        reviewer_sentence: "Repeated-measures ANOVA F-tests applied the Greenhouse-Geisser degrees-of-freedom correction to guard against violations of sphericity without relying on a preliminary Mauchly test (Greenhouse & Geisser, 1959; Maxwell, Delaney, & Kelley, 2017).",
+    },
+    StatisticalDefaultRationale {
         id: "profile_likelihood_ci",
         title: "Profile-likelihood confidence intervals for nonlinear fits",
         brief_rationale: "Nonlinear parameters (such as EC50/IC50 or rate constants) often have asymmetric likelihood surfaces; profile-likelihood intervals capture that asymmetry instead of forcing symmetric Wald intervals.",
@@ -655,6 +662,11 @@ fn collect_default_rationale_ids(
             let used_reml = executed_reml.unwrap_or(spec.mixed_effects_reml);
             if used_reml && spec.df_method == MixedModelDfMethod::KenwardRoger {
                 ids.push("reml_kenward_roger");
+            } else if !used_reml
+                && matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+                && spec.effective_sphericity_correction() == super::RmSphericityCorrection::GreenhouseGeisser
+            {
+                ids.push("greenhouse_geisser_sphericity");
             }
             let used_fwer = executed_fwer.unwrap_or(spec.multiplicity.method.error_rate() == MultiplicityErrorRate::Fwer);
             if used_fwer {
@@ -669,6 +681,8 @@ fn collect_default_rationale_ids(
             let used_reml = executed_reml.unwrap_or(spec.mixed_effects_reml);
             if used_reml && spec.df_method == MixedModelDfMethod::KenwardRoger {
                 ids.push("reml_kenward_roger");
+            } else if !used_reml && spec.has_repeated_measures() && spec.sphericity_correction == super::RmSphericityCorrection::GreenhouseGeisser {
+                ids.push("greenhouse_geisser_sphericity");
             }
             let used_fwer = executed_fwer.unwrap_or(spec.multiplicity.method.error_rate() == MultiplicityErrorRate::Fwer);
             if used_fwer {
@@ -701,8 +715,16 @@ fn collect_default_rationale_ids(
                 ids.push("confidence_95");
             }
         }
+        AnalysisKind::MultipleRowTTests(spec) => {
+            if !spec.paired && !spec.nonparametric && !spec.assume_equal_sd {
+                ids.push("welch_unpaired");
+            }
+            ids.push("numeric_p_values");
+            if include_confidence_95 {
+                ids.push("confidence_95");
+            }
+        }
         AnalysisKind::Ancova(_)
-        | AnalysisKind::MultipleRowTTests(_)
         | AnalysisKind::Contingency(_)
         | AnalysisKind::CochranMantelHaenszel(_)
         | AnalysisKind::Survival(_)

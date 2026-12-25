@@ -831,6 +831,85 @@ fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
 }
 
 #[test]
+fn quick_analyze_two_col_welch_and_row_tests_and_rm_gg_why_default_gui() {
+    use curvebook_doc::{GroupedTable, SubcolumnMode, TwoGroupMethod};
+
+    // 1. Quick-analyze on an unpaired 2-column table uses Welch's t-test (not Student's t).
+    let mut doc = ProjectDocument::new("Quick Welch & Rationales").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6).unwrap();
+    for (r, (a, b)) in [(10.0, 18.0), (10.5, 25.0), (9.8, 12.0), (10.2, 31.0), (10.1, 15.0), (9.9, 28.0)].iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(*a);
+        col.data_sets[1].cells[r][0] = Cell::number(*b);
+    }
+    doc.add_data_sheet(DataSheet::new("col-2", "Two Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
+    for r in 0..3 {
+        for c in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 3.0 + (c as f64) * 4.0 + (s as f64) * ((c + 1) as f64));
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("grp-1", "Grouped", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.execute_command("sheet.select", json!({ "sheet_id": "col-2" })).unwrap();
+    dispatch_ui_command(&mut app, "ui.analyze.quick", &json!({ "sheet_id": "col-2" })).unwrap();
+    let quick_rs = app.document().result_sheets.last().expect("quick analyze result");
+    assert!(
+        matches!(&quick_rs.analysis.kind, AnalysisKind::TwoGroupComparison(s) if s.method == TwoGroupMethod::WelchT),
+        "ui.analyze.quick on unpaired 2-col table must run WelchT, got {:?}",
+        quick_rs.analysis.kind
+    );
+
+    // 2. Multiple Row t-Tests defaults to Welch and displays the welch_unpaired rationale in Results Inspector.
+    app.execute_command("stats.run", json!({ "sheet_id": "res-row", "source_sheet_id": "grp-1", "kind": "multiple_row_t_tests" })).unwrap();
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-row" })).unwrap();
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 960.0, 1.0));
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_toggle").is_some());
+    h.click("inspector.results.why_default_toggle").unwrap();
+    assert!(
+        h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_some(),
+        "Multiple Row t-Tests must display welch_unpaired rationale in Results Inspector"
+    );
+
+    // 2b. Edit Parameters modal for Multiple Row t-Tests also offers the Why Welch disclosure.
+    let doc_row = h.app().document().clone();
+    assert!(h.app_mut().canvas_dialogs.open_edit_parameters(&doc_row, &SheetId::new("res-row")));
+    h.driver.state_mut().app = h.app().clone();
+    h.driver.run_settled();
+    assert!(
+        h.driver.frame_meta().find_by_widget_id("edit.row_t.why_welch_toggle").is_some(),
+        "Multiple Row t-Tests modal must display edit.row_t.why_welch_toggle"
+    );
+    h.click("modal.cancel").unwrap();
+
+    // 3. Factorial RM ANOVA with GG displays greenhouse_geisser_sphericity rationale in Results Inspector.
+    h.app_mut()
+        .execute_command(
+            "stats.run",
+            json!({ "sheet_id": "res-fac-rm", "source_sheet_id": "grp-1", "kind": "two_way_anova", "repeated_measures": "row_factor_matched" }),
+        )
+        .unwrap();
+    h.app_mut().execute_command("sheet.select", json!({ "sheet_id": "res-fac-rm" })).unwrap();
+    let fac_rs = h.app().document().result_sheet(&SheetId::new("res-fac-rm")).unwrap();
+    let fac_rat_ids: Vec<&str> = curvebook_doc::default_rationales_for_result(fac_rs).into_iter().map(|r| r.id).collect();
+    assert!(
+        fac_rat_ids.contains(&"greenhouse_geisser_sphericity"),
+        "expected greenhouse_geisser_sphericity in default_rationales_for_result, got {fac_rat_ids:?}; kind={:?}; tabs={:?}",
+        fac_rs.analysis.kind,
+        fac_rs.tabs.iter().map(|t| &t.id).collect::<Vec<_>>()
+    );
+    h.driver.run_settled();
+    assert!(
+        h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.greenhouse_geisser_sphericity").is_some(),
+        "Factorial RM ANOVA with GG must display greenhouse_geisser_sphericity rationale in Results Inspector"
+    );
+}
+
+#[test]
 fn a_dispatched_canvas_pan_moves_the_figure_on_screen_and_stays_with_its_sheet() {
     let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
     app.nav.welcome.open = false;

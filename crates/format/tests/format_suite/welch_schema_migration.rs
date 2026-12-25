@@ -79,3 +79,77 @@ fn schema_v12_to_v13_preserves_saved_student_ordinary_and_bf_welch_methods() -> 
     assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future, max_supported: CURRENT_SCHEMA_VERSION });
     Ok(())
 }
+
+#[test]
+fn saved_projects_preserve_legacy_row_test_one_way_and_factorial_rm_specs() -> TestResult {
+    use curvebook_doc::{FactorialAnovaSpec, GroupedTable, MultipleRowTestsSpec, RepeatedMeasuresDesign, RmSphericityCorrection, SubcolumnMode};
+
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    for (c, base) in [(0, 10.0), (1, 15.0), (2, 22.0)] {
+        for r in 0..4 {
+            col.data_sets[c].cells[r][0] = Cell::number(base + (r as f64));
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("col-1"), "Column", TableArchetype::Column(col))?)?;
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3)?;
+    for r in 0..3 {
+        for c in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s as f64) * 0.5);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("grp-1"), "Grouped", TableArchetype::Grouped(grp))?)?;
+
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        SheetId::new("res-row-legacy"),
+        SheetId::new("grp-1"),
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec { assume_equal_sd: true, ..MultipleRowTestsSpec::default() }),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        SheetId::new("res-ow-legacy"),
+        SheetId::new("col-1"),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { compute_effect_sizes: false, ..OneWayAnovaSpec::default() }),
+    )?)?)?;
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+        SheetId::new("res-fac-rm-legacy"),
+        SheetId::new("grp-1"),
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+            sphericity_correction: RmSphericityCorrection::None,
+            ..FactorialAnovaSpec::default()
+        }),
+    )?)?)?;
+
+    // Strip `assume_equal_sd` and `sphericity_correction` to simulate older saved archives that omitted them.
+    let mut doc_json = serde_json::to_value(&doc)?;
+    for rs in doc_json["result_sheets"].as_array_mut().unwrap() {
+        if let Some(mr) = rs["analysis"]["kind"].get_mut("MultipleRowTTests").and_then(serde_json::Value::as_object_mut) {
+            mr.remove("assume_equal_sd");
+        }
+        if let Some(fac) = rs["analysis"]["kind"].get_mut("FactorialAnova").and_then(serde_json::Value::as_object_mut) {
+            fac.remove("sphericity_correction");
+        }
+    }
+    let decoded: ProjectDocument = serde_json::from_value(doc_json)?;
+    let bytes = save_project_bytes(&decoded)?;
+    let reopened = open_project_bytes(&bytes)?;
+
+    assert!(matches!(
+        reopened.result_sheet(&SheetId::new("res-row-legacy")).unwrap().analysis.kind,
+        AnalysisKind::MultipleRowTTests(ref s) if s.assume_equal_sd
+    ));
+    assert!(matches!(
+        reopened.result_sheet(&SheetId::new("res-ow-legacy")).unwrap().analysis.kind,
+        AnalysisKind::OneWayAnova(ref s) if !s.compute_effect_sizes
+    ));
+    assert!(matches!(
+        reopened.result_sheet(&SheetId::new("res-fac-rm-legacy")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(ref s)
+            if s.repeated_measures == RepeatedMeasuresDesign::RowFactorMatched
+                && s.sphericity_correction == RmSphericityCorrection::None
+    ));
+    Ok(())
+}
