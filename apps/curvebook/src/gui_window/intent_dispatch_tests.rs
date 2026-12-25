@@ -392,6 +392,79 @@ fn background_blocked_inline_edit_keeps_editor_open_with_draft_and_explains_not_
 }
 
 #[test]
+fn background_blocked_cell_entry_comes_back_exactly_as_typed() -> Result<(), String> {
+    use curvebook_ui_egui::GridCellCoord;
+    use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditBuffer, GridInlineEditTarget};
+
+    let mut session = Session::new();
+    session
+        .execute("sheet.createData", json!({ "sheet_id": "ds-de", "title": "Assay", "kind": "column", "cols": 2, "rows": 4 }))
+        .map_err(|e| e.to_string())?;
+    let (mut app, win_id) = native_app_with_session(session)?;
+    let ctx = egui::Context::default();
+    let (task, _keep_tx) = super::super::background_task::test_dummy_active_task(win_id);
+    app.background.active = Some(task);
+    {
+        let win = app.runtime.window_mut(win_id).map_err(|e| e.to_string())?;
+        win.app_mut().locale_preset = curvebook_ui_egui::LocalePreset::for_locale("de");
+        win.app_mut().egui_views.column_grid.inline_edit = Some(GridInlineEditBuffer {
+            target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
+            draft: String::from("1,234*"),
+            focused_once: true,
+        });
+        app.frame.bg_inline_edit_snapshot = super::super::background_task::capture_inline_edit_snapshot(win.app());
+        win.app_mut().egui_views.column_grid.inline_edit = None;
+    }
+    app.live.pending_intents.push_engine(
+        "table.setCell",
+        json!({ "sheet_id": "ds-de", "row": 0, "col": 0, "subcol": 0, "value": 1.234, "excluded": true, "decimal_separator": "," }),
+    );
+    assert!(app.commit_pending_intents(&ctx, win_id, false));
+    let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
+    let restored = win.app().egui_views.column_grid.inline_edit.as_ref().ok_or("inline editor must stay open")?;
+    assert_eq!(restored.draft, "1,234*");
+    Ok(())
+}
+
+#[test]
+fn opening_and_saving_preferences_during_a_run_leaves_the_document_and_open_edit_alone() -> Result<(), String> {
+    use curvebook_ui_egui::GridCellCoord;
+    use curvebook_ui_egui::egui_shell::UiIntent;
+    use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditBuffer, GridInlineEditTarget};
+
+    let mut session = Session::new();
+    session
+        .execute("sheet.createData", json!({ "sheet_id": "ds-run", "title": "Assay", "kind": "column", "cols": 2, "rows": 4 }))
+        .map_err(|e| e.to_string())?;
+    let (mut app, win_id) = native_app_with_session(session)?;
+    let (task, _keep_tx) = super::super::background_task::test_dummy_active_task(win_id);
+    app.background.active = Some(task);
+    let win = app.runtime.window_mut(win_id).map_err(|e| e.to_string())?;
+    win.app_mut().egui_views.column_grid.inline_edit = Some(GridInlineEditBuffer {
+        target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
+        draft: String::from("7.5"),
+        focused_once: true,
+    });
+    let seq_before = win.app().mutation_seq();
+
+    assert!(app.execute_menu_command_with_params(None, win_id, "app.preferences", &json!({})));
+    let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
+    assert!(win.app().egui_views.app_modals.preferences_open);
+    assert_eq!(win.app().mutation_seq(), seq_before, "a document change here would discard the run's result");
+    assert_eq!(win.app().egui_views.column_grid.inline_edit.as_ref().map(|e| e.draft.as_str()), Some("7.5"));
+
+    // Changing the language and saving the dialog must not touch the document either.
+    app.live.pending_intents.push(UiIntent::SetLocale(String::from("de")));
+    app.live.pending_intents.push(UiIntent::ClosePreferences { save: true });
+    app.commit_pending_intents(&egui::Context::default(), win_id, false);
+    let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
+    assert!(!win.app().egui_views.app_modals.preferences_open);
+    assert_eq!(win.app().mutation_seq(), seq_before, "saving Preferences would discard the run's result");
+    assert_eq!(win.app().egui_views.column_grid.inline_edit.as_ref().map(|e| e.draft.as_str()), Some("7.5"));
+    Ok(())
+}
+
+#[test]
 fn instantiate_template_save_as_on_dirty_untitled_window_saves_and_resumes_cb1864() -> Result<(), String> {
     use crate::desktop_host::{NativeFileDialogAdapter, NativeFileDialogRequest};
     use curvebook_platform::sync::Mutex;

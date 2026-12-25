@@ -1044,14 +1044,16 @@ impl DesktopWindowSession {
 
     /// Flush the recovery journal cleanly while preserving the recovery snapshot (used for
     /// process-level shutdown paths such as `finish_exit` and `--headless-once` WAL healing).
+    /// An isolated `instance-*` directory is removed only when nothing in it is unsaved.
     pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
+        let is_clean = !self.has_unsaved_changes();
         if let Some(journal) = self.recovery_journal.take() {
             let _backend = self
                 .app
                 .session_mut()
                 .close_journal_cleanly(journal)
                 .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
-            if let Some(dir) = self.recovery_dir.as_deref() {
+            if is_clean && let Some(dir) = self.recovery_dir.as_deref() {
                 cleanup_isolated_instance_dir_best_effort(dir);
             }
         }

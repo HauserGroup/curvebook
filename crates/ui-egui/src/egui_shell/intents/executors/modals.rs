@@ -309,17 +309,9 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::PasteClipboardIntoImportReshape => {
-            let clip = app
-                .read_clipboard_text()
-                .ok()
-                .filter(|s| s.available)
-                .and_then(|s| s.text)
-                .filter(|t| !t.is_empty())
-                .or_else(|| app.interaction.last_clipboard_text.clone())
-                .unwrap_or_default();
-            if clip.is_empty() {
+            let Some(clip) = app.read_paste_text().map_err(|err| super::clipboard::clipboard_read_error(&err))? else {
                 return Ok(UiIntentOutcome::ShellUpdated);
-            }
+            };
             if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) || app.grid.import_reshape.open {
                 if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::TidyLongPivot {
                     app.grid.import_reshape.tidy_csv = clip;

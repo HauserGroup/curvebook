@@ -32,7 +32,6 @@ struct PartitionedPendingIntents {
     host_cut: bool,
     host_paste: Option<Option<curvebook_ui_egui::GridCellCoord>>,
     blocked_by_background: bool,
-    blocked_inline_draft: Option<String>,
 }
 
 fn intent_is_blocked_while_background_active(intent: &UiIntent) -> bool {
@@ -60,9 +59,6 @@ fn partition_pending_intents(
     for intent in raw_intents.intents().iter().cloned() {
         if bg_active_on_window && intent_is_blocked_while_background_active(&intent) {
             out.blocked_by_background = true;
-            if out.blocked_inline_draft.is_none() {
-                out.blocked_inline_draft = super::background_task::extract_blocked_inline_draft(&intent);
-            }
             continue;
         }
         match &intent {
@@ -380,10 +376,9 @@ impl CurveBookNativeApp {
             host_cut,
             host_paste,
             blocked_by_background,
-            blocked_inline_draft,
         } = partition_pending_intents(raw_intents, active_is_result, bg_active_on_window, offload_donor_loads);
         if blocked_by_background {
-            let kept = self.restore_blocked_inline_edit_if_needed(window_id, blocked_inline_draft, &mut remaining_intents);
+            let kept = self.restore_blocked_inline_edit_if_needed(window_id, &mut remaining_intents);
             self.notify_background_task_busy_with_edit(window_id, kept);
         } else {
             self.frame.bg_inline_edit_snapshot = None;
@@ -587,7 +582,10 @@ impl CurveBookNativeApp {
             self.notify_background_task_busy(window_id);
             return false;
         }
-        if self.flush_pending_grid_inline_edit(ctx, window_id).is_err() || self.flush_pending_studio_edit(window_id).is_err() {
+        // Preferences do not touch the document. During a run, committing an open edit here would
+        // change the document under the run and so discard its result; the edit stays open instead.
+        let keep_edits_open = command_id == "app.preferences" && self.has_active_background_task_on(window_id);
+        if !keep_edits_open && (self.flush_pending_grid_inline_edit(ctx, window_id).is_err() || self.flush_pending_studio_edit(window_id).is_err()) {
             return false;
         }
         if command_id == "app.preferences" {

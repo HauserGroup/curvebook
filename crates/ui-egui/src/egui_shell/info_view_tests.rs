@@ -140,3 +140,42 @@ fn cb_1867_edited_constant_flushes_on_row_switch_sheet_switch_and_command() {
     assert_eq!(app.document().info_sheet(&SheetId::new("info-1")).unwrap().get_constant("Dilution").unwrap().value, ConstantValue::Number(50.0));
     assert!(app.egui_views.info_view.editing_key.is_none());
 }
+
+fn app_with_dilution_editor_open() -> UiApp {
+    let mut doc = ProjectDocument::new("Info constants").unwrap();
+    let mut info = InfoSheet::new_preseeded("info-1", "Protocol").unwrap();
+    info.constants.clear();
+    info.constants.push(InfoConstant::new("Dilution", ConstantValue::Number(5.0), None).unwrap());
+    let constant = info.constants[0].clone();
+    doc.info_sheets.push(info);
+    doc.active_sheet_id = Some(SheetId::new("info-1"));
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let doc = app.document().clone();
+    let preset = app.locale_preset.clone();
+    begin_constant_edit(&doc, &mut app.egui_views.info_view, &SheetId::new("info-1"), &constant, &preset, &mut PendingUiIntents::default());
+    app
+}
+
+fn dilution(app: &UiApp) -> ConstantValue {
+    app.document().info_sheet(&SheetId::new("info-1")).unwrap().get_constant("Dilution").unwrap().value.clone()
+}
+
+#[test]
+fn untouched_constant_editor_never_overwrites_a_newer_value() {
+    let mut app = app_with_dilution_editor_open();
+    app.execute_command("info.setConstant", json!({ "sheet_id": "info-1", "name": "Dilution", "value": 10.0 })).expect("set constant");
+    app.execute_command("sheet.rename", json!({ "sheet_id": "info-1", "title": "Renamed" })).expect("unrelated command");
+    assert_eq!(dilution(&app), ConstantValue::Number(10.0));
+}
+
+#[test]
+fn half_typed_constant_stays_open_when_another_command_runs() {
+    let mut app = app_with_dilution_editor_open();
+    app.egui_views.info_view.editing_value = String::from("1");
+    app.execute_command("sheet.rename", json!({ "sheet_id": "info-1", "title": "Renamed" })).expect("unrelated command");
+    assert!(app.egui_views.info_view.editing_key.is_some(), "the editor must stay open while the user is typing");
+    assert_eq!(app.egui_views.info_view.editing_value, "1");
+    app.egui_views.info_view.editing_value = String::from("15");
+    app.execute_command("sheet.rename", json!({ "sheet_id": "info-1", "title": "Renamed again" })).expect("unrelated command");
+    assert_eq!(dilution(&app), ConstantValue::Number(15.0));
+}

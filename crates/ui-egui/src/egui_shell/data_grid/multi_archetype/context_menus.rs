@@ -449,12 +449,16 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
             {
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
                     push_x_cell_text_paste_intents(app, ds, tgt.row, tgt.subcol, &clip, intents);
+                } else {
+                    intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
                 }
             } else if cell_ctx.is_none()
                 && let Some((xr0, _, xs0, _)) = selected_x_bounds
             {
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
                     push_x_cell_text_paste_intents(app, ds, xr0, xs0, &clip, intents);
+                } else {
+                    intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
                 }
             } else {
                 let start_coord = cell_ctx

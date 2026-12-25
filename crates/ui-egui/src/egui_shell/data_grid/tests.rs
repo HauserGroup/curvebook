@@ -1208,6 +1208,59 @@ fn scrolled_out_inline_edit_commits_and_closes_cleanly_cb1825() {
     let _ = sid;
 }
 
+/// Type `keys` one frame at a time (with idle frames between) into a grid scrolled far away from the active cell.
+fn type_keys_after_scrolling_away(app: &mut UiApp, keys: &[&str]) -> ColumnGridEguiState {
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut grid_state = ColumnGridEguiState::default();
+    let size = egui::vec2(600.0, 240.0);
+    let _ = settle_grid_raw_frames(&ctx, app, &mut grid_state, &tokens, size, 0.0);
+    grid_state.scroll_offset_pt.y = 1200.0;
+    let mut t = 1.0;
+    let mut frame = |app: &mut UiApp, state: &mut ColumnGridEguiState, events: Vec<egui::Event>| {
+        t += 0.05;
+        let _ = run_grid_raw_frame(&ctx, app, state, &tokens, size, events, t, true);
+    };
+    frame(app, &mut grid_state, Vec::new());
+    for key in keys {
+        frame(app, &mut grid_state, vec![egui::Event::Text((*key).to_owned())]);
+        frame(app, &mut grid_state, Vec::new());
+        frame(app, &mut grid_state, Vec::new());
+    }
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, &mut grid_state, vec![enter]);
+    frame(app, &mut grid_state, Vec::new());
+    grid_state
+}
+
+#[test]
+fn typing_into_active_cell_scrolled_out_of_view_keeps_every_key() {
+    let mut app = build_column_app(2, 80);
+    let sid = SheetId::new("col-1");
+    app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+    let state = type_keys_after_scrolling_away(&mut app, &["1", "2", ".", "5"]);
+    let cell = app.document().data_sheet(&sid).and_then(|ds| ds.cell(curvebook_doc::CellCoord::new(0, 0, 0))).and_then(Cell::active_number);
+    assert_eq!(cell, Some(12.5));
+    assert!(state.scroll_offset_pt.y < 24.0, "starting an edit must scroll its cell into view: {:?}", state.scroll_offset_pt);
+}
+
+#[test]
+fn typing_into_active_x_cell_scrolled_out_of_view_keeps_every_key() {
+    let mut app = build_xy_app(80);
+    let sid = SheetId::new("xy-1");
+    app.grid.select_x_cell_for_sheet(&sid, 0, 0);
+    let state = type_keys_after_scrolling_away(&mut app, &["1", "2", ".", "5"]);
+    let cell = app.document().data_sheet(&sid).and_then(|ds| ds.x_or_time_cell(0, 0)).and_then(Cell::active_number);
+    assert_eq!(cell, Some(12.5));
+    assert!(state.scroll_offset_pt.y < 24.0, "starting an X edit must scroll its cell into view: {:?}", state.scroll_offset_pt);
+}
+
 #[test]
 fn stale_selection_past_shortened_table_never_clears_or_excludes_last_row_cb1826() {
     let mut app = build_column_app(2, 3);

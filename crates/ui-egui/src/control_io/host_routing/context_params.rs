@@ -4,6 +4,7 @@ use curvebook_doc::{ProjectDocument, SheetId, TableArchetype};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::data_grid::resolve_grid_selection;
 
 use super::classify::{next_locale_code, next_preview_filter_name, next_supported_locale_code, next_theme_mode_name};
 use super::sheet_targets::{
@@ -329,21 +330,17 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "layout.addPanel" | "layout.setSpec" => json!({ "sheet_id": layout_str }),
         "table.clearCells" | "table.excludeCells" => {
             let sheet_sid = data_str.map(SheetId::new);
-            let coords = sheet_sid
-                .as_ref()
-                .map(|sid| app.grid.selected_coords_for_sheet(sid))
-                .unwrap_or(&[])
-                .iter()
-                .map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol }))
-                .collect::<Vec<_>>();
-            if coords.is_empty() {
-                if let Some(c) = sheet_sid.as_ref().and_then(|sid| app.grid.active_cell_for_sheet(sid)) {
-                    json!({ "sheet_id": data_str, "cells": [{ "row": c.row, "col": c.col, "subcol": c.subcol }] })
-                } else {
-                    json!({ "sheet_id": data_str })
+            let active = sheet_sid.as_ref().and_then(|sid| app.grid.active_cell_for_sheet(sid));
+            let selection = sheet_sid.as_ref().and_then(|sid| doc.data_sheet(sid)).and_then(|ds| resolve_grid_selection(app, ds));
+            match selection {
+                Some(selection) if !selection.is_single_cell() => {
+                    let (target, cells) = selection.command_target();
+                    json!({ "sheet_id": data_str, target: cells })
                 }
-            } else {
-                json!({ "sheet_id": data_str, "cells": coords })
+                _ => match active {
+                    Some(c) => json!({ "sheet_id": data_str, "cells": [{ "row": c.row, "col": c.col, "subcol": c.subcol }] }),
+                    None => json!({ "sheet_id": data_str }),
+                },
             }
         }
         "ui.grid.excludeWithReason" => json!({ "sheet_id": active_sheet.or(data_str) }),

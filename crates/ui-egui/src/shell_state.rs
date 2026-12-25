@@ -263,6 +263,7 @@ pub(crate) type QuickStatsSyncKey = (
     usize,
     Option<curvebook_tools::GridCellCoord>,
     Option<curvebook_tools::GridCellCoord>,
+    Vec<curvebook_doc::SheetCellRange>,
 );
 
 /// Incremental session rollback log captured for atomic `command.batch` execution.

@@ -200,27 +200,22 @@ pub(crate) fn capture_inline_edit_snapshot(app: &curvebook_ui_egui::UiApp) -> Op
     (primary.is_some() || secondary.is_some() || app_inline.is_some()).then_some(BackgroundInlineEditSnapshot { primary, secondary, app_inline })
 }
 
-pub(crate) fn extract_blocked_inline_draft(intent: &UiIntent) -> Option<String> {
-    let extract_from_wire = |cmd_id: &str, params: &serde_json::Value| -> Option<String> {
-        match cmd_id {
-            "table.setCell" => match params.get("value")? {
-                serde_json::Value::Null => Some(String::new()),
-                serde_json::Value::String(s) => Some(s.clone()),
-                serde_json::Value::Number(n) => Some(n.to_string()),
-                serde_json::Value::Bool(b) => Some(b.to_string()),
-                _ => None,
-            },
-            "table.renameColumn" | "table.setRowTitle" | "table.setRowTitles" => {
-                params.get("title").and_then(serde_json::Value::as_str).map(ToOwned::to_owned)
-            }
-            _ => None,
-        }
+/// Reopen the inline editor of `grid` with the draft the user typed: the one committed during the blocked frame, or the
+/// draft captured before that frame when the grid recorded no commit for the same cell.
+fn reopen_blocked_grid_edit(
+    grid: &mut curvebook_ui_egui::egui_shell::data_grid::ColumnGridEguiState,
+    before_frame: Option<curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer>,
+) -> bool {
+    let committed = grid.last_committed_edit.take();
+    let Some(mut edit) = before_frame.filter(|_| grid.inline_edit.is_none()) else {
+        return false;
     };
-    match intent {
-        UiIntent::Exec(cmd) => extract_from_wire(cmd.command_id(), &cmd.to_wire_json().ok()?),
-        UiIntent::EngineCommand { command_id, params } => extract_from_wire(command_id, params),
-        _ => None,
+    if let Some(committed) = committed.filter(|c| c.target == edit.target) {
+        edit.draft = committed.draft;
     }
+    edit.focused_once = false;
+    grid.inline_edit = Some(edit);
+    true
 }
 
 /// Background worker state owned by [`CurveBookNativeApp`].
@@ -340,46 +335,19 @@ impl CurveBookNativeApp {
         );
     }
 
-    pub(super) fn restore_blocked_inline_edit_if_needed(
-        &mut self,
-        window_id: DesktopWindowId,
-        blocked_draft: Option<String>,
-        remaining_intents: &mut PendingUiIntents,
-    ) -> bool {
+    pub(super) fn restore_blocked_inline_edit_if_needed(&mut self, window_id: DesktopWindowId, remaining_intents: &mut PendingUiIntents) -> bool {
         let Some(snap) = self.frame.bg_inline_edit_snapshot.take() else {
             return false;
         };
         let Ok(win) = self.runtime.window_mut(window_id) else {
             return false;
         };
-        let mut restored = false;
-        if let Some(mut edit) = snap.primary
-            && win.app().egui_views.column_grid.inline_edit.is_none()
-        {
-            if let Some(draft) = blocked_draft.as_ref() {
-                edit.draft.clone_from(draft);
-            }
-            edit.focused_once = false;
-            win.app_mut().egui_views.column_grid.inline_edit = Some(edit);
-            restored = true;
-        }
-        if let Some(mut edit) = snap.secondary
-            && win.app().egui_views.center_stage.secondary_column_grid.inline_edit.is_none()
-        {
-            if let Some(draft) = blocked_draft.as_ref() {
-                edit.draft.clone_from(draft);
-            }
-            edit.focused_once = false;
-            win.app_mut().egui_views.center_stage.secondary_column_grid.inline_edit = Some(edit);
-            restored = true;
-        }
-        if let Some(mut app_edit) = snap.app_inline
+        let views = &mut win.app_mut().egui_views;
+        let mut restored = reopen_blocked_grid_edit(&mut views.column_grid, snap.primary);
+        restored |= reopen_blocked_grid_edit(&mut views.center_stage.secondary_column_grid, snap.secondary);
+        if let Some(app_edit) = snap.app_inline
             && !win.app().inline_editor.active
         {
-            if let Some(draft) = blocked_draft.as_ref() {
-                app_edit.buffer.clone_from(draft);
-                app_edit.caret_byte = app_edit.buffer.len();
-            }
             win.app_mut().inline_editor = app_edit;
             restored = true;
         }

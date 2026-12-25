@@ -152,15 +152,22 @@ impl UiApp {
             command_id,
             "info.setConstant" | "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo"
         ) {
-            let primary_params = self.egui_views.info_view.take_valid_constant_commit_params(self.session.document(), &self.locale_preset);
-            if primary_params.is_some() {
-                self.egui_views.info_view.clear_constant_edit_state();
-            }
-            let secondary_params =
-                self.egui_views.center_stage.secondary_info_view.take_valid_constant_commit_params(self.session.document(), &self.locale_preset);
-            if secondary_params.is_some() {
-                self.egui_views.center_stage.secondary_info_view.clear_constant_edit_state();
-            }
+            // Leaving the sheet closes the editor; any other command may arrive while the user is
+            // still typing, so the editor stays open with what was typed so far.
+            let leaves_sheet = command_id == "sheet.select";
+            let doc = self.session.document();
+            let views = &mut self.shell.egui_views;
+            let take_params = |view: &mut egui_shell::info_view::InfoViewEguiState| {
+                let params = view.take_valid_constant_commit_params(doc, &self.shell.locale_preset)?;
+                if leaves_sheet {
+                    view.clear_constant_edit_state()
+                } else {
+                    view.rebase_constant_draft()
+                }
+                Some(params)
+            };
+            let primary_params = take_params(&mut views.info_view);
+            let secondary_params = take_params(&mut views.center_stage.secondary_info_view);
             for params in primary_params.into_iter().chain(secondary_params) {
                 let _ = Self::record_session_cmd_on(
                     &mut self.session,
@@ -678,6 +685,7 @@ impl UiApp {
             self.shell.grid.selected_coords.len(),
             self.shell.grid.selected_coords.first().copied(),
             self.shell.grid.selected_coords.last().copied(),
+            self.shell.grid.selected_ranges.clone(),
         );
         if self.last_quick_stats_key.0.as_ref() != Some(&qs_key) {
             self.shell.grid.refresh_selection_stats(doc);

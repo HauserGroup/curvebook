@@ -507,17 +507,20 @@ pub fn read_os_clipboard_text() -> Result<String, UiOsError> {
 /// without panicking.
 ///
 /// # Errors
-/// Returns [`UiOsError`] if an available clipboard adapter fails or returns non-UTF-8
-/// output.
+/// Returns [`UiOsError`] if an available clipboard adapter fails, does not answer in time, or
+/// returns non-UTF-8 output.
 pub fn read_os_pasteboard() -> Result<OsAdapterStatus, UiOsError> {
     let candidates = os_pasteboard_read_candidates();
     if candidates.is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
     }
-    match worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "read_text", move || read_os_pasteboard_with(&candidates)) {
-        Ok(result) => result,
-        Err(err) => Ok(OsAdapterStatus::unavailable("os-pasteboard", err.to_string())),
-    }
+    finish_text_read(worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "read_text", move || read_os_pasteboard_with(&candidates)))
+}
+
+/// A clipboard that exists but did not answer is an error, not "unavailable": callers fall back to
+/// their last internal copy when the clipboard is unavailable, and that copy may be out of date.
+fn finish_text_read(result: Result<Result<OsAdapterStatus, UiOsError>, worker::WorkerError>) -> Result<OsAdapterStatus, UiOsError> {
+    result.unwrap_or_else(|err| Err(UiOsError::Clipboard(err.to_string())))
 }
 
 #[cfg(test)]
@@ -664,5 +667,22 @@ pub(super) fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
             out.push(OsCommandCandidate::new("xsel", &["--clipboard", "--output"]));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{finish_text_read, worker::WorkerError};
+    use crate::UiOsError;
+
+    #[test]
+    fn failed_clipboard_read_is_an_error_not_an_absent_clipboard() {
+        for err in [WorkerError::TimedOut { timeout: Duration::from_secs(2) }, WorkerError::Busy, WorkerError::Disconnected] {
+            let expected = err.to_string();
+            let read = finish_text_read(Err(err));
+            assert!(matches!(&read, Err(UiOsError::Clipboard(msg)) if *msg == expected), "{expected}: {read:?}");
+        }
     }
 }

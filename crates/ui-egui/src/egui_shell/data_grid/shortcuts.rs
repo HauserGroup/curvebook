@@ -122,10 +122,12 @@ fn read_x_cached_clipboard_if_fresher(ui: &Ui, app: &UiApp) -> Option<String> {
     (!x_text.is_empty()).then_some(x_text)
 }
 
+/// Clipboard text for an X/Time paste. `None` when there is nothing to paste or the clipboard could
+/// not be read; callers then hand the paste to the clipboard executor, which reports the failure.
 pub(super) fn read_clipboard_text_for_x_paste(ui: &Ui, app: &UiApp) -> Option<String> {
-    if let Ok(status) = app.read_clipboard_text()
+    let status = app.read_clipboard_text().ok()?;
+    if let Some(text) = status.text
         && status.available
-        && let Some(text) = status.text
         && !text.is_empty()
     {
         return Some(text);
@@ -246,6 +248,8 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         if let Some((xr0, _, xs0, _)) = fstate.aux.selected_x_bounds() {
             if let Some(clip) = paste_event_text.or_else(|| read_clipboard_text_for_x_paste(ui, app)) {
                 push_x_cell_text_paste_intents(app, ds, xr0, xs0, &clip, fstate.intents);
+            } else {
+                fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
             }
             return true;
         }
@@ -261,8 +265,9 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
             return true;
         }
         let x_fallback = paste_event_text.or_else(|| {
-            let live_avail = app.read_clipboard_text().ok().is_some_and(|s| s.available && s.text.as_deref().is_some_and(|t| !t.is_empty()));
-            if live_avail { None } else { read_x_cached_clipboard_if_fresher(ui, app) }
+            // An unreadable clipboard counts as live too: the executor reads it again and reports the failure.
+            let use_live = app.read_clipboard_text().map_or(true, |s| s.available && s.text.as_deref().is_some_and(|t| !t.is_empty()));
+            if use_live { None } else { read_x_cached_clipboard_if_fresher(ui, app) }
         });
         if let Some(clip) = x_fallback {
             let anchor = paste_anchor.unwrap_or(GridCellCoord::new(0, 0, 0));
@@ -285,6 +290,30 @@ pub enum ResolvedGridSelection {
 }
 
 impl ResolvedGridSelection {
+    /// Parameter naming exactly these cells in one `table.clearCells` / `table.excludeCells` call:
+    /// `range` for a single block, otherwise `cells`.
+    pub(crate) fn command_target(&self) -> (&'static str, serde_json::Value) {
+        let cell_json = |row: usize, col: usize, subcol: usize| json!({ "row": row, "col": col, "subcol": subcol });
+        let cells = match self {
+            Self::Discontiguous(coords) => coords.iter().map(|c| cell_json(c.row, c.col, c.subcol)).collect(),
+            Self::Ranges(ranges) => {
+                if let [single] = ranges.as_slice() {
+                    return ("range", json!(single));
+                }
+                let mut cells = Vec::new();
+                for range in ranges {
+                    for row in range.start.row..=range.end.row {
+                        for col in range.start.col..=range.end.col {
+                            cells.extend((range.start.subcol..=range.end.subcol).map(|subcol| cell_json(row, col, subcol)));
+                        }
+                    }
+                }
+                cells
+            }
+        };
+        ("cells", serde_json::Value::Array(cells))
+    }
+
     /// Returns `true` when `target` lies inside this resolved selection.
     #[must_use]
     pub fn contains_coord(&self, target: GridCellCoord) -> bool {
@@ -298,6 +327,14 @@ impl ResolvedGridSelection {
                     && target.subcol >= r.start.subcol
                     && target.subcol <= r.end.subcol
             }),
+        }
+    }
+
+    /// Whether this selection is exactly one cell.
+    pub(crate) fn is_single_cell(&self) -> bool {
+        match self {
+            Self::Discontiguous(coords) => coords.len() == 1,
+            Self::Ranges(ranges) => matches!(ranges.as_slice(), [only] if only.start == only.end),
         }
     }
 
