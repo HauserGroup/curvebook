@@ -244,6 +244,17 @@ impl ManageVarsModalEguiState {
             .map_or_else(|| level.to_owned(), |(_, to)| to.clone());
     }
 
+    /// Stage the active variable's title/unit draft, or cancel its staged entry if cleared or
+    /// typed back to the variable's current live title.
+    fn sync_staged_title_unit_draft(&mut self, key: (SheetId, usize), live_title: Option<&str>) {
+        let combined = combine_title_and_unit(&self.title_draft, &self.unit_draft);
+        if self.title_draft.trim().is_empty() || combined.is_empty() || live_title.map(str::trim) == Some(combined.as_str()) {
+            self.staged_title_unit_drafts.remove(&key);
+        } else {
+            self.staged_title_unit_drafts.insert(key, (self.title_draft.clone(), self.unit_draft.clone()));
+        }
+    }
+
     /// Reset all transient edit drafts, recode inputs, and filter/search state when the modal
     /// closes or switches to a different sheet (`CB-1928`).
     pub(crate) fn clear_transient_drafts(&mut self) {
@@ -274,12 +285,7 @@ fn stage_active_manage_var_title_draft(app: &UiApp, mv_ctx: Option<(&DataSheet, 
         return;
     }
     let col = app.grid.variables_dialog.selected_column.unwrap_or(0).min(mv.variables.len().saturating_sub(1));
-    if !state.title_draft.trim().is_empty() {
-        let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
-        if !next_title.is_empty() && mv.variables.get(col).is_some_and(|v| v.title != next_title) {
-            state.staged_title_unit_drafts.insert((ds.id.clone(), col), (state.title_draft.clone(), state.unit_draft.clone()));
-        }
-    }
+    state.sync_staged_title_unit_draft((ds.id.clone(), col), mv.variables.get(col).map(|v| v.title.as_str()));
     state.stage_typed_recodes((ds.id.clone(), col));
 }
 
@@ -451,14 +457,8 @@ pub fn render_manage_vars_modal(
                     } else if let Some((prev_sid, prev_col)) = state.synced_sheet_col.clone()
                         && !ds.frozen
                     {
-                        if !state.title_draft.trim().is_empty() {
-                            let combined = combine_title_and_unit(&state.title_draft, &state.unit_draft);
-                            if !combined.is_empty() && state.synced_var_title.as_deref() != Some(combined.as_str()) {
-                                state
-                                    .staged_title_unit_drafts
-                                    .insert((prev_sid.clone(), prev_col), (state.title_draft.clone(), state.unit_draft.clone()));
-                            }
-                        }
+                        let prev_live = state.synced_var_title.clone();
+                        state.sync_staged_title_unit_draft((prev_sid.clone(), prev_col), prev_live.as_deref());
                         state.stage_typed_recodes((prev_sid, prev_col));
                     }
                     state.synced_sheet_col = Some((ds.id.clone(), sel_col));
@@ -732,7 +732,7 @@ fn render_detail_metadata_and_role_section(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ManageVarsSheetCtx { ds, col, tokens, decimal_separator, .. } = sheet;
+    let ManageVarsSheetCtx { ds, mv, col, tokens, decimal_separator, .. } = sheet;
     let is_calc = matches!(var.source, VariableSource::Calculated { .. });
 
     // Title & Unit metadata editing.
@@ -775,7 +775,7 @@ fn render_detail_metadata_and_role_section(
             },
         );
         if !ds.frozen && (nr.changed() || ur.changed()) {
-            state.staged_title_unit_drafts.insert((ds.id.clone(), col), (state.title_draft.clone(), state.unit_draft.clone()));
+            state.sync_staged_title_unit_draft((ds.id.clone(), col), mv.variables.get(col).map(|v| v.title.as_str()));
         }
         let apply_lbl = "Save";
         let can_save = !ds.frozen && !state.title_draft.trim().is_empty();

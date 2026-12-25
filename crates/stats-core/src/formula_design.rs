@@ -159,6 +159,10 @@ fn is_categorical_pred(pred: &FormulaPredictorColumn<'_>) -> bool {
     matches!(pred, FormulaPredictorColumn::Categorical { .. })
 }
 
+fn has_no_levels(pred: &FormulaPredictorColumn<'_>) -> bool {
+    matches!(pred, FormulaPredictorColumn::Categorical { levels, .. } if levels.is_empty())
+}
+
 fn has_fewer_than_two_levels(pred: &FormulaPredictorColumn<'_>) -> bool {
     matches!(pred, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() < 2)
 }

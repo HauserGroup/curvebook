@@ -158,3 +158,80 @@ fn every_formula_spans_the_requested_model_without_redundant_columns() {
     }
     assert!(checked > 2_000 && refused > 0, "checked {checked}, refused {refused}");
 }
+
+#[test]
+fn issue_647_no_intercept_single_level_factor_keeps_constant() {
+    // oracle: exact linear-algebra identity: a 1-level categorical factor g has full indicator g[A] = 1,
+    // so `0 + g + x` spans span(1, x) (rank 2) under ReferenceFirstNoInterceptFull (Wilkinson & Rogers 1973).
+    let g_levels = vec![String::from("A")];
+    let g_idx = [0_usize; 6];
+    let h_levels = vec![String::from("H0"), String::from("H1")];
+    let h_idx = [0, 1, 0, 1, 0, 1];
+    let x = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let y = [5.0, 7.0, 9.0, 11.0, 13.0, 15.0]; // exact 3 + 2 * x
+
+    let preds = [
+        FormulaPredictorColumn::Categorical { name: "g", levels: &g_levels, level_indices: &g_idx },
+        FormulaPredictorColumn::Continuous { name: "x", values: &x },
+        FormulaPredictorColumn::Categorical { name: "h", levels: &h_levels, level_indices: &h_idx },
+    ];
+
+    // 1. `0 + g + x` emits [g[A], x] of rank 2 and recovers intercept = 3, slope = 2.
+    let spec_0_g_x = ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] };
+    let dm = compile_formula_design(&preds, &spec_0_g_x, CategoricalCoding::ReferenceFirstNoInterceptFull).expect("0 + g + x");
+    assert_eq!(dm.column_names, vec!["g[A]", "x"]);
+    assert_eq!(dm.matrix.ncols(), 2);
+    assert_eq!(dm.numerical_rank().unwrap(), 2);
+    let (sol, _) = solve_linear_least_squares(&dm.matrix, &y).unwrap();
+    assert!((sol.coefficients[0] - 3.0).abs() < 1e-12 && (sol.coefficients[1] - 2.0).abs() < 1e-12);
+    assert!(sol.rss < 1e-24);
+
+    // 2. `0 + g` alone emits [g[A]] (rank 1), `0 + g + h`, `0 + h + g`, and `0 + g:h` all span
+    //    rank 2, and `1 + g + x` keeps 2 columns without duplicating the constant.
+    for (spec, coding, exp_cols) in [
+        (ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0)] }, CategoricalCoding::ReferenceFirstNoInterceptFull, 1),
+        (
+            ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(2)] },
+            CategoricalCoding::ReferenceFirstNoInterceptFull,
+            2,
+        ),
+        (
+            ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(2), FormulaTerm::Main(0)] },
+            CategoricalCoding::ReferenceFirstNoInterceptFull,
+            2,
+        ),
+        (
+            ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Interaction2(0, 2)] },
+            CategoricalCoding::ReferenceFirstNoInterceptFull,
+            2,
+        ),
+        (
+            ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] },
+            CategoricalCoding::ReferenceFirstNoInterceptFull,
+            2,
+        ),
+        // Cox PH (`ReferenceFirst`, no intercept) absorbs constant into baseline hazard, so 1-level `g` drops cleanly.
+        (
+            ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] },
+            CategoricalCoding::ReferenceFirst,
+            1,
+        ),
+    ] {
+        let compiled = compile_formula_design(&preds, &spec, coding).expect("compile single-level formula");
+        assert_eq!((compiled.matrix.ncols(), compiled.numerical_rank().unwrap()), (exp_cols, exp_cols), "spec={spec:?}, coding={coding:?}");
+    }
+
+    // 3. Degenerate 0-level factor must not mark the constant as spanned when compiling `0 + empty + h`.
+    let empty_levels: Vec<String> = Vec::new();
+    let empty_preds = [
+        FormulaPredictorColumn::Categorical { name: "empty", levels: &empty_levels, level_indices: &g_idx },
+        FormulaPredictorColumn::Categorical { name: "h", levels: &h_levels, level_indices: &h_idx },
+    ];
+    let dm_empty = compile_formula_design(
+        &empty_preds,
+        &ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] },
+        CategoricalCoding::ReferenceFirstNoInterceptFull,
+    )
+    .expect("0 + empty + h");
+    assert_eq!((dm_empty.matrix.ncols(), dm_empty.numerical_rank().unwrap()), (2, 2));
+}

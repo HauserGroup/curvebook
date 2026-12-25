@@ -317,7 +317,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             if tr_edit.changed() {
                 let w = wiz.to_mut();
                 w.raw_text = state.raw_source_draft.clone();
-                w.redetect_header_rows();
+                w.redetect_pasted_or_typed_format();
                 dirty = true;
             }
         }
@@ -337,9 +337,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if dr.clicked() {
-                    let w = wiz.to_mut();
-                    w.delimiter = delim;
-                    w.redetect_header_rows();
+                    wiz.to_mut().choose_delimiter(delim);
                     dirty = true;
                 }
             }
@@ -358,9 +356,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if r.clicked() {
-                    let w = wiz.to_mut();
-                    w.decimal_separator = dec;
-                    w.redetect_header_rows();
+                    wiz.to_mut().choose_decimal_separator(dec);
                     dirty = true;
                 }
             }

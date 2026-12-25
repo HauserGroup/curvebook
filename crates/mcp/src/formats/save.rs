@@ -361,13 +361,14 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             NativeSavePrep::Ready(p) => p,
             NativeSavePrep::ErrorResult(res) => return Ok(res),
         };
-        if let Err(err) = state.send_live_control("engine.execute", json!({ "command_id": prep.cmd_id, "params": prep.cmd_params })) {
-            return Ok(errors::result_from_payload(&err));
-        }
+        let remote = match state.send_live_control("engine.execute", json!({ "command_id": prep.cmd_id, "params": prep.cmd_params })) {
+            Ok(v) => v,
+            Err(err) => return Ok(errors::result_from_payload(&err)),
+        };
         let snap = state.send_live_control("doc.inspect", json!({})).ok();
         let schema_version = snap.as_ref().and_then(|v| v.get("schema_version")).and_then(Value::as_u64).unwrap_or(0);
         let total_sheet_count = snap.as_ref().and_then(|v| v.pointer("/counts/total")).and_then(Value::as_u64).unwrap_or(0);
-        return ToolCallResult::ok_json(&json!({
+        let mut out = json!({
             "saved": true,
             "mode": "live_attach",
             "control_port": port,
@@ -375,7 +376,14 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             "path": prep.resolved_path.display().to_string(),
             "schema_version": schema_version,
             "total_sheet_count": total_sheet_count,
-        }));
+        });
+        if let Some(warnings) = remote.get("warnings").and_then(Value::as_array)
+            && !warnings.is_empty()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert(String::from("warnings"), Value::Array(warnings.clone()));
+        }
+        return ToolCallResult::ok_json(&out);
     }
 
     let raw_path = match explicit_path {
@@ -391,19 +399,25 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         NativeSavePrep::Ready(p) => p,
         NativeSavePrep::ErrorResult(res) => return Ok(res),
     };
-    let save_res = state.try_mutate_active_session(false, |session| session.execute(prep.cmd_id, prep.cmd_params));
-    if let Err(err) = save_res {
-        return Ok(errors::result_from_engine_error(&err));
-    }
+    let outcome = match state.try_mutate_active_session(false, |session| session.execute(prep.cmd_id, prep.cmd_params)) {
+        Ok(outcome) => outcome,
+        Err(err) => return Ok(errors::result_from_engine_error(&err)),
+    };
     let doc = state.session().document();
 
-    ToolCallResult::ok_json(&json!({
+    let mut out = json!({
         "saved": true,
         "format": prep.format_id,
         "path": prep.resolved_path.display().to_string(),
         "schema_version": doc.schema_version,
         "total_sheet_count": doc.total_sheet_count(),
-    }))
+    });
+    if !outcome.warnings.is_empty()
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert(String::from("warnings"), json!(outcome.warnings));
+    }
+    ToolCallResult::ok_json(&out)
 }
 
 struct PreparedNativeSave {

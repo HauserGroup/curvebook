@@ -11,7 +11,9 @@ use std::collections::HashSet;
 
 use curvebook_doc::{FormulaTerm, ModelFormulaSpec};
 
-use super::{CategoricalCoding, FormulaPredictorColumn, formula_has_int2, formula_has_main, has_fewer_than_two_levels, is_categorical_pred};
+use super::{
+    CategoricalCoding, FormulaPredictorColumn, formula_has_int2, formula_has_main, has_fewer_than_two_levels, has_no_levels, is_categorical_pred,
+};
 use crate::error::StatsError;
 
 /// Columns one term adds to the design.
@@ -89,6 +91,7 @@ pub(super) fn plan_formula_terms(
     for (idx, &term) in formula.terms.iter().enumerate() {
         let Some(columns) = term_columns(term) else { continue };
         let (mut factors, mut continuous) = (Vec::new(), Vec::new());
+        let mut empty_factor = false;
         let mut constant_factor = false;
         for (pos, &c) in columns.iter().enumerate() {
             if columns.iter().take(pos).any(|&prev| prev == c) {
@@ -96,20 +99,24 @@ pub(super) fn plan_formula_terms(
             }
             let pred = predictors.get(c).ok_or(StatsError::MissingColumn { index: c })?;
             if is_categorical_pred(pred) {
+                empty_factor |= has_no_levels(pred);
                 constant_factor |= has_fewer_than_two_levels(pred);
                 factors.push(c);
             } else {
                 continuous.push(c);
             }
         }
-        split.push((idx, factors, continuous, constant_factor));
+        split.push((idx, factors, continuous, empty_factor, constant_factor));
     }
     split.sort_by_key(|(_, factors, ..)| factors.len());
 
     let mut plans = vec![None; formula.terms.len()];
-    for (idx, factors, continuous, constant_factor) in split {
-        // A factor with one observed level has no contrasts, so a term of factors only is empty with it.
-        if constant_factor && continuous.is_empty() {
+    for (idx, factors, continuous, empty_factor, constant_factor) in split {
+        // A factor with zero observed levels emits no columns even under full indicators. A factor
+        // with one observed level has no contrasts, so once the constant is already spanned a
+        // purely categorical term containing it adds no columns; before the constant is spanned
+        // (e.g. `0 + g + x`), its full indicator supplies the constant column.
+        if empty_factor || (constant_factor && continuous.is_empty() && spanned.contains(&(Vec::new(), Vec::new()))) {
             plans[idx] = Some(TermCoding::Blocks(Vec::new()));
             continue;
         }

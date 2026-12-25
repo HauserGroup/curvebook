@@ -619,14 +619,18 @@ pub(super) fn format_compact_stat(val: f64, preset: &crate::i18n::LocalePreset) 
         return String::from("0");
     }
     let abs = val.abs();
-    let raw = if !(1e-3..1e6).contains(&abs) {
-        format!("{val:.3e}")
-    } else if (val - val.round()).abs() < 1e-9 {
+    let raw = if (1.0..1e6).contains(&abs) && (val - val.round()).abs() < 1e-9 {
         format!("{:.0}", val.round())
+    } else if (1e3..1e6).contains(&abs) {
+        // Keep every integer digit plus one fractional digit so non-integer statistics in
+        // `[1000, 1e6)` never lose their ones place (e.g. `10001.5`, `12345.6`).
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let int_digits = abs.floor().log10().floor().max(0.0) as usize + 1;
+        curvebook_math::format_sig_figs_trimmed(val, (int_digits + 1).min(7))
     } else {
-        // Use 4 significant digits so small values like `0.00125` retain meaningful digits (`CB-1892`).
-        let s = curvebook_doc::format_significant_digits(val, 4);
-        if s.contains('.') && !s.contains('e') && !s.contains('E') { s.trim_end_matches('0').trim_end_matches('.').to_owned() } else { s }
+        // Four trimmed significant digits: plain decimals in `[1e-4, 1000)` and trimmed scientific
+        // notation (`5e-5`, `1e6`, `1.235e6`) outside `[1e-4, 1e6)` (`CB-1892`).
+        curvebook_math::format_sig_figs_trimmed(val, 4)
     };
     crate::grid_view::localize_decimal_str(raw, preset)
 }
@@ -733,6 +737,36 @@ mod tests {
         assert_eq!(super::format_compact_stat(0.004567, &us), "0.004567");
         assert_eq!(super::format_compact_stat(12.5, &us), "12.5");
         assert_eq!(super::format_compact_stat(0.0, &us), "0");
+    }
+
+    #[test]
+    fn issue_647_footer_stats_significant_digits() {
+        let us = crate::i18n::LocalePreset::period_comma("en");
+        let de = crate::i18n::LocalePreset::comma_semicolon("de");
+
+        // Non-integers in [1000, 1e6) must not lose their integer ones digit.
+        assert_eq!(super::format_compact_stat(10001.5, &us), "10001.5");
+        assert_eq!(super::format_compact_stat(10001.5, &de), "10001,5");
+        assert_eq!(super::format_compact_stat(12345.6, &us), "12345.6");
+        assert_eq!(super::format_compact_stat(100001.5, &us), "100001.5");
+
+        // Small values below 1e-3 and boundary values must stay smooth without trailing zeros.
+        assert_eq!(super::format_compact_stat(0.0005, &us), "0.0005");
+        assert_eq!(super::format_compact_stat(0.0005, &de), "0,0005");
+        assert_eq!(super::format_compact_stat(0.00099999, &us), "0.001");
+        assert_eq!(super::format_compact_stat(0.0001234, &us), "0.0001234");
+
+        // Scientific notation outside [1e-4, 1e6) must trim trailing zeros cleanly and never round tiny nonzeros to 0.
+        assert_eq!(super::format_compact_stat(5e-5, &us), "5e-5");
+        assert_eq!(super::format_compact_stat(1.25e-5, &us), "1.25e-5");
+        assert_eq!(super::format_compact_stat(1e-12, &us), "1e-12");
+        assert_eq!(super::format_compact_stat(3.25e-10, &us), "3.25e-10");
+        assert_eq!(super::format_compact_stat(-10001.5, &us), "-10001.5");
+        assert_eq!(super::format_compact_stat(-0.0005, &de), "-0,0005");
+        assert_eq!(super::format_compact_stat(1e6, &us), "1e6");
+        assert_eq!(super::format_compact_stat(999_999.99, &us), "1e6");
+        assert_eq!(super::format_compact_stat(1.2346e6, &us), "1.235e6");
+        assert_eq!(super::format_compact_stat(1.2346e6, &de), "1,235e6");
     }
 
     #[test]

@@ -275,7 +275,6 @@ impl TxDirGuard {
             tx_dir.remove_file(Path::new(UNPACKED_TX_COMMIT_MARKER)).map_err(FormatError::from)?;
         }
         self.root.remove_dir_all(Path::new(UNPACKED_TX_DIR)).map_err(FormatError::from)?;
-        let _ = self.root.sync_all();
         Ok(())
     }
 }

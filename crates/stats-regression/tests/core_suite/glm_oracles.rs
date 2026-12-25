@@ -1212,3 +1212,67 @@ fn glm_noint_separation_wls_floor_negbin_theta_noint_scale_and_robust_sandwich()
         }
     }
 }
+
+#[test]
+fn issue_647_glm_nested_1e9_offset_and_single_level_no_intercept_sheet() {
+    use crate::common::{mv_cells_sheet, run_kind};
+    use curvebook_doc::{Cell, FormulaTerm, ModelFormulaSpec, VariableRole};
+
+    // 1. Linear GLM nested comparison with ~1e9 offsets rejects non-nested model and accepts nested model.
+    let x1: Vec<f64> = (1..=10).map(|i| 1.0e9 + (i as f64)).collect();
+    let x2: Vec<f64> = [5.0, 1.0, 8.0, 2.0, 9.0, 3.0, 7.0, 4.0, 6.0, 10.0].into_iter().map(|v| 1.0e9 + v).collect();
+    let x3 = [2.0, 1.0, 4.0, 3.0, 6.0, 5.0, 8.0, 7.0, 10.0, 9.0];
+    let y: Vec<f64> = (0..10).map(|i| 1.0 + 2.0 * (x1[i] - 1.0e9) - 0.5 * x3[i] + 0.1 * ((i % 3) as f64)).collect();
+    let sh = mv_num_sheet("glm-1e9-nested", &[("Y", &y), ("X1", &x1), ("X2", &x2), ("X3", &x3)]);
+
+    let rs_non_nested = run_kind(
+        &sh,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1, 2, 3],
+            formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1), FormulaTerm::Main(3)] }),
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(2)] }),
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(rs_non_nested.lookup_scalar("Nested P value", None).is_none_or(f64::is_nan), "1e9-offset non-nested linear F P must be omitted");
+    assert!(tab_by_id(&rs_non_nested, "glm-nested-comparison").footnotes.iter().any(|f| f.contains("not nested")));
+
+    let rs_nested = run_kind(
+        &sh,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1, 3],
+            formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1), FormulaTerm::Main(3)] }),
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1)] }),
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(rs_nested.lookup_scalar("Nested P value", None).is_some_and(f64::is_finite), "1e9-offset nested linear F P must be finite");
+
+    // 2. GLM with `0 + g + x` where `g` has one observed level retains the constant column `g[A]`.
+    let g_cells: Vec<Cell> = vec![Cell::text("Only"); 6];
+    let x_cells: Vec<Cell> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].into_iter().map(Cell::number).collect();
+    let y_cells: Vec<Cell> = [5.0, 7.0, 9.0, 11.0, 13.0, 15.0].into_iter().map(Cell::number).collect();
+    let sh_g1 = mv_cells_sheet("glm-g1", &[("Y", None, &y_cells), ("G", Some(VariableRole::Categorical), &g_cells), ("X", None, &x_cells)]);
+    let rs_g1 = run_kind(
+        &sh_g1,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1, 2],
+            formula: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(1), FormulaTerm::Main(2)] }),
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    let params = tab_by_id(&rs_g1, "glm-linear-params");
+    assert_eq!(params.row_labels, vec!["G[Only]", "X"]);
+    // oracle: exact analytical line y = 3 + 2 * x on x = 1..6.
+    assert_approx_eq(cell_num(&params.rows[0][0]), 3.0, 1e-10, 1e-10, "constant from 1-level G");
+    assert_approx_eq(cell_num(&params.rows[1][0]), 2.0, 1e-10, 1e-10, "slope of X");
+}

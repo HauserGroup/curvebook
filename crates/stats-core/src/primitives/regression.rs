@@ -15,7 +15,7 @@ use crate::error::StatsError;
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd};
 use curvebook_math::roots::{RootOptions, brent_root};
-use curvebook_math::sum::SummaryMoments;
+use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
 /// Compute Variance Inflation Factors $\text{VIF}_j = 1 / (1 - R_j^2)$ for each column of design
 /// matrix `x`, optionally using observation weights `weights` and skipping `aliased` columns
@@ -186,14 +186,121 @@ fn with_unit_length_columns(x: &DenseMatrix) -> Result<Option<DenseMatrix>, Stat
     Ok(Some(DenseMatrix::from_row_major(n, p, data)?))
 }
 
+/// True when the constant vector `1` lies in `col(x)`—either explicitly as a constant column
+/// or implicitly as an exact combination of columns (such as full-indicator factor encodings).
+fn matrix_contains_constant(x: &DenseMatrix, x_unit: &DenseMatrix) -> Result<bool, StatsError> {
+    let (n, p) = (x.nrows(), x.ncols());
+    let data = x.as_slice();
+    for col in 0..p {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        let mut peak = 0.0_f64;
+        for &v in data.iter().skip(col).step_by(p) {
+            lo = lo.min(v);
+            hi = hi.max(v);
+            peak = peak.max(v.abs());
+        }
+        if peak > 0.0 && (hi - lo) <= 1.0e-14 * peak {
+            return Ok(true);
+        }
+    }
+    let svd_u = svd(x_unit)?;
+    let rank = svd_u.rank();
+    let c_val = 1.0 / (n as f64).sqrt();
+    let mut proj = vec![0.0_f64; n];
+    for k in 0..rank {
+        let mut dot = NeumaierSum::new();
+        for row in 0..n {
+            dot.add(svd_u.u.get(row, k).unwrap_or(0.0) * c_val);
+        }
+        let d = dot.total();
+        for (row, dst) in proj.iter_mut().enumerate() {
+            *dst += d * svd_u.u.get(row, k).unwrap_or(0.0);
+        }
+    }
+    let mut resid_sq = NeumaierSum::new();
+    for &pj in &proj {
+        let diff = c_val - pj;
+        resid_sq.add(diff * diff);
+    }
+    // Tight `1e-12` tolerance detects exact implicit constants (e.g. `0 + g` factor indicators)
+    // without mistaking a single uncentered `1e9`-offset predictor (residual ~1e-9) for an intercept.
+    Ok(resid_sq.total().sqrt() <= 1.0e-12)
+}
+
+/// Build an orthonormal basis `(U, rank, kappa, has_const)` for `col(x)`.
+///
+/// When `1 in col(x)` (or `force_center` is set because `1 in col(full_x)`, using the exact
+/// identity `1 in col(F) => (col(R) <= col(F) <=> col([1, R]) <= col(F))`), replaces `x` with
+/// `[1, x_1 - mean(x_1), ..., x_p - mean(x_p)]` before column unit scaling so large predictor
+/// offsets (such as timestamps around `1e9`) do not inflate the basis condition number or collapse
+/// non-nested variation below the projection tolerance.
+fn orthonormal_column_basis(x: &DenseMatrix, force_center: bool) -> Result<Option<(DenseMatrix, usize, f64, bool)>, StatsError> {
+    let Some(x_unit) = with_unit_length_columns(x)? else { return Ok(None) };
+    let has_const = force_center || matrix_contains_constant(x, &x_unit)?;
+    let svd_res = if has_const {
+        let (n, p) = (x.nrows(), x.ncols());
+        let data = x.as_slice();
+        let mut cols: Vec<Vec<f64>> = Vec::with_capacity(p + 1);
+        cols.push(vec![1.0 / (n as f64).sqrt(); n]);
+        for col in 0..p {
+            let raw: Vec<f64> = data.iter().skip(col).step_by(p).copied().collect();
+            let raw_peak = raw.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            if raw_peak == 0.0 {
+                continue;
+            }
+            let mean = SummaryMoments::from_slice(&raw)?.mean;
+            let mut centered: Vec<f64> = raw.iter().map(|&v| v - mean).collect();
+            let peak = centered.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            // Skip columns that are constant up to rounding noise (`<= 1e-14 * raw_peak`), so
+            // `1 + 1e-15 * noise` is not inflated into a spurious unit-length direction while
+            // `1e9 + O(1)` shifted predictors (ratio ~1e-9) remain centered cleanly.
+            if peak <= 1.0e-14 * raw_peak {
+                continue;
+            }
+            for v in &mut centered {
+                *v /= peak;
+            }
+            let norm = centered.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if norm > 0.0 {
+                for v in &mut centered {
+                    *v /= norm;
+                }
+                cols.push(centered);
+            }
+        }
+        let n_cols = cols.len();
+        let mut flat = Vec::with_capacity(n * n_cols);
+        for row in 0..n {
+            for c in &cols {
+                flat.push(c[row]);
+            }
+        }
+        svd(&DenseMatrix::from_row_major(n, n_cols, flat)?)?
+    } else {
+        svd(&x_unit)?
+    };
+    let rank = svd_res.rank();
+    let kappa = if rank == 0 {
+        1.0
+    } else {
+        let s_max = svd_res.singular_values[0];
+        let s_min = svd_res.singular_values[rank - 1];
+        if s_min > 0.0 && (s_max / s_min).is_finite() { s_max / s_min } else { 1.0 }
+    };
+    Ok(Some((svd_res.u, rank, kappa, has_const)))
+}
+
 /// Verify that every column of `reduced_x` lies in the column space of `full_x` (CB-1624).
 ///
-/// Uses an orthonormal basis for `col(full_x)` from its thin SVD, after scaling each column to unit
-/// length so that predictor units cannot push a column below the rank tolerance (van der Sluis 1969,
-/// *Numer. Math.*, 14, 14–23), and checks that the relative
-/// orthogonal projection residual `||v - U_r U_r^T v||_2 / ||v||_2` does not exceed `1e-7`.
-/// Returns `Ok(false)` when row counts differ or any reduced column has a non-trivial component
-/// outside `col(full_x)`.
+/// Computes orthonormal bases for both `col(full_x)` and `col(reduced_x)` via thin SVD after
+/// centering against `1` whenever `1 in col(full_x)` or `1 in col(reduced_x)` and scaling columns
+/// to unit length (van der Sluis 1969, *Numer. Math.*, 14, 14–23; Golub & Van Loan 2013, §5.5.4),
+/// so neither predictor units nor large constant offsets (~1e9) mask non-nested components or
+/// destabilize rank/projection tests. Checks `rank(reduced_x) <= rank(full_x)` and that every basis
+/// vector of `col(reduced_x)` has orthogonal residual `||u - U_F U_F^T u||_2` within a
+/// condition-aware tolerance. Returns `Ok(false)` when row counts differ, any entry is non-finite,
+/// or any reduced direction has a non-trivial component outside `col(full_x)`.
 pub fn is_column_space_nested(full_x: &DenseMatrix, reduced_x: &DenseMatrix) -> Result<bool, StatsError> {
     let n = full_x.nrows();
     if n == 0 || reduced_x.nrows() != n {
@@ -206,29 +313,33 @@ pub fn is_column_space_nested(full_x: &DenseMatrix, reduced_x: &DenseMatrix) -> 
     if full_x.ncols() == 0 {
         return Ok(reduced_x.as_slice().iter().all(|&v| v == 0.0));
     }
-    let Some(full_unit) = with_unit_length_columns(full_x)? else { return Ok(false) };
-    let Some(reduced_x) = with_unit_length_columns(reduced_x)? else { return Ok(false) };
-    let svd_full = svd(&full_unit)?;
-    let rank = svd_full.rank();
-    let u = &svd_full.u;
-    for col in 0..p_red {
+    let Some((u_full, rank_full, kappa_full, full_has_const)) = orthonormal_column_basis(full_x, false)? else { return Ok(false) };
+    let Some((u_red, rank_red, _, _)) = orthonormal_column_basis(reduced_x, full_has_const)? else { return Ok(false) };
+    if rank_red == 0 {
+        return Ok(true);
+    }
+    if rank_red > rank_full {
+        return Ok(false);
+    }
+    let tol = (1000.0 * (n.max(full_x.ncols()) as f64) * f64::EPSILON * kappa_full).clamp_or_lo(1.0e-11, 1.0e-7);
+    for col in 0..rank_red {
         let mut proj = vec![0.0_f64; n];
-        for k in 0..rank {
-            let mut dot = 0.0_f64;
+        for k in 0..rank_full {
+            let mut dot = NeumaierSum::new();
             for row in 0..n {
-                dot += u.get(row, k).unwrap_or(0.0) * reduced_x.get(row, col).unwrap_or(0.0);
+                dot.add(u_full.get(row, k).unwrap_or(0.0) * u_red.get(row, col).unwrap_or(0.0));
             }
+            let d = dot.total();
             for (row, dst) in proj.iter_mut().enumerate() {
-                *dst += dot * u.get(row, k).unwrap_or(0.0);
+                *dst += d * u_full.get(row, k).unwrap_or(0.0);
             }
         }
-        let mut resid_sq = 0.0_f64;
+        let mut resid_sq = NeumaierSum::new();
         for (row, &pj) in proj.iter().enumerate() {
-            let diff = reduced_x.get(row, col).unwrap_or(0.0) - pj;
-            resid_sq += diff * diff;
+            let diff = u_red.get(row, col).unwrap_or(0.0) - pj;
+            resid_sq.add(diff * diff);
         }
-        // Columns have unit length, or are zero and leave no residual.
-        if resid_sq.sqrt() > 1e-7 {
+        if resid_sq.total().sqrt() > tol {
             return Ok(false);
         }
     }
@@ -319,5 +430,73 @@ mod tests {
         let non_nested = DenseMatrix::from_row_major(4, 1, vec![0.0, 0.0, 0.0, 1.0]).unwrap();
         assert!(super::is_column_space_nested(&full, &nested_sub).unwrap());
         assert!(!super::is_column_space_nested(&full, &non_nested).unwrap());
+    }
+
+    #[test]
+    fn issue_647_nested_model_check_resists_1e9_offsets() {
+        // oracle: exact linear-algebra subspace inclusion col(R) <= col(F) is invariant to 1e9 shifts.
+        let n = 12_usize;
+        let x1: Vec<f64> = (1..=n).map(|i| 1.0e9 + (i as f64)).collect();
+        let x2: Vec<f64> = [5.0, 1.0, 8.0, 2.0, 9.0, 3.0, 7.0, 4.0, 6.0, 12.0, 10.0, 11.0].into_iter().map(|v| 1.0e9 + v).collect();
+        let z: Vec<f64> = (0..n).map(|i| ((i * 7 + 3) % 11) as f64).collect();
+
+        // 1. With intercept: non-nested 1e9-offset predictors must return false, nested must return true.
+        let full_int = DenseMatrix::from_fn(n, 3, |r, c| match c {
+            0 => 1.0,
+            1 => x1[r],
+            _ => z[r],
+        })
+        .unwrap();
+        let red_int_non_nested = DenseMatrix::from_fn(n, 2, |r, c| if c == 0 { 1.0 } else { x2[r] }).unwrap();
+        let red_int_nested = DenseMatrix::from_fn(n, 2, |r, c| if c == 0 { 1.0 } else { x1[r] }).unwrap();
+        let intercept_only = DenseMatrix::from_fn(n, 1, |_, _| 1.0).unwrap();
+
+        assert!(!is_column_space_nested(&full_int, &red_int_non_nested).unwrap(), "[1, 1e9+x2] is not nested in [1, 1e9+x1, z]");
+        assert!(!is_column_space_nested(&intercept_only, &red_int_non_nested).unwrap(), "[1, 1e9+x2] is not nested in [1]");
+        assert!(is_column_space_nested(&full_int, &red_int_nested).unwrap(), "[1, 1e9+x1] is nested in [1, 1e9+x1, z]");
+
+        // 2. Implicit constant via factor indicators (`0 + g + (1e9 + x1)`).
+        let full_factor = DenseMatrix::from_fn(n, 3, |r, c| match c {
+            0 => f64::from(u8::from(r < n / 2)),
+            1 => f64::from(u8::from(r >= n / 2)),
+            _ => x1[r],
+        })
+        .unwrap();
+        assert!(!is_column_space_nested(&full_factor, &red_int_non_nested).unwrap(), "[1, 1e9+x2] is not nested in [g0, g1, 1e9+x1]");
+        assert!(is_column_space_nested(&full_factor, &red_int_nested).unwrap(), "[1, 1e9+x1] is nested in [g0, g1, 1e9+x1]");
+
+        // 3. Without intercept in reduced or either design.
+        let red_noint_non_nested = DenseMatrix::from_fn(n, 1, |r, _| x2[r]).unwrap();
+        let red_noint_nested = DenseMatrix::from_fn(n, 1, |r, _| x1[r]).unwrap();
+        let full_noint = DenseMatrix::from_fn(n, 2, |r, c| if c == 0 { x1[r] } else { z[r] }).unwrap();
+        assert!(!is_column_space_nested(&full_int, &red_noint_non_nested).unwrap(), "[1e9+x2] is not nested in [1, 1e9+x1, z]");
+        assert!(is_column_space_nested(&full_int, &red_noint_nested).unwrap(), "[1e9+x1] is nested in [1, 1e9+x1, z]");
+        assert!(!is_column_space_nested(&full_noint, &red_noint_non_nested).unwrap(), "[1e9+x2] is not nested in [1e9+x1, z]");
+        assert!(is_column_space_nested(&full_noint, &red_noint_nested).unwrap(), "[1e9+x1] is nested in [1e9+x1, z]");
+
+        // 4. Nearly-constant column (~1e-15 noise) must not inflate rank to a unit noise vector.
+        let noisy_const = DenseMatrix::from_fn(n, 1, |r, _| 1.0 + 1.0e-15 * ((r as f64) - 5.5)).unwrap();
+        assert!(is_column_space_nested(&full_int, &noisy_const).unwrap(), "[1 + 1e-15*noise] must stay nested in [1, 1e9+x1, z]");
+        assert!(is_column_space_nested(&intercept_only, &noisy_const).unwrap(), "[1 + 1e-15*noise] must stay nested in [1]");
+
+        // 5. No-intercept 1e9-offset reduced_x against ill-conditioned / large-n intercept full_x
+        //    must still be rejected (centering R against 1 whenever 1 in col(F) keeps residual O(1)).
+        let full_poly = DenseMatrix::from_fn(n, 5, |r, c| ((r + 1) as f64).powi(c as i32)).unwrap();
+        let x2_unit: Vec<f64> = [0.4, 0.1, 0.8, 0.2, 0.9, 0.3, 0.7, 0.0, 0.6, 1.0, 0.5, 0.25].into_iter().map(|v| 1.0e9 + v).collect();
+        let red_noint_small_var = DenseMatrix::from_fn(n, 1, |r, _| x2_unit[r]).unwrap();
+        assert!(
+            !is_column_space_nested(&full_poly, &red_noint_small_var).unwrap(),
+            "[1e9 + unit_x2] must not be reported nested in ill-conditioned intercept polynomial design"
+        );
+
+        // 6. Degenerate inputs (NaN, Inf, zero columns, mismatched rows).
+        let nan_mat = DenseMatrix::from_row_major(n, 1, vec![f64::NAN; n]).unwrap();
+        let inf_mat = DenseMatrix::from_row_major(n, 1, vec![f64::INFINITY; n]).unwrap();
+        let zero_mat = DenseMatrix::from_row_major(n, 1, vec![0.0; n]).unwrap();
+        let short_mat = DenseMatrix::from_row_major(n - 1, 1, vec![1.0; n - 1]).unwrap();
+        assert!(!is_column_space_nested(&full_int, &nan_mat).unwrap());
+        assert!(!is_column_space_nested(&full_int, &inf_mat).unwrap());
+        assert!(!is_column_space_nested(&full_int, &short_mat).unwrap());
+        assert!(is_column_space_nested(&full_int, &zero_mat).unwrap());
     }
 }

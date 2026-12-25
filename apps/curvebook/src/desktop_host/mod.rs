@@ -7,6 +7,7 @@
 mod error;
 mod file_names;
 mod file_ops;
+mod kept_recovery;
 mod recovery;
 mod runtime;
 mod runtime_clipboard;
@@ -33,10 +34,11 @@ pub use file_ops::{
 };
 #[cfg(test)]
 pub(crate) use file_ops::{export_entry_is_occupied_in_dir, plan_all_tables_export_names_in_dir};
+pub use kept_recovery::{KeptRecoveryWorkEntry, scan_kept_recovery_work, scan_kept_recovery_work_with};
 pub use recovery::{
     CONCURRENT_OPEN_NOTICE_PREFIX, OpenedRecoverySession, allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, current_epoch_ms,
-    default_recovery_ttl_ms, dir_has_active_lease, dir_has_unrecovered_crash, find_stale_recovery_dirs, format_recovery_failure_warning,
-    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
+    default_recovery_ttl_ms, dir_has_active_lease, dir_has_kept_recovery_snapshot, dir_has_unrecovered_crash, find_stale_recovery_dirs,
+    format_recovery_failure_warning, open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
 };
 pub use runtime::DesktopHostRuntime;
 pub use session::DesktopWindowSession;

@@ -296,7 +296,8 @@ pub(super) fn render_page_layout_composer_studio(
 
         let mut staged_margin: Option<(u16, u16)> = None;
         let has_grid = spec.grid_template.is_some();
-        let cur_margin_mm = state.layout.margin_mm_by_sheet.get(&ls.id).copied().unwrap_or_else(|| grid::infer_layout_margin_mm(spec));
+        let cur_margin_mm =
+            state.layout.margin_mm_by_sheet.get(&ls.id).copied().unwrap_or_else(|| grid::infer_layout_margin_mm(Some(app.document()), spec));
         state.layout.margin_mm = cur_margin_mm;
         let margin_cmd = (has_grid && !spec.items.is_empty()).then_some("layout.setSpec");
         ui.horizontal(|ui| {

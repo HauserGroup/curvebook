@@ -176,13 +176,50 @@ fn known_linear_unit_scale(canon: &str) -> Option<(UnitDimension, f64)> {
 /// Units that are recognized but not converted: two titles must name the same one.
 const UNSCALED_UNITS: &[&str] = &[
     "%", "ppm", "ppb", "ppt", "logM", "mol", "mmol", "umol", "nmol", "pmol", "fmol", "IU", "mIU", "U", "mU", "kU", "CFU", "PFU", "MOI", "nm", "um",
-    "mm", "cm", "Hz", "kHz", "MHz", "mV", "uV", "nA", "pA", "uA", "mA", "Pa", "kPa", "mbar", "bar", "mmHg", "kJ", "kcal", "rpm", "Gy", "cGy", "mGy",
-    "Bq", "kBq", "MBq", "mCi", "uCi", "Da", "kDa", "bp", "kb", "months", "month", "years", "year", "ug/ml", "ng/ml", "mg/ml", "ul", "ml",
+    "mm", "cm", "Hz", "kHz", "MHz", "GHz", "THz", "mV", "uV", "nV", "kV", "nA", "pA", "uA", "mA", "kA", "Pa", "hPa", "kPa", "MPa", "GPa", "mbar",
+    "bar", "mmHg", "atm", "psi", "torr", "Torr", "kJ", "mJ", "uJ", "MJ", "cal", "kcal", "eV", "keV", "MeV", "GeV", "mW", "uW", "nW", "kW", "Ohm",
+    "kOhm", "MOhm", "mS", "uS", "nS", "mF", "uF", "nF", "pF", "mT", "uT", "rpm", "rcf", "RCF", "xg", "Gy", "cGy", "mGy", "Sv", "mSv", "uSv", "Bq",
+    "kBq", "MBq", "GBq", "TBq", "Ci", "mCi", "uCi", "nCi", "pCi", "Da", "kDa", "MDa", "kD", "bp", "kb", "Mb", "Gb", "nt", "aa", "months", "month",
+    "years", "year", "ug/ml", "ng/ml", "mg/ml", "pg/ml", "g/ml", "g/l", "mg/l", "ug/l", "ng/l", "pg/l", "ug/ul", "ng/ul", "mg/ul", "pg/ul", "mg/dL",
+    "mg/dl", "g/dL", "g/dl", "ul", "ml", "pl", "nl", "dl", "cl", "dL", "cL", "fL", "aL", "fg", "ag", "mcg", "deg", "degC", "degF", "rad", "mrad",
+    "Osm", "mOsm", "uOsm", "Eq", "mEq", "uEq", "AU", "OD", "RFU", "RLU", "MFI", "CPM", "DPM", "EU", "kat", "mkat", "ukat", "nkat", "pkat", "lx",
+    "lm", "cd",
 ];
+
+/// Extract the inner text of an explicit `[unit]` marker inside `trailing`, if present.
+fn extract_bracketed_unit(trailing: &str) -> Option<&str> {
+    let start = trailing.find('[')?;
+    let rest = trailing.get(start + 1..)?;
+    let end = rest.find(']')?;
+    let inner = rest.get(..end)?.trim();
+    (!inner.is_empty()).then_some(inner)
+}
 
 /// The unit at the start of the text after a title's number (`"nM DrugA"` -> `"nM"`), or `None` when
 /// that text is only a description (`"vehicle"`, `"DrugA"`).
+///
+/// Explicitly bracketed units (`[foo]`), ` per ` rate ratios (`cells per well`), and micro/degree
+/// symbols (`µfoo`, `°C`) are always recognized as units even when absent from the built-in tables.
 fn leading_unit(trailing: &str) -> Option<String> {
+    let raw_trimmed = trailing.trim();
+    if raw_trimmed.starts_with('[')
+        && let Some(inner) = extract_bracketed_unit(raw_trimmed)
+    {
+        return Some(canonicalize_unit_token(inner).replace(" per ", "/"));
+    }
+
+    let mut raw_tokens = raw_trimmed.split_whitespace().map(|tok| tok.trim_end_matches([',', ';', ':', '.']));
+    let raw_first = raw_tokens.next()?;
+    let had_micro_prefix = raw_first.starts_with(['\u{00B5}', '\u{03BC}']) && raw_first.chars().nth(1).is_some();
+    if let (Some(mid), Some(raw_den)) = (raw_tokens.next(), raw_tokens.next())
+        && mid == "per"
+        && !raw_den.is_empty()
+    {
+        let num = canonicalize_unit_token(raw_first);
+        let den = canonicalize_unit_token(raw_den);
+        return Some(format!("{num}/{den}"));
+    }
+
     let is_unit = |s: &str| s.starts_with('°') || known_linear_unit_scale(s).is_some() || UNSCALED_UNITS.contains(&s);
     let canon = canonicalize_unit_token(trailing).replace(" per ", "/");
     let mut tokens = canon.split(' ').map(|tok| tok.trim_end_matches([',', ';', ':', '.']));
@@ -192,7 +229,10 @@ fn leading_unit(trailing: &str) -> Option<String> {
         let basis = tokens.next().filter(|tok| matches!(*tok, "w/v" | "v/v" | "w/w"));
         return Some(basis.map_or_else(|| String::from("%"), |b| format!("% {b}")));
     }
-    (is_unit(first) || (first.contains('/') && first.split('/').any(is_unit))).then(|| first.to_owned())
+    if had_micro_prefix || is_unit(first) || (first.contains('/') && first.split('/').any(is_unit)) {
+        return Some(first.to_owned());
+    }
+    extract_bracketed_unit(raw_trimmed).map(|inner| canonicalize_unit_token(inner).replace(" per ", "/"))
 }
 
 /// Reconcile parsed `(title, hook)` entries across a multi-dataset series onto a single common
@@ -281,9 +321,52 @@ fn is_valid_hook_assignment_lhs(lhs: &str) -> bool {
     bracket_depth == 0
 }
 
+fn is_valid_trailing_word(tok: &str) -> bool {
+    let first_ok = tok.chars().next().is_some_and(|c| c.is_alphabetic() || matches!(c, '%' | '°'));
+    first_ok && !tok.contains(['=', '[', ']']) && !tok.chars().any(|c| c.is_ascii_digit())
+}
+
+fn is_valid_trailing_text(tail: &str) -> bool {
+    let mut rest = tail.trim();
+    let mut saw_bracket_group = false;
+    while !rest.is_empty() {
+        if let Some(after_open) = rest.strip_prefix('[') {
+            if saw_bracket_group {
+                return false;
+            }
+            saw_bracket_group = true;
+            let Some((inside, after_close)) = after_open.split_once(']') else {
+                return false;
+            };
+            let inside_trimmed = inside.trim();
+            if inside_trimmed.is_empty() || !inside_trimmed.split_whitespace().all(is_valid_trailing_word) {
+                return false;
+            }
+            if after_close.chars().next().is_some_and(|c| !c.is_whitespace()) {
+                return false;
+            }
+            rest = after_close.trim_start();
+        } else {
+            let (word, after) = match rest.find(char::is_whitespace) {
+                Some(idx) => (rest.get(..idx).unwrap_or(""), rest.get(idx..).unwrap_or("")),
+                None => (rest, ""),
+            };
+            if !is_valid_trailing_word(word) {
+                return false;
+            }
+            rest = after.trim_start();
+        }
+    }
+    true
+}
+
 fn parse_strict_number_with_unit(expr: &str, original_title: &str) -> Result<ColumnTitleNumericHook, ColumnTitleHookError> {
-    let (head, tail_opt) = match expr.split_once(char::is_whitespace) {
-        Some((h, t)) => (h, Some(t.trim())),
+    let (head, tail_opt) = match expr.find(|c: char| c.is_whitespace() || c == '[') {
+        Some(idx) => {
+            let h = expr.get(..idx).unwrap_or("");
+            let t = expr.get(idx..).unwrap_or("").trim();
+            (h, (!t.is_empty()).then_some(t))
+        }
         None => (expr, None),
     };
     let (num_token, has_inline_pct) = match head.strip_suffix('%') {
@@ -299,11 +382,8 @@ fn parse_strict_number_with_unit(expr: &str, original_title: &str) -> Result<Col
     let unit = if let Some(tail) = tail_opt
         && !tail.is_empty()
     {
-        for tok in tail.split_whitespace() {
-            let first_ok = tok.chars().next().is_some_and(|c| c.is_alphabetic() || matches!(c, '%' | '°'));
-            if !first_ok || tok.contains('=') || tok.chars().any(|c| c.is_ascii_digit()) {
-                return Err(ColumnTitleHookError::InvalidTrailingUnit { title: original_title.to_owned() });
-            }
+        if !is_valid_trailing_text(tail) {
+            return Err(ColumnTitleHookError::InvalidTrailingUnit { title: original_title.to_owned() });
         }
         Some(if has_inline_pct { format!("% {tail}") } else { tail.to_owned() })
     } else if has_inline_pct {
@@ -357,5 +437,55 @@ mod tests {
         ] {
             assert!(matches!(resolve(&titles), Err(ColumnTitleHookError::IncompatibleUnits { .. })), "{titles:?}");
         }
+    }
+
+    #[test]
+    fn issue_647_unrecognised_units_mismatch_is_flagged_without_breaking_prose() {
+        for (titles, want_first, want_conflict) in [
+            (["10 [foo]", "20 [bar]"], "foo", "bar"),
+            (["10[foo]", "20[bar]"], "foo", "bar"),
+            (["10 [foo] DrugA", "20 [bar] DrugB"], "foo", "bar"),
+            (["10 DrugA [foo]", "20 DrugB [bar]"], "foo", "bar"),
+            (["[I] = 10 [foo]", "[I] = 20 [bar]"], "foo", "bar"),
+            (["10 [foo]", "20"], "foo", "(none)"),
+            (["10 cells per well", "20 beads per well"], "cells/well", "beads/well"),
+            (["10 µfoo", "20 µbar"], "ufoo", "ubar"),
+            (["10 atm", "20 psi"], "atm", "psi"),
+            (["10 RFU", "20 RLU"], "RFU", "RLU"),
+        ] {
+            let err = resolve(&titles).expect_err(&format!("expected IncompatibleUnits for {titles:?}"));
+            assert!(
+                matches!(
+                    err,
+                    ColumnTitleHookError::IncompatibleUnits { ref first_unit, ref conflicting_unit, .. }
+                        if first_unit == want_first && conflicting_unit == want_conflict
+                ),
+                "{titles:?}: got {err:?}, expected first={want_first}, conflicting={want_conflict}"
+            );
+        }
+
+        for (titles, expected) in [
+            (["10 [foo]", "20 [foo]"], [10.0, 20.0]),
+            (["10 [foo] DrugA", "20 [foo] DrugB"], [10.0, 20.0]),
+            (["10 nM [DrugA]", "20 nM [DrugB]"], [10.0, 20.0]),
+            (["10 [foo]", "0 vehicle"], [10.0, 0.0]),
+            (["10 [nM]", "1 [uM]"], [10.0, 1000.0]),
+            (["10 cells per well", "20 cells per well"], [10.0, 20.0]),
+            (["1 control", "2 treated"], [1.0, 2.0]),
+            (["1 low", "2 high"], [1.0, 2.0]),
+            (["1 pre", "2 post"], [1.0, 2.0]),
+            (["1 WT/KO", "2 KO/KO"], [1.0, 2.0]),
+        ] {
+            let values = resolve(&titles).unwrap_or_else(|e| panic!("{titles:?} should succeed, got {e}"));
+            assert!(values.iter().zip(expected).all(|(v, e)| (v - e).abs() < 1e-9), "{titles:?}: {values:?}");
+        }
+
+        for bad in ["10 []", "10 [foo", "10 foo]", "10 [123]", "10 [foo] [bar]", "10 [foo]bar"] {
+            assert!(
+                matches!(parse_column_title_numeric_hook_with_unit(bad), Err(ColumnTitleHookError::InvalidTrailingUnit { .. })),
+                "expected InvalidTrailingUnit for `{bad}`"
+            );
+        }
+        assert!(matches!(parse_column_title_numeric_hook_with_unit("10 [foo=bar]"), Err(ColumnTitleHookError::InvalidAssignment { .. })));
     }
 }

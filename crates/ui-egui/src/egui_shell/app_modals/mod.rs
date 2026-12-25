@@ -15,6 +15,7 @@ mod import_dialogs;
 mod preferences;
 mod preferences_shortcuts;
 mod print;
+mod recovery_prompt;
 mod shell_actions;
 mod unsaved_find;
 
@@ -39,6 +40,7 @@ pub use external_links::{
     collect_unauthorized_external_links, is_external_link_authorized, resolve_external_link_display_path,
 };
 pub(crate) use print::commit_print_dialog_ok_action;
+pub use recovery_prompt::{LeftBehindRecoveryItem, RecoveryPromptAction, RecoveryPromptState};
 pub use shell_actions::{
     DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
     build_rename_sheet_modal, build_reorder_sheets_modal,
@@ -52,6 +54,7 @@ use export_office::{render_export_docx_modal, render_export_pptx_modal};
 use import_dialogs::{ImportProjectModeSpec, render_import_project_mode_modal, render_import_warnings_modal};
 use preferences::render_preferences_modal;
 use print::render_print_modal;
+use recovery_prompt::render_recovery_prompt_modal;
 use shell_actions::render_shell_action_modal;
 use unsaved_find::{render_find_replace_modal, render_unsaved_modal, render_write_conflict_modal};
 
@@ -264,6 +267,8 @@ pub struct AppModalsEguiState {
     pub pending_template_params: Option<serde_json::Value>,
     pub write_conflict_prompt: Option<WriteConflictPrompt>,
     pub pending_write_conflict_action: Option<(WriteConflictAction, WriteConflictPrompt)>,
+    pub recovery_prompt: Option<RecoveryPromptState>,
+    pub pending_recovery_prompt_action: Option<RecoveryPromptAction>,
     pub find_replace_open: bool,
     pub find_replace: FindReplaceModalState,
     pub export_width_spinner: ScrubUnitFieldState,
@@ -291,6 +296,8 @@ impl Default for AppModalsEguiState {
             pending_template_params: None,
             write_conflict_prompt: None,
             pending_write_conflict_action: None,
+            recovery_prompt: None,
+            pending_recovery_prompt_action: None,
             find_replace_open: false,
             find_replace: FindReplaceModalState::default(),
             export_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
@@ -335,12 +342,32 @@ impl AppModalsEguiState {
         self.write_conflict_prompt = Some(prompt);
     }
 
-    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `WriteConflict`, `Find`, or shell action) is active.
+    /// Open the left-behind recovery prompt modal listing unsaved items from closed separate instances.
+    pub fn open_recovery_prompt(&mut self, items: Vec<LeftBehindRecoveryItem>) {
+        if items.is_empty() {
+            self.recovery_prompt = None;
+        } else {
+            self.recovery_prompt = Some(RecoveryPromptState { items });
+        }
+    }
+
+    /// Remove a single resolved item from the open recovery prompt, closing it when none remain.
+    pub fn remove_recovery_prompt_item(&mut self, id: &str) {
+        if let Some(prompt) = self.recovery_prompt.as_mut() {
+            prompt.items.retain(|item| item.id != id);
+            if prompt.items.is_empty() {
+                self.recovery_prompt = None;
+            }
+        }
+    }
+
+    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `WriteConflict`, `RecoveryPrompt`, `Find`, or shell action) is active.
     #[must_use]
     pub const fn any_open(&self) -> bool {
         self.preferences_open
             || self.unsaved_changes_open
             || self.write_conflict_prompt.is_some()
+            || self.recovery_prompt.is_some()
             || self.find_replace_open
             || self.shell_action.is_some()
     }
@@ -356,6 +383,8 @@ impl AppModalsEguiState {
         self.pending_template_params = None;
         self.write_conflict_prompt = None;
         self.pending_write_conflict_action = None;
+        self.recovery_prompt = None;
+        self.pending_recovery_prompt_action = None;
         self.find_replace_open = false;
         self.find_replace.match_count = 0;
         self.find_replace.status_message = None;
@@ -397,6 +426,7 @@ pub fn render_app_modal(
     let was_find_open = state.find_replace_open;
     let was_shell_action_open = state.shell_action.is_some();
     let was_write_conflict_open = state.write_conflict_prompt.is_some();
+    let was_recovery_prompt_open = state.recovery_prompt.is_some();
 
     let report = render_app_modal_inner(ctx, app, state, host_unsaved_close, tokens, meta, intents);
 
@@ -404,7 +434,8 @@ pub fn render_app_modal(
         || (was_unsaved_open && !state.unsaved_changes_open)
         || (was_find_open && !state.find_replace_open)
         || (was_shell_action_open && state.shell_action.is_none())
-        || (was_write_conflict_open && state.write_conflict_prompt.is_none());
+        || (was_write_conflict_open && state.write_conflict_prompt.is_none())
+        || (was_recovery_prompt_open && state.recovery_prompt.is_none());
     if closed_locally || intents_contain_modal_dismiss(intents) {
         let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
@@ -428,6 +459,11 @@ fn render_app_modal_inner(
         }
         Some(crate::ActiveModalKind::UnsavedChanges) => {
             return render_unsaved_modal(ctx, app, state, tokens, meta, intents);
+        }
+        Some(crate::ActiveModalKind::RecoveryPrompt) => {
+            if let Some(prompt) = state.recovery_prompt.as_ref() {
+                return render_recovery_prompt_modal(ctx, app, prompt, tokens, meta, intents);
+            }
         }
         Some(crate::ActiveModalKind::Preferences) => {
             return render_preferences_modal(ctx, app, state, tokens, meta, intents);

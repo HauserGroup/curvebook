@@ -4,8 +4,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use curvebook_doc::{ColumnDesignHint, ColumnProfile, DataSheet, SheetId, SubcolumnMode, TableArchetype, XColumnMode, default_column_label};
-use egui::{Align, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
-use serde_json::json;
+use egui::{Align, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
 use crate::grid_view::grid_tr;
 use crate::inspect::ZLayer;
@@ -13,144 +12,24 @@ use crate::inspect::ZLayer;
 use super::super::column_profile::{CachedSheetColumnProfiles, HEADER_PROFILE_CUE_SLOT_W_PT, HeaderProfileCueSpec, paint_header_profile_cue};
 use super::super::{FrameInspectEntryInput, UiIntent};
 use super::GridInlineEditTarget;
-use super::inline_edit::{begin_aux_inline_edit, begin_inline_edit};
+use super::inline_edit::begin_inline_edit;
 use super::mv_roles::render_mv_tier2_role_chip;
 use super::shared::{
-    AuxInlineTarget, CellTextStyle, ColHeaderSortTarget, GridDragOutcome, MultiGridCtx, MultiGridFrameState, SelectionFastLookup,
-    compute_visible_range, is_multi_click_edit, open_col_header_context_menu, paint_find_highlight, pressed_key_event_modifiers,
-    record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, render_ellipsized_text_in_layout, set_grid_focus_active,
+    CellTextStyle, ColHeaderSortTarget, GridDragOutcome, MultiGridCtx, MultiGridFrameState, SelectionFastLookup, compute_visible_range,
+    is_multi_click_edit, open_col_header_context_menu, paint_find_highlight, record_meta_if_enabled, record_meta_with_unclipped_if_enabled,
+    render_ellipsized_text, render_ellipsized_text_in_layout, set_grid_focus_active,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum FactorTitleTarget {
-    RowFactor,
+pub(super) fn is_factor_title_editing(state: &super::ColumnGridEguiState, _sheet_id: &SheetId) -> bool {
+    state.inline_edit.as_ref().is_some_and(|e| e.target == GridInlineEditTarget::RowFactorTitle)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FactorTitleEditBuffer {
-    sheet_id: SheetId,
-    target: FactorTitleTarget,
-    original: String,
-    draft: String,
-    just_focused: bool,
-    suppress_loss_once: bool,
-}
-
-pub(super) fn is_factor_title_editing(state: &super::ColumnGridEguiState, sheet_id: &SheetId) -> bool {
-    state.factor_title_edit.as_ref().is_some_and(|e| e.sheet_id == *sheet_id)
-}
-
-fn factor_te_id(ui: &Ui, sheet_id: &SheetId, widget_id: &str) -> egui::Id {
-    ui.make_persistent_id(("r10_27_factor_te", sheet_id.as_str(), widget_id))
-}
-
-fn current_row_factor_title(arch: &TableArchetype) -> Option<&str> {
+pub(super) fn current_row_factor_title(arch: &TableArchetype) -> Option<&str> {
     match arch {
         TableArchetype::Grouped(g) => Some(g.row_factor_title.as_str()),
         TableArchetype::Contingency(c) => Some(c.row_factor_title.as_str()),
         _ => None,
     }
-}
-
-fn begin_factor_title_edit(
-    ui: &Ui,
-    fstate: &mut MultiGridFrameState<'_>,
-    sheet_id: &SheetId,
-    widget_id: &str,
-    target: FactorTitleTarget,
-    current: &str,
-) {
-    fstate.state.inline_edit = None;
-    fstate.aux.aux_edit = None;
-    let buf = FactorTitleEditBuffer {
-        sheet_id: sheet_id.clone(),
-        target,
-        original: current.to_owned(),
-        draft: current.to_owned(),
-        just_focused: true,
-        suppress_loss_once: true,
-    };
-    fstate.state.factor_title_edit = Some(buf);
-    let te_id = factor_te_id(ui, sheet_id, widget_id);
-    ui.memory_mut(|m| m.request_focus(te_id));
-    ui.ctx().request_repaint();
-}
-
-fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, rect: Rect, widget_id: &str, hint: &str) {
-    let ds = mctx.ds;
-    let Some(mut edit) = fstate.state.factor_title_edit.take().filter(|e| e.sheet_id == ds.id) else {
-        return;
-    };
-    let te_id = factor_te_id(ui, &ds.id, widget_id);
-    let mut te = super::super::ui_kit::singleline_text_edit(&mut edit.draft).id(te_id).desired_width(rect.width()).margin(vec2(4.0, 2.0));
-    if !hint.is_empty() {
-        te = te.hint_text(hint);
-    }
-    let resp = super::super::ui_kit::input_border_scope(ui, mctx.tokens, |ui| ui.put(rect, te));
-    let ak_label = if !hint.is_empty() { hint.to_owned() } else { String::from("Factor title") };
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_label.clone()));
-    let will_discard = ui.ctx().will_discard();
-    if edit.just_focused {
-        resp.request_focus();
-        if !will_discard {
-            edit.just_focused = false;
-            edit.suppress_loss_once = true;
-        }
-    }
-    record_meta_if_enabled(
-        ui,
-        fstate.meta,
-        fstate.state.record_inspect_meta,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id,
-            role: "textbox",
-            label: &edit.draft,
-            command_id: Some("table.setTitles"),
-            value: Some(serde_json::Value::String(edit.draft.clone())),
-            enabled: true,
-            disabled_reason: None,
-            z_layer: ZLayer::Workspace,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
-
-    if will_discard {
-        fstate.state.factor_title_edit = Some(edit);
-        return;
-    }
-
-    let esc = ui.input(|i| i.key_pressed(Key::Escape));
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
-    let tab = pressed_key_event_modifiers(ui, Key::Tab).is_some();
-    let lost = resp.lost_focus() && !edit.suppress_loss_once;
-    edit.suppress_loss_once = false;
-
-    if esc {
-        let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape);
-        ui.memory_mut(|m| m.surrender_focus(te_id));
-        return;
-    }
-    if enter || tab || lost {
-        if enter {
-            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Enter);
-        }
-        if tab {
-            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Tab);
-            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::SHIFT, Key::Tab);
-        }
-        let trimmed = edit.draft.trim();
-        let field = match edit.target {
-            FactorTitleTarget::RowFactor => "row_factor_title",
-        };
-        if trimmed != edit.original.trim() {
-            fstate.intents.push_engine("table.setTitles", json!({ "sheet_id": ds.id.as_str(), field: trimmed }));
-        }
-        ui.memory_mut(|m| m.surrender_focus(te_id));
-        return;
-    }
-    fstate.state.factor_title_edit = Some(edit);
 }
 
 /// Tooltip design-hint tag for a [`curvebook_doc::ColumnTable`] (`AUD-13-24`).
@@ -290,11 +169,9 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
     let rt_hdr_r = Rect::from_min_max(pos2(x_mid, y1), pos2(x_end, y2));
     let row_factor = current_row_factor_title(&ds.archetype).map(str::to_owned);
     let row_factor_editable = !blocked && !ds.frozen && !geom.row_titles_collapsed && row_factor.is_some();
-    let editing_row_factor = row_factor_editable
-        && fstate.state.factor_title_edit.as_ref().is_some_and(|e| e.sheet_id == ds.id && e.target == FactorTitleTarget::RowFactor);
-    if editing_row_factor {
-        render_factor_title_editor(ui, mctx, fstate, rt_hdr_r, "grid.row_titles.band", "Row factor");
-    } else {
+    let editing_row_factor =
+        row_factor_editable && fstate.state.inline_edit.as_ref().is_some_and(|e| e.target == GridInlineEditTarget::RowFactorTitle);
+    if !editing_row_factor {
         let rt_sense = if blocked { Sense::hover() } else { Sense::click() };
         let rt_resp = ui
             .scope_builder(UiBuilder::new().id_salt("grid_corner_rt").max_rect(rt_hdr_r).accessibility_parent(mctx.a11y.header_row0_id), |ui| {
@@ -347,7 +224,7 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
             && is_multi_click_edit(&rt_resp)
             && let Some(rf) = row_factor.as_deref()
         {
-            begin_factor_title_edit(ui, fstate, &ds.id, "grid.row_titles.band", FactorTitleTarget::RowFactor, rf);
+            begin_inline_edit(ui, mctx, fstate, GridInlineEditTarget::RowFactorTitle, rf.to_owned());
         } else if !blocked && rt_resp.secondary_clicked() {
             let pos = rt_resp.interact_pointer_pos().unwrap_or_else(|| rt_resp.rect.center());
             open_col_header_context_menu(fstate, pos, ColHeaderSortTarget::RowTitle, rt_band_label);
@@ -461,7 +338,7 @@ fn render_multi_x_headers(
         let t1_raw = Rect::from_min_max(pos2(sx_x0, y1), pos2(sx_x1, y2));
         let t1_r = t1_raw.intersect(hdr_rect);
         let x_title = x_column_title(&ds.archetype, sx, mctx.locale);
-        let editing_x_title = fstate.aux.aux_edit.as_ref().is_some_and(|(t, _, _)| *t == AuxInlineTarget::XTitle { subcol: sx });
+        let editing_x_title = fstate.state.inline_edit.as_ref().is_some_and(|e| e.target == GridInlineEditTarget::XTitle { subcol: sx });
         if t1_r.width() > 2.0 && !editing_x_title {
             let wid = format!("grid.x_title.{sx}");
             let x_title_editable = !blocked && !ds.frozen && sx == 0;
@@ -544,7 +421,7 @@ fn render_multi_x_headers(
             );
             if !drag_outcome.suppress_click_this_frame && resp.clicked() {
                 if x_title_editable {
-                    begin_aux_inline_edit(hdr_ui, mctx, fstate, AuxInlineTarget::XTitle { subcol: sx }, x_title);
+                    begin_inline_edit(hdr_ui, mctx, fstate, GridInlineEditTarget::XTitle { subcol: sx }, x_title);
                 } else if !drag_outcome.press_selected_x && !blocked && geom.row_count > 0 {
                     fstate.aux.selected_x_anchor = Some((0, sx));
                     fstate.aux.selected_x_cell = Some((geom.row_count - 1, sx));
@@ -874,7 +751,7 @@ fn render_subcolumn_tier2_cells(
         if t2_r.width() <= 2.0 {
             continue;
         }
-        let editing_sub = fstate.aux.aux_edit.as_ref().is_some_and(|(t, _, _)| *t == AuxInlineTarget::SubcolumnTitle { col, subcol });
+        let editing_sub = fstate.state.inline_edit.as_ref().is_some_and(|e| e.target == GridInlineEditTarget::SubcolumnTitle { col, subcol });
         if editing_sub {
             continue;
         }
@@ -962,7 +839,7 @@ fn render_subcolumn_tier2_cells(
         );
         if !drag_outcome.suppress_click_this_frame && sresp.clicked() {
             if sub_editable {
-                begin_aux_inline_edit(hdr_ui, mctx, fstate, AuxInlineTarget::SubcolumnTitle { col, subcol }, sub_lbl);
+                begin_inline_edit(hdr_ui, mctx, fstate, GridInlineEditTarget::SubcolumnTitle { col, subcol }, sub_lbl);
             } else if !drag_outcome.press_selected_data && !blocked && geom.row_count > 0 {
                 fstate.aux.clear_x_selection();
                 fstate

@@ -627,3 +627,148 @@ fn device_loss_close_bypass_checks_all_windows_before_closing_root_viewport() ->
     assert!(app.runtime_mut().window(win_b).is_ok(), "CB-1368: dirty window B must remain open");
     Ok(())
 }
+
+fn seed_separate_instance_kept_work(
+    rec_root: &std::path::Path,
+    vp: ViewportMetrics,
+) -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let sep_cfg = DesktopHostConfig { recovery_root: Some(rec_root.to_path_buf()), new_instance: true, ..DesktopHostConfig::default() };
+    let mut sep_rt = DesktopHostRuntime::new(sep_cfg);
+    let w_a = sep_rt.open_window(None, vp)?;
+    let w_b = sep_rt.open_window(None, vp)?;
+    let w_c = sep_rt.open_window(None, vp)?;
+    let w_clean = sep_rt.open_window(None, vp)?;
+    let dir_a = sep_rt.window(w_a)?.recovery_dir().ok_or("missing dir_a")?.to_path_buf();
+    let dir_b = sep_rt.window(w_b)?.recovery_dir().ok_or("missing dir_b")?.to_path_buf();
+    let dir_c = sep_rt.window(w_c)?.recovery_dir().ok_or("missing dir_c")?.to_path_buf();
+    let dir_clean = sep_rt.window(w_clean)?.recovery_dir().ok_or("missing dir_clean")?.to_path_buf();
+
+    for (wid, title, sheet_id, sheet_title) in
+        [(w_a, "Assay Alpha", "kept-a", "Alpha Data"), (w_b, "Assay Beta", "kept-b", "Beta Data"), (w_c, "Assay Gamma", "kept-c", "Gamma Data")]
+    {
+        sep_rt.window_mut(wid)?.execute_and_journal("project.new", json!({ "title": title }))?;
+        sep_rt.window_mut(wid)?.execute_and_journal("sheet.createData", json!({ "sheet_id": sheet_id, "title": sheet_title }))?;
+    }
+    sep_rt.close_all_force()?;
+
+    assert!(!dir_clean.exists(), "clean isolated window leaves nothing behind");
+    for d in [&dir_a, &dir_b, &dir_c] {
+        assert!(d.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "unsaved isolated window must stay on disk: {}", d.display());
+    }
+    Ok((dir_a, dir_b, dir_c))
+}
+
+#[test]
+fn issue_647_forced_exit_liveness_guards_never_offer_or_touch_live_peers() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook::desktop_host::scan_kept_recovery_work_with;
+
+    let dir = TempDirGuard::new("cb-issue-647-live-peer-guards")?;
+    let rec_root = dir.child("recovery");
+    std::fs::create_dir_all(&rec_root)?;
+    let vp = ViewportMetrics::new(1120.0, 720.0, 1.0);
+    let (dir_a, _dir_b, _dir_c) = seed_separate_instance_kept_work(&rec_root, vp)?;
+
+    // A live separate instance with an active lock must NEVER be offered or collided with.
+    let sep_cfg = DesktopHostConfig { recovery_root: Some(rec_root.clone()), new_instance: true, ..DesktopHostConfig::default() };
+    let mut live_rt = DesktopHostRuntime::new(sep_cfg);
+    let live_win = live_rt.open_window(None, vp)?;
+    let live_dir = live_rt.window(live_win)?.recovery_dir().ok_or("missing live_dir")?.to_path_buf();
+    live_rt.window_mut(live_win)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "live-s", "title": "Live" }))?;
+    assert_ne!(live_dir, dir_a, "new isolated window must not collide with left-behind snapshot dir");
+
+    // A lockless snapshot whose owning PID is still alive must NEVER be offered or deleted.
+    let live_pid_dir = rec_root.join("instance-88888-win-1");
+    std::fs::create_dir_all(&live_pid_dir)?;
+    std::fs::copy(dir_a.join(curvebook_format::SNAPSHOT_FILE_NAME), live_pid_dir.join(curvebook_format::SNAPSHOT_FILE_NAME))?;
+    let now_ms = curvebook::desktop_host::current_epoch_ms();
+    let scan_while_alive = scan_kept_recovery_work_with(&rec_root, &[], now_ms, std::process::id(), &|pid| Some(pid == 88_888));
+    assert!(!scan_while_alive.iter().any(|e| e.dir == live_pid_dir), "must not offer left-behind work while owning PID is still alive");
+    assert!(!scan_while_alive.iter().any(|e| e.dir == live_dir), "must not offer work from a live instance holding an active lease");
+    assert!(live_pid_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "must never auto-delete live peer snapshot");
+
+    let scan_after_exit = scan_kept_recovery_work_with(&rec_root, &[], now_ms, std::process::id(), &|_| Some(false));
+    assert!(scan_after_exit.iter().any(|e| e.dir == live_pid_dir), "once owning PID is closed and lockless, snapshot is eligible to be offered");
+
+    live_rt.close_all_force()?;
+    Ok(())
+}
+
+#[test]
+fn issue_647_forced_exit_separate_instance_offered_at_next_launch() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_ui_egui::ActiveModalKind;
+    use curvebook_ui_egui::egui_shell::inspect_bridge::{HybridCoexistenceArbiter, HybridModalSurface};
+
+    let dir = TempDirGuard::new("cb-issue-647-kept-recovery")?;
+    let rec_root = dir.child("recovery");
+    std::fs::create_dir_all(&rec_root)?;
+    let vp = ViewportMetrics::new(1120.0, 720.0, 1.0);
+    let (dir_a, dir_b, dir_c) = seed_separate_instance_kept_work(&rec_root, vp)?;
+
+    let corrupt_dir = rec_root.join("instance-77777-win-1");
+    std::fs::create_dir_all(&corrupt_dir)?;
+    std::fs::write(corrupt_dir.join(curvebook_format::SNAPSHOT_FILE_NAME), b"corrupt-bytes")?;
+
+    let now_ms = curvebook::desktop_host::current_epoch_ms();
+    let mut next_rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(rec_root.clone()), ..DesktopHostConfig::default() });
+    let w1 = next_rt.open_window(None, vp)?;
+    let offered = next_rt.scan_and_offer_kept_recovery_work_with(w1, now_ms, std::process::id(), &|_| Some(false));
+    assert_eq!(offered.len(), 4, "expected 3 valid left-behind items + 1 unreadable item");
+    assert_eq!(next_rt.window(w1)?.app().active_modal_kind(), Some(ActiveModalKind::RecoveryPrompt));
+    let decision = HybridCoexistenceArbiter::evaluate(next_rt.window(w1)?.app(), false);
+    assert_eq!(decision.modal_surface, HybridModalSurface::EguiAppModal);
+    assert!(decision.modal_backdrop_active);
+
+    let idx_of = |app: &curvebook_ui_egui::UiApp, target_dir: &std::path::Path| -> Result<usize, Box<dyn std::error::Error>> {
+        let target_id = target_dir.file_name().and_then(|n| n.to_str()).ok_or("missing dir name")?;
+        let prompt = app.egui_views.app_modals.recovery_prompt.as_ref().ok_or("missing recovery prompt")?;
+        prompt.items.iter().position(|it| it.id == target_id).ok_or_else(|| format!("missing item `{target_id}`").into())
+    };
+
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(next_rt, w1, None), egui::vec2(1120.0, 720.0));
+    h.settle(2);
+    assert!(h.app.inspect_meta().find_by_widget_id("dialog.recovery_prompt").is_some(), "recovery prompt modal must render");
+
+    let corrupt_idx = idx_of(h.ui_app(w1)?, &corrupt_dir)?;
+    let corrupt_restore =
+        h.app.inspect_meta().find_by_widget_id(&format!("recovery_prompt.restore.{corrupt_idx}")).ok_or("missing unreadable restore button")?;
+    assert!(!corrupt_restore.enabled && corrupt_restore.disabled_reason.is_some(), "disabled Restore button must state why (I5.9)");
+    assert!(corrupt_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "unreadable snapshot must never be auto-deleted");
+
+    // Discard unreadable item and Assay Beta individually; Alpha & Gamma remain untouched.
+    h.click_widget(&format!("recovery_prompt.discard.{corrupt_idx}"))?;
+    h.settle(2);
+    assert!(!corrupt_dir.exists(), "explicit Discard must remove unreadable snapshot dir");
+
+    let beta_idx = idx_of(h.ui_app(w1)?, &dir_b)?;
+    h.click_widget(&format!("recovery_prompt.discard.{beta_idx}"))?;
+    h.settle(2);
+    assert!(!dir_b.exists(), "explicit Discard must remove Assay Beta dir");
+    assert!(dir_a.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file() && dir_c.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file());
+
+    // Restore Assay Alpha into a new unsaved window; Gamma stays untouched on disk.
+    let alpha_idx = idx_of(h.ui_app(w1)?, &dir_a)?;
+    h.click_widget(&format!("recovery_prompt.restore.{alpha_idx}"))?;
+    h.settle(2);
+    let restored_id = h.app.runtime().focused_window_id().ok_or("missing restored window")?;
+    assert_ne!(restored_id, w1, "Restore must open left-behind item in a new window");
+    assert!(h.ui_app(restored_id)?.document().data_sheet(&SheetId::new("kept-a")).is_some());
+    assert!(h.app.runtime().window(restored_id)?.has_unsaved_changes(), "restored unsaved workspace must prompt to save on close");
+    assert!(dir_c.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "restoring Alpha must leave Gamma untouched on disk");
+
+    // Switch back to w1 and click Decide Later -> modal closes, Gamma remains for the next launch.
+    let _ = h.app.runtime_mut().focus_window(w1)?;
+    h.settle(2);
+    assert_eq!(h.ui_app(w1)?.egui_views.app_modals.recovery_prompt.as_ref().map(|p| p.items.len()), Some(1));
+    h.click_widget("recovery_prompt.close")?;
+    h.settle(2);
+    assert!(h.ui_app(w1)?.egui_views.app_modals.recovery_prompt.is_none());
+    assert!(dir_c.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "Decide Later must never delete remaining left-behind items");
+
+    h.app.runtime_mut().close_all_force()?;
+    let mut relaunch_rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(rec_root), ..DesktopHostConfig::default() });
+    let w_re = relaunch_rt.open_window(None, vp)?;
+    let relaunch_offered = relaunch_rt.scan_and_offer_kept_recovery_work(w_re, now_ms);
+    assert!(relaunch_offered.iter().any(|e| e.dir == dir_c), "Decide Later item Gamma must still be offered on next launch");
+    relaunch_rt.close_all_force()?;
+    Ok(())
+}

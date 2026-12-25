@@ -101,6 +101,7 @@ pub struct DesktopHostRuntime {
     pub(super) allow_live_os_print_dialog: bool,
     pub(super) concurrent_lease_scan_cache: Option<CachedConcurrentLeaseScan>,
     pub(super) concurrent_lease_scan_count: u64,
+    pub(super) kept_recovery_work: Vec<super::kept_recovery::KeptRecoveryWorkEntry>,
 }
 
 impl DesktopHostRuntime {
@@ -130,6 +131,7 @@ impl DesktopHostRuntime {
             allow_live_os_print_dialog: false,
             concurrent_lease_scan_cache: None,
             concurrent_lease_scan_count: 0,
+            kept_recovery_work: Vec::new(),
         }
     }
 

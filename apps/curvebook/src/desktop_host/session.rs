@@ -1048,12 +1048,17 @@ impl DesktopWindowSession {
     pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
         let is_clean = !self.has_unsaved_changes();
         if let Some(journal) = self.recovery_journal.take() {
+            let owner_id = journal.lease().owner_id.clone();
+            if !is_clean && let Some(dir) = self.recovery_dir.as_deref() {
+                super::kept_recovery::write_kept_recovery_metadata_best_effort(dir, &owner_id, self.app.session());
+            }
             let _backend = self
                 .app
                 .session_mut()
                 .close_journal_cleanly(journal)
                 .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
             if is_clean && let Some(dir) = self.recovery_dir.as_deref() {
+                super::kept_recovery::remove_kept_recovery_metadata_best_effort(dir);
                 cleanup_isolated_instance_dir_best_effort(dir);
             }
         }
@@ -1100,6 +1105,7 @@ impl DesktopWindowSession {
                 {
                     let _ = std::fs::remove_file(&snap_path);
                 }
+                super::kept_recovery::remove_kept_recovery_metadata_best_effort(dir);
             }
             backend
                 .release_lease(&owner_id)

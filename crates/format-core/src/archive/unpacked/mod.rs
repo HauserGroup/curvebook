@@ -18,7 +18,7 @@ use crate::zip::sanitize_zip_path;
 pub(in crate::archive) use self::plan::{ExistingEntryState, PriorSnapshot, inspect_existing_unpacked_entry};
 use self::plan::{
     commit_staged_unpacked_entries_with_rollback, inspect_prior_unpacked_state, plan_unpacked_writes, prune_stale_unpacked_files,
-    stage_planned_unpacked_entries, stage_rel_for_entry, sync_unpacked_target_dirs,
+    stage_planned_unpacked_entries, stage_rel_for_entry, sync_unpacked_target_dirs_warnings,
 };
 use self::tx::{
     PendingUnpackedTx, begin_unpacked_delta_tx, check_snapshot_project_dir, ensure_existing_unpacked_not_newer, inspect_pending_tx_state,
@@ -309,12 +309,16 @@ where
     }
 
     prune_stale_unpacked_files(root, &prior_state.prior_tracked_paths, &expected_paths)?;
-    sync_unpacked_target_dirs(root)?;
-    tx_guard.finish()?;
-    let warnings = match root.sync_all() {
-        Ok(()) => Vec::new(),
-        Err(err) => vec![format!("The project was saved, but the folder could not be flushed to disk: {err}")],
-    };
+    let mut warnings = sync_unpacked_target_dirs_warnings(root);
+    let root_flush_already_warned = warnings.iter().any(|w| w.contains("the folder could not be flushed to disk"));
+    if let Err(err) = tx_guard.finish() {
+        warnings.push(format!("The project was saved, but temporary transaction files could not be removed: {err}"));
+    }
+    if let Err(err) = root.sync_all()
+        && !root_flush_already_warned
+    {
+        warnings.push(format!("The project was saved, but the folder could not be flushed to disk: {err}"));
+    }
     Ok(saved_unpacked_outcome(root, project_bytes, capture_fingerprint, warnings))
 }
 

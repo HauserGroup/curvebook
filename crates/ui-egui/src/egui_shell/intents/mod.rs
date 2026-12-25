@@ -536,6 +536,9 @@ pub enum UiIntent {
     ResolveWriteConflict {
         action: app_modals::WriteConflictAction,
     },
+    ResolveRecoveryPrompt {
+        action: app_modals::RecoveryPromptAction,
+    },
     OpenFindReplace {
         initial_query: Option<String>,
     },
@@ -1158,6 +1161,7 @@ impl UiIntent {
             | Self::ResetShortcutBinding { .. }
             | Self::UpdatePreferencesDraft(_)
             | Self::ResolveWriteConflict { .. }
+            | Self::ResolveRecoveryPrompt { .. }
             | Self::OpenFindReplace { .. }
             | Self::CloseFindReplace
             | Self::CloseShellActionModal

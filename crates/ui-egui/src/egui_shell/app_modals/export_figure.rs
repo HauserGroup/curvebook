@@ -717,6 +717,7 @@ fn render_export_dimensions_section(
         .section_title_with_tooltip(tr(locale, "export.section.dimensions_resolution"), tr(locale, "tooltip.app.export.dimensions"));
     ui.add_space(tokens.metrics.space_xs);
     settings_card(ui, tokens, None, |ui| {
+        let aspect_ratio = ef.target_aspect_ratio(app.document(), sheet_id);
         // DPI (only active for Raster PNG/TIFF; conditionally disabled for pure Vector).
         let dpi_cfg = ScrubUnitFieldConfig {
             step_per_pt: 2.0,
@@ -729,18 +730,11 @@ fn render_export_dimensions_section(
         let dpi_out = render_scrub_unit_field(ui, f64::from(ef.dpi), &mut state.export_dpi_spinner, dpi_cfg, tokens, meta);
         if let Some(dpi) = dpi_out.committed_value {
             let mut next = ef.clone();
-            let old_dpi = f64::from(ef.dpi.max(72));
             let new_dpi = dpi.clamp_or_lo(72.0, 2400.0).round() as u16;
-            if ef.unit != "px" && new_dpi != ef.dpi {
-                let scale = f64::from(new_dpi) / old_dpi;
-                next.width_px = (f64::from(ef.width_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
-                next.height_px = (f64::from(ef.height_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
-            }
-            next.dpi = new_dpi;
+            next.set_dpi_rescaling_physical(new_dpi, aspect_ratio);
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
 
-        let aspect_ratio = ef.target_aspect_ratio(app.document(), sheet_id);
         let dim_disabled_reason = is_vector.then_some("Vector formats (PDF/SVG/EMF) use sheet geometry instead of pixel dimensions");
         ui.add_space(tokens.metrics.space_xs);
         // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
@@ -812,8 +806,8 @@ fn render_export_dimensions_section(
                                 },
                             ) {
                                 let mut next = ef.clone();
-                                let w_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
-                                next.set_width_preserving_aspect(w_px, aspect_ratio);
+                                let raw_w_px = (mm / 25.4) * f64::from(ef.dpi.max(72));
+                                next.set_width_f64_preserving_aspect(raw_w_px, aspect_ratio);
                                 intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                             }
                         }
@@ -843,7 +837,7 @@ fn render_export_dimensions_section(
         let (w_display, h_display, dim_max) = match ef.unit.as_str() {
             "mm" => ((f64::from(ef.width_px) / dpi_f) * 25.4, (f64::from(ef.height_px) / dpi_f) * 25.4, 1000.0),
             "in" => (f64::from(ef.width_px) / dpi_f, f64::from(ef.height_px) / dpi_f, 40.0),
-            _ => (f64::from(ef.width_px), f64::from(ef.height_px), 9600.0),
+            _ => (f64::from(ef.width_px), f64::from(ef.height_px), 50_000.0),
         };
         let w_cfg = ScrubUnitFieldConfig {
             step_per_pt: 2.0,
@@ -861,7 +855,7 @@ fn render_export_dimensions_section(
                 "in" => val * dpi_f,
                 _ => val,
             };
-            next.set_width_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
+            next.set_width_f64_preserving_aspect(px, aspect_ratio);
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
 
@@ -882,8 +876,22 @@ fn render_export_dimensions_section(
                 "in" => val * dpi_f,
                 _ => val,
             };
-            next.set_height_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
+            next.set_height_f64_preserving_aspect(px, aspect_ratio);
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+        }
+
+        if !is_vector && let Some(note) = ef.dimension_clamp_note.as_deref() {
+            ui.add_space(tokens.metrics.space_xs);
+            let note_resp = egui::Frame::NONE
+                .fill(tokens.warning_bg)
+                .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning))
+                .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(note).small().color(tokens.text_primary)).wrap()))
+                .inner;
+            let note_a11y = note.to_owned();
+            note_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, note_a11y.clone()));
+            FormCtx::modal(ui, tokens, meta).record_modal(&note_resp, "export.dimensions.clamp_note", "status", note, Some(note.to_owned()), true);
         }
     });
 }
@@ -1083,96 +1091,5 @@ fn render_export_appearance_and_defaults_section(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn export_preflight_surfaces_raster_shrink_warnings_before_export() {
-        let mut app = UiApp::new();
-        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
-            .expect("create data");
-        app.execute_command("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "ds-1", "title": "G1" })).expect("create graph");
-        let gs_id = app.document().graph_sheets.first().expect("created graph").id.clone();
-        let ctx = Context::default();
-        let issues = collect_export_preflight_issues(&ctx, &app, &[(gs_id, (120, 80))], false, 600);
-        assert!(!issues.is_empty(), "expected preflight warnings for tiny high-DPI raster export");
-    }
-
-    #[test]
-    fn cb_1865_batch_export_computes_per_sheet_pixel_dimensions() {
-        let mut app = UiApp::new();
-        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
-            .expect("create data");
-        app.execute_command("graph.create", json!({ "sheet_id": "g-wide", "data_sheet_id": "ds-1", "title": "Wide" })).expect("wide");
-        app.execute_command("graph.create", json!({ "sheet_id": "g-sq", "data_sheet_id": "ds-1", "title": "Square" })).expect("sq");
-        app.execute_command("graph.setSpec", json!({ "sheet_id": "g-wide", "spec": { "canvas_size_pt": { "width": 432.0, "height": 288.0 } } }))
-            .expect("6x4 in");
-        app.execute_command("graph.setSpec", json!({ "sheet_id": "g-sq", "spec": { "canvas_size_pt": { "width": 288.0, "height": 288.0 } } }))
-            .expect("4x4 in");
-        let wide_id = SheetId::new("g-wide");
-        let sq_id = SheetId::new("g-sq");
-        app.canvas_dialogs.export_figure.format = ExportFigureFormat::Png;
-        app.canvas_dialogs.export_figure.dpi = 300;
-        app.canvas_dialogs.export_figure.width_px = 1800;
-        app.canvas_dialogs.export_figure.height_px = 1200;
-
-        let cmds = build_export_figure_commands(&app, &wide_id, true, &[wide_id.clone(), sq_id.clone()]);
-        assert_eq!(cmds.len(), 2);
-        assert_eq!(
-            (cmds[0].1["sheet_id"].as_str(), cmds[0].1["width_px"].as_u64(), cmds[0].1["height_px"].as_u64()),
-            (Some("g-wide"), Some(1800), Some(1200))
-        );
-        assert_eq!(
-            (cmds[1].1["sheet_id"].as_str(), cmds[1].1["width_px"].as_u64(), cmds[1].1["height_px"].as_u64()),
-            (Some("g-sq"), Some(1200), Some(1200))
-        );
-    }
-
-    fn two_graph_export_app(second_size_pt: (f64, f64)) -> (UiApp, [SheetId; 2]) {
-        let mut app = UiApp::new();
-        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
-            .expect("create data");
-        for (id, (w, h)) in [("g-a", (432.0, 288.0)), ("g-b", second_size_pt)] {
-            app.execute_command("graph.create", json!({ "sheet_id": id, "data_sheet_id": "ds-1", "title": id })).expect("graph");
-            app.execute_command("graph.setSpec", json!({ "sheet_id": id, "spec": { "canvas_size_pt": { "width": w, "height": h } } })).expect("size");
-        }
-        let ids = [SheetId::new("g-a"), SheetId::new("g-b")];
-        let doc = app.document().clone();
-        app.canvas_dialogs.export_figure.format = ExportFigureFormat::Png;
-        app.canvas_dialogs.open_export_figure_for_doc(&doc, &ids[0]);
-        (app, ids)
-    }
-
-    fn batch_sizes(app: &UiApp, ids: &[SheetId; 2]) -> Vec<(u64, u64)> {
-        build_export_figure_commands(app, &ids[0], true, ids)
-            .iter()
-            .map(|(_, p)| (p["width_px"].as_u64().expect("width"), p["height_px"].as_u64().expect("height")))
-            .collect()
-    }
-
-    #[test]
-    fn batch_raster_export_honours_chosen_width_and_keeps_each_aspect() {
-        let (mut app, ids) = two_graph_export_app((288.0, 288.0));
-        // 85 mm at 300 DPI.
-        app.canvas_dialogs.export_figure.set_width_preserving_aspect(1004, 1.5);
-        assert_eq!(batch_sizes(&app, &ids), vec![(1004, 669), (1004, 1004)]);
-
-        app.canvas_dialogs.export_figure.lock_aspect_ratio = false;
-        app.canvas_dialogs.export_figure.set_height_preserving_aspect(700, 1.5);
-        assert_eq!(batch_sizes(&app, &ids), vec![(1004, 700), (1004, 700)]);
-    }
-
-    #[test]
-    fn batch_raster_export_applies_a_chosen_width_equal_to_the_active_sheet_width() {
-        let (mut app, ids) = two_graph_export_app((288.0, 288.0));
-        app.canvas_dialogs.export_figure.set_width_preserving_aspect(1800, 1.5);
-        assert_eq!(batch_sizes(&app, &ids), vec![(1800, 1200), (1800, 1800)]);
-    }
-
-    #[test]
-    fn batch_raster_export_keeps_aspect_when_a_tall_sheet_hits_the_pixel_limit() {
-        let (mut app, ids) = two_graph_export_app((100.0, 1000.0));
-        app.canvas_dialogs.export_figure.set_width_preserving_aspect(1800, 1.5);
-        assert_eq!(batch_sizes(&app, &ids), vec![(1800, 1200), (960, 9600)]);
-    }
-}
+#[path = "export_figure_tests.rs"]
+mod tests;

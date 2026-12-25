@@ -263,6 +263,23 @@ pub(super) fn sync_unpacked_target_dirs(root: &ConfinedDir) -> Result<(), Format
     root.sync_all().map_err(FormatError::from)
 }
 
+pub(super) fn sync_unpacked_target_dirs_warnings(root: &ConfinedDir) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for subdir in [SHEETS_DIR, ASSETS_DIR] {
+        if let Ok(Some(meta)) = root.symlink_metadata_if_exists(Path::new(subdir))
+            && !meta.is_symlink
+            && meta.is_dir
+            && let Err(err) = root.open_dir(Path::new(subdir)).and_then(|sub| sub.sync_all())
+        {
+            warnings.push(format!("The project was saved, but the `{subdir}` folder could not be flushed to disk: {err}"));
+        }
+    }
+    if let Err(err) = root.sync_all() {
+        warnings.push(format!("The project was saved, but the folder could not be flushed to disk: {err}"));
+    }
+    warnings
+}
+
 pub(in crate::archive) enum PriorSnapshot {
     Existed(Vec<u8>),
     DidNotExist,

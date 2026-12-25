@@ -288,12 +288,55 @@ pub fn sync_dir(dir: &Path) -> Result<(), PlatformError> {
 }
 
 pub(crate) fn check_dir_sync_result(dir: &Path, result: std::io::Result<()>) -> Result<(), PlatformError> {
+    #[cfg(any(test, feature = "test-support"))]
+    let result = if let Some(injected) = take_injected_dir_sync_error(dir) { Err(injected) } else { result };
     match result {
         Ok(()) => Ok(()),
         Err(err) if is_ignorable_dir_sync_error(&err) => Ok(()),
         Err(err) => Err(io_err(&format!("sync directory `{}`", dir.display()), &err)),
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+mod dir_sync_fault {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    use super::paths_refer_to_same_file;
+
+    thread_local! {
+        static DIR_SYNC_FAULT: RefCell<Option<(PathBuf, std::io::ErrorKind)>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn take_injected_dir_sync_error(dir: &Path) -> Option<std::io::Error> {
+        DIR_SYNC_FAULT.with(|slot| {
+            let guard = slot.borrow();
+            let (target, kind) = guard.as_ref()?;
+            paths_refer_to_same_file(dir, target).then(|| std::io::Error::new(*kind, "injected directory sync failure"))
+        })
+    }
+
+    struct ResetFault(Option<(PathBuf, std::io::ErrorKind)>);
+    impl Drop for ResetFault {
+        fn drop(&mut self) {
+            DIR_SYNC_FAULT.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+
+    /// Run `f` while injecting `kind` whenever directory `fsync` runs on `target_dir` on this thread.
+    pub fn with_dir_sync_error_for_test<T>(target_dir: &Path, kind: std::io::ErrorKind, f: impl FnOnce() -> T) -> T {
+        let prev = DIR_SYNC_FAULT.with(|slot| slot.borrow_mut().replace((target_dir.to_path_buf(), kind)));
+        let _reset = ResetFault(prev);
+        f()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+use dir_sync_fault::take_injected_dir_sync_error;
+#[cfg(any(test, feature = "test-support"))]
+pub use dir_sync_fault::with_dir_sync_error_for_test;
 
 fn is_ignorable_dir_sync_error(err: &std::io::Error) -> bool {
     if matches!(err.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported | ErrorKind::PermissionDenied | ErrorKind::IsADirectory) {

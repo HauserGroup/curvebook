@@ -5,6 +5,8 @@
 //! - McCullagh, P., & Nelder, J. A. (1989). *Generalized Linear Models* (2nd ed.). Chapman & Hall.
 //! - Correia, S., Guimarães, P., & Zylkin, T. (2019). Verifying the existence of maximum likelihood
 //!   estimates for generalized linear models. arXiv:1903.01633.
+//! - Rockafellar, R. T. (1970). *Convex Analysis* (Corollary 22.3.1, Stiemke's theorem). Princeton
+//!   University Press.
 
 use curvebook_doc::{GlmDispersionMode, RegressionCiMethod};
 use curvebook_math::ConfidenceLevel;
@@ -72,17 +74,222 @@ pub(super) struct CountGlmIrlsConfig {
     pub(super) check_separation: bool,
 }
 
-/// True when the rows with a positive count alone have full column rank. Log-link separation needs a
-/// direction that leaves all those rows unchanged, so the maximum then exists (Correia et al. 2019).
-fn positive_counts_identify_model(z_mat: &DenseMatrix, y_counts: &[f64]) -> Result<bool, StatsError> {
+/// Check whether direction `d` (or `-d`) separates the unit rows of `a_hat` into a half-space
+/// (`a_hat * d <= 0` with at least one strict inequality), certifying log-link separation.
+fn is_cone_separating(a_hat: &[Vec<f64>], d: &[f64]) -> bool {
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for row in a_hat {
+        let mut dot = 0.0_f64;
+        for (&a, &dj) in row.iter().zip(d.iter()) {
+            dot += a * dj;
+        }
+        if !dot.is_finite() {
+            return false;
+        }
+        min_v = min_v.min(dot);
+        max_v = max_v.max(dot);
+    }
+    let max_abs = min_v.abs().max(max_v.abs());
+    if !max_abs.is_finite() || max_abs <= 1.0e-12 {
+        return false;
+    }
+    let tol = 1.0e-10 * max_abs;
+    (max_v <= tol && min_v < -tol) || (min_v >= -tol && max_v > tol)
+}
+
+/// Exact necessary-and-sufficient log-link separation check (Correia, Guimarães & Zylkin 2019,
+/// Theorem 1; Rockafellar 1970, Corollary 22.3.1).
+///
+/// For a full-rank design matrix `z_mat`, the Poisson log-linear MLE fails to exist iff there
+/// exists a nonzero `gamma` with `X_+ gamma = 0` and `X_0 gamma <= 0` (not all zero). Projecting
+/// `X_0` onto an orthonormal basis `N` of `ker(X_+)` yields `A = X_0 N`; by Stiemke's theorem, no
+/// separating `c != 0` with `A c <= 0` exists iff `0` lies in the strict interior of `cone(A^T)`.
+fn poisson_has_separation(z_mat: &DenseMatrix, y_counts: &[f64]) -> Result<bool, StatsError> {
     let p = z_mat.ncols();
-    let rows: Vec<f64> =
-        z_mat.as_slice().chunks_exact(p.max(1)).zip(y_counts).filter(|&(_, &y)| y > 0.0).flat_map(|(row, _)| row.iter().copied()).collect();
-    let n_positive = rows.len() / p.max(1);
-    if n_positive < p {
+    if p == 0 {
         return Ok(false);
     }
-    Ok(svd(&DenseMatrix::from_row_major(n_positive, p, rows)?)?.rank() == p)
+    let mut pos_rows = Vec::new();
+    let mut zero_indices = Vec::new();
+    for (r, (row, &y)) in z_mat.as_slice().chunks_exact(p).zip(y_counts).enumerate() {
+        if y > 0.0 {
+            pos_rows.extend_from_slice(row);
+        } else {
+            zero_indices.push(r);
+        }
+    }
+    if zero_indices.is_empty() {
+        return Ok(false);
+    }
+    let n_pos = pos_rows.len() / p;
+    if n_pos == 0 {
+        return Ok(true);
+    }
+    // Pad with zero rows when `n_pos < p` so thin SVD produces a full `p x p` orthogonal `V`.
+    let padded_rows = n_pos.max(p);
+    if padded_rows > n_pos {
+        pos_rows.resize(padded_rows * p, 0.0);
+    }
+    let svd_pos = svd(&DenseMatrix::from_row_major(padded_rows, p, pos_rows)?)?;
+    let r_pos = svd_pos.rank();
+    if r_pos >= p {
+        return Ok(false);
+    }
+
+    let k = p - r_pos;
+    // Project zero-count rows onto `N = V[:, r_pos..p]` and normalize each nonzero row to unit length.
+    let mut raw_a: Vec<Vec<f64>> = Vec::with_capacity(zero_indices.len());
+    let mut max_norm = 0.0_f64;
+    for &r in &zero_indices {
+        let mut proj = vec![0.0_f64; k];
+        for (j, slot) in proj.iter_mut().enumerate() {
+            let mut sum = NeumaierSum::new();
+            for c in 0..p {
+                sum.add(z_mat.get(r, c).unwrap_or(0.0) * svd_pos.v.get(c, r_pos + j).unwrap_or(0.0));
+            }
+            *slot = sum.total();
+        }
+        let norm = proj.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if norm.is_finite() && norm > max_norm {
+            max_norm = norm;
+        }
+        raw_a.push(proj);
+    }
+    if !max_norm.is_finite() || max_norm <= 0.0 {
+        return Ok(false);
+    }
+    let norm_floor = 1.0e-12 * max_norm;
+    let mut a_hat: Vec<Vec<f64>> = Vec::with_capacity(raw_a.len());
+    for mut row in raw_a {
+        let norm = row.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if norm > norm_floor {
+            for v in &mut row {
+                *v /= norm;
+            }
+            a_hat.push(row);
+        }
+    }
+    if a_hat.is_empty() {
+        return Ok(false);
+    }
+
+    // 1D nullspace: `A c <= 0` has a nonzero solution iff all nonzero projections share one sign.
+    if k == 1 {
+        let has_pos = a_hat.iter().any(|row| row[0] > 0.0);
+        let has_neg = a_hat.iter().any(|row| row[0] < 0.0);
+        return Ok(!(has_pos && has_neg));
+    }
+
+    // General k >= 2: minimize `g(c) = ln(sum_i exp(a_hat_i . c))` via damped Newton's method.
+    // Whenever `sqrt(m) * ||grad g(c)||_2 < 0.5 * min(p_i) * sigma_min(A_hat)`, Stiemke's theorem
+    // certifies that no unit vector `u` can satisfy `A_hat u <= 0`.
+    let m = a_hat.len();
+    let flat_a: Vec<f64> = a_hat.iter().flat_map(|row| row.iter().copied()).collect();
+    let svd_a = svd(&DenseMatrix::from_row_major(m, k, flat_a)?)?;
+    let sigma_min = svd_a.singular_values.last().copied().unwrap_or(0.0);
+    if !sigma_min.is_finite() || sigma_min <= 1.0e-12 {
+        return Ok(true);
+    }
+
+    let eval_lse = |c: &[f64]| -> Option<(f64, Vec<f64>)> {
+        let mut dots = Vec::with_capacity(m);
+        let mut max_dot = f64::NEG_INFINITY;
+        for row in &a_hat {
+            let dot: f64 = row.iter().zip(c.iter()).map(|(&a, &cj)| a * cj).sum();
+            if !dot.is_finite() {
+                return None;
+            }
+            max_dot = max_dot.max(dot);
+            dots.push(dot);
+        }
+        let mut w_sum = 0.0_f64;
+        let mut probs = Vec::with_capacity(m);
+        for &d in &dots {
+            let w = (d - max_dot).exp();
+            w_sum += w;
+            probs.push(w);
+        }
+        if !w_sum.is_finite() || w_sum <= 0.0 {
+            return None;
+        }
+        for p_i in &mut probs {
+            *p_i /= w_sum;
+        }
+        Some((max_dot + w_sum.ln(), probs))
+    };
+
+    let mut c = vec![0.0_f64; k];
+    let Some((mut g_curr, mut probs)) = eval_lse(&c) else {
+        return Ok(true);
+    };
+    let sqrt_m = (m as f64).sqrt();
+    for _ in 0..80 {
+        let mut grad = vec![0.0_f64; k];
+        let mut p_min = f64::INFINITY;
+        for (row, &pi) in a_hat.iter().zip(probs.iter()) {
+            p_min = p_min.min(pi);
+            for (g, &a) in grad.iter_mut().zip(row.iter()) {
+                *g += pi * a;
+            }
+        }
+        let grad_norm = grad.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if grad_norm.is_finite() && p_min > 0.0 && sqrt_m * grad_norm < 0.5 * p_min * sigma_min {
+            return Ok(false);
+        }
+        if is_cone_separating(&a_hat, &c) {
+            return Ok(true);
+        }
+
+        let mut hess_flat = vec![0.0_f64; k * k];
+        for (row, &pi) in a_hat.iter().zip(probs.iter()) {
+            for j in 0..k {
+                let pa = pi * row[j];
+                for l in j..k {
+                    hess_flat[j * k + l] += pa * row[l];
+                }
+            }
+        }
+        for j in 0..k {
+            for l in 0..j {
+                hess_flat[j * k + l] = hess_flat[l * k + j];
+            }
+        }
+        let neg_grad: Vec<f64> = grad.iter().map(|&v| -v).collect();
+        let Ok(chol) = cholesky(&DenseMatrix::from_row_major(k, k, hess_flat)?) else {
+            return Ok(true);
+        };
+        let Ok(step) = chol.solve(&neg_grad) else {
+            return Ok(true);
+        };
+        if is_cone_separating(&a_hat, &step) {
+            return Ok(true);
+        }
+
+        let max_jump = a_hat.iter().map(|row| row.iter().zip(step.iter()).map(|(&a, &sj)| a * sj).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        if !max_jump.is_finite() || max_jump == 0.0 {
+            return Ok(true);
+        }
+        let mut scale = if max_jump > 10.0 { 10.0 / max_jump } else { 1.0 };
+        let mut accepted = false;
+        for _ in 0..24 {
+            let cand: Vec<f64> = c.iter().zip(step.iter()).map(|(&cj, &sj)| cj + scale * sj).collect();
+            if let Some((g_cand, p_cand)) = eval_lse(&cand)
+                && g_cand <= g_curr + 1.0e-12
+            {
+                c = cand;
+                g_curr = g_cand;
+                probs = p_cand;
+                accepted = true;
+                break;
+            }
+            scale *= 0.5;
+        }
+        if !accepted {
+            break;
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn run_count_glm_irls_loop<E, S>(
@@ -143,8 +350,7 @@ where
     }
     // Very small fitted means are what separation looks like, but they also occur in ordinary fits.
     if check_separation
-        && (etas.iter().any(|&e| !e.is_finite() || e > 50.0)
-            || (etas.iter().any(|&e| e < -25.0) && !positive_counts_identify_model(z_mat, y_counts)?))
+        && (etas.iter().any(|&e| !e.is_finite() || e > 50.0) || (etas.iter().any(|&e| e < -25.0) && poisson_has_separation(z_mat, y_counts)?))
     {
         converged = false;
     }

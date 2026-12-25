@@ -39,12 +39,16 @@ pub use shortcuts::{
     resolve_grid_selection, selected_visual_subranges,
 };
 
-/// Target inside the `Column` grid currently undergoing buffered inline text editing.
+/// Target inside the data grid currently undergoing buffered inline text editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GridInlineEditTarget {
     Cell(GridCellCoord),
     ColumnTitle { col: usize },
     RowTitle { row: usize },
+    XCell { row: usize, subcol: usize },
+    XTitle { subcol: usize },
+    SubcolumnTitle { col: usize, subcol: usize },
+    RowFactorTitle,
 }
 
 /// Local `TextEdit` draft buffered in UI state until `Enter`, `Tab`, or focus-loss commits once.
@@ -92,7 +96,6 @@ pub struct ColumnGridEguiState {
     /// Draft of the most recently committed inline edit, exactly as typed. A host that blocks the
     /// commit (a background run is active) reopens the editor with it.
     pub last_committed_edit: Option<GridInlineEditBuffer>,
-    pub(crate) factor_title_edit: Option<headers::FactorTitleEditBuffer>,
     pub active_link_popover: Option<LinkedRegionPopover>,
     pub(super) context_menu: Option<shared::ContextMenuState>,
     /// Monotonic epoch bumped by [`Self::clear_ephemeral_state`] so cached per-sheet
@@ -117,7 +120,6 @@ impl Default for ColumnGridEguiState {
             row_titles_collapsed: false,
             inline_edit: None,
             last_committed_edit: None,
-            factor_title_edit: None,
             active_link_popover: None,
             context_menu: None,
             aux_reset_epoch: 0,
@@ -159,7 +161,6 @@ impl ColumnGridEguiState {
     pub(crate) fn clear_ephemeral_state(&mut self) {
         self.inline_edit = None;
         self.last_committed_edit = None;
-        self.factor_title_edit = None;
         self.active_link_popover = None;
         self.context_menu = None;
         self.aux_reset_epoch = self.aux_reset_epoch.wrapping_add(1);
@@ -195,20 +196,16 @@ pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(
 }
 
 #[cfg(test)]
-pub(crate) fn seed_aux_x_edit_for_test(ctx: &egui::Context, pane_salt: &'static str, sheet_id: &SheetId, draft: &str) {
+pub(crate) fn seed_aux_x_edit_for_test(ctx: &egui::Context, pane_salt: &'static str, sheet_id: &SheetId, _draft: &str) {
     let aux_id = egui::Id::unique(("r15_4_multi_grid_aux", pane_salt, sheet_id.as_str()));
-    let aux = shared::MultiGridAuxState {
-        sheet_id: Some(sheet_id.clone()),
-        aux_edit: Some((shared::AuxInlineTarget::XCell { row: 0, subcol: 0 }, draft.to_owned(), false)),
-        ..shared::MultiGridAuxState::default()
-    };
+    let aux = shared::MultiGridAuxState { sheet_id: Some(sheet_id.clone()), test_aux_edit_seeded: true, ..shared::MultiGridAuxState::default() };
     ctx.data_mut(|d| d.insert_temp(aux_id, aux));
 }
 
 #[cfg(test)]
 pub(crate) fn has_aux_edit_for_test(ctx: &egui::Context, pane_salt: &'static str, sheet_id: &SheetId) -> bool {
     let aux_id = egui::Id::unique(("r15_4_multi_grid_aux", pane_salt, sheet_id.as_str()));
-    ctx.data(|d| d.get_temp::<shared::MultiGridAuxState>(aux_id).is_some_and(|a| a.aux_edit.is_some()))
+    ctx.data(|d| d.get_temp::<shared::MultiGridAuxState>(aux_id).is_some_and(|a| a.test_aux_edit_seeded))
 }
 
 /// Per-frame layout/rendering options passed into [`render_column_grid`].

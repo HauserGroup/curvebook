@@ -11,10 +11,10 @@ use crate::grid_view::{MoveDirection, data_set_subcolumn_count, jump_boundary_st
 
 use super::super::{PendingUiIntents, UiIntent};
 use super::GridInlineEditTarget;
-use super::inline_edit::{begin_aux_inline_edit, begin_inline_edit};
+use super::inline_edit::begin_inline_edit;
 use super::linked_regions::open_link_popover;
 use super::shared::{
-    AuxInlineTarget, MultiGridCtx, MultiGridFrameState, MultiGridGeom, format_cell_into, initial_edit_text_for_cell, is_grid_focus_active,
+    MultiGridCtx, MultiGridFrameState, MultiGridGeom, format_cell_into, initial_edit_text_for_cell, is_grid_focus_active,
     pressed_key_event_modifiers, push_select_x_if_needed,
 };
 
@@ -587,7 +587,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
         if let Some((xr, xs)) = fstate.aux.selected_x_cell {
             if !is_x_column_readonly(ds) {
                 let init = initial_edit_text_for_cell(ds.archetype.x_or_time_cell(xr, xs), &app.locale_preset);
-                begin_aux_inline_edit(ui, mctx, fstate, AuxInlineTarget::XCell { row: xr, subcol: xs }, init);
+                begin_inline_edit(ui, mctx, fstate, GridInlineEditTarget::XCell { row: xr, subcol: xs }, init);
             }
             return true;
         }
@@ -625,7 +625,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
             });
             if let Some((xr, xs)) = fstate.aux.selected_x_cell {
                 if !is_x_column_readonly(ds) {
-                    begin_aux_inline_edit(ui, mctx, fstate, AuxInlineTarget::XCell { row: xr, subcol: xs }, typed);
+                    begin_inline_edit(ui, mctx, fstate, GridInlineEditTarget::XCell { row: xr, subcol: xs }, typed);
                 }
                 return true;
             }
@@ -707,7 +707,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
     let app = mctx.app;
     let ds = mctx.ds;
     let geom = mctx.geom;
-    if fstate.state.inline_edit.is_some() || fstate.aux.aux_edit.is_some() || ui.ctx().egui_wants_keyboard_input() {
+    if fstate.state.inline_edit.is_some() || ui.ctx().egui_wants_keyboard_input() {
         return;
     }
     if app.grid.selection_sheet_id().is_some_and(|sid| sid != &ds.id) && fstate.aux.selected_x_cell.is_none() {

@@ -225,6 +225,7 @@ pub(super) struct ExistingSheetCsvImport<'a> {
     pub(super) p: &'a ImportCsvParams,
     pub(super) filter: &'a ImportFilterSpec,
     pub(super) text: String,
+    pub(super) source_digest: String,
     pub(super) csv_opts: &'a CsvOptions,
     pub(super) subcolumn_mode: SubcolumnMode,
     pub(super) convert_unit: Option<XTimeUnit>,
@@ -282,7 +283,7 @@ fn import_replace_linked_csv(
         info_copy.as_mut(),
     )?;
     if let Some(reg) = imported.linked_regions.last_mut() {
-        reg.source_digest = Some(super::provenance::short_sha256_hex(text.as_bytes()));
+        reg.source_digest = Some(req.source_digest.clone());
         reg.record_source_constants = record_constants;
     }
     if record_constants && let Some(ref mut info) = info_copy {
@@ -320,7 +321,7 @@ pub(super) fn import_into_existing_sheet(
         };
         return import_replace_linked_csv(doc, id, info_id.as_ref(), title, kind, &req);
     }
-    let ExistingSheetCsvImport { p, filter, text, csv_opts, subcolumn_mode, convert_unit, policy } = req;
+    let ExistingSheetCsvImport { p, filter, text, source_digest, csv_opts, subcolumn_mode, convert_unit, policy } = req;
     let delimiter = csv_opts.delimiter;
     let decimal_separator = csv_opts.decimal_separator;
     let keep_link = p.link.unwrap_or(false);
@@ -416,7 +417,6 @@ pub(super) fn import_into_existing_sheet(
         )
     });
     let pre_import_snapshot = doc.data_sheets.get(target_idx).cloned();
-    let source_digest = super::provenance::short_sha256_hex(text.as_bytes());
     let payload = OwnedSourcePayload::Delimited { text, delimiter, decimal_separator, source_digest: source_digest.clone() };
     let report = apply_pipeline_with_split_info(doc, target_idx, info_idx, &link_spec, &payload, &opts)?;
     let record_constants = p.record_source_constants.unwrap_or(keep_link);
@@ -506,11 +506,14 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         }
     }
 
-    let text = if let Some(inline) = &p.csv {
+    let (text, source_digest) = if let Some(inline) = &p.csv {
         check_inline_payload_len(inline.len(), MAX_CSV_FILE_BYTES, "CSV")?;
-        inline.clone()
+        (inline.clone(), super::provenance::short_sha256_hex(inline.as_bytes()))
     } else if let Some(path) = &p.path {
-        policy.read_delimited_text_file(path, "CSV", MAX_CSV_FILE_BYTES)?
+        let raw_bytes = policy.read_binary_file(path, "CSV", MAX_CSV_FILE_BYTES)?;
+        let digest = super::provenance::short_sha256_hex(&raw_bytes);
+        let decoded = curvebook_format::decode_delimited_text_bytes(&raw_bytes, "CSV")?;
+        (decoded, digest)
     } else {
         return Err(EngineError::with_code(ErrorCode::BadInput, "table.importCsv requires `path` or `csv`")
             .with_remediation("Provide a CSV/TSV file `path` or inline `csv` text."));
@@ -563,7 +566,16 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         let (updated_info, warns) = import_into_existing_sheet(
             doc,
             &id,
-            ExistingSheetCsvImport { p: &p, filter: &filter, text, csv_opts: &csv_opts, subcolumn_mode, convert_unit, policy: &policy },
+            ExistingSheetCsvImport {
+                p: &p,
+                filter: &filter,
+                text,
+                source_digest,
+                csv_opts: &csv_opts,
+                subcolumn_mode,
+                convert_unit,
+                policy: &policy,
+            },
         )?;
         import_warnings.extend(warns);
         if let Some(info_id) = updated_info {

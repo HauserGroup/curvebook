@@ -421,9 +421,9 @@ pub(super) fn multiple_negbin_regression_with_options(
     }
 
     // Step 1: Fit nested Poisson GLM to initialize beta and obtain exact l_Poisson for the LRT.
+    // `run_poisson_irls_loop` already enforces the exact log-link separation check.
     let pois_sol = run_poisson_irls_loop(&z_mat, y_counts, beta_init)?;
-    let pois_separated = pois_sol.etas.iter().any(|&e| !e.is_finite() || e < -25.0 || e > 50.0);
-    if !pois_sol.converged || pois_separated {
+    if !pois_sol.converged {
         return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
     }
 

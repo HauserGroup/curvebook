@@ -357,14 +357,15 @@ const EXPORT_MAX_PX: f64 = 9600.0;
 fn clamp_export_dimensions(raw_w: f64, raw_h: f64, preserve_aspect: bool) -> (u32, u32, Option<String>) {
     let mut w = if raw_w.is_finite() { raw_w } else { 1800.0 };
     let mut h = if raw_h.is_finite() { raw_h } else { 1200.0 };
-    let mut clamped = false;
+    let mut clamped_hi = false;
+    let mut clamped_lo = false;
     if preserve_aspect && w > 0.0 && h > 0.0 {
         let max_side = w.max(h);
         if max_side > EXPORT_MAX_PX {
             let scale = EXPORT_MAX_PX / max_side;
             w *= scale;
             h *= scale;
-            clamped = true;
+            clamped_hi = true;
         }
         let min_side = w.min(h);
         if min_side < EXPORT_MIN_PX {
@@ -373,18 +374,26 @@ fn clamp_export_dimensions(raw_w: f64, raw_h: f64, preserve_aspect: bool) -> (u3
                 w *= scale;
                 h *= scale;
             }
-            clamped = true;
+            clamped_lo = true;
         }
     }
     let w_clamped = w.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX) as u32;
     let h_clamped = h.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX) as u32;
-    if !preserve_aspect
-        && (raw_w.round() < EXPORT_MIN_PX || raw_w.round() > EXPORT_MAX_PX || raw_h.round() < EXPORT_MIN_PX || raw_h.round() > EXPORT_MAX_PX)
-    {
-        clamped = true;
+    if !preserve_aspect {
+        if raw_w.round() > EXPORT_MAX_PX || raw_h.round() > EXPORT_MAX_PX {
+            clamped_hi = true;
+        }
+        if raw_w.round() < EXPORT_MIN_PX || raw_h.round() < EXPORT_MIN_PX {
+            clamped_lo = true;
+        }
     }
-    let note =
-        clamped.then(|| format!("Export dimensions scaled to {w_clamped} x {h_clamped} px to stay within the {} px limit.", EXPORT_MAX_PX as u32));
+    let note = if clamped_hi {
+        Some(format!("Export dimensions scaled to {w_clamped} x {h_clamped} px to stay within the {} px limit.", EXPORT_MAX_PX as u32))
+    } else if clamped_lo {
+        Some(format!("Export dimensions scaled to {w_clamped} x {h_clamped} px to stay above the {} px minimum.", EXPORT_MIN_PX as u32))
+    } else {
+        None
+    };
     (w_clamped, h_clamped, note)
 }
 
@@ -446,42 +455,71 @@ impl ExportFigureState {
         (out.width_px, out.height_px)
     }
 
-    /// Update `width_px` and, when `lock_aspect_ratio` is active, proportionally scale `height_px`.
-    pub fn set_width_preserving_aspect(&mut self, width_px: u32, aspect_ratio: f64) {
+    /// Update `dpi` and, when displaying physical units (`mm`/`in`), rescale pixel dimensions
+    /// proportionally while updating `dimension_clamp_note`.
+    pub fn set_dpi_rescaling_physical(&mut self, new_dpi: u16, aspect_ratio: f64) {
+        let old_dpi = f64::from(self.dpi.max(72));
+        let clamped_dpi = new_dpi.clamp_or_lo(72, 2400);
+        if self.unit != "px" && clamped_dpi != self.dpi {
+            let scale = f64::from(clamped_dpi) / old_dpi;
+            let raw_w = f64::from(self.width_px) * scale;
+            let raw_h = if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+                raw_w / aspect_ratio
+            } else {
+                f64::from(self.height_px) * scale
+            };
+            let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, self.lock_aspect_ratio);
+            self.width_px = w;
+            self.height_px = h;
+            self.dimension_clamp_note = note;
+        }
+        self.dpi = clamped_dpi;
+    }
+
+    /// Update `width_px` from an unclamped pixel target and, when `lock_aspect_ratio` is active,
+    /// proportionally scale `height_px`, recording `dimension_clamp_note` whenever clamping occurs.
+    pub fn set_width_f64_preserving_aspect(&mut self, raw_width_px: f64, aspect_ratio: f64) {
         self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
-            let raw_w = f64::from(width_px);
-            let raw_h = raw_w / aspect_ratio;
-            let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, true);
+            let raw_h = raw_width_px / aspect_ratio;
+            let (w, h, note) = clamp_export_dimensions(raw_width_px, raw_h, true);
             self.width_px = w;
             self.height_px = h;
             self.dimension_clamp_note = note;
         } else {
-            let raw_w = f64::from(width_px);
-            let (w, h, note) = clamp_export_dimensions(raw_w, f64::from(self.height_px), false);
+            let (w, h, note) = clamp_export_dimensions(raw_width_px, f64::from(self.height_px), false);
             self.width_px = w;
             self.height_px = h;
             self.dimension_clamp_note = note;
         }
     }
 
-    /// Update `height_px` and, when `lock_aspect_ratio` is active, proportionally scale `width_px`.
-    pub fn set_height_preserving_aspect(&mut self, height_px: u32, aspect_ratio: f64) {
+    /// Update `height_px` from an unclamped pixel target and, when `lock_aspect_ratio` is active,
+    /// proportionally scale `width_px`, recording `dimension_clamp_note` whenever clamping occurs.
+    pub fn set_height_f64_preserving_aspect(&mut self, raw_height_px: f64, aspect_ratio: f64) {
         self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
-            let raw_h = f64::from(height_px);
-            let raw_w = raw_h * aspect_ratio;
-            let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, true);
+            let raw_w = raw_height_px * aspect_ratio;
+            let (w, h, note) = clamp_export_dimensions(raw_w, raw_height_px, true);
             self.width_px = w;
             self.height_px = h;
             self.dimension_clamp_note = note;
         } else {
-            let raw_h = f64::from(height_px);
-            let (w, h, note) = clamp_export_dimensions(f64::from(self.width_px), raw_h, false);
+            let (w, h, note) = clamp_export_dimensions(f64::from(self.width_px), raw_height_px, false);
             self.width_px = w;
             self.height_px = h;
             self.dimension_clamp_note = note;
         }
+    }
+
+    /// Update `width_px` and, when `lock_aspect_ratio` is active, proportionally scale `height_px`.
+    pub fn set_width_preserving_aspect(&mut self, width_px: u32, aspect_ratio: f64) {
+        self.set_width_f64_preserving_aspect(f64::from(width_px), aspect_ratio);
+    }
+
+    /// Update `height_px` and, when `lock_aspect_ratio` is active, proportionally scale `width_px`.
+    pub fn set_height_preserving_aspect(&mut self, height_px: u32, aspect_ratio: f64) {
+        self.set_height_f64_preserving_aspect(f64::from(height_px), aspect_ratio);
     }
 
     /// Emit the engine export intent for a graph in the chosen format.

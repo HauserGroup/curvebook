@@ -427,8 +427,8 @@ impl UiApp {
         None
     }
 
-    /// Derive the highest-priority app-modal layer (`WriteConflict`, `UnsavedChanges`, `Preferences`,
-    /// `FindReplace`, `ShellAction`) shared by [`Self::active_modal_kind_with_views`] and
+    /// Derive the highest-priority app-modal layer (`WriteConflict`, `UnsavedChanges`, `RecoveryPrompt`,
+    /// `Preferences`, `FindReplace`, `ShellAction`) shared by [`Self::active_modal_kind_with_views`] and
     /// `app_modals::render_app_modal` (`W3`).
     #[must_use]
     pub fn active_app_modal_kind(app_modals: &egui_shell::app_modals::AppModalsEguiState, host_close_dialog_open: bool) -> Option<ActiveModalKind> {
@@ -436,6 +436,8 @@ impl UiApp {
             Some(ActiveModalKind::WriteConflict)
         } else if host_close_dialog_open || app_modals.unsaved_changes_open {
             Some(ActiveModalKind::UnsavedChanges)
+        } else if app_modals.recovery_prompt.is_some() {
+            Some(ActiveModalKind::RecoveryPrompt)
         } else if app_modals.preferences_open {
             Some(ActiveModalKind::Preferences)
         } else if app_modals.find_replace_open {

@@ -1392,3 +1392,60 @@ fn poisson_with_tiny_fitted_means_converges_when_the_maximum_exists() {
     let fit = multiple_poisson_regression(&x, &y, &["Intercept".into(), "x".into()], false, ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(fit.converged);
 }
+
+#[test]
+fn issue_647_logistic_finite_fit_standardized_slope_exceeds_25() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    // 1. Correlated predictors: x2 = x1 + 0.02 * u is an exact invertible linear reparameterization
+    //    of (x1, u), yielding finite standardized slopes around -172 and +173 (> 25) with full overlap.
+    //    oracle: exact analytical linear reparameterization invariance and binomial score equation X^T(y - mu) = 0 (McCullagh & Nelder 1989).
+    let x1 = [-2.0, -1.8, -1.5, -1.2, -1.0, -0.8, -0.5, -0.2, 0.0, 0.2, 0.5, 0.8, 1.0, 1.2, 1.5, 1.8, 2.0, -0.6, 0.6, 0.1];
+    let u = [-1.5, -0.5, -1.2, 0.4, -0.8, 0.9, -1.0, 0.6, -0.3, 0.8, -0.4, 1.1, -0.7, 1.3, -0.2, 1.4, 0.5, 1.2, -1.1, 0.2];
+    let x2: Vec<f64> = x1.iter().zip(u.iter()).map(|(&a, &b)| a + 0.02 * b).collect();
+    let y = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0];
+    let names = ["Intercept".to_owned(), "X1".to_owned(), "X2".to_owned()];
+
+    let x_orth = DenseMatrix::from_row_major(x1.len(), 3, (0..x1.len()).flat_map(|i| [1.0, x1[i], u[i]]).collect()).unwrap();
+    let fit_orth = multiple_logistic_regression(&x_orth, &y, &names, false, conf).unwrap();
+    assert!(fit_orth.converged && !fit_orth.separation_detected);
+
+    let x_corr = DenseMatrix::from_row_major(x1.len(), 3, (0..x1.len()).flat_map(|i| [1.0, x1[i], x2[i]]).collect()).unwrap();
+    let fit_corr = multiple_logistic_regression(&x_corr, &y, &names, false, conf).unwrap();
+    assert!(
+        fit_corr.converged && !fit_corr.separation_detected,
+        "finite correlated logistic fit must converge without separation (converged={}, sep={})",
+        fit_corr.converged,
+        fit_corr.separation_detected
+    );
+    assert_close(fit_corr.terms[0].beta, fit_orth.terms[0].beta, 1e-6, "reparameterized intercept");
+    assert_close(fit_corr.terms[1].beta, fit_orth.terms[1].beta - 50.0 * fit_orth.terms[2].beta, 1e-5, "reparameterized beta1");
+    assert_close(fit_corr.terms[2].beta, 50.0 * fit_orth.terms[2].beta, 1e-5, "reparameterized beta2");
+    assert_close(fit_corr.deviance_residual, fit_orth.deviance_residual, 1e-6, "reparameterized deviance");
+
+    // 2. Heavy-tailed single predictor with overlapping center: standardized slope ~ 73.4 (> 25).
+    let xh = [-100.0, -1.5, -1.0, -0.5, -0.2, 0.0, 0.2, 0.5, 1.0, 1.5, 100.0, -0.8, 0.8, -0.3, 0.3];
+    let yh = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+    let xh_mat = DenseMatrix::from_row_major(xh.len(), 2, xh.iter().flat_map(|&v| [1.0, v]).collect()).unwrap();
+    let fit_h = multiple_logistic_regression(&xh_mat, &yh, &["Intercept".into(), "X".into()], false, conf).unwrap();
+    assert!(
+        fit_h.converged && !fit_h.separation_detected,
+        "heavy-tailed overlapping logistic fit must converge without separation (converged={}, sep={})",
+        fit_h.converged,
+        fit_h.separation_detected
+    );
+    let score0: f64 = yh.iter().zip(fit_h.predicted_probs.iter()).map(|(&yi, &pi)| yi - pi).sum();
+    let score1: f64 = xh.iter().zip(yh.iter().zip(fit_h.predicted_probs.iter())).map(|(&xi, (&yi, &pi))| xi * (yi - pi)).sum();
+    assert!(score0.abs() < 1e-6 && score1.abs() < 1e-6, "MLE score must vanish: ({score0:e}, {score1:e})");
+
+    // Sheet entry point reports converged without separation warning.
+    let rs = run_kind(&mv_num_sheet("log-corr", &[("Y", &y), ("X1", &x1), ("X2", &x2)]), glm_kind(GlmFamily::Logistic, 0, vec![1, 2], vec![], false))
+        .unwrap();
+    assert_eq!(scalar_opt(&rs, "Converged", None), Some(1.0));
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Logistic separation & calibration" && c.status == ChecklistStatus::Info));
+
+    // Degenerate edge cases remain rejected cleanly.
+    let x_nan = DenseMatrix::from_row_major(4, 2, vec![1.0, f64::NAN, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0]).unwrap();
+    assert!(multiple_logistic_regression(&x_nan, &[0.0, 0.0, 1.0, 1.0], &["I".into(), "X".into()], false, conf).is_err());
+    let x_inf = DenseMatrix::from_row_major(4, 2, vec![1.0, f64::INFINITY, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0]).unwrap();
+    assert!(multiple_logistic_regression(&x_inf, &[0.0, 0.0, 1.0, 1.0], &["I".into(), "X".into()], false, conf).is_err());
+}
