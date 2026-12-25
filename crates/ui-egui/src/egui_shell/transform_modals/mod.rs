@@ -18,7 +18,7 @@ mod transpose;
 #[cfg(test)]
 mod tests;
 
-use curvebook_doc::{AnalysisKind, DataSheet, DerivedColumnFormula, NormalizeAnchor, SimulationNoise, TableKind, TransformAnalysisSpec};
+use curvebook_doc::{AnalysisKind, DataSheet, DerivedColumnFormula, MathTransformPreset, SimulationNoise, TableKind, TransformAnalysisSpec};
 use curvebook_math::SafeClamp;
 use egui::{Context, Key, Modifiers, Vec2};
 use serde_json::{Value, json};
@@ -35,16 +35,19 @@ use crate::grid_view::format_localized_draft_f64;
 use extract::{render_extract_and_rearrange_body, resolve_extract_selected_cols, supports_mv_role_pivot};
 use helpers::TransformModalCtx;
 use mv_filter::render_mv_filter_transform_body;
-use normalize::render_normalize_body;
+use normalize::{render_normalize_body, sync_normalize_from_spec, validate_and_build_normalize_spec};
 use prune_rows::render_prune_rows_body;
 use random_sample::{existing_saved_random_sample_seed, render_random_sample_body, validate_and_build_random_sample_spec};
-use remove_baseline::render_remove_baseline_body;
+use remove_baseline::{render_remove_baseline_body, sync_remove_baseline_from_spec, validate_and_build_remove_baseline_spec};
 use simulate::{push_simulate_draft, render_simulate_body, validate_and_build_simulate_spec};
-use transform_values::{apply_math_patch, build_linear_scale_for_k, parse_math_slug, render_inline_hook_picker, render_transform_values_body};
+use transform_values::{
+    apply_math_extra_patch, apply_math_patch, build_linear_scale_for_k, interchange_xy_enablement, is_log_x_transform, parse_math_slug,
+    parse_zero_x_substitute, render_inline_hook_picker, render_transform_values_body,
+};
 use transpose::render_transpose_body;
 
 pub use exclude_reason::render_exclude_with_reason_modal;
-pub use state::{ConstantKOp, GroupedSubcolRoleMode, MvFilterPredicateRow, TransformModalKind, TransformModalsEguiState};
+pub use state::{BaselineSourceMode, ConstantKOp, GroupedSubcolRoleMode, MvFilterPredicateRow, TransformModalKind, TransformModalsEguiState};
 
 fn trigger_transform_ok(
     app: &UiApp,
@@ -313,31 +316,38 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
     state.values.pharmacology_mode = synced_pharm.is_some();
     state.values.standalone_pharmacology_preset = synced_pharm;
     match spec.map(|s| &s.kind) {
-        Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { y_transform, .. })) => {
+        Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, interchange_xy, zero_x_substitute, .. })) => {
+            if let Some(
+                MathTransformPreset::ConcentrationToLogM { molar_unit_factor }
+                | MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor },
+            ) = x_transform
+            {
+                state.values.conc_unit_factor = *molar_unit_factor;
+            }
+            state.values.interchange_xy = *interchange_xy;
+            state.values.zero_x_substitute_draft = zero_x_substitute.map(|v| format_localized_draft_f64(v, &app.locale_preset)).unwrap_or_default();
             if let Some((op, k)) = y_transform.and_then(ConstantKOp::infer_from_preset) {
                 state.values.selected_k_op = Some(op);
                 state.values.constant_k_draft = crate::grid_view::format_localized_draft_f64(k, &app.locale_preset);
             }
         }
-        Some(AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, .. })) => {
-            state.baseline.cols = if baseline_columns.is_empty() { vec![0] } else { baseline_columns.clone() };
-            state.baseline.op = *operation;
+        Some(AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns,
+            operation,
+            baseline_kind,
+            retain_unselected_columns,
+        })) => {
+            sync_remove_baseline_from_spec(
+                baseline_columns,
+                *operation,
+                baseline_kind.as_ref(),
+                *retain_unselected_columns,
+                &app.locale_preset,
+                &mut state.baseline,
+            );
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set })) => {
-            state.normalize.zero_idx = match zero_anchor {
-                NormalizeAnchor::ColumnMin => Some(0),
-                NormalizeAnchor::FirstRow => Some(1),
-                NormalizeAnchor::FixedValue(v) if *v == 0.0 => Some(2),
-                _ => None,
-            };
-            state.normalize.hundred_idx = match hundred_anchor {
-                NormalizeAnchor::ColumnMax => Some(0),
-                NormalizeAnchor::ColumnSum => Some(1),
-                NormalizeAnchor::LastRow => Some(2),
-                _ => None,
-            };
-            state.normalize.percent = *output_percent;
-            state.normalize.per_dataset = *per_data_set;
+            sync_normalize_from_spec(zero_anchor, hundred_anchor, *output_percent, *per_data_set, &app.locale_preset, &mut state.normalize);
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles })) => {
             state.transpose_prune.transpose_swap_titles = *swap_row_and_column_titles;
@@ -429,7 +439,7 @@ fn transform_method_reference_summary(kind: TransformModalKind) -> &'static str 
             "Rescales each series linearly so the chosen 0% and 100% anchors map to 0–100% (or 0–1 fraction), preserving relative spacing within each dataset or across the table."
         }
         TransformModalKind::RemoveBaseline => {
-            "Computes the row-wise mean across selected baseline columns and transforms each value as difference (Y − B), ratio (Y / B), fractional change, or percent change."
+            "Computes baselines from selected columns (row-wise or grand mean), a row range, a fixed constant, a linear trend (centroid or OLS vs X), or paired every-other columns, and transforms each value via difference, ratio, percent/fractional change, add, or multiply."
         }
         TransformModalKind::MvFilterAndTransform => {
             "Evaluates derived-variable formulas and conjunctive row-filter predicates across multiple-variable tables before projecting selected columns into a target table layout."
@@ -503,22 +513,63 @@ fn commit_edit_transform_draft_if_needed(
 ) -> bool {
     match kind {
         TransformModalKind::TransformValues => {
+            let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
+            let cur_x = match draft_spec.as_ref().map(|d| &d.kind) {
+                Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, .. })) => *x_transform,
+                _ => None,
+            };
+            let zero_sub = if is_log_x_transform(cur_x) {
+                match parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        state.validation_error = Some(err);
+                        return false;
+                    }
+                }
+            } else {
+                None
+            };
+            let selected_cols = draft_spec.as_ref().map(|d| d.selected_data_sets.clone()).unwrap_or_default();
+            let allow_interchange = interchange_xy_enablement(ds, &selected_cols).enabled;
+            let next_interchange = allow_interchange && state.values.interchange_xy;
             // Do not re-apply a stale Constant-K Y transform when a pharmacology kinetics preset is active (`CB-1915`).
             let has_pharm = matches!(
-                app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind),
+                draft_spec.as_ref().map(|d| &d.kind),
                 Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { pharmacology_preset: Some(_), .. }))
             );
             if has_pharm {
                 state.values.selected_k_op = None;
+                apply_math_extra_patch(draft_spec.as_mut(), Some(zero_sub), Some(next_interchange), intents);
                 return true;
             }
-            let Some(k_op) = state.values.selected_k_op else {
-                return true;
+            if let Some(k_op) = state.values.selected_k_op {
+                match build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
+                    Ok(linear) => {
+                        apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
+                    }
+                    Err(err) => {
+                        state.validation_error = Some(err);
+                        return false;
+                    }
+                }
+            }
+            apply_math_extra_patch(draft_spec.as_mut(), Some(zero_sub), Some(next_interchange), intents);
+            true
+        }
+        TransformModalKind::Normalize => {
+            let existing = if let Some(AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. })) =
+                app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind)
+            {
+                (Some(zero_anchor), Some(hundred_anchor))
+            } else {
+                (None, None)
             };
-            match build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
-                Ok(linear) => {
-                    let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
-                    apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
+            match validate_and_build_normalize_spec(ds, state, existing, &app.locale_preset) {
+                Ok(tr_spec) => {
+                    if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
+                        spec.kind = AnalysisKind::Transform(tr_spec);
+                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
+                    }
                     true
                 }
                 Err(err) => {
@@ -527,6 +578,19 @@ fn commit_edit_transform_draft_if_needed(
                 }
             }
         }
+        TransformModalKind::RemoveBaseline => match validate_and_build_remove_baseline_spec(ds, state, &app.locale_preset) {
+            Ok(tr_spec) => {
+                if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
+                    spec.kind = AnalysisKind::Transform(tr_spec);
+                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
+                }
+                true
+            }
+            Err(err) => {
+                state.validation_error = Some(err);
+                false
+            }
+        },
         TransformModalKind::Simulate => match validate_and_build_simulate_spec(state, &app.locale_preset) {
             Ok(tr_spec) => {
                 push_simulate_draft(app, tr_spec, intents);
@@ -611,6 +675,13 @@ fn build_standalone_transform_params(
                     }
                 }
             };
+            let zero_x_substitute = if is_log_x_transform(x_transform) {
+                parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset)?
+            } else {
+                None
+            };
+            let allow_interchange = interchange_xy_enablement(Some(ds), &state.standalone_selected_cols).enabled;
+            let interchange_xy = allow_interchange && state.values.interchange_xy;
             let mut obj = json!({
                 "source_sheet_id": ds.id.as_str(),
                 "kind": AnalysisKind::Transform(TransformAnalysisSpec::Math {
@@ -618,11 +689,16 @@ fn build_standalone_transform_params(
                     y_transform,
                     error_propagation: state.values.standalone_error_propagation,
                     pharmacology_preset: state.values.standalone_pharmacology_preset,
-                    interchange_xy: false,
-                    zero_x_substitute: None,
+                    interchange_xy,
+                    zero_x_substitute,
                     asymmetric_ci_policy: Default::default(),
                 }),
             });
+            if !state.standalone_selected_cols.is_empty()
+                && let Some(m) = obj.as_object_mut()
+            {
+                m.insert(String::from("selected_data_sets"), json!(state.standalone_selected_cols));
+            }
             if state.create_new_graph
                 && let Some(m) = obj.as_object_mut()
             {
@@ -631,13 +707,11 @@ fn build_standalone_transform_params(
             Ok(obj)
         }
         TransformModalKind::Normalize => {
+            let tr_spec = validate_and_build_normalize_spec(Some(ds), state, (None, None), &app.locale_preset)?;
+            let kind_val = serde_json::to_value(AnalysisKind::Transform(tr_spec)).map_err(|err| format!("Failed to encode normalize spec: {err}"))?;
             let mut obj = json!({
                 "source_sheet_id": ds.id.as_str(),
-                "kind": "normalize",
-                "zero_anchor": match state.normalize.zero_idx.unwrap_or(0) { 1 => json!("first_row"), 2 => json!({ "FixedValue": 0.0 }), _ => json!("smallest") },
-                "hundred_anchor": match state.normalize.hundred_idx.unwrap_or(0) { 1 => "column_sum", 2 => "last_row", _ => "largest" },
-                "as_fraction": !state.normalize.percent,
-                "per_data_set": state.normalize.per_dataset,
+                "kind": kind_val,
             });
             if state.create_new_graph
                 && let Some(m) = obj.as_object_mut()
@@ -646,12 +720,25 @@ fn build_standalone_transform_params(
             }
             Ok(obj)
         }
-        TransformModalKind::RemoveBaseline => Ok(json!({
-            "source_sheet_id": ds.id.as_str(),
-            "kind": "remove_baseline",
-            "baseline_columns": if state.baseline.cols.is_empty() { vec![0] } else { state.baseline.cols.clone() },
-            "operation": serde_json::to_value(state.baseline.op).map_err(|err| format!("Failed to encode baseline operation: {err}"))?,
-        })),
+        TransformModalKind::RemoveBaseline => {
+            let tr_spec = validate_and_build_remove_baseline_spec(Some(ds), state, &app.locale_preset)?;
+            let TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, baseline_kind, retain_unselected_columns } = tr_spec else {
+                return Err(String::from("Unexpected transform spec variant for RemoveBaseline."));
+            };
+            let mut obj = json!({
+                "source_sheet_id": ds.id.as_str(),
+                "kind": "remove_baseline",
+                "baseline_columns": baseline_columns,
+                "operation": serde_json::to_value(operation).map_err(|err| format!("Failed to encode baseline operation: {err}"))?,
+                "retain_unselected_columns": retain_unselected_columns,
+            });
+            if let Some(bk) = baseline_kind
+                && let Some(m) = obj.as_object_mut()
+            {
+                m.insert(String::from("baseline_kind"), serde_json::to_value(bk).map_err(|err| format!("Failed to encode baseline kind: {err}"))?);
+            }
+            Ok(obj)
+        }
         TransformModalKind::MvFilterAndTransform | TransformModalKind::ExtractAndRearrange => {
             let is_extract = kind == TransformModalKind::ExtractAndRearrange;
             let default_target = if is_extract { TableKind::Xy } else { TableKind::MultipleVariables };

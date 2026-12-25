@@ -1,18 +1,77 @@
 //! Transform Values (math / pharmacology presets, constant K, error propagation, hook picker) modal body.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, ErrorPropagationMode, MathTransformPreset, PharmacologyTransformPreset, TransformAnalysisSpec};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, DataSheet, ErrorPropagationMode, MathTransformPreset, PharmacologyTransformPreset, TableKind, TransformAnalysisSpec,
+};
 use egui::{RichText, Stroke, Ui, vec2};
 
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
-use crate::i18n::tr;
+use crate::i18n::{LocalePreset, tr};
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::ui_kit::{ButtonSpec, ModalUnderlineTabSpec, ghost_button, modal_underline_tab_bar};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{TransformModalCtx, modal_secondary_btn, modal_text_field};
+use super::helpers::{TransformModalCtx, modal_checkbox, modal_secondary_btn, modal_text_field, render_modal_dropdown};
 use super::state::{ConstantKOp, TransformModalsEguiState};
 
-pub(super) fn parse_k_constant(raw: &str, locale_preset: &crate::i18n::LocalePreset) -> Option<f64> {
+/// Supported molar concentration units `(slug_suffix, short_symbol, dropdown_label, factor_to_molar)`.
+pub(super) const MOLAR_UNITS: &[(&str, &str, &str, f64)] = &[
+    ("m", "M", "M (mol/L)", 1.0),
+    ("mm", "mM", "mM (10\u{207b}\u{00b3} M)", 1e-3),
+    ("um", "\u{00b5}M", "\u{00b5}M (10\u{207b}\u{2076} M)", 1e-6),
+    ("nm", "nM", "nM (10\u{207b}\u{2079} M)", 1e-9),
+    ("pm", "pM", "pM (10\u{207b}\u{00b9}\u{00b2} M)", 1e-12),
+];
+
+fn match_molar_unit_idx(factor: f64) -> Option<usize> {
+    if !factor.is_finite() || factor <= 0.0 {
+        return None;
+    }
+    MOLAR_UNITS.iter().position(|&(_, _, _, u)| ((factor - u) / u).abs() < 1e-9)
+}
+
+/// Return `true` when `preset` is a logarithmic *X* transform that accepts `zero_x_substitute`.
+pub(super) fn is_log_x_transform(preset: Option<MathTransformPreset>) -> bool {
+    matches!(
+        preset,
+        Some(
+            MathTransformPreset::Log10
+                | MathTransformPreset::Ln
+                | MathTransformPreset::Log2
+                | MathTransformPreset::ConcentrationToLogM { .. }
+                | MathTransformPreset::ConcentrationToNegativeLogM { .. }
+        )
+    )
+}
+
+/// Parse optional `zero_x_substitute` input (blank -> `Ok(None)`, non-blank -> finite `> 0`).
+pub(super) fn parse_zero_x_substitute(raw: &str, locale_preset: &LocalePreset) -> Result<Option<f64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite() && *v > 0.0).map(Some).ok_or_else(|| {
+        format!("Substitute for X = 0 (`{trimmed}`) must be a strictly positive finite number (> 0); enter a value such as 1e-12 or leave blank.")
+    })
+}
+
+/// Compute enablement for the `Interchange X and Y` checkbox.
+pub(super) fn interchange_xy_enablement(ds: Option<&DataSheet>, selected_cols: &[usize]) -> ControlEnablement {
+    let Some(sheet) = ds else {
+        return ControlEnablement::disabled("Select an XY data table with a single Y data set to interchange X and Y.");
+    };
+    if sheet.kind() != TableKind::Xy {
+        return ControlEnablement::disabled("Interchange X and Y is available only for XY tables.");
+    }
+    let effective_y_count = if selected_cols.is_empty() { sheet.archetype.column_count() } else { selected_cols.len() };
+    if effective_y_count != 1 {
+        return ControlEnablement::disabled("Interchange X and Y requires a single selected Y data set.");
+    }
+    ControlEnablement::enabled()
+}
+
+pub(super) fn parse_k_constant(raw: &str, locale_preset: &LocalePreset) -> Option<f64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -20,11 +79,7 @@ pub(super) fn parse_k_constant(raw: &str, locale_preset: &crate::i18n::LocalePre
     parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite())
 }
 
-pub(super) fn build_linear_scale_for_k(
-    op: ConstantKOp,
-    raw_k: &str,
-    locale_preset: &crate::i18n::LocalePreset,
-) -> Result<MathTransformPreset, String> {
+pub(super) fn build_linear_scale_for_k(op: ConstantKOp, raw_k: &str, locale_preset: &LocalePreset) -> Result<MathTransformPreset, String> {
     let trimmed = raw_k.trim();
     if trimmed.is_empty() {
         return Err(String::from("Enter a numeric value for Constant K."));
@@ -45,7 +100,7 @@ pub(super) fn build_linear_scale_for_k(
     }
 }
 
-pub(super) fn validate_transform_k(active_k_op: Option<ConstantKOp>, raw_k: &str, locale_preset: &crate::i18n::LocalePreset) -> Option<String> {
+pub(super) fn validate_transform_k(active_k_op: Option<ConstantKOp>, raw_k: &str, locale_preset: &LocalePreset) -> Option<String> {
     if let Some(op) = active_k_op {
         return build_linear_scale_for_k(op, raw_k, locale_preset).err();
     }
@@ -56,112 +111,278 @@ pub(super) fn validate_transform_k(active_k_op: Option<ConstantKOp>, raw_k: &str
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XChoiceKind {
+    None,
+    Log10,
+    Ln,
+    Exp10,
+    ConcLogM,
+    ConcNegLogM,
+}
+
+fn x_choice_matches(cur_x: Option<MathTransformPreset>, kind: XChoiceKind) -> bool {
+    match kind {
+        XChoiceKind::None => cur_x.is_none(),
+        XChoiceKind::Log10 => cur_x == Some(MathTransformPreset::Log10),
+        XChoiceKind::Ln => cur_x == Some(MathTransformPreset::Ln),
+        XChoiceKind::Exp10 => cur_x == Some(MathTransformPreset::Exp10),
+        XChoiceKind::ConcLogM => matches!(cur_x, Some(MathTransformPreset::ConcentrationToLogM { .. })),
+        XChoiceKind::ConcNegLogM => matches!(cur_x, Some(MathTransformPreset::ConcentrationToNegativeLogM { .. })),
+    }
+}
+
 pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let from_edit = cx.from_edit;
     let tokens = form.tokens;
-    let state = &mut *cx.state;
-    let intents = &mut *cx.intents;
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
     if !from_edit {
-        state.values.selected_k_op = state.values.standalone_y_preset.as_deref().and_then(ConstantKOp::from_slug);
+        cx.state.values.selected_k_op = cx.state.values.standalone_y_preset.as_deref().and_then(ConstantKOp::from_slug);
     }
-    let active_k_op = state.values.selected_k_op;
-    let (cur_x, cur_y, cur_ep, cur_pharm) = match draft_spec.as_ref().map(|s| &s.kind) {
-        Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, error_propagation, pharmacology_preset, .. }))
-            if from_edit =>
-        {
-            let eff_y =
-                active_k_op.map(|op| build_linear_scale_for_k(op, &state.values.constant_k_draft, &app.locale_preset).ok()).unwrap_or(*y_transform);
-            (*x_transform, eff_y, *error_propagation, *pharmacology_preset)
+    let active_k_op = cx.state.values.selected_k_op;
+    let (cur_x, cur_y, cur_ep, cur_pharm, cur_interchange) = match draft_spec.as_ref().map(|s| &s.kind) {
+        Some(AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform,
+            y_transform,
+            error_propagation,
+            pharmacology_preset,
+            interchange_xy,
+            ..
+        })) if from_edit => {
+            let eff_y = active_k_op
+                .map(|op| build_linear_scale_for_k(op, &cx.state.values.constant_k_draft, &app.locale_preset).ok())
+                .unwrap_or(*y_transform);
+            (*x_transform, eff_y, *error_propagation, *pharmacology_preset, *interchange_xy)
         }
         _ => {
             let eff_y = match active_k_op {
-                Some(op) => build_linear_scale_for_k(op, &state.values.constant_k_draft, &app.locale_preset).ok(),
-                None => state.values.standalone_y_preset.as_deref().and_then(parse_math_slug),
+                Some(op) => build_linear_scale_for_k(op, &cx.state.values.constant_k_draft, &app.locale_preset).ok(),
+                None => cx.state.values.standalone_y_preset.as_deref().and_then(parse_math_slug),
             };
             (
-                state.values.standalone_x_preset.as_deref().and_then(parse_math_slug),
+                cx.state.values.standalone_x_preset.as_deref().and_then(parse_math_slug),
                 eff_y,
-                state.values.standalone_error_propagation,
-                state.values.standalone_pharmacology_preset,
+                cx.state.values.standalone_error_propagation,
+                cx.state.values.standalone_pharmacology_preset,
+                cx.state.values.interchange_xy,
             )
         }
     };
 
-    let current_mode_tab = usize::from(state.values.pharmacology_mode || cur_pharm.is_some());
+    if let Some(
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } | MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor },
+    ) = cur_x
+    {
+        cx.state.values.conc_unit_factor = molar_unit_factor;
+    }
+
+    let current_mode_tab = usize::from(cx.state.values.pharmacology_mode || cur_pharm.is_some());
     let mode_tabs = [
         ModalUnderlineTabSpec::new("edit.transform.mode.standard", "Standard Functions"),
         ModalUnderlineTabSpec::new("edit.transform.mode.pharmacology", "Pharmacology & Kinetics"),
     ];
     if let Some(tab_idx) = modal_underline_tab_bar(form.ui, tokens, form.meta, &mode_tabs, current_mode_tab, form.z_layer) {
         if tab_idx == 0 {
-            state.values.pharmacology_mode = false;
-            state.values.standalone_pharmacology_preset = None;
-            if !from_edit && state.values.pharmacology_seeded_x && state.values.standalone_x_preset.as_deref() == Some("neg_log_m_um") {
-                state.values.standalone_x_preset = None;
+            cx.state.values.pharmacology_mode = false;
+            cx.state.values.standalone_pharmacology_preset = None;
+            if !from_edit && cx.state.values.pharmacology_seeded_x && cx.state.values.standalone_x_preset.as_deref() == Some("neg_log_m_um") {
+                cx.state.values.standalone_x_preset = None;
             }
-            state.values.pharmacology_seeded_x = false;
+            cx.state.values.pharmacology_seeded_x = false;
             if from_edit {
-                apply_math_pharmacology_patch(draft_spec.as_mut(), None, intents);
+                apply_math_pharmacology_patch(draft_spec.as_mut(), None, cx.intents);
             }
         } else {
-            state.values.pharmacology_mode = true;
+            cx.state.values.pharmacology_mode = true;
             // Never overwrite an existing X transform when opening the Pharmacology tab (`CB-1914`);
             // only seed the default `-log10[M]` preset in fresh standalone mode when X is unset, and
             // undo that seed if the user switches back to Standard Functions.
-            if !from_edit && cur_pharm.is_none() && cur_x.is_none() && state.values.standalone_x_preset.is_none() {
-                state.values.standalone_x_preset = Some(String::from("neg_log_m_um"));
-                state.values.pharmacology_seeded_x = true;
+            if !from_edit && cur_pharm.is_none() && cur_x.is_none() && cx.state.values.standalone_x_preset.is_none() {
+                cx.state.values.standalone_x_preset = Some(String::from("neg_log_m_um"));
+                cx.state.values.conc_unit_factor = 1e-6;
+                cx.state.values.pharmacology_seeded_x = true;
             }
         }
     }
 
-    if state.values.pharmacology_mode || cur_pharm.is_some() {
-        render_pharmacology_section(form, cur_pharm, from_edit, state, draft_spec.as_mut(), intents);
+    if cx.state.values.pharmacology_mode || cur_pharm.is_some() {
+        render_pharmacology_section(form, cur_pharm, from_edit, cx.state, draft_spec.as_mut(), cx.intents);
     }
 
+    let (effective_x, interchange_checked) = render_x_transform_section(form, cx, (cur_x, cur_interchange), draft_spec.as_mut());
+    render_y_transform_section(form, cx, (active_k_op, cur_y), draft_spec.as_mut());
+    if cx.state.values.hook_picker_open {
+        form.ui.add_space(tokens.metrics.space_xs);
+        render_inline_hook_picker(form.ui, cx, form.tokens, form.meta);
+    }
+
+    render_error_prop_and_preview(form, cx, (effective_x, cur_y, cur_ep, interchange_checked), draft_spec.as_mut());
+}
+
+fn render_x_transform_section(
+    form: &mut FormCtx<'_>,
+    cx: &mut TransformModalCtx<'_>,
+    (cur_x, cur_interchange): (Option<MathTransformPreset>, bool),
+    mut draft_spec: Option<&mut AnalysisSpec>,
+) -> (Option<MathTransformPreset>, bool) {
+    let app = cx.app;
+    let ds = cx.ds;
+    let from_edit = cx.from_edit;
+    let state = &mut *cx.state;
+    let intents = &mut *cx.intents;
+    let tokens = form.tokens;
     form.ui.add_space(tokens.metrics.space_xs);
     // Transform X choices (`edit.transform.x_transform`).
     form.section_title("Transform X values");
     let x_items = [
-        RadioItem::new("edit.transform.x_transform.none", "None", ("none", None)),
-        RadioItem::new("edit.transform.x_transform.log10", "log10(X)", ("log10", Some(MathTransformPreset::Log10))),
-        RadioItem::new("edit.transform.x_transform.ln", "ln(X)", ("ln", Some(MathTransformPreset::Ln))),
-        RadioItem::new("edit.transform.x_transform.exp10", "10^X", ("exp10", Some(MathTransformPreset::Exp10))),
-        RadioItem::new(
-            "edit.transform.x_transform.neg_log_m_um",
-            "uM -> -log10[M]",
-            ("neg_log_m_um", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 })),
-        ),
-        RadioItem::new(
-            "edit.transform.x_transform.neg_log_m_nm",
-            "nM -> -log10[M]",
-            ("neg_log_m_nm", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 })),
-        ),
+        RadioItem::new("edit.transform.x_transform.none", "None", XChoiceKind::None),
+        RadioItem::new("edit.transform.x_transform.log10", "log10(X)", XChoiceKind::Log10),
+        RadioItem::new("edit.transform.x_transform.ln", "ln(X)", XChoiceKind::Ln),
+        RadioItem::new("edit.transform.x_transform.exp10", "10^X", XChoiceKind::Exp10),
+        RadioItem::new("edit.transform.x_transform.conc_log_m", "Concentration \u{2192} log10[M]", XChoiceKind::ConcLogM)
+            .with_tooltip("Recommended for log dose-response fits (e.g., 1 \u{00b5}M \u{2192} \u{2212}6)."),
+        RadioItem::new("edit.transform.x_transform.conc_neg_log_m", "Concentration \u{2192} \u{2212}log10[M] (pX)", XChoiceKind::ConcNegLogM)
+            .with_tooltip("Converts molar concentration to pX = \u{2212}log10[M] (e.g., 1 \u{00b5}M \u{2192} 6)."),
     ];
-    if let Some((slug, preset_opt)) = form.radio_grid(x_items, |(_, p)| cur_x == *p) {
+    let mut effective_x = cur_x;
+    if let Some(choice) = form.radio_grid(x_items, |&k| x_choice_matches(cur_x, k)) {
         state.values.pharmacology_seeded_x = false;
-        if from_edit {
-            apply_math_patch(draft_spec.as_mut(), Some(preset_opt), None, None, intents);
+        let factor =
+            if state.values.conc_unit_factor.is_finite() && state.values.conc_unit_factor > 0.0 { state.values.conc_unit_factor } else { 1e-6 };
+        let next_x = match choice {
+            XChoiceKind::None => None,
+            XChoiceKind::Log10 => Some(MathTransformPreset::Log10),
+            XChoiceKind::Ln => Some(MathTransformPreset::Ln),
+            XChoiceKind::Exp10 => Some(MathTransformPreset::Exp10),
+            XChoiceKind::ConcLogM => Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor }),
+            XChoiceKind::ConcNegLogM => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: factor }),
+        };
+        effective_x = next_x;
+        let next_zero_sub = if is_log_x_transform(next_x) {
+            parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset).ok()
         } else {
-            state.values.standalone_x_preset = (slug != "none").then(|| slug.to_owned());
+            Some(None)
+        };
+        if from_edit {
+            apply_math_patch(draft_spec.as_deref_mut(), Some(next_x), None, None, intents);
+            if let Some(zsub) = next_zero_sub {
+                apply_math_extra_patch(draft_spec.as_deref_mut(), Some(zsub), None, intents);
+            }
+        } else {
+            state.values.standalone_x_preset = next_x.map(math_preset_to_slug);
         }
     }
+
+    // Compact molar concentration unit picker when a concentration mode is selected.
+    if let Some((is_log_m, cur_factor)) = match effective_x {
+        Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor }) => Some((true, molar_unit_factor)),
+        Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor }) => Some((false, molar_unit_factor)),
+        _ => None,
+    } {
+        let matched_idx = match_molar_unit_idx(cur_factor);
+        let display_unit = matched_idx
+            .map_or_else(|| format!("\u{00d7} {} M", format_localized_draft_f64(cur_factor, &app.locale_preset)), |i| MOLAR_UNITS[i].2.to_owned());
+        let unit_opts: Vec<(String, String, usize)> = MOLAR_UNITS
+            .iter()
+            .enumerate()
+            .map(|(i, &(slug_sfx, _, lbl, _))| (format!("edit.transform.x_conc_unit.opt.{slug_sfx}"), lbl.to_owned(), i))
+            .collect();
+        form.horizontal_wrapped(|row| {
+            row.ui.label("Concentration unit:");
+            if let Some(picked_idx) =
+                render_modal_dropdown(row, "edit.transform.x_conc_unit", "Concentration unit", &display_unit, 152.0, &unit_opts, matched_idx)
+                && let Some(&(_, _, _, new_factor)) = MOLAR_UNITS.get(picked_idx)
+            {
+                state.values.conc_unit_factor = new_factor;
+                let updated = if is_log_m {
+                    MathTransformPreset::ConcentrationToLogM { molar_unit_factor: new_factor }
+                } else {
+                    MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: new_factor }
+                };
+                effective_x = Some(updated);
+                if from_edit {
+                    apply_math_patch(draft_spec.as_deref_mut(), Some(Some(updated)), None, None, intents);
+                } else {
+                    state.values.standalone_x_preset = Some(math_preset_to_slug(updated));
+                }
+            }
+            let hint = if is_log_m { "Matches log dose-response fits (1 \u{00b5}M \u{2192} \u{2212}6)" } else { "pX scale (1 \u{00b5}M \u{2192} 6)" };
+            row.ui.label(RichText::new(hint).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+        });
+    }
+
+    // Optional zero-X substitute before logarithmic X transforms.
+    if is_log_x_transform(effective_x) {
+        form.horizontal_wrapped(|row| {
+            row.ui.label("Substitute for X = 0:");
+            let zr = modal_text_field(
+                row,
+                "edit.transform.zero_x_substitute",
+                "Substitute for X = 0 before log transform",
+                &mut state.values.zero_x_substitute_draft,
+                Some("Optional, e.g. 1e-12"),
+                140.0,
+            );
+            if zr.changed()
+                && from_edit
+                && let Ok(parsed_sub) = parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset)
+            {
+                apply_math_extra_patch(draft_spec.as_deref_mut(), Some(parsed_sub), None, intents);
+            }
+        });
+    }
+
+    let selected_cols_for_interchange: Vec<usize> = if from_edit {
+        draft_spec.as_ref().map(|s| s.selected_data_sets.clone()).unwrap_or_default()
+    } else {
+        state.standalone_selected_cols.clone()
+    };
+    let interchange_en = interchange_xy_enablement(ds, &selected_cols_for_interchange);
+    let mut interchange_checked = if from_edit { cur_interchange } else { state.values.interchange_xy };
+    if !interchange_en.enabled && !from_edit {
+        interchange_checked = false;
+        state.values.interchange_xy = false;
+    }
+    let interchange_resp = modal_checkbox(form, "edit.transform.interchange_xy", "Interchange X and Y", &mut interchange_checked, &interchange_en);
+    if interchange_resp.changed() {
+        state.values.interchange_xy = interchange_checked;
+        if from_edit {
+            apply_math_extra_patch(draft_spec.as_deref_mut(), None, Some(interchange_checked), intents);
+        }
+    }
+
     if modal_secondary_btn(form, "edit.transform.x_transform", "Cycle X Transform", "Transform X") {
-        let next = match cur_x {
+        let next = match effective_x {
             None => Some(MathTransformPreset::Log10),
             Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
             Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Exp10),
             _ => None,
         };
+        effective_x = next;
         if from_edit {
-            apply_math_patch(draft_spec.as_mut(), Some(next), None, None, intents);
+            apply_math_patch(draft_spec.as_deref_mut(), Some(next), None, None, intents);
+            if !is_log_x_transform(next) {
+                apply_math_extra_patch(draft_spec, Some(None), None, intents);
+            }
         } else {
             state.values.standalone_x_preset = next.map(math_preset_to_slug);
         }
     }
+    (effective_x, interchange_checked)
+}
 
+fn render_y_transform_section(
+    form: &mut FormCtx<'_>,
+    cx: &mut TransformModalCtx<'_>,
+    (active_k_op, cur_y): (Option<ConstantKOp>, Option<MathTransformPreset>),
+    mut draft_spec: Option<&mut AnalysisSpec>,
+) {
+    let app = cx.app;
+    let from_edit = cx.from_edit;
+    let state = &mut *cx.state;
+    let intents = &mut *cx.intents;
+    let tokens = form.tokens;
     form.ui.add_space(tokens.metrics.space_md);
     // Transform Y choices (`edit.transform.y_transform`).
     form.section_title("Transform Y values");
@@ -186,7 +407,7 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
             state.values.selected_k_op = Some(k_op);
             if from_edit {
                 if let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
-                    apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
+                    apply_math_patch(draft_spec.as_deref_mut(), None, Some(Some(linear)), None, intents);
                 }
             } else {
                 state.values.standalone_y_preset = Some(slug.to_owned());
@@ -194,7 +415,7 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         } else {
             state.values.selected_k_op = None;
             if from_edit {
-                apply_math_patch(draft_spec.as_mut(), None, Some(preset_opt), None, intents);
+                apply_math_patch(draft_spec.as_deref_mut(), None, Some(preset_opt), None, intents);
             } else {
                 state.values.standalone_y_preset = (slug != "none").then(|| slug.to_owned());
             }
@@ -209,7 +430,7 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         };
         state.values.selected_k_op = None;
         if from_edit {
-            apply_math_patch(draft_spec.as_mut(), None, Some(next), None, intents);
+            apply_math_patch(draft_spec.as_deref_mut(), None, Some(next), None, intents);
         } else {
             state.values.standalone_y_preset = next.map(math_preset_to_slug);
         }
@@ -225,24 +446,18 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
             && let Some(k_op) = state.values.selected_k_op
             && let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset)
         {
-            apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
+            apply_math_patch(draft_spec, None, Some(Some(linear)), None, intents);
         }
         if modal_secondary_btn(row, "edit.transform.hook_k", "Insert Constant", "Insert Constant Value") {
             state.values.hook_picker_open = !state.values.hook_picker_open;
         }
     });
-    if state.values.hook_picker_open {
-        form.ui.add_space(tokens.metrics.space_xs);
-        render_inline_hook_picker(form.ui, cx, form.tokens, form.meta);
-        // Reborrow `state` / `intents` after passing `cx` to `render_inline_hook_picker`.
-    }
-    render_error_prop_and_preview(form, cx, (cur_x, cur_y, cur_ep), draft_spec.as_mut());
 }
 
 fn render_error_prop_and_preview(
     form: &mut FormCtx<'_>,
     cx: &mut TransformModalCtx<'_>,
-    (cur_x, cur_y, cur_ep): (Option<MathTransformPreset>, Option<MathTransformPreset>, ErrorPropagationMode),
+    (cur_x, cur_y, cur_ep, interchange_checked): (Option<MathTransformPreset>, Option<MathTransformPreset>, ErrorPropagationMode, bool),
     mut draft_spec: Option<&mut AnalysisSpec>,
 ) {
     let tokens = form.tokens;
@@ -277,15 +492,25 @@ fn render_error_prop_and_preview(
         }
     }
 
-    state.validation_error = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, locale_preset);
+    let k_err = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, locale_preset);
+    let zero_sub_res =
+        if is_log_x_transform(cur_x) { parse_zero_x_substitute(&state.values.zero_x_substitute_draft, locale_preset) } else { Ok(None) };
+    state.validation_error = k_err.or_else(|| zero_sub_res.as_ref().err().cloned());
 
     let y_preview = match (state.values.selected_k_op, cur_y) {
         (_, Some(p)) => format_math_transform_preset(p, locale_preset),
         (Some(_), None) => String::from("Invalid Constant K"),
         (None, None) => String::from("Unchanged"),
     };
+    let mut extras = String::new();
+    if let Ok(Some(sub)) = zero_sub_res {
+        extras.push_str(&format!(" | X=0 \u{2192} {}", format_localized_draft_f64(sub, locale_preset)));
+    }
+    if interchange_checked {
+        extras.push_str(" | Swap X/Y");
+    }
     let preview = format!(
-        "Preview ({}): X \u{2192} {}, Y \u{2192} {} | Error: {}",
+        "Preview ({}): X \u{2192} {}, Y \u{2192} {} | Error: {}{extras}",
         ds.map_or("No sheet", |s| s.title.as_str()),
         cur_x.map_or_else(|| String::from("Unchanged"), |p| format_math_transform_preset(p, locale_preset)),
         y_preview,
@@ -302,7 +527,11 @@ fn render_error_prop_and_preview(
         });
 }
 
-fn format_math_transform_preset(preset: MathTransformPreset, locale_preset: &crate::i18n::LocalePreset) -> String {
+fn format_molar_unit_symbol(molar_unit_factor: f64) -> Option<&'static str> {
+    match_molar_unit_idx(molar_unit_factor).and_then(|i| MOLAR_UNITS.get(i).map(|u| u.1))
+}
+
+fn format_math_transform_preset(preset: MathTransformPreset, locale_preset: &LocalePreset) -> String {
     match preset {
         MathTransformPreset::Ln => String::from("ln(u)"),
         MathTransformPreset::Log10 => String::from("log10(u)"),
@@ -326,21 +555,19 @@ fn format_math_transform_preset(preset: MathTransformPreset, locale_preset: &cra
                 format!("{s} \u{00d7} u + {b}")
             }
         }
-        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
-            let unit = if (molar_unit_factor - 1.0).abs() < 1e-12 {
-                "M"
-            } else if (molar_unit_factor - 1e-3).abs() < 1e-12 {
-                "mM"
-            } else if (molar_unit_factor - 1e-6).abs() < 1e-15 {
-                "\u{00b5}M"
-            } else if (molar_unit_factor - 1e-9).abs() < 1e-18 {
-                "nM"
-            } else if (molar_unit_factor - 1e-12).abs() < 1e-21 {
-                "pM"
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } => {
+            if let Some(unit) = format_molar_unit_symbol(molar_unit_factor) {
+                format!("{unit} \u{2192} log10[M]")
             } else {
-                return format!("\u{2212}log10(u \u{00d7} {})", format_localized_draft_f64(molar_unit_factor, locale_preset));
-            };
-            format!("{unit} \u{2192} \u{2212}log10[M]")
+                format!("log10(u \u{00d7} {})", format_localized_draft_f64(molar_unit_factor, locale_preset))
+            }
+        }
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
+            if let Some(unit) = format_molar_unit_symbol(molar_unit_factor) {
+                format!("{unit} \u{2192} \u{2212}log10[M]")
+            } else {
+                format!("\u{2212}log10(u \u{00d7} {})", format_localized_draft_f64(molar_unit_factor, locale_preset))
+            }
         }
     }
 }
@@ -475,6 +702,24 @@ pub(super) fn apply_math_patch(
     }
 }
 
+pub(super) fn apply_math_extra_patch(
+    draft: Option<&mut AnalysisSpec>,
+    new_zero_x_sub: Option<Option<f64>>,
+    new_interchange_xy: Option<bool>,
+    intents: &mut PendingUiIntents,
+) {
+    let Some(spec) = draft else { return };
+    if let AnalysisKind::Transform(TransformAnalysisSpec::Math { zero_x_substitute, interchange_xy, .. }) = &mut spec.kind {
+        if let Some(z) = new_zero_x_sub {
+            *zero_x_substitute = z;
+        }
+        if let Some(swap) = new_interchange_xy {
+            *interchange_xy = swap;
+        }
+        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+    }
+}
+
 pub(super) fn apply_standalone_pharmacology_preset(
     state: &mut TransformModalsEguiState,
     preset: Option<PharmacologyTransformPreset>,
@@ -523,6 +768,12 @@ pub(super) fn parse_math_slug(slug: &str) -> Option<MathTransformPreset> {
         "logit" => Some(MathTransformPreset::Logit),
         "probit" => Some(MathTransformPreset::Probit),
         "arcsin_sqrt" => Some(MathTransformPreset::ArcsinSqrt),
+        "log_m_m" => Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1.0 }),
+        "log_m_mm" => Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-3 }),
+        "log_m_um" => Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-6 }),
+        "log_m_nm" => Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-9 }),
+        "log_m_pm" => Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-12 }),
+        "neg_log_m_m" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1.0 }),
         "neg_log_m_mm" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-3 }),
         "neg_log_m_um" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 }),
         "neg_log_m_nm" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 }),
@@ -545,16 +796,19 @@ pub(super) fn math_preset_to_slug(preset: MathTransformPreset) -> String {
         MathTransformPreset::Probit => "probit",
         MathTransformPreset::ArcsinSqrt => "arcsin_sqrt",
         MathTransformPreset::LinearScale { .. } => "affine_k",
-        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
-            if (molar_unit_factor - 1e-3).abs() <= 1e-6 {
-                "neg_log_m_mm"
-            } else if (molar_unit_factor - 1e-9).abs() <= 1e-12 {
-                "neg_log_m_nm"
-            } else if (molar_unit_factor - 1e-12).abs() <= 1e-15 {
-                "neg_log_m_pm"
-            } else {
-                "neg_log_m_um"
-            }
-        }
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor } => match match_molar_unit_idx(molar_unit_factor) {
+            Some(0) => "log_m_m",
+            Some(1) => "log_m_mm",
+            Some(3) => "log_m_nm",
+            Some(4) => "log_m_pm",
+            _ => "log_m_um",
+        },
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => match match_molar_unit_idx(molar_unit_factor) {
+            Some(0) => "neg_log_m_m",
+            Some(1) => "neg_log_m_mm",
+            Some(3) => "neg_log_m_nm",
+            Some(4) => "neg_log_m_pm",
+            _ => "neg_log_m_um",
+        },
     })
 }

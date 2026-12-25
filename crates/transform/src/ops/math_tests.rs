@@ -284,3 +284,88 @@ fn excluded_cells_bind_actual_row_and_index_in_elementwise_user_expressions() {
     assert!(out_idx_xy.x_cells[6][0].excluded);
     th::assert_close(out_idx_xy.x_cells[6][0].value.finite_f64().unwrap(), 17.0, 1e-12);
 }
+
+#[test]
+fn d1_concentration_to_log_m_oracles_uncertainty_and_degenerates() {
+    // Analytical oracle (JCGM 100:2008 / GUM §5.1.2):
+    // g(v) = log10(v * f) = log10(v) + log10(f), strictly increasing on (0, +inf) with
+    // g'(v) = 1 / (v * ln(10)).
+    let ctx = TransformContext::default();
+
+    // 1. Exact unit factors across all 5 molar scales (M, mM, uM, nM, pM) + zero_x_substitute.
+    let unit_cases = [(1.0, 0.0), (1e-3, -3.0), (1e-6, -6.0), (1e-9, -9.0), (1e-12, -12.0)];
+    for (factor, expected_at_one) in unit_cases {
+        let sheet = th::xy_sheet(
+            "conc-logm",
+            SubcolumnMode::Single,
+            &[0.0, 1.0, 10.0, 0.1],
+            &[vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)], vec![Cell::number(4.0)]]],
+        );
+        let op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor });
+        let opts = super::MathTransformOptions { zero_x_substitute: Some(1e-3), ..Default::default() };
+        let out = super::execute_math_transform_with_options(&sheet, Some(&op), None, Epm::ReplicateEndpoints, &opts, &ctx).unwrap();
+        let xy = th::as_xy(&out.data_sheet);
+        th::assert_close(th::num(&xy.x_cells[0][0]), expected_at_one - 3.0, 1e-12);
+        th::assert_close(th::num(&xy.x_cells[1][0]), expected_at_one, 1e-12);
+        th::assert_close(th::num(&xy.x_cells[2][0]), expected_at_one + 1.0, 1e-12);
+        th::assert_close(th::num(&xy.x_cells[3][0]), expected_at_one - 1.0, 1e-12);
+    }
+
+    // 2. Extreme exponents avoid premature underflow/overflow and negate ConcentrationToNegativeLogM exactly.
+    let ext_col = vec![vec![Cell::number(1e-305)], vec![Cell::number(1e-316)], vec![Cell::number(1e305)]];
+    let ext_sheet = th::xy_sheet("conc-logm-ext", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[ext_col]);
+    for (factor, row, expected, tol) in [(1e-25, 0, -330.0, 1e-12), (1e-9, 1, -325.0, 1e-7), (1e9, 2, 314.0, 1e-12)] {
+        let log_op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor });
+        let neg_op = Op::Preset(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: factor });
+        let log_v = th::num(&th::into_xy(delta(&ext_sheet, log_op).unwrap().data_sheet).data_sets[0].cells[row][0]);
+        let neg_v = th::num(&th::into_xy(delta(&ext_sheet, neg_op).unwrap().data_sheet).data_sets[0].cells[row][0]);
+        th::assert_close(log_v, expected, tol);
+        th::assert_close(log_v, -neg_v, 1e-12);
+    }
+
+    // 3. Uncertainty propagation on MeanSdN & UpperLowerLimits: strictly increasing preserves bound order.
+    let mean = 2.5_f64;
+    let sd = 0.35_f64;
+    let factor = 1e-6_f64;
+    let op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor });
+
+    let sd_sheet = th::xy_sheet("conc-sd", SubcolumnMode::MeanSdN, &[1.0], &[vec![th::nums(&[mean, sd, 6.0])]]);
+    let sd_delta = delta(&sd_sheet, op.clone()).unwrap();
+    let sd_ep = run(&sd_sheet, op.clone(), Epm::ReplicateEndpoints).unwrap();
+    let expected_mean = mean.log10() + factor.log10();
+    let expected_delta_sd = sd / (mean * std::f64::consts::LN_10);
+    let expected_ep_sd = 0.5 * ((mean + sd).log10() - (mean - sd).log10());
+    th::assert_close(th::num(&th::as_xy(&sd_delta.data_sheet).data_sets[0].cells[0][0]), expected_mean, 1e-12);
+    th::assert_close(th::num(&th::as_xy(&sd_delta.data_sheet).data_sets[0].cells[0][1]), expected_delta_sd, 1e-12);
+    th::assert_close(th::num(&th::as_xy(&sd_ep.data_sheet).data_sets[0].cells[0][0]), expected_mean, 1e-12);
+    th::assert_close(th::num(&th::as_xy(&sd_ep.data_sheet).data_sets[0].cells[0][1]), expected_ep_sd, 1e-12);
+
+    // UpperLowerLimits: strictly increasing must NOT swap lower/upper exclusion notes or bounds.
+    let mut ul_sheet = th::xy_sheet("conc-ul", SubcolumnMode::UpperLowerLimits, &[1.0], &[vec![th::nums(&[2.0, 1.0, 4.0])]]);
+    ul_sheet.exclusion_notes.push(th::excl_note(0, 0, 1, "qc", "lower-note"));
+    let ul_out = run(&ul_sheet, op.clone(), Epm::ReplicateEndpoints).unwrap();
+    let ul_row = &th::as_xy(&ul_out.data_sheet).data_sets[0].cells[0];
+    th::assert_close(th::num(&ul_row[0]), 2.0_f64.log10() - 6.0, 1e-12);
+    th::assert_close(th::num(&ul_row[1]), 1.0_f64.log10() - 6.0, 1e-12);
+    th::assert_close(th::num(&ul_row[2]), 4.0_f64.log10() - 6.0, 1e-12);
+    assert_eq!(ul_out.data_sheet.exclusion_notes[0].coord, CellCoord::new(0, 0, 1));
+
+    // 4. Degenerate inputs (v <= 0 -> blanked with warning; non-positive / NaN / Inf factor -> InvalidSpec).
+    let deg_sheet = th::xy_sheet(
+        "conc-deg",
+        SubcolumnMode::Single,
+        &[1.0, 2.0, 3.0],
+        &[vec![vec![Cell::number(0.0)], vec![Cell::number(-5.0)], vec![Cell::number(1.0)]]],
+    );
+    let deg_out = run(&deg_sheet, op, Epm::ReplicateEndpoints).unwrap();
+    let deg_cells = &th::as_xy(&deg_out.data_sheet).data_sets[0].cells;
+    assert_eq!(deg_cells[0][0].value, CellValue::Empty);
+    assert_eq!(deg_cells[1][0].value, CellValue::Empty);
+    th::assert_close(th::num(&deg_cells[2][0]), -6.0, 1e-12);
+    assert!(!deg_out.warnings.is_empty(), "expected domain warnings for v <= 0");
+
+    for bad_factor in [0.0, -1e-6, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: bad_factor });
+        assert!(matches!(delta(&deg_sheet, bad_op), Err(TransformError::InvalidSpec { .. })), "bad_factor={bad_factor}");
+    }
+}

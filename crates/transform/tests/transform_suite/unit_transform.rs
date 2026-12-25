@@ -1375,6 +1375,10 @@ fn math_transform_rejects_invalid_preset_constants() {
     for preset in [
         MathTransformPreset::LinearScale { slope: f64::NAN, intercept: 0.0 },
         MathTransformPreset::LinearScale { slope: 1.0, intercept: f64::INFINITY },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 0.0 },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: -1e-6 },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: f64::NAN },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: f64::INFINITY },
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 0.0 },
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: -1e-6 },
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: f64::NAN },

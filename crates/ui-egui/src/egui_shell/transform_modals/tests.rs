@@ -437,6 +437,12 @@ fn math_preset_slug_round_trip_preserves_arcsin_sqrt_and_molar_factors() {
         (MathTransformPreset::Logit, "logit"),
         (MathTransformPreset::Probit, "probit"),
         (MathTransformPreset::ArcsinSqrt, "arcsin_sqrt"),
+        (MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1.0 }, "log_m_m"),
+        (MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-3 }, "log_m_mm"),
+        (MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-6 }, "log_m_um"),
+        (MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-9 }, "log_m_nm"),
+        (MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 1e-12 }, "log_m_pm"),
+        (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1.0 }, "neg_log_m_m"),
         (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-3 }, "neg_log_m_mm"),
         (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 }, "neg_log_m_um"),
         (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 }, "neg_log_m_nm"),
@@ -504,8 +510,10 @@ fn sync_transform_edit_state_distinguishes_nonzero_fixed_normalize_anchor() {
 
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: rs_custom_id };
     sync_transform_edit_state(&app, &mut state);
-    assert_eq!(state.normalize.zero_idx, None, "non-zero FixedValue must not select Fixed 0.0 radio");
-    assert_eq!(state.normalize.hundred_idx, None, "custom FixedValue 100% anchor must not select preset radio");
+    assert_eq!(state.normalize.zero_idx, Some(3), "non-zero FixedValue must select Custom value radio, not Fixed 0.0");
+    assert_eq!(state.normalize.zero_custom_draft, "42");
+    assert_eq!(state.normalize.hundred_idx, Some(3), "custom FixedValue 100% anchor must select Custom value radio");
+    assert_eq!(state.normalize.hundred_custom_draft, "100");
 }
 
 #[test]
@@ -707,13 +715,16 @@ fn removing_a_filter_rule_updates_the_formula_and_custom_zero_anchor_is_shown() 
     assert_eq!(state.mv_filter.filter_formula_draft, "[Variable 1] < 2");
     assert!(frame(&app, &mut state, Vec::new()).0.find_by_widget_id("edit.transform.mv_filter.formula_differs").is_some());
 
-    // Normalize names a 0% anchor that none of the choices covers.
+    // Normalize hydrates Custom fixed value into an editable input, and names a Hooked anchor as read-only Custom.
     let spec = AnalysisSpec::new(
         "res-norm",
         "mv-1",
         AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
-            zero_anchor: NormalizeAnchor::FixedValue(42.0),
-            hundred_anchor: NormalizeAnchor::ColumnMax,
+            zero_anchor: NormalizeAnchor::Hooked(curvebook_doc::HookSource::InfoConstant {
+                info_sheet_id: None,
+                constant_name: String::from("Blank"),
+            }),
+            hundred_anchor: NormalizeAnchor::FixedValue(42.0),
             output_percent: true,
             per_data_set: true,
         }),
@@ -731,7 +742,8 @@ fn removing_a_filter_rule_updates_the_formula_and_custom_zero_anchor_is_shown() 
             _ => None,
         })
         .collect();
-    assert!(texts.iter().any(|t| t == "(Custom: 42)"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "(Custom: Linked constant (Info Sheet: Blank))"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "42"), "{texts:?}");
 }
 
 #[test]
@@ -779,4 +791,466 @@ fn michaelis_menten_simulation_preset_covers_only_possible_concentrations() {
     state.simulate.x_min_draft = String::from("1");
     choose_simulate_preset(&mut state.simulate, "michaelis_menten", &preset);
     assert_eq!((state.simulate.x_min_draft.as_str(), state.simulate.x_max_draft.as_str()), ("1", "-3"));
+}
+
+#[test]
+fn normalize_modal_supports_custom_fixed_control_column_validation_and_hooked_preservation() {
+    use curvebook_doc::{
+        Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, HookSource, NormalizeAnchor, ProjectDocument, SheetId, TableArchetype,
+    };
+    use curvebook_engine::Session;
+
+    use super::{TransformModalKind, build_standalone_transform_params};
+    use crate::UiApp;
+    use crate::dialogs_canvas::ActiveDialog;
+
+    let mut doc = ProjectDocument::new("Norm Parity").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3).unwrap();
+    col.data_sets[0].title = String::from("Blank");
+    col.data_sets[1].title = String::from("MaxCtrl");
+    col.data_sets[2].title = String::from("Sample");
+    for (c, vals) in [(0, [10.0, 10.0, 10.0]), (1, [110.0, 110.0, 110.0]), (2, [35.0, 60.0, 85.0])] {
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("ds-1", "Assay", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let ds = app.document().data_sheets[0].clone();
+
+    // 1. Standalone Custom fixed values -> executes and rescales accurately.
+    let mut st = TransformModalsEguiState::default();
+    st.normalize.zero_idx = Some(3);
+    st.normalize.zero_custom_draft = String::from("10");
+    st.normalize.hundred_idx = Some(3);
+    st.normalize.hundred_custom_draft = String::from("110");
+    let params_fixed = build_standalone_transform_params(&app, &ds, TransformModalKind::Normalize, &st).expect("fixed params");
+    app.execute_command("transform.run", params_fixed).expect("run fixed normalize");
+    let res_fixed = app.document().result_sheets.last().expect("fixed res");
+    assert!(matches!(
+        &res_fixed.analysis.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(z),
+            hundred_anchor: NormalizeAnchor::FixedValue(h),
+            ..
+        }) if (*z - 10.0).abs() < 1e-12 && (*h - 110.0).abs() < 1e-12
+    ));
+    let sample_row1 = res_fixed.analyzable_data.as_ref().unwrap().cell(CellCoord::new(1, 2, 0)).unwrap().active_number().unwrap();
+    assert!((sample_row1 - 50.0).abs() < 1e-9, "expected 50%, got {sample_row1}");
+
+    // 2. Standalone ControlColumnMean for both 0% (Blank) and 100% (MaxCtrl).
+    st.normalize.zero_idx = Some(4);
+    st.normalize.zero_control_col = 0;
+    st.normalize.hundred_idx = Some(4);
+    st.normalize.hundred_control_col = 1;
+    let params_ctrl = build_standalone_transform_params(&app, &ds, TransformModalKind::Normalize, &st).expect("ctrl params");
+    app.execute_command("transform.run", params_ctrl).expect("run ctrl normalize");
+    let res_ctrl = app.document().result_sheets.last().expect("ctrl res");
+    assert!(matches!(
+        &res_ctrl.analysis.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::ControlColumnMean { column: 0 },
+            hundred_anchor: NormalizeAnchor::ControlColumnMean { column: 1 },
+            ..
+        })
+    ));
+    let sample_row0 = res_ctrl.analyzable_data.as_ref().unwrap().cell(CellCoord::new(0, 2, 0)).unwrap().active_number().unwrap();
+    assert!((sample_row0 - 25.0).abs() < 1e-9, "expected 25%, got {sample_row0}");
+
+    // 3. Validation rejects non-finite/invalid custom input, zero-span fixed anchors, and identical control columns.
+    st.normalize.zero_idx = Some(3);
+    st.normalize.zero_custom_draft = String::from("NaN");
+    assert!(build_standalone_transform_params(&app, &ds, TransformModalKind::Normalize, &st).is_err());
+    st.normalize.zero_custom_draft = String::from("50");
+    st.normalize.hundred_idx = Some(3);
+    st.normalize.hundred_custom_draft = String::from("50");
+    assert!(build_standalone_transform_params(&app, &ds, TransformModalKind::Normalize, &st).unwrap_err().contains("zero span"));
+    st.normalize.zero_idx = Some(2); // Fixed 0.0
+    st.normalize.hundred_custom_draft = String::from("0");
+    assert!(build_standalone_transform_params(&app, &ds, TransformModalKind::Normalize, &st).unwrap_err().contains("zero span"));
+    st.normalize.zero_idx = Some(4);
+    st.normalize.zero_control_col = 1;
+    st.normalize.hundred_idx = Some(4);
+    st.normalize.hundred_control_col = 1;
+    assert!(build_standalone_transform_params(&app, &ds, TransformModalKind::Normalize, &st).unwrap_err().contains("same control column"));
+
+    // 4. Edit-params preserves Hooked 0% anchor while editing 100% anchor to ControlColumnMean.
+    let hooked_anchor = NormalizeAnchor::Hooked(HookSource::InfoConstant { info_sheet_id: None, constant_name: String::from("MinPlate") });
+    let hooked_spec = AnalysisSpec::new(
+        "res-hooked",
+        "ds-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: hooked_anchor.clone(),
+            hundred_anchor: NormalizeAnchor::ColumnMax,
+            output_percent: true,
+            per_data_set: true,
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-hooked") };
+    app.canvas_dialogs.edit_params.draft = Some(hooked_spec);
+    let mut edit_st = TransformModalsEguiState::default();
+    sync_transform_edit_state(&app, &mut edit_st);
+    assert_eq!(edit_st.normalize.zero_idx, None);
+    assert_eq!(edit_st.normalize.hundred_idx, Some(0));
+    edit_st.normalize.hundred_idx = Some(4);
+    edit_st.normalize.hundred_control_col = 1;
+    let mut intents = PendingUiIntents::default();
+    assert!(commit_edit_transform_draft_if_needed(&app, Some(&ds), TransformModalKind::Normalize, &mut edit_st, &mut intents));
+    let Some(UiIntent::SetEditParamsDraft { spec }) = intents.intents().last() else {
+        panic!("expected SetEditParamsDraft");
+    };
+    assert!(matches!(
+        &spec.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor,
+            hundred_anchor: NormalizeAnchor::ControlColumnMean { column: 1 },
+            ..
+        }) if *zero_anchor == hooked_anchor
+    ));
+}
+
+#[test]
+fn remove_baseline_modal_roundtrips_all_baseline_kinds_ops_retain_and_validations() {
+    use curvebook_doc::{
+        BaselineKind, BaselineOperation, Cell, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype,
+        XyTable,
+    };
+    use curvebook_engine::Session;
+
+    use super::state::BaselineSourceMode;
+    use super::{TransformModalKind, build_standalone_transform_params};
+    use crate::UiApp;
+    use crate::dialogs_canvas::ActiveDialog;
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+
+    let mut doc = ProjectDocument::new("RemoveBaseline Parity").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 4, 5).unwrap();
+    for r in 0..5 {
+        xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
+        for c in 0..4 {
+            xy.data_sets[c].cells[r][0] = Cell::number((r + 1) as f64 * 10.0 + c as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("xy-1", "XY 4col", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let col3 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    doc.add_data_sheet(DataSheet::new("col-3", "Col 3col", TableArchetype::Column(col3)).unwrap()).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let xy_ds = app.document().data_sheet(&SheetId::new("xy-1")).unwrap().clone();
+
+    let cases: &[(BaselineSourceMode, BaselineOperation, bool, Option<BaselineKind>)] = &[
+        (BaselineSourceMode::ColumnsRowWise, BaselineOperation::Difference, false, None),
+        (BaselineSourceMode::ColumnsMean, BaselineOperation::Add, true, Some(BaselineKind::ColumnsMean(vec![0]))),
+        (BaselineSourceMode::RowRangeMean, BaselineOperation::Multiply, false, Some(BaselineKind::RowRangeMean { start_row: 0, end_row: 2 })),
+        (BaselineSourceMode::Constant, BaselineOperation::Ratio, true, Some(BaselineKind::Constant(5.0))),
+        (
+            BaselineSourceMode::FirstAndLastLinear,
+            BaselineOperation::PercentChange,
+            false,
+            Some(BaselineKind::FirstAndLastLinear { first_k: 2, last_k: 2 }),
+        ),
+        (BaselineSourceMode::OlsLinearWithX, BaselineOperation::FractionalChange, true, Some(BaselineKind::OlsLinearWithX { first_k: 2, last_k: 2 })),
+        (BaselineSourceMode::PairedEveryOtherColumn, BaselineOperation::Difference, true, Some(BaselineKind::PairedEveryOtherColumn)),
+    ];
+
+    for (mode, op, retain, expected_kind) in cases {
+        let mut st = TransformModalsEguiState::default();
+        st.baseline.source_mode = *mode;
+        st.baseline.cols = vec![0];
+        st.baseline.start_row_draft = String::from("1");
+        st.baseline.end_row_draft = String::from("3");
+        st.baseline.constant_draft = String::from("5");
+        st.baseline.first_k_draft = String::from("2");
+        st.baseline.last_k_draft = String::from("2");
+        st.baseline.op = *op;
+        st.baseline.retain_unselected_columns = *retain;
+
+        let params = build_standalone_transform_params(&app, &xy_ds, TransformModalKind::RemoveBaseline, &st).expect("rb params");
+        app.execute_command("transform.run", params).unwrap_or_else(|e| panic!("run {mode:?} failed: {e}"));
+        let rs = app.document().result_sheets.last().expect("rb result");
+        let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { operation, baseline_kind, retain_unselected_columns, .. }) =
+            &rs.analysis.kind
+        else {
+            panic!("expected RemoveBaseline");
+        };
+        assert_eq!(*operation, *op);
+        assert_eq!(baseline_kind, expected_kind);
+        assert_eq!(*retain_unselected_columns, *retain);
+
+        // Verify edit-params hydration restores exact mode, fields, op, and retain flag.
+        let (rs_id, rs_analysis) = (rs.id.clone(), rs.analysis.clone());
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: rs_id };
+        app.canvas_dialogs.edit_params.draft = Some(rs_analysis);
+        let mut edit_st = TransformModalsEguiState::default();
+        sync_transform_edit_state(&app, &mut edit_st);
+        assert_eq!(edit_st.baseline.source_mode, *mode);
+        assert_eq!(edit_st.baseline.op, *op);
+        assert_eq!(edit_st.baseline.retain_unselected_columns, *retain);
+    }
+
+    // Validation catches inverted/OOB row range and non-finite constant.
+    let mut bad = TransformModalsEguiState::default();
+    bad.baseline.source_mode = BaselineSourceMode::RowRangeMean;
+    bad.baseline.start_row_draft = String::from("4");
+    bad.baseline.end_row_draft = String::from("2");
+    assert!(build_standalone_transform_params(&app, &xy_ds, TransformModalKind::RemoveBaseline, &bad).is_err());
+    bad.baseline.start_row_draft = String::from("1");
+    bad.baseline.end_row_draft = String::from("99");
+    assert!(build_standalone_transform_params(&app, &xy_ds, TransformModalKind::RemoveBaseline, &bad).is_err());
+    bad.baseline.source_mode = BaselineSourceMode::Constant;
+    bad.baseline.constant_draft = String::from("not_a_number");
+    assert!(build_standalone_transform_params(&app, &xy_ds, TransformModalKind::RemoveBaseline, &bad).is_err());
+
+    // Non-XY odd-column sheet disables OlsLinearWithX and PairedEveryOtherColumn with explicit disabled_reason.
+    app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    let mut ui_st = TransformModalsEguiState {
+        open_kind: Some(TransformModalKind::RemoveBaseline),
+        target_sheet_id: Some(SheetId::new("col-3")),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut out = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() },
+        |ui| {
+            let _ = render_transform_modal(ui.ctx(), &app, &mut ui_st, &tokens, &mut meta, &mut PendingUiIntents::default());
+        },
+    );
+    out.textures_delta.clear();
+    for wid in ["edit.transform.baseline_source.ols_linear_x", "edit.transform.baseline_source.paired_every_other"] {
+        let e = meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`"));
+        assert!(!e.enabled, "`{wid}` must be disabled on 3-column non-XY table");
+        assert!(e.disabled_reason.is_some(), "`{wid}` must carry disabled_reason");
+    }
+}
+
+#[test]
+fn transform_values_modal_supports_log_m_units_zero_x_substitute_and_interchange_xy() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_engine::Session;
+
+    use super::{TransformModalKind, build_standalone_transform_params};
+    use crate::UiApp;
+    use crate::dialogs_canvas::ActiveDialog;
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+
+    let mut doc = ProjectDocument::new("TransformValues Parity").unwrap();
+    let mut xy1 = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    for (r, (x, y)) in [(0.0, 5.0), (1.0, 50.0), (10.0, 95.0)].into_iter().enumerate() {
+        xy1.set_x_cell(r, Cell::number(x)).unwrap();
+        xy1.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    doc.add_data_sheet(DataSheet::new("xy-1", "Single Y", TableArchetype::Xy(xy1)).unwrap()).unwrap();
+    let xy2 = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    doc.add_data_sheet(DataSheet::new("xy-2", "Two Y", TableArchetype::Xy(xy2)).unwrap()).unwrap();
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
+    doc.add_data_sheet(DataSheet::new("col-1", "Column", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let xy1_ds = app.document().data_sheet(&SheetId::new("xy-1")).unwrap().clone();
+
+    // 1. ConcentrationToLogM (uM) + zero_x_substitute + interchange_xy in standalone mode.
+    let mut st = TransformModalsEguiState::default();
+    st.values.standalone_x_preset = Some(String::from("log_m_um"));
+    st.values.conc_unit_factor = 1e-6;
+    st.values.zero_x_substitute_draft = String::from("1e-4");
+    st.values.interchange_xy = true;
+    let params = build_standalone_transform_params(&app, &xy1_ds, TransformModalKind::TransformValues, &st).expect("tv params");
+    app.execute_command("transform.run", params).expect("run ConcentrationToLogM");
+    let rs = app.document().result_sheets.last().expect("tv result");
+    assert!(matches!(
+        &rs.analysis.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor }),
+            zero_x_substitute: Some(sub),
+            interchange_xy: true,
+            ..
+        }) if (*molar_unit_factor - 1e-6).abs() < 1e-18 && (*sub - 1e-4).abs() < 1e-15
+    ));
+    let out_xy = match &rs.analyzable_data.as_ref().unwrap().archetype {
+        TableArchetype::Xy(xy) => xy,
+        other => panic!("expected XY output, got {other:?}"),
+    };
+    // Because X and Y were interchanged after X -> log10[M]:
+    // Row 0: original X=0 -> sub 1e-4 uM -> log10(1e-10) = -10.0 now sits in Y; original Y=5.0 sits in X!
+    assert!((out_xy.raw_x_value_at(0).unwrap() - 5.0).abs() < 1e-9);
+    assert!((out_xy.data_sets[0].cells[0][0].active_number().unwrap() - (-10.0)).abs() < 1e-9);
+    assert!((out_xy.data_sets[0].cells[1][0].active_number().unwrap() - (-6.0)).abs() < 1e-9);
+
+    // 2. Edit-params hydration preserves conc_unit_factor, zero_x_substitute_draft, and interchange_xy.
+    let (rs_id, rs_analysis) = (rs.id.clone(), rs.analysis.clone());
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: rs_id };
+    app.canvas_dialogs.edit_params.draft = Some(rs_analysis);
+    let mut edit_st = TransformModalsEguiState::default();
+    sync_transform_edit_state(&app, &mut edit_st);
+    assert!((edit_st.values.conc_unit_factor - 1e-6).abs() < 1e-18);
+    assert!(edit_st.values.interchange_xy);
+    assert!(!edit_st.values.zero_x_substitute_draft.is_empty());
+
+    // 3. zero_x_substitute rejects 0 and negative values when X transform is logarithmic.
+    for bad_sub in ["0", "-1e-6", "xyz"] {
+        let mut bad_st = TransformModalsEguiState::default();
+        bad_st.values.standalone_x_preset = Some(String::from("log_m_nm"));
+        bad_st.values.zero_x_substitute_draft = String::from(bad_sub);
+        assert!(build_standalone_transform_params(&app, &xy1_ds, TransformModalKind::TransformValues, &bad_st).is_err(), "bad_sub={bad_sub}");
+    }
+
+    // 4. UI renders unit dropdown & zero_x_substitute when ConcentrationToLogM active; interchange_xy disabled on multi-Y / Column.
+    app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let run_tv = |sheet_id: &str, x_slug: Option<&str>| {
+        let mut s = TransformModalsEguiState {
+            open_kind: Some(TransformModalKind::TransformValues),
+            target_sheet_id: Some(SheetId::new(sheet_id)),
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::default();
+        for pass in 0..2 {
+            if pass == 1 {
+                s.values.standalone_x_preset = x_slug.map(str::to_owned);
+            }
+            meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 760.0))), ..Default::default() },
+                |ui| {
+                    let _ = render_transform_modal(ui.ctx(), &app, &mut s, &tokens, &mut meta, &mut PendingUiIntents::default());
+                },
+            );
+            out.textures_delta.clear();
+        }
+        meta
+    };
+    let m_xy1 = run_tv("xy-1", Some("log_m_um"));
+    assert!(m_xy1.find_by_widget_id("edit.transform.x_conc_unit").is_some(), "expected molar unit dropdown");
+    assert!(m_xy1.find_by_widget_id("edit.transform.zero_x_substitute").is_some(), "expected zero_x_substitute textbox");
+    assert!(m_xy1.find_by_widget_id("edit.transform.interchange_xy").expect("interchange_xy").enabled);
+
+    let m_xy1_none = run_tv("xy-1", None);
+    assert!(m_xy1_none.find_by_widget_id("edit.transform.x_conc_unit").is_none());
+    assert!(m_xy1_none.find_by_widget_id("edit.transform.zero_x_substitute").is_none());
+
+    for disabled_sheet in ["xy-2", "col-1"] {
+        let m = run_tv(disabled_sheet, Some("log10"));
+        let cb = m.find_by_widget_id("edit.transform.interchange_xy").expect("interchange_xy");
+        assert!(!cb.enabled, "interchange_xy must be disabled on {disabled_sheet}");
+        assert!(cb.disabled_reason.is_some(), "interchange_xy disabled_reason required on {disabled_sheet}");
+    }
+}
+
+#[test]
+fn transform_modals_accesskit_inspect_and_screenshot_parity() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_engine::Session;
+
+    use super::TransformModalKind;
+    use super::state::BaselineSourceMode;
+    use crate::UiApp;
+    use crate::interaction::ViewportMetrics;
+
+    let mut doc = ProjectDocument::new("Transform Visual Audit").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy.x_title = String::from("Conc (uM)");
+    xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(0.0, 5.0), (0.1, 18.0), (1.0, 52.0), (10.0, 88.0), (100.0, 97.0)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    doc.add_data_sheet(DataSheet::new("xy-1", "Dose Response", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 5).unwrap();
+    for (c, title) in ["Blank", "Positive Ctrl", "Drug A", "Drug B"].into_iter().enumerate() {
+        col.data_sets[c].title = String::from(title);
+        for r in 0..5 {
+            col.data_sets[c].cells[r][0] = Cell::number((c as f64 + 1.0) * 10.0 + r as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("col-1", "Assay Plate", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let metrics = ViewportMetrics { logical_width: 1280.0, logical_height: 820.0, scale_factor: 1.0 };
+
+    let verify_modal_inspect = |app: &mut UiApp, modal_name: &str, required_ids: &[&str]| {
+        let snap = app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true);
+        let dlg = snap.dialog.as_ref().unwrap_or_else(|| panic!("expected open dialog snapshot for {modal_name}"));
+        let all_nodes: Vec<&crate::inspect::UiWidgetNode> = dlg.tabs.iter().chain(&dlg.controls).chain(&dlg.buttons).collect();
+        for &wid in required_ids {
+            let n = all_nodes.iter().find(|n| n.widget_id == wid).unwrap_or_else(|| {
+                let ids: Vec<&str> = all_nodes.iter().map(|n| n.widget_id.as_str()).collect();
+                panic!("missing widget `{wid}` in {modal_name}; present: {ids:?}");
+            });
+            assert!(!n.label.trim().is_empty(), "widget `{wid}` in {modal_name} must have a non-empty AccessKit label");
+            assert!(n.bounds.is_some(), "widget `{wid}` in {modal_name} must report bounds");
+            if !n.enabled {
+                assert!(n.disabled_reason.is_some(), "disabled widget `{wid}` in {modal_name} must have disabled_reason");
+            }
+        }
+    };
+
+    // 1. Normalize modal with Control column (0%) + Custom value (100%)
+    app.egui_views.transform_modals.open_kind = Some(TransformModalKind::Normalize);
+    app.egui_views.transform_modals.target_sheet_id = Some(SheetId::new("col-1"));
+    let _ = app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true);
+    app.egui_views.transform_modals.normalize.zero_idx = Some(4);
+    app.egui_views.transform_modals.normalize.zero_control_col = 0;
+    app.egui_views.transform_modals.normalize.hundred_idx = Some(3);
+    app.egui_views.transform_modals.normalize.hundred_custom_draft = String::from("100");
+    verify_modal_inspect(
+        &mut app,
+        "Normalize",
+        &[
+            "edit.transform.norm_zero.3",
+            "edit.transform.norm_zero.4",
+            "edit.transform.norm_zero.control_col",
+            "edit.transform.norm_hundred.3",
+            "edit.transform.norm_hundred.4",
+            "edit.transform.norm_hundred.custom_value",
+        ],
+    );
+
+    // 2. Remove Baseline modal with all baseline source options, Add/Multiply, and retain checkbox
+    app.egui_views.transform_modals.open_kind = Some(TransformModalKind::RemoveBaseline);
+    app.egui_views.transform_modals.target_sheet_id = Some(SheetId::new("col-1"));
+    let _ = app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true);
+    app.egui_views.transform_modals.baseline.source_mode = BaselineSourceMode::ColumnsRowWise;
+    app.egui_views.transform_modals.baseline.cols = vec![0];
+    app.egui_views.transform_modals.baseline.retain_unselected_columns = true;
+    verify_modal_inspect(
+        &mut app,
+        "Remove Baseline",
+        &[
+            "edit.transform.baseline_source.columns_row_wise",
+            "edit.transform.baseline_source.columns_mean",
+            "edit.transform.baseline_source.row_range_mean",
+            "edit.transform.baseline_source.constant",
+            "edit.transform.baseline_source.first_last_linear",
+            "edit.transform.baseline_source.ols_linear_x",
+            "edit.transform.baseline_source.paired_every_other",
+            "edit.transform.baseline_col.0",
+            "edit.transform.baseline_operation.add",
+            "edit.transform.baseline_operation.multiply",
+            "edit.transform.baseline.retain_unselected",
+        ],
+    );
+
+    // 3. Transform Values modal with log10[M], unit dropdown, zero-X substitute, and Interchange X/Y
+    app.egui_views.transform_modals.open_kind = Some(TransformModalKind::TransformValues);
+    app.egui_views.transform_modals.target_sheet_id = Some(SheetId::new("xy-1"));
+    let _ = app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true);
+    app.egui_views.transform_modals.values.standalone_x_preset = Some(String::from("log_m_um"));
+    app.egui_views.transform_modals.values.conc_unit_factor = 1e-6;
+    app.egui_views.transform_modals.values.zero_x_substitute_draft = String::from("1e-4");
+    app.egui_views.transform_modals.values.interchange_xy = true;
+    verify_modal_inspect(
+        &mut app,
+        "Transform Values",
+        &[
+            "edit.transform.x_transform.conc_log_m",
+            "edit.transform.x_transform.conc_neg_log_m",
+            "edit.transform.x_conc_unit",
+            "edit.transform.zero_x_substitute",
+            "edit.transform.interchange_xy",
+        ],
+    );
 }
