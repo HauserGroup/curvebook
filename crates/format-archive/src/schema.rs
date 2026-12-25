@@ -656,6 +656,7 @@ pub struct ExternalDataSetJson {
     pub format: Option<String>,
     pub current_type: Option<String>,
     pub is_manual: bool,
+    pub has_formula_storage: bool,
     pub date_time_units: Option<String>,
     pub date_time_zero_date: Option<String>,
     pub replicates: Vec<Arc<ExternalReplicate>>,
@@ -697,6 +698,7 @@ impl ExternalDataSetJson {
         let date_time_zero_date = parse_zero_date_value(obj);
 
         let is_variable = obj.get("@class").and_then(serde_json::Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case("VariableDataSet"));
+        let has_formula_storage = is_variable && obj.get("valuesStorageData").is_some_and(|v| !v.is_null());
         let mut rep_by_idx: BTreeMap<usize, Arc<ExternalReplicate>> = BTreeMap::new();
         if let Some(arr) = obj.get("replicates").and_then(serde_json::Value::as_array) {
             for (idx, item) in arr.iter().take(curvebook_doc::MAX_SUBCOLUMNS).enumerate() {
@@ -741,7 +743,17 @@ impl ExternalDataSetJson {
             Vec::new()
         };
 
-        Ok(Some(Self { title_markup, title_plain, format, current_type, is_manual, date_time_units, date_time_zero_date, replicates }))
+        Ok(Some(Self {
+            title_markup,
+            title_plain,
+            format,
+            current_type,
+            is_manual,
+            has_formula_storage,
+            date_time_units,
+            date_time_zero_date,
+            replicates,
+        }))
     }
 }
 
@@ -938,8 +950,8 @@ impl ExternalInfoSheetJson {
                 };
                 let name = cobj.get("name").map(|v| parse_rich_text_value(v).1).unwrap_or_default();
                 let trimmed = name.trim();
-                let value = cobj.get("value").map(|v| parse_rich_text_value(v).1).unwrap_or_default();
-                if trimmed.is_empty() && value.trim().is_empty() {
+                let (value, value_plain) = cobj.get("value").map(parse_rich_text_value).unwrap_or_default();
+                if trimmed.is_empty() && value_plain.trim().is_empty() {
                     continue;
                 }
                 constants.push((trimmed.to_owned(), value));

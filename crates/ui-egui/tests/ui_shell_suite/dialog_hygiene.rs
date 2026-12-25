@@ -966,3 +966,103 @@ fn excluding_an_x_cell_with_a_reason_explains_itself_before_a_reason_is_typed() 
     assert_eq!(data_sheet(app, "ds-xy")?, &before);
     Ok(())
 }
+
+#[test]
+fn archive_import_warnings_modal_shows_visual_summary_escapes_and_passes_a11y() -> TestRes {
+    let mut zw = curvebook_format::zip::ZipWriter::new();
+    zw.add_file(
+        "document.json",
+        serde_json::to_vec(&json!({
+            "formatVersion": "1-0-0",
+            "sheets": { "data": ["d1"], "graphs": ["g-rebuilt", "g-skip"], "layouts": ["l-skip"] },
+            "sheetAttributesMap": {
+                "d1": { "title": "Assay" },
+                "g-rebuilt": { "title": "Rebuilt Plot" },
+                "g-skip": { "title": "Proprietary Plot" },
+                "l-skip": { "title": "Proprietary Figure" }
+            }
+        }))
+        .map_err(err_str)?,
+    )
+    .map_err(err_str)?;
+    zw.add_file(
+        "data/sheets/d1/sheet.json",
+        serde_json::to_vec(&json!({
+            "uid": "d1",
+            "title": "Assay",
+            "table": { "uid": "t1", "format": "column", "dataFormat": "y_single", "dataSets": ["ds1"] }
+        }))
+        .map_err(err_str)?,
+    )
+    .map_err(err_str)?;
+    zw.add_file("data/sets/ds1.json", serde_json::to_vec(&json!({ "uid": "ds1", "replicates": [{ "valueType": "real" }] })).map_err(err_str)?)
+        .map_err(err_str)?;
+    zw.add_file("data/tables/t1/data.csv", b"10\n20\n30\n".to_vec()).map_err(err_str)?;
+    zw.add_file(
+        "data/tables/t1/content.json",
+        serde_json::to_vec(&json!({ "numberOfColumns": 1, "numberOfRows": 3, "version": 1 })).map_err(err_str)?,
+    )
+    .map_err(err_str)?;
+    zw.add_file(
+        "graphs/g-rebuilt/sheet.json",
+        serde_json::to_vec(&json!({ "uid": "g-rebuilt", "title": "Rebuilt Plot", "inputDataSets": ["ds1"] })).map_err(err_str)?,
+    )
+    .map_err(err_str)?;
+    zw.add_file("graphs/g-rebuilt/data.bin", b"PCFFGRA4".to_vec()).map_err(err_str)?;
+    zw.add_file("graphs/g-skip/sheet.json", serde_json::to_vec(&json!({ "uid": "g-skip", "title": "Proprietary Plot" })).map_err(err_str)?)
+        .map_err(err_str)?;
+    zw.add_file("graphs/g-skip/data.bin", b"PCFFGRA4".to_vec()).map_err(err_str)?;
+    zw.add_file("layouts/l-skip/sheet.json", serde_json::to_vec(&json!({ "uid": "l-skip", "title": "Proprietary Figure" })).map_err(err_str)?)
+        .map_err(err_str)?;
+    zw.add_file("layouts/l-skip/data.bin", b"PCFFGRA4".to_vec()).map_err(err_str)?;
+
+    let dir = temp_dir("archive-import-warnings-modal")?;
+    let archive_path = dir.path().join("mixed_graphs.prism");
+    std::fs::write(&archive_path, zw.finish().map_err(err_str)?).map_err(err_str)?;
+
+    let mut driver = make_doc_driver(ProjectDocument::new("Empty").map_err(err_str)?, 1280.0, 800.0);
+    let outcome = driver.state_mut().app.execute_command("table.importPrism", json!({ "path": archive_path.to_string_lossy() })).map_err(err_str)?;
+    driver.state_mut().app.record_import_warnings("table.importPrism", "mixed_graphs.prism", &outcome);
+    driver.run_settled();
+
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ImportWarnings);
+    audit_dialog_inspect_sec91(&driver.state().app, "ImportWarnings (en)");
+
+    let visual_en = widget_label(&driver, "import_warnings.visual_summary")?;
+    assert!(
+        visual_en.contains("1 proprietary graph(s) were skipped because their definitions use a proprietary binary format."),
+        "missing skipped graph summary: {visual_en}"
+    );
+    assert!(
+        visual_en.contains("1 proprietary layout(s) were skipped because their definitions use a proprietary binary format."),
+        "missing skipped layout summary: {visual_en}"
+    );
+    assert!(
+        visual_en.contains("1 graph(s) were rebuilt from the imported data using default CurveBook styling."),
+        "missing rebuilt graph summary: {visual_en}"
+    );
+
+    // Verify AccessKit exposes the modal summary and footer buttons cleanly.
+    let tree = driver.accesskit_tree().expect("AccessKit tree must be present");
+    let visual_entry = driver.frame_meta().find_by_widget_id("import_warnings.visual_summary").expect("visual_summary widget");
+    assert!(tree.nodes.iter().any(|(id, _)| *id == visual_entry.accesskit_id), "AccessKit must include import_warnings.visual_summary node");
+
+    // Verify ui.screenshot produces a valid non-empty PNG of the ImportWarnings modal.
+    let spec = RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 };
+    let (png_bytes, w, h) = driver.state_mut().app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow).map_err(err_str)?;
+    assert_eq!((w, h, png_dimensions(&png_bytes)), (1280, 800, Some((1280, 800))));
+
+    // Switch to German locale and confirm translated summary renders cleanly.
+    driver.state_mut().app.set_locale("de");
+    driver.run_settled();
+    audit_dialog_inspect_sec91(&driver.state().app, "ImportWarnings (de)");
+    let visual_de = widget_label(&driver, "import_warnings.visual_summary")?;
+    assert!(visual_de.contains("1 proprietäre(s) Diagramm(e) wurden übersprungen"), "expected German skipped graph summary: {visual_de}");
+    assert!(visual_de.contains("1 Diagramm(e) wurden aus den importierten Daten"), "expected German rebuilt graph summary: {visual_de}");
+
+    // Escape dismisses the modal cleanly.
+    driver.press_key("Escape", KeyModifiers::default())?;
+    driver.run_settled();
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    Ok(())
+}

@@ -98,9 +98,9 @@ impl VisualSheetAssets {
 
     pub(crate) fn bin_note(&self, kind: VisualSheetKind) -> String {
         if self.has_opaque_bin {
-            format!("opaque binary {} definition (`data.bin`)", kind.label())
+            format!("stored in a proprietary binary {} format", kind.label())
         } else {
-            format!("external {} definition", kind.label())
+            format!("stored in an unsupported external {} format", kind.label())
         }
     }
 }
@@ -259,9 +259,7 @@ pub(crate) fn import_external_graphs(
                                 ImportWarning::new(
                                     ImportWarningKind::UnsupportedGraphOrLayout,
                                     format!("graphs/{graph_uid}"),
-                                    format!(
-                                        "graph `{clamped_title}` (`{graph_uid}`) uses an {bin_note} and could not be rebuilt ({err}); {preview_note}"
-                                    ),
+                                    format!("graph `{clamped_title}` (`{graph_uid}`) could not be rebuilt ({err}; {bin_note}); {preview_note}"),
                                 )
                             });
                         }
@@ -272,7 +270,7 @@ pub(crate) fn import_external_graphs(
                         ImportWarning::new(
                             ImportWarningKind::UnsupportedGraphOrLayout,
                             format!("graphs/{graph_uid}"),
-                            format!("graph `{clamped_title}` (`{graph_uid}`) uses an {bin_note} and could not be rebuilt ({err}); {preview_note}"),
+                            format!("graph `{clamped_title}` (`{graph_uid}`) could not be rebuilt ({err}; {bin_note}); {preview_note}"),
                         )
                     });
                 }
@@ -282,17 +280,26 @@ pub(crate) fn import_external_graphs(
 
         ctx.warnings.push_with(|| {
             let fallback_reason = if input_dataset_uids.is_empty() {
-                format!("uses an {bin_note} with no input data sets and could not be rebuilt")
+                if assets.has_opaque_bin {
+                    String::from("proprietary graph was skipped (stored in a proprietary binary format with no input data sets to rebuild from)")
+                } else {
+                    String::from("graph was skipped (no input data sets to rebuild from)")
+                }
+            } else if assets.has_opaque_bin {
+                format!(
+                    "proprietary graph was skipped (stored in a proprietary binary format; {} linked data set(s) did not resolve to imported data tables)",
+                    input_dataset_uids.len()
+                )
             } else {
                 format!(
-                    "uses an {bin_note} whose {} input data set(s) did not resolve to imported data tables and could not be rebuilt",
+                    "graph was skipped ({} linked data set(s) did not resolve to imported data tables)",
                     input_dataset_uids.len()
                 )
             };
             ImportWarning::new(
                 ImportWarningKind::UnsupportedGraphOrLayout,
                 format!("graphs/{graph_uid}"),
-                format!("graph `{title}` (`{graph_uid}`) {fallback_reason}; {preview_note}"),
+                format!("graph `{title}`: {fallback_reason}; {preview_note}"),
             )
         });
     }

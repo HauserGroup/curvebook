@@ -5,6 +5,7 @@
 //! CurveBook's own `.prism` importer.
 
 mod data;
+mod format_meta;
 mod preflight;
 mod richtext;
 mod xy_x;
@@ -23,7 +24,8 @@ use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind
 use curvebook_format_core::export_preflight::ExportPreflight;
 use curvebook_format_core::zip::ZipWriter;
 
-use self::data::{build_replicate_json, extract_row_titles, normalize_datetime_unit, prepare_archetype_export, stream_data_sheet_csv};
+use self::data::{extract_row_titles, normalize_datetime_unit, prepare_archetype_export, stream_data_sheet_csv};
+use self::format_meta::{build_replicate_json, resolve_row_title_format_attrs};
 use self::preflight::push_preflight_warnings;
 use self::richtext::{encode_floating_note_text, encode_rich_text_value, format_rgba_hex, nearest_floating_note_color};
 
@@ -227,7 +229,8 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
         TableArchetype::Contingency(c) => c.row_factor_title.trim(),
         _ => "",
     };
-    let rt_uid = if has_row_titles || !row_factor_title.is_empty() {
+    let rt_attrs = resolve_row_title_format_attrs(ds.format_metadata.as_ref(), row_count);
+    let rt_uid = if has_row_titles || !row_factor_title.is_empty() || !rt_attrs.is_empty() {
         let uid = ctx.alloc.next_uid();
         let fen = ctx.alloc.next_fen_id();
         let rt_json = json!({
@@ -238,7 +241,7 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
             "format": "text",
             "attributes": ["DS_ATTR_RT"],
             "title": encode_rich_text_value(row_factor_title),
-            "replicates": [build_replicate_json("string", None, row_count, &[])]
+            "replicates": [build_replicate_json("string", None, row_count, &[], &rt_attrs)]
         });
         ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&rt_json)?)?;
         Some(uid)
@@ -339,7 +342,9 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
     if let Some(zd) = ds.format_metadata.as_ref().and_then(|fm| fm.x_zero_date.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
         dt_conv.insert(String::from("zeroDate"), Value::String(zd.to_owned()));
     }
-    sheet_obj.insert(String::from("subColumnTitleType"), Value::String(String::from("default")));
+    let subcol_title_type =
+        ds.format_metadata.as_ref().and_then(|fm| fm.subcolumn_title_type.as_deref()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("default");
+    sheet_obj.insert(String::from("subColumnTitleType"), Value::String(subcol_title_type.to_owned()));
     sheet_obj.insert(String::from("dateTimeConversion"), Value::Object(dt_conv));
 
     ctx.writer.add_dir(&format!("data/sheets/{sheet_uid}/"))?;
@@ -397,7 +402,11 @@ fn write_info_sheet_entry(
                 ));
             }
         }
-        constants_arr.push(json!({ "name": c.name, "value": c.value.display_text() }));
+        let value_json = match &c.value {
+            ConstantValue::Text(s) => encode_rich_text_value(s),
+            _ => Value::String(c.value.display_text()),
+        };
+        constants_arr.push(json!({ "name": c.name, "value": value_json }));
     }
 
     let mut obj = serde_json::Map::new();

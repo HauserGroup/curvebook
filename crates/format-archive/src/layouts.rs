@@ -73,10 +73,11 @@ pub(crate) fn import_external_layouts(
             warnings.push_with(|| {
                 let preview_note = assets.preview_note();
                 let bin_note = assets.bin_note(VisualSheetKind::Layout);
+                let lead = if assets.has_opaque_bin { "proprietary layout" } else { "external layout" };
                 ImportWarning::new(
                     ImportWarningKind::UnsupportedGraphOrLayout,
                     format!("layouts/{layout_uid}"),
-                    format!("layout `{title}` (`{layout_uid}`) uses an {bin_note} that cannot be translated natively; {preview_note}"),
+                    format!("layout `{title}`: {lead} was imported as a preview image ({bin_note}); {preview_note}"),
                 )
             });
             continue;
@@ -135,7 +136,7 @@ pub(crate) fn import_external_layouts(
                 ImportWarning::new(
                     ImportWarningKind::UnsupportedGraphOrLayout,
                     format!("layouts/{layout_uid}"),
-                    format!("layout `{title}` (`{layout_uid}`) uses an {bin_note}; {detail}"),
+                    format!("layout `{title}`: {detail} ({bin_note})"),
                 )
             });
             continue;
@@ -143,11 +144,15 @@ pub(crate) fn import_external_layouts(
 
         warnings.push_with(|| {
             let preview_note = assets.preview_note();
-            let bin_note = assets.bin_note(VisualSheetKind::Layout);
+            let skip_note = if assets.has_opaque_bin {
+                "proprietary layout was skipped (stored in a proprietary binary format)"
+            } else {
+                "layout was skipped (no preview image or linked graphs to rebuild from)"
+            };
             ImportWarning::new(
                 ImportWarningKind::UnsupportedGraphOrLayout,
                 format!("layouts/{layout_uid}"),
-                format!("layout `{title}` (`{layout_uid}`) uses an {bin_note} that cannot be translated natively; {preview_note}"),
+                format!("layout `{title}`: {skip_note}; {preview_note}"),
             )
         });
     }
