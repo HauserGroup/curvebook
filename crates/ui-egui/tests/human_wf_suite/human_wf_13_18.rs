@@ -248,18 +248,26 @@ fn wf15_human_full_four_stage_power_wizard_and_hover() -> TestRes {
     run.open_power_wizard()?;
     ensure(matches!(run.active_dialog(), ActiveDialog::PowerAndSampleSize), "WF-15 expected PowerAndSampleSize dialog")?;
     ensure(run.app().canvas_dialogs.power_wizard.stage == PowerWizardStage::ExperimentDesign, "WF-15 Stage 1")?;
+    ensure(!widget_enabled(&run, "power.compute_defaults")?, "WF-15 Stage 1 must disable quick-calculate before an effect size is entered")?;
+    ensure(run.frame_meta().find_by_widget_id("power.sidebar.empty_prompt").is_some(), "WF-15 Stage 1 must show calm empty-state prompt")?;
 
-    // Configure One-Way ANOVA, advance to Stage 3 via power_wizard_next verifying one-sided predicate disabled.
+    // Configure One-Way ANOVA, enter an explicit effect size on Stage 2, and advance to Stage 3 verifying one-sided predicate disabled.
     run.click("power.family.one_way_anova")?;
     run.power_wizard_next()?;
+    ensure(!widget_enabled(&run, "modal.next")?, "WF-15 Stage 2 must disable Next until an effect size is supplied")?;
+    run.click("power.pilot.preset.large")?;
     run.power_wizard_next()?;
     ensure(!widget_enabled(&run, "power.one_sided")?, "WF-15 Stage 3 must disable one-sided test for One-Way ANOVA")?;
 
-    // Navigate back to Stage 1 via power_wizard_back, select Two-Sample t with non-default 90% target power.
+    // Navigate back to Stage 1 via power_wizard_back, select Two-Sample t (clears effect across metric groups), and enter 90% target power.
     run.power_wizard_back()?;
     run.power_wizard_back()?;
     ensure(run.app().canvas_dialogs.power_wizard.stage == PowerWizardStage::ExperimentDesign, "WF-15 back to Stage 1")?;
     run.click("power.family.two_sample_t")?;
+    ensure(
+        run.app().canvas_dialogs.power_wizard.standardized_effect.is_none(),
+        "WF-15 switching from ANOVA to t-test must clear effect size across metric groups",
+    )?;
     run.power_wizard_next()?;
     run.click("power.effect_mode.direct")?;
     run.click("power.pilot.preset.medium")?;
@@ -279,8 +287,13 @@ fn wf15_human_full_four_stage_power_wizard_and_hover() -> TestRes {
     run.click("power.tab.sensitivity")?;
     ensure(run.frame_meta().find_by_widget_id("power.sensitivity.row.0").is_some(), "WF-15 missing sensitivity matrix row")?;
 
-    let eff_val =
-        run.app().canvas_dialogs.power_wizard.derived_standardized_effect().unwrap_or(run.app().canvas_dialogs.power_wizard.standardized_effect);
+    let eff_val = run
+        .app()
+        .canvas_dialogs
+        .power_wizard
+        .derived_standardized_effect()
+        .or(run.app().canvas_dialogs.power_wizard.standardized_effect)
+        .ok_or("WF-15 missing standardized effect")?;
     let alpha_val = run.app().canvas_dialogs.power_wizard.alpha;
     let rs_id = run.power_wizard_create()?;
     let ref_spec = PowerAnalysisSpec {

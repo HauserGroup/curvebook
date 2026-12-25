@@ -48,6 +48,7 @@ mod menu_label_hygiene;
 mod modal_hover_help;
 mod navigator_hierarchy;
 mod popup_matrix;
+mod power_wizard_empty_state;
 mod prelude;
 mod pseudo_locale_audit;
 mod randomization_seeds;

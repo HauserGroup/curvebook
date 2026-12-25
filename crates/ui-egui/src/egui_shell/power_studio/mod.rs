@@ -15,7 +15,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button};
-use crate::power_wizard::{PowerWizardStage, PowerWizardState};
+use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
 
 use super::form_ctx::{FormCtx, SegmentItem};
 use super::inspect_bridge::ModalCaptureReport;
@@ -48,6 +48,36 @@ pub enum PowerResultsSubTab {
     DesignAnalysis,
 }
 
+/// Render a calm, non-error next-step guidance card inside Power Studio (`SP11.1`).
+pub(super) fn render_calm_next_step_card(form: &mut FormCtx<'_>, widget_id: &str, message: &str, hint: Option<&str>) {
+    let tokens = form.tokens;
+    let m = tokens.metrics;
+    egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
+        .corner_radius(CornerRadius::same(m.radius_md))
+        .inner_margin(Vec2::new(m.space_md, m.space_sm))
+        .show(form.ui, |ui| {
+            let mut card = FormCtx::modal(ui, tokens, form.meta);
+            let resp = card.ui.add(egui::Label::new(egui::RichText::new(message).color(tokens.text_primary)).wrap());
+            let ak_label = match hint {
+                Some(h) if !h.trim().is_empty() => format!("{message} {h}"),
+                _ => message.to_owned(),
+            };
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_label.clone()));
+            card.record_if_visible(
+                &resp,
+                crate::egui_shell::FrameInspectEntryInput::new(widget_id, "status", message).value(Some(serde_json::json!(message))),
+            );
+            if let Some(sub) = hint
+                && !sub.trim().is_empty()
+            {
+                card.ui.add_space(m.space_xs);
+                card.ui.add(egui::Label::new(egui::RichText::new(sub).small().color(tokens.text_muted)).wrap());
+            }
+        });
+}
+
 /// Persistent transient UI state for `render_power_studio_modal`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PowerStudioEguiState {
@@ -62,6 +92,10 @@ pub struct PowerStudioEguiState {
     pub retrodesign_x_axis_is_n: bool,
     pub retrodesign_errors: std::collections::BTreeMap<String, String>,
     pub retrodesign_open_generation: u64,
+    pub effect_input_errors: std::collections::BTreeMap<String, String>,
+    pub effect_input_generation: u64,
+    pub last_effect_family: Option<PowerTestFamily>,
+    pub last_effect_mode: Option<PowerEffectInputMode>,
 }
 
 /// Clear transient Results sub-tab and hover state when the modal closes or commits.
@@ -75,6 +109,10 @@ pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.retrodesign_x_axis_is_n = false;
     state.retrodesign_errors.clear();
     state.retrodesign_open_generation = state.retrodesign_open_generation.wrapping_add(1);
+    state.effect_input_errors.clear();
+    state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
+    state.last_effect_family = None;
+    state.last_effect_mode = None;
 }
 
 /// Return `true` when `ActiveDialog::PowerAndSampleSize` OR `EditAnalysisParameters` (`PowerAnalysis`) is open.
@@ -128,34 +166,54 @@ pub fn render_power_studio_modal(
 
     let is_edit_mode = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. });
     let pw = &app.canvas_dialogs.power_wizard;
+    if state.last_effect_family != Some(pw.family) || state.last_effect_mode != Some(pw.effect_mode) {
+        state.last_effect_family = Some(pw.family);
+        state.last_effect_mode = Some(pw.effect_mode);
+        state.effect_input_errors.clear();
+        state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
+    }
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "w6.view.modal.power_and_sample_size");
     let solved_summary = format_power_banner(pw, &app.locale_preset);
 
-    let can_next = if is_edit_mode {
-        if pw.stage.next().is_some() && pw.can_advance().is_ok() {
-            ControlEnablement::enabled()
+    let first_effect_err = state.effect_input_errors.values().next().cloned();
+    let first_retro_err = state.retrodesign_errors.values().next().cloned();
+    let can_next_base = if is_edit_mode {
+        if pw.stage.next().is_none() {
+            ControlEnablement::disabled("Already on the final Stage 4 (Results).")
+        } else if let Err(reason) = pw.can_advance() {
+            ControlEnablement::disabled(reason)
         } else {
-            ControlEnablement::disabled("Complete current stage parameters before advancing.")
+            ControlEnablement::enabled()
         }
     } else {
         evaluate_dialog_button(&app.canvas_dialogs, app.document(), "next").unwrap_or_else(ControlEnablement::enabled)
+    };
+    let can_next = match first_effect_err.as_ref() {
+        Some(err) if pw.stage == PowerWizardStage::EffectSize && can_next_base.enabled => ControlEnablement::disabled(err.clone()),
+        _ => can_next_base,
     };
     let can_back = if is_edit_mode {
         if pw.stage.prev().is_some() { ControlEnablement::enabled() } else { ControlEnablement::disabled("Already on the first stage.") }
     } else {
         evaluate_dialog_button(&app.canvas_dialogs, app.document(), "back").unwrap_or_else(ControlEnablement::enabled)
     };
-    let first_retro_err = state.retrodesign_errors.values().next().cloned();
+    let first_input_err = first_effect_err.as_ref().or(first_retro_err.as_ref());
     let can_create_base = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "create").unwrap_or_else(ControlEnablement::enabled);
-    let can_create = match first_retro_err.as_ref() {
+    let can_create = match first_input_err {
         Some(err) if can_create_base.enabled => ControlEnablement::disabled(err.clone()),
         _ => can_create_base,
     };
-    let can_ok_edit = match (&pw.validation_error, first_retro_err.as_ref()) {
-        (Some(err), _) => ControlEnablement::disabled(err.clone()),
-        (None, Some(err)) => ControlEnablement::disabled(err.clone()),
-        (None, None) => ControlEnablement::enabled(),
+    let can_ok_edit = if let Some(prompt) = pw.awaiting_effect_prompt() {
+        ControlEnablement::disabled(prompt)
+    } else if let Some(ref err) = pw.validation_error {
+        ControlEnablement::disabled(err.clone())
+    } else if let Some(err) = first_input_err {
+        ControlEnablement::disabled(err.clone())
+    } else if pw.result.is_none() {
+        ControlEnablement::disabled("Power calculation has no valid solved result.")
+    } else {
+        ControlEnablement::enabled()
     };
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
@@ -165,9 +223,9 @@ pub fn render_power_studio_modal(
             .with_banner(Some(&solved_summary), "power.status_banner")
             .with_body_scroll(false)
             .with_footer_reserve(42.0),
-        |ui, _state, meta, intents| {
+        |ui, state, meta, intents| {
             ui.add_space(4.0);
-            render_power_stage_stepper(ui, pw, tokens, meta, intents);
+            render_power_stage_stepper(ui, pw, state, tokens, meta, intents);
         },
         |ui, state, avail_w, avail_h, meta, intents| {
             let gap = 10.0;
@@ -195,7 +253,7 @@ pub fn render_power_studio_modal(
                             ui.set_max_width(scroll_w);
                             match pw.stage {
                                 PowerWizardStage::ExperimentDesign => render_stage1_design(ui, app, pw, state, tokens, meta, intents),
-                                PowerWizardStage::EffectSize => render_stage2_effect(ui, app, pw, tokens, meta, intents),
+                                PowerWizardStage::EffectSize => render_stage2_effect(ui, app, pw, state, tokens, meta, intents),
                                 PowerWizardStage::SignificanceAndSolve => render_stage3_alpha_power(ui, app, pw, tokens, meta, intents),
                                 PowerWizardStage::Results => render_stage4_results(ui, app, pw, state, tokens, meta, intents),
                             }
@@ -388,19 +446,36 @@ fn format_power_banner(pw: &PowerWizardState, preset: &crate::i18n::LocalePreset
         format!("{}  |  Error: {err}", pw.family.label())
     } else {
         let alpha_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.alpha), preset);
-        format!("{}  |  α = {alpha_str}  |  Target Power = {:.0}%", pw.family.label(), pw.target_power * 100.0)
+        if pw.is_awaiting_effect_size() {
+            format!("{}  |  α = {alpha_str}  |  Target Power = {:.0}%  |  Awaiting expected effect size", pw.family.label(), pw.target_power * 100.0)
+        } else {
+            format!("{}  |  α = {alpha_str}  |  Target Power = {:.0}%", pw.family.label(), pw.target_power * 100.0)
+        }
     }
 }
 
-fn render_power_stage_stepper(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_power_stage_stepper(
+    ui: &mut Ui,
+    pw: &PowerWizardState,
+    state: &PowerStudioEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    let can_advance = pw.can_advance().is_ok();
     let stage_keys = ["pw.stage.1", "pw.stage.2", "pw.stage.3", "pw.stage.4"];
+    let first_effect_err = state.effect_input_errors.values().next().cloned();
     if let Some(stage) = form.segmented_row(PowerWizardStage::ALL.iter().enumerate().map(|(idx, &stage)| {
-        let en = if stage.index() <= pw.stage.index() || can_advance {
+        let en = if stage.index() <= pw.stage.index() {
             ControlEnablement::enabled()
+        } else if let Some(ref err) = first_effect_err
+            && stage.index() > PowerWizardStage::EffectSize.index()
+        {
+            ControlEnablement::disabled(err.clone())
+        } else if let Err(reason) = pw.can_step_to(stage) {
+            ControlEnablement::disabled(reason)
         } else {
-            ControlEnablement::disabled(pw.can_advance().err().unwrap_or_else(|| String::from("Complete current stage parameters first.")))
+            ControlEnablement::enabled()
         };
         SegmentItem::new(format!("power.stage.{}", idx + 1), tr(tokens.locale, stage_keys[idx]), stage, pw.stage == stage).with_enablement(en)
     })) {

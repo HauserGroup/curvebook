@@ -122,7 +122,11 @@ fn m2_power_stage_1_based_switch_tab_and_disabled_hover_and_retired_answer_dialo
         .ok_or_else(|| String::from("expected Conflict clicking disabled back button"))?;
     assert_eq!(click_err.code, ErrorCode::Conflict);
 
-    // 1-based power.stage.* tabs align with ui.inspect.
+    // Without an effect size, switching past Stage 2 is blocked calmly (SP11.1).
+    assert!(dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "tab_id": "power.stage.3" })).is_err());
+
+    // Once an expected effect size is entered, 1-based power.stage.* tabs align with ui.inspect.
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
     let s3 = dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "tab_id": "power.stage.3" })).map_err(|e| e.to_string())?;
     assert_eq!(s3.get("stage_index").and_then(Value::as_u64), Some(2));
     let s4 = dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "tab_id": "power.stage.4" })).map_err(|e| e.to_string())?;

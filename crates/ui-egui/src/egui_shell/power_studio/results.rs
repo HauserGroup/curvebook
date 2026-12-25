@@ -14,7 +14,7 @@ use super::super::form_ctx::{FormCtx, SegmentItem};
 use super::super::stats_modals::{ModalActionButtonSpec, render_modal_action_button};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::retrodesign::render_retrodesign_tab;
-use super::{PowerResultsSubTab, PowerStudioEguiState, edit_power_state};
+use super::{PowerResultsSubTab, PowerStudioEguiState, edit_power_state, render_calm_next_step_card};
 
 pub(super) fn render_stage4_results(
     ui: &mut Ui,
@@ -58,7 +58,14 @@ pub(super) fn render_stage4_results(
     form.ui.add_space(6.0);
 
     let Some(res) = &pw.result else {
-        if let Some(err) = pw.validation_error.as_deref() {
+        if let Some(prompt) = pw.awaiting_effect_prompt() {
+            render_calm_next_step_card(
+                &mut form,
+                "power.results.empty_prompt",
+                prompt,
+                Some("Return to Step 2 (Effect Size) to specify an expected effect size or pilot data."),
+            );
+        } else if let Some(err) = pw.validation_error.as_deref() {
             let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.error)).wrap().selectable(true));
             form.record_if_visible(
                 &resp,

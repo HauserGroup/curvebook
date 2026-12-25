@@ -511,11 +511,21 @@ fn power_and_sample_size_studio_four_stages_65_35_and_sensitivity_sidebar() -> B
 
     let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
     assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiPowerStudio);
-    assert_present(&driver, &["power.stage.1", "power.stage.2", "power.stage.3", "power.stage.4", "power.sidebar.alpha"], "power stages");
-    click_seq(&mut driver, &["power.family.one_way_anova", "power.stage.3"])?;
+    assert_present(
+        &driver,
+        &["power.stage.1", "power.stage.2", "power.stage.3", "power.stage.4", "power.sidebar.alpha", "power.sidebar.empty_prompt"],
+        "power stages",
+    );
+    assert_disabled_reason(&driver, "power.compute_defaults", Some("expected effect size"))?;
+    assert_disabled_reason(&driver, "power.stage.3", Some("expected effect size"))?;
+    assert_disabled_reason(&driver, "power.stage.4", Some("expected effect size"))?;
+    click_seq(&mut driver, &["power.family.one_way_anova", "power.stage.2", "power.pilot.preset.large", "power.stage.3"])?;
     assert_disabled_reason(&driver, "power.one_sided", None)?;
 
-    click_seq(&mut driver, &["power.stage.1", "power.family.two_sample_t", "power.compute_defaults"])?;
+    click_seq(
+        &mut driver,
+        &["power.stage.1", "power.family.two_sample_t", "power.stage.2", "power.pilot.preset.large", "power.stage.1", "power.compute_defaults"],
+    )?;
     assert_eq!(driver.state().app.canvas_dialogs.power_wizard.stage, PowerWizardStage::Results);
 
     driver.click_widget_id("power.copy_narrative")?;
@@ -572,6 +582,8 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
                     1 => open_edit_on(&mut app, &fit_id),
                     2 => {
                         app.canvas_dialogs.open_power_wizard();
+                        app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
+                        let _ = app.canvas_dialogs.power_wizard.recalculate();
                         app.canvas_dialogs.power_wizard.stage = PowerWizardStage::Results;
                     }
                     _ => open_analyze_on(&mut app, &col_id),
@@ -587,6 +599,8 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
 
     let mut ak_app = template_app;
     ak_app.canvas_dialogs.open_power_wizard();
+    ak_app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
+    let _ = ak_app.canvas_dialogs.power_wizard.recalculate();
     ak_app.canvas_dialogs.power_wizard.stage = PowerWizardStage::Results;
     assert_accesskit_scrollbar_clean(&ak_app, 640.0, 420.0)
 }
@@ -638,6 +652,7 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
         let clip = Arc::new(if avail { StubPlatformClipboardAdapter::new() } else { StubPlatformClipboardAdapter::unavailable() });
         papp.set_clipboard_adapter(clip.clone());
         papp.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
+        papp.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
         papp.canvas_dialogs.power_wizard.stage = PowerWizardStage::Results;
         let _ = papp.canvas_dialogs.power_wizard.recalculate();
         let tok = Tokens::from_theme_spec(&papp.theme, &papp.locale);
@@ -674,6 +689,8 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
         assert_eq!(pw.group_means.len(), k);
     }
     pw.set_family(StatsPowerTestFamily::TwoSampleUnpairedT);
+    pw.effect_mode = PowerEffectInputMode::Standardized;
+    pw.standardized_effect = Some(0.80);
     for (target, phrase) in [
         (curvebook_stats::power::PowerSolveTarget::SampleSize, "required sample size"),
         (curvebook_stats::power::PowerSolveTarget::Power, "planned statistical power (Power at n ="),
@@ -2987,7 +3004,10 @@ fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
         driver.click_widget_id(wid)?;
         assert_eq!(driver.state().app.canvas_dialogs.power_wizard.family, fam);
     }
-    click_seq(&mut driver, &["modal.next", "power.effect_mode.pilot", "power.effect_mode.direct", "modal.next", "modal.next"])?;
+    click_seq(
+        &mut driver,
+        &["modal.next", "power.effect_mode.pilot", "power.effect_mode.direct", "power.pilot.preset.medium", "modal.next", "modal.next"],
+    )?;
     assert_eq!(driver.state().app.canvas_dialogs.power_wizard.stage, PowerWizardStage::Results);
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
@@ -3024,7 +3044,7 @@ fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
         pw.family == StatsPowerTestFamily::TwoSamplePairedT
             && (pw.alpha - 0.01).abs() < 1e-12
             && (pw.target_power - 0.90).abs() < 1e-12
-            && (pw.standardized_effect - 0.65).abs() < 1e-12
+            && pw.standardized_effect.is_some_and(|d| (d - 0.65).abs() < 1e-12)
     );
     assert!(has_widget(&driver2, "modal.ok"));
     click_seq(&mut driver2, &["power.solve.power", "modal.next", "modal.next"])?;

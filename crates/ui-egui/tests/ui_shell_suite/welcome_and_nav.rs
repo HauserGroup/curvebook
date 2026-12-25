@@ -1057,6 +1057,7 @@ fn fa_sec14_11_power_wizard_create_collapses_into_single_undo_entry() -> TestRes
     let (before_doc, before_undo) = (app.document().clone(), app.session().undo_depth());
 
     gui(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.powerWizard.open" }))?;
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
     for _ in 0..3 {
         gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.next" }))?;
     }
@@ -1071,6 +1072,7 @@ fn fa_sec14_11_power_wizard_create_collapses_into_single_undo_entry() -> TestRes
     let mut session = Session::new();
     let base_depth = session.undo_depth();
     let mut wizard = curvebook_ui_egui::power_wizard::PowerWizardState::default();
+    wizard.standardized_effect = Some(0.80);
     wizard.recalculate()?;
     wizard.execute_create(&mut session).map_err(|e| e.to_string())?;
     assert_eq!(session.undo_depth(), base_depth + 1);

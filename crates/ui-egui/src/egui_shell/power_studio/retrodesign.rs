@@ -14,8 +14,8 @@ use crate::modal_predicates::r_power_retrodesign_family;
 use crate::power_wizard::PowerWizardState;
 
 use super::super::PendingUiIntents;
-use super::super::form_ctx::{FormCtx, NumericBounds, NumericFieldSpec, SegmentItem};
-use super::{PowerStudioEguiState, edit_power_state};
+use super::super::form_ctx::{FormCtx, OptionalF64Spec, SegmentItem};
+use super::{PowerStudioEguiState, edit_power_state, render_calm_next_step_card};
 
 const RETRO_SINGLE_ERR_KEY: &str = "power.retrodesign.assumed_effect";
 const RETRO_MIN_ERR_KEY: &str = "power.retrodesign.range_min";
@@ -52,15 +52,6 @@ pub(super) fn render_retrodesign_tab(
         }
         edit_power_state(pw, intents, |next| {
             next.retrodesign_enabled = !next.retrodesign_enabled;
-            if next.retrodesign_enabled {
-                if next.assumed_true_effect.is_none() {
-                    next.assumed_true_effect = Some((next.standardized_effect * 0.5).clamp_or_lo(0.05, 5.0));
-                }
-                if next.assumed_true_effect_range.is_none() {
-                    let mid = next.assumed_true_effect.unwrap_or(0.30).abs().max(0.10);
-                    next.assumed_true_effect_range = Some([(mid * 0.5).max(0.05), (mid * 1.5).min(5.0)]);
-                }
-            }
         });
     }
 
@@ -105,6 +96,14 @@ pub(super) fn render_retrodesign_tab(
             form.ui.add_space(m.space_md);
             render_retrodesign_range_table(form, &summary.range_points, preset);
         }
+    } else if state.retrodesign_errors.is_empty() {
+        form.ui.add_space(m.space_xs);
+        render_calm_next_step_card(
+            form,
+            "power.retrodesign.empty_prompt",
+            "Enter an assumed true effect from outside this study to evaluate Type S error and exaggeration ratio.",
+            None,
+        );
     }
 }
 
@@ -190,24 +189,22 @@ fn render_single_input(
     intents: &mut PendingUiIntents,
 ) {
     let locale = form.tokens.locale;
-    let current = pw.assumed_true_effect.unwrap_or(0.30);
     let draft_id = Id::unique(("power_retro_single", state.retrodesign_open_generation));
     form.horizontal_wrapped(|row| {
-        if let Some(parsed) = row.f64_input(
-            NumericFieldSpec {
+        if let Some(updated) = row.optional_f64_input(
+            OptionalF64Spec {
                 widget_id: RETRO_SINGLE_ERR_KEY,
                 error_key: RETRO_SINGLE_ERR_KEY,
                 draft_id,
                 label: tr(locale, "power.retrodesign.assumed_effect"),
+                hint: "Enter value",
                 width_pt: 88.0,
-                bounds: NumericBounds::AnyFinite,
-                invalid_message: tr(locale, "power.retrodesign.err_finite").into(),
+                current_value: pw.assumed_true_effect,
             },
-            current,
             preset,
             &mut state.retrodesign_errors,
         ) {
-            edit_power_state(pw, intents, |next| next.assumed_true_effect = Some(parsed));
+            edit_power_state(pw, intents, |next| next.assumed_true_effect = updated);
         }
     });
     if let Some(err) = state.retrodesign_errors.get(RETRO_SINGLE_ERR_KEY) {
@@ -223,7 +220,10 @@ fn render_range_inputs(
     intents: &mut PendingUiIntents,
 ) {
     let locale = form.tokens.locale;
-    let [cur_lo, cur_hi] = pw.assumed_true_effect_range.unwrap_or([0.20, 0.50]);
+    let (cur_lo, cur_hi) = match pw.assumed_true_effect_range {
+        Some([lo, hi]) => (lo, hi),
+        None => (f64::NAN, f64::NAN),
+    };
     let lo_id = Id::unique(("power_retro_min", state.retrodesign_open_generation));
     let hi_id = Id::unique(("power_retro_max", state.retrodesign_open_generation));
     let lo_err = state.retrodesign_errors.contains_key(RETRO_MIN_ERR_KEY) || state.retrodesign_errors.contains_key(RETRO_ORDER_ERR_KEY);
@@ -264,19 +264,29 @@ fn render_range_inputs(
     });
 
     if changed {
-        let parsed_lo = parse_localized_number_input(&lo_draft, preset).filter(|v| v.is_finite());
-        let parsed_hi = parse_localized_number_input(&hi_draft, preset).filter(|v| v.is_finite());
+        let lo_trim = lo_draft.trim();
+        let hi_trim = hi_draft.trim();
         let fin_err = tr(locale, "power.retrodesign.err_finite");
-        if parsed_lo.is_none() {
-            state.retrodesign_errors.insert(String::from(RETRO_MIN_ERR_KEY), fin_err.to_owned());
-        } else {
+        let parsed_lo = if lo_trim.is_empty() {
             state.retrodesign_errors.remove(RETRO_MIN_ERR_KEY);
-        }
-        if parsed_hi.is_none() {
-            state.retrodesign_errors.insert(String::from(RETRO_MAX_ERR_KEY), fin_err.to_owned());
+            None
+        } else if let Some(v) = parse_localized_number_input(lo_trim, preset).filter(|v| v.is_finite()) {
+            state.retrodesign_errors.remove(RETRO_MIN_ERR_KEY);
+            Some(v)
         } else {
+            state.retrodesign_errors.insert(String::from(RETRO_MIN_ERR_KEY), fin_err.to_owned());
+            None
+        };
+        let parsed_hi = if hi_trim.is_empty() {
             state.retrodesign_errors.remove(RETRO_MAX_ERR_KEY);
-        }
+            None
+        } else if let Some(v) = parse_localized_number_input(hi_trim, preset).filter(|v| v.is_finite()) {
+            state.retrodesign_errors.remove(RETRO_MAX_ERR_KEY);
+            Some(v)
+        } else {
+            state.retrodesign_errors.insert(String::from(RETRO_MAX_ERR_KEY), fin_err.to_owned());
+            None
+        };
         if let (Some(lo), Some(hi)) = (parsed_lo, parsed_hi) {
             if lo <= hi {
                 state.retrodesign_errors.remove(RETRO_ORDER_ERR_KEY);
@@ -286,6 +296,9 @@ fn render_range_inputs(
             }
         } else {
             state.retrodesign_errors.remove(RETRO_ORDER_ERR_KEY);
+            if lo_trim.is_empty() || hi_trim.is_empty() {
+                edit_power_state(pw, intents, |next| next.assumed_true_effect_range = None);
+            }
         }
     }
 

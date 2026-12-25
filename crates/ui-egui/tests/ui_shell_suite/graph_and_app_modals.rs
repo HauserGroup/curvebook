@@ -1182,12 +1182,14 @@ fn fa_sec14_11_power_wizard_create_is_atomic_on_error_and_exceeding_sheet_limit(
     }
     let mut sess = Session::from_document(doc.clone());
     let mut wiz = PowerWizardState::default();
+    wiz.standardized_effect = Some(0.80);
     wiz.recalculate().unwrap();
     assert!(wiz.execute_create(&mut sess).is_err());
     assert!(wiz.created_sheets.is_none() && sess.document().total_sheet_count() == MAX_SHEETS_PER_PROJECT - 3 && sess.undo_depth() == 0);
 
     let mut app = UiApp::from_session(Session::from_document(doc));
     dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.powerWizard.open" })).unwrap();
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
     app.canvas_dialogs.power_wizard.recalculate().unwrap();
     assert!(dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.create" })).is_err());
     assert_eq!(app.document().total_sheet_count(), MAX_SHEETS_PER_PROJECT - 3);
@@ -1524,6 +1526,7 @@ fn fa_sec18_09_power_studio_stage2_pilot_modes_and_results_subtab_reset() -> Tes
     assert!(has_widget(&driver, "power.pilot.corr.inc"));
     driver.click_widget_id("power.effect_mode.paired_diff")?;
     assert_eq!(driver.state().app.canvas_dialogs.power_wizard.effect_mode, PowerEffectInputMode::PairedDiffDirect);
+    driver.click_widget_id("power.pilot.mean_diff.inc")?;
     let d_before = driver.state().app.canvas_dialogs.power_wizard.standardized_effect;
     driver.click_widget_id("power.pilot.paired_sd.inc")?;
     assert_ne!(driver.state().app.canvas_dialogs.power_wizard.standardized_effect, d_before);
@@ -1542,6 +1545,7 @@ fn fa_sec18_09_power_studio_stage2_pilot_modes_and_results_subtab_reset() -> Tes
     driver.click_widget_id("power.effect_mode.r_squared")?;
     assert!(has_widget(&driver, "power.pilot.r2.inc"));
 
+    driver.state_mut().app.canvas_dialogs.power_wizard.r_squared = Some(0.15);
     driver.state_mut().app.canvas_dialogs.power_wizard.stage = PowerWizardStage::Results;
     let _ = driver.state_mut().app.canvas_dialogs.power_wizard.recalculate();
     sync_app_to_driver(&mut driver);
@@ -3462,8 +3466,10 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
     let pr = gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" }))?;
     ensure(pr["spooled"] == json!(true) && pr["submitted_to_os"] == json!(false) && pr["printed"] == json!(false), format!("print: {pr}"))?;
 
-    // R2-S10-17: PowerWizard switch_tab validates intermediate stage.
+    // R2-S10-17: PowerWizard switch_tab validates intermediate stage (blank effect & invalid alpha).
     app.canvas_dialogs.open_power_wizard();
+    ensure(dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "tab": "results" })).is_err(), "blank effect must block switch_tab to results")?;
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
     app.canvas_dialogs.power_wizard.alpha = 2.0;
     ensure(dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "tab": "results" })).is_err(), "invalid alpha must fail switch_tab")?;
     app.canvas_dialogs.power_wizard.alpha = 0.05;
