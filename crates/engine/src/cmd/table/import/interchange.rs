@@ -8,8 +8,8 @@ use curvebook_doc::{
 };
 use curvebook_format::registry::FormatRegistry;
 use curvebook_format::{
-    MAX_ARCHIVE_FILE_BYTES, MAX_XML_OPAQUE_BYTES, XlsxImportOptions, import_prism_bytes, import_pzfx_bytes, import_pzfx_str,
-    import_xlsx_bytes_with_options, inspect_xlsx_targets, list_xlsx_sheets,
+    MAX_ARCHIVE_FILE_BYTES, MAX_EXTERNAL_ARCHIVE_FILE_BYTES, MAX_XML_OPAQUE_BYTES, XlsxImportOptions, import_prism_bytes, import_pzfx_bytes,
+    import_pzfx_str, import_xlsx_bytes_with_options, inspect_xlsx_targets, list_xlsx_sheets,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use crate::{CommandOutcome, EngineError, ErrorCode, dag};
 
 use super::super::{ColumnEqualsFilterSchema, parse_table_kind};
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{decode_base64, parse_subcolumn_mode, sync_info_linked_data_sheets};
+use crate::cmd::helpers::{decode_base64, decode_base64_capped, parse_subcolumn_mode, sync_info_linked_data_sheets};
 use crate::cmd::project::{
     RecalcSummary, extract_source_label, merge_imported_document, merge_imported_document_with_remap, recalculate_dirty_with_links_and_warnings,
     resolve_optional_merged_at, stamp_document_origin,
@@ -106,11 +106,11 @@ pub(super) fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) 
     let merge = p.merge.unwrap_or(false);
     let source_path = p.path.clone();
     let bytes = if let Some(path) = p.path.as_deref() {
-        ctx.session.path_policy.read_binary_file(path, ".prism file", MAX_ARCHIVE_FILE_BYTES)?
+        ctx.session.path_policy.read_binary_file(path, ".prism file", MAX_EXTERNAL_ARCHIVE_FILE_BYTES)?
     } else if let Some(b64) = p.bytes_base64.as_deref() {
-        decode_base64(b64)?
+        decode_base64_capped(b64, MAX_EXTERNAL_ARCHIVE_FILE_BYTES, "/bytes_base64")?
     } else if let Some(raw_bytes) = p.bytes {
-        check_inline_payload_len(raw_bytes.len(), MAX_ARCHIVE_FILE_BYTES, ".prism file")?;
+        check_inline_payload_len(raw_bytes.len(), MAX_EXTERNAL_ARCHIVE_FILE_BYTES, ".prism file")?;
         raw_bytes
     } else {
         return Err(EngineError::with_code(ErrorCode::BadInput, "table.importPrism requires `path`, `bytes_base64`, or `bytes`")

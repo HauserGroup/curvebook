@@ -577,7 +577,10 @@ pub(crate) fn is_documented_safety_cap_error(err: &curvebook_format::FormatError
     use curvebook_format::FormatError;
 
     match err {
-        FormatError::FileTooLarge { .. } | FormatError::XmlDepthExceeded { .. } | FormatError::ZipBomb { .. } => true,
+        FormatError::FileTooLarge { .. }
+        | FormatError::XmlLimitExceeded { .. }
+        | FormatError::XmlDepthExceeded { .. }
+        | FormatError::ZipBomb { .. } => true,
         FormatError::XmlParse { .. } => format_error_subclass(err) == "XmlParse:limit_exceeded",
         FormatError::CsvParse { .. } => format_error_subclass(err) == "CsvParse:limit_exceeded",
         FormatError::Doc(

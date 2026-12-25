@@ -21,7 +21,8 @@ use std::path::Path;
 
 use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ConstantValue, DataSetColumn, DataSheet, FloatingNote, InfoSheet, LevelOrderKind, MAX_DISPLAY_DECIMALS,
-    ProjectDocument, ReplicateStacking, SheetId, SubcolumnMode, TableArchetype, VariableRole, VariableSource, XColumnMode,
+    ProjectDocument, ReplicateStacking, SheetId, SubcolumnMode, TableArchetype, TableFormatMetadata, VariableRole, VariableSource, XColumnMode,
+    XTimeDisplayFormat,
 };
 
 use super::richtext::{
@@ -39,8 +40,15 @@ pub const PZFX_ROOT_ELEMENT: &str = "GraphPadPrismFile";
 /// Target `.pzfx` XML dialect version observed across all corpus XML files.
 const PZFX_XML_VERSION: &str = "5.00";
 
-/// Deterministic `<Created>` body derived solely from the CurveBook crate version.
-const CURVEBOOK_CREATED_LABEL: &str = concat!("CurveBook ", env!("CARGO_PKG_VERSION"));
+/// Deterministic `<Created>` body derived solely from the CurveBook crate version, plus the marker that
+/// tells the importer this file does not use the subcolumn layout of releases up to 0.3.0.
+const CURVEBOOK_CREATED_LABEL: &str = concat!("CurveBook ", env!("CARGO_PKG_VERSION"), " (layout 2)");
+
+/// Whether a `<Created>` body was written by a CurveBook release that stored `upper-lower-limits` as
+/// `[Center, Lower, Upper]` and flattened `<SubColumnTitles OwnSet="1">` to one title per `<Subcolumn>`.
+pub(crate) fn is_legacy_curvebook_created_label(label: &str) -> bool {
+    label.trim().strip_prefix("CurveBook ").is_some_and(|rest| !rest.contains("(layout "))
+}
 
 /// Default column width attribute emitted on `<XColumn>`, `<YColumn>`, and `<RowTitlesColumn>`.
 const DEFAULT_COLUMN_WIDTH: &str = "81";
@@ -492,7 +500,7 @@ fn collect_data_sheet_preflight_notes(
     unrep_items: &mut Vec<String>,
 ) {
     collect_sheet_metadata_preflight_notes(ds, doc, primary_info_id, embedded_by_table, unrep_items);
-    collect_archetype_preflight_notes(&ds.title, &ds.archetype, formula_count, formula_items, unrep_items);
+    collect_archetype_preflight_notes(&ds.title, &ds.archetype, ds.format_metadata.as_ref(), formula_count, formula_items, unrep_items);
 }
 
 fn collect_sheet_metadata_preflight_notes(
@@ -519,7 +527,8 @@ fn collect_sheet_metadata_preflight_notes(
     if !ds.plate_well_origins.is_empty() {
         unrep_items.push(format!("{label}: {} microplate well origin(s)", ds.plate_well_origins.len()));
     }
-    if ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
+    let is_xy_date_mode = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }));
+    if !is_xy_date_mode && ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
         unrep_items.push(format!("{label}: imported X error values"));
     }
     if ds.origin.is_some() {
@@ -538,9 +547,23 @@ fn collect_sheet_metadata_preflight_notes(
     }
 }
 
+/// Count numeric X values in a calendar-date column that have no date label, usually because the
+/// value was edited after import.
+fn undated_x_row_count(xy: &curvebook_doc::XyTable, format_metadata: Option<&TableFormatMetadata>) -> usize {
+    let Some(td) = format_metadata.and_then(|fm| fm.x_time_display.as_ref()).filter(|td| td.is_calendar_date()) else {
+        return 0;
+    };
+    if !matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. }) {
+        return 0;
+    }
+    let numeric = |row: &Vec<Cell>| row.first().is_some_and(|c| matches!(c.value, CellValue::Number(_)));
+    xy.x_cells.iter().enumerate().filter(|(r, row)| numeric(row) && td.formatted_labels.get(*r).is_none_or(String::is_empty)).count()
+}
+
 fn collect_archetype_preflight_notes(
     label: &str,
     arch: &TableArchetype,
+    format_metadata: Option<&TableFormatMetadata>,
     formula_count: &mut usize,
     formula_items: &mut Vec<String>,
     unrep_items: &mut Vec<String>,
@@ -557,6 +580,10 @@ fn collect_archetype_preflight_notes(
             }
             if !xy.x_subcolumn_titles.is_empty() {
                 unrep_items.push(format!("{label}: X-column subcolumn titles"));
+            }
+            let undated = undated_x_row_count(xy, format_metadata);
+            if undated > 0 {
+                unrep_items.push(format!("{label}: no calendar date label for {undated} X value(s); the elapsed X values are written"));
             }
         }
         TableArchetype::Column(col) => {
@@ -853,13 +880,14 @@ struct TableHeaderAttrs {
 
 fn resolve_table_header_attrs(
     arch: &TableArchetype,
+    format_metadata: Option<&curvebook_doc::TableFormatMetadata>,
     table_id: &str,
     warnings: &mut Vec<PzfxExportWarning>,
     emitted: &mut BTreeSet<(String, String)>,
 ) -> TableHeaderAttrs {
     match arch {
         TableArchetype::Xy(xy) => {
-            let (x_format, x_ev_format) = resolve_xy_x_format_attrs(&xy.x_mode, table_id, warnings, emitted);
+            let (x_format, x_ev_format) = resolve_xy_x_format_attrs(&xy.x_mode, format_metadata, table_id, warnings, emitted);
             let (y_format, replicates) = resolve_y_format_attrs(xy.y_subcolumn_mode, table_id, warnings, emitted);
             TableHeaderAttrs { table_type: "XY", ext_table_type: None, x_format, x_ev_format, y_format, replicates }
         }
@@ -919,6 +947,7 @@ fn resolve_table_header_attrs(
 
 fn resolve_xy_x_format_attrs(
     x_mode: &XColumnMode,
+    format_metadata: Option<&curvebook_doc::TableFormatMetadata>,
     table_id: &str,
     warnings: &mut Vec<PzfxExportWarning>,
     emitted: &mut BTreeSet<(String, String)>,
@@ -926,8 +955,18 @@ fn resolve_xy_x_format_attrs(
     match x_mode {
         XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single } | XColumnMode::GeneratedSequence { .. } => ("numbers", None),
         XColumnMode::DateOrElapsedTime { .. } => {
-            record_feature_coverage(table_id, "x_format:time", warnings, emitted);
-            ("time", None)
+            let hint = format_metadata.and_then(|fm| fm.x_time_display.as_ref()).and_then(|td| td.format_hint.as_deref()).map(str::trim);
+            let has_second_col = format_metadata.is_some_and(|fm| fm.x_error_cells.iter().any(|c| !c.is_empty()));
+            if has_second_col || hint.is_some_and(|h| h.eq_ignore_ascii_case("startenddate") || h.eq_ignore_ascii_case("start-end-date")) {
+                record_feature_coverage(table_id, "x_format:startenddate", warnings, emitted);
+                ("startenddate", None)
+            } else if hint.is_some_and(|h| h.eq_ignore_ascii_case("date") || h.eq_ignore_ascii_case("dates")) {
+                record_feature_coverage(table_id, "x_format:date", warnings, emitted);
+                ("date", None)
+            } else {
+                record_feature_coverage(table_id, "x_format:time", warnings, emitted);
+                ("time", None)
+            }
         }
         XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd } => {
             record_feature_coverage(table_id, "x_format:error", warnings, emitted);
@@ -1015,7 +1054,7 @@ fn write_table_element(
     emitted: &mut BTreeSet<(String, String)>,
 ) -> Result<(), FormatError> {
     let (_, _, tag_name) = table_element_dimensions(&ds.archetype);
-    let header = resolve_table_header_attrs(&ds.archetype, ds.id.as_str(), warnings, emitted);
+    let header = resolve_table_header_attrs(&ds.archetype, ds.format_metadata.as_ref(), ds.id.as_str(), warnings, emitted);
 
     let mut attrs: Vec<(&str, &str)> = Vec::with_capacity(8);
     attrs.push(("ID", ds.id.as_str()));
@@ -1062,7 +1101,7 @@ fn write_table_element(
 
     write_row_titles_if_present(w, ds, tag_name, warnings, emitted)?;
     write_subcolumn_titles_if_present(w, ds, tag_name, warnings, emitted)?;
-    write_x_column_if_present(w, &ds.archetype)?;
+    write_x_column_if_present(w, &ds.archetype, ds.format_metadata.as_ref())?;
     write_y_columns(w, ds, warnings, emitted)?;
 
     w.end_element_named(tag_name)
@@ -1127,34 +1166,45 @@ fn write_subcolumn_titles_if_present(
     warnings: &mut Vec<PzfxExportWarning>,
     emitted: &mut BTreeSet<(String, String)>,
 ) -> Result<(), FormatError> {
-    let (own_set, flat): (bool, Vec<String>) = match &ds.archetype {
-        TableArchetype::Xy(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.y_subcolumn_mode.subcolumn_count()),
-        TableArchetype::Column(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.subcolumn_mode.subcolumn_count()),
-        TableArchetype::Grouped(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.subcolumn_mode.subcolumn_count()),
-        TableArchetype::Contingency(t) => collect_dataset_subcolumn_titles(&t.data_sets, 1),
-        TableArchetype::Survival(t) => collect_dataset_subcolumn_titles(&t.cohorts, 1),
-        TableArchetype::PartsOfWhole(t) => collect_dataset_subcolumn_titles(&t.data_sets, 1),
+    let (own_set, by_subcol): (bool, Vec<Vec<String>>) = match &ds.archetype {
+        TableArchetype::Xy(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.y_subcolumn_mode),
+        TableArchetype::Column(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.subcolumn_mode),
+        TableArchetype::Grouped(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.subcolumn_mode),
+        TableArchetype::Contingency(t) => collect_dataset_subcolumn_titles(&t.data_sets, SubcolumnMode::Single),
+        TableArchetype::Survival(t) => collect_dataset_subcolumn_titles(&t.cohorts, SubcolumnMode::Single),
+        TableArchetype::PartsOfWhole(t) => collect_dataset_subcolumn_titles(&t.data_sets, SubcolumnMode::Single),
         TableArchetype::MultipleVariables(_) => return Ok(()),
         TableArchetype::Nested(nested) => collect_nested_subcolumn_titles(nested),
     };
-    if flat.is_empty() {
+    if by_subcol.is_empty() {
         return Ok(());
     }
     let feat = format!("elem:{tag_name}/SubColumnTitles");
     record_feature_coverage(ds.id.as_str(), &feat, warnings, emitted);
 
     w.start_element("SubColumnTitles", &[("OwnSet", if own_set { "1" } else { "0" })])?;
-    for title in &flat {
-        if title.is_empty() {
+    for sub_row in &by_subcol {
+        let last_non_empty = sub_row.iter().rposition(|s| !s.is_empty()).map_or(0, |idx| idx + 1);
+        if last_non_empty == 0 {
             w.empty_element("Subcolumn", &[])?;
         } else {
-            write_compact_subcolumn(w, |w| write_pzfx_markup_element(w, "d", &[], title))?;
+            write_compact_subcolumn(w, |w| {
+                for title in sub_row.get(..last_non_empty).unwrap_or_default() {
+                    if title.is_empty() {
+                        w.empty_element("d", &[])?;
+                    } else {
+                        write_pzfx_markup_element(w, "d", &[], title)?;
+                    }
+                }
+                Ok(())
+            })?;
         }
     }
     w.end_element_named("SubColumnTitles")
 }
 
-fn collect_dataset_subcolumn_titles(cols: &[DataSetColumn], subcol_count: usize) -> (bool, Vec<String>) {
+fn collect_dataset_subcolumn_titles(cols: &[DataSetColumn], mode: SubcolumnMode) -> (bool, Vec<Vec<String>>) {
+    let subcol_count = mode.subcolumn_count();
     if cols.is_empty() || subcol_count == 0 {
         return (false, Vec::new());
     }
@@ -1162,23 +1212,28 @@ fn collect_dataset_subcolumn_titles(cols: &[DataSetColumn], subcol_count: usize)
     if !any_custom {
         return (false, Vec::new());
     }
+    let swap_limits = mode == SubcolumnMode::UpperLowerLimits && subcol_count >= 3;
     let normalized: Vec<Vec<String>> = cols
         .iter()
         .map(|c| {
             let mut row: Vec<String> = c.subcolumn_titles.iter().take(subcol_count).cloned().collect();
             row.resize(subcol_count, String::new());
+            if swap_limits {
+                row.swap(1, 2);
+            }
             row
         })
         .collect();
     if let Some(first) = normalized.first()
         && normalized.iter().all(|row| row == first)
     {
-        return (false, first.clone());
+        return (false, first.iter().map(|t| vec![t.clone()]).collect());
     }
-    (true, normalized.into_iter().flatten().collect())
+    let by_subcol = (0..subcol_count).map(|s| normalized.iter().map(|col_titles| col_titles.get(s).cloned().unwrap_or_default()).collect()).collect();
+    (true, by_subcol)
 }
 
-fn collect_nested_subcolumn_titles(nested: &curvebook_doc::NestedTable) -> (bool, Vec<String>) {
+fn collect_nested_subcolumn_titles(nested: &curvebook_doc::NestedTable) -> (bool, Vec<Vec<String>>) {
     let any_custom = nested.groups.iter().any(|grp| {
         grp.subcolumn_titles.iter().enumerate().any(|(idx, title)| {
             let default_label = format!("{}:{}", grp.title, idx + 1);
@@ -1191,15 +1246,37 @@ fn collect_nested_subcolumn_titles(nested: &curvebook_doc::NestedTable) -> (bool
     if let Some(first) = nested.groups.first()
         && nested.groups.iter().all(|g| g.subcolumn_titles == first.subcolumn_titles)
     {
-        return (false, first.subcolumn_titles.clone());
+        return (false, first.subcolumn_titles.iter().map(|t| vec![t.clone()]).collect());
     }
-    (true, nested.groups.iter().flat_map(|g| g.subcolumn_titles.iter().cloned()).collect())
+    let max_units = nested.groups.iter().map(|g| g.subcolumn_titles.len()).max().unwrap_or(0);
+    let by_subcol = (0..max_units).map(|s| nested.groups.iter().map(|g| g.subcolumn_titles.get(s).cloned().unwrap_or_default()).collect()).collect();
+    (true, by_subcol)
 }
 
-fn write_x_column_if_present(w: &mut XmlWriter, arch: &TableArchetype) -> Result<(), FormatError> {
+fn pzfx_wire_subcol_index(mode: SubcolumnMode, wire_s: usize) -> usize {
+    if mode == SubcolumnMode::UpperLowerLimits {
+        match wire_s {
+            1 => 2,
+            2 => 1,
+            other => other,
+        }
+    } else {
+        wire_s
+    }
+}
+
+fn write_x_column_if_present(
+    w: &mut XmlWriter,
+    arch: &TableArchetype,
+    format_metadata: Option<&curvebook_doc::TableFormatMetadata>,
+) -> Result<(), FormatError> {
     match arch {
         TableArchetype::Xy(xy) => {
             let row_count = xy.row_count();
+            let x_sub_mode = match xy.x_mode {
+                XColumnMode::Numbers { subcolumn_mode } => subcolumn_mode,
+                _ => SubcolumnMode::Single,
+            };
             let subcols = match &xy.x_mode {
                 XColumnMode::GeneratedSequence { .. } => 1,
                 other => other.subcolumn_count().max(1),
@@ -1228,7 +1305,8 @@ fn write_x_column_if_present(w: &mut XmlWriter, arch: &TableArchetype) -> Result
                     }
                 }
                 _ => {
-                    for s in 0..subcols {
+                    for wire_s in 0..subcols {
+                        let s = pzfx_wire_subcol_index(x_sub_mode, wire_s);
                         let populated = (0..row_count)
                             .rev()
                             .find(|&r| xy.x_cells.get(r).and_then(|row| row.get(s)).is_some_and(|c| !is_unexcluded_empty_cell(c)))
@@ -1247,7 +1325,13 @@ fn write_x_column_if_present(w: &mut XmlWriter, arch: &TableArchetype) -> Result
                     }
                 }
             }
-            w.end_element_named("XColumn")
+            w.end_element_named("XColumn")?;
+            if matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. })
+                && let Some(fm) = format_metadata
+            {
+                write_x_advanced_column_if_present(w, xy, fm)?;
+            }
+            Ok(())
         }
         TableArchetype::Survival(surv) => {
             w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", "1")])?;
@@ -1278,29 +1362,29 @@ fn write_y_columns(
     match &ds.archetype {
         TableArchetype::Xy(t) => {
             let need_tail_anchor = t.row_count() > 0 && !xy_reaches_row_count(t);
-            write_dataset_y_columns(w, &t.data_sets, t.y_subcolumn_mode.subcolumn_count(), need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, t.y_subcolumn_mode, need_tail_anchor)
         }
         TableArchetype::Column(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode.subcolumn_count(), need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode, need_tail_anchor)
         }
         TableArchetype::Grouped(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode.subcolumn_count(), need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode, need_tail_anchor)
         }
         TableArchetype::Contingency(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, 1, need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, SubcolumnMode::Single, need_tail_anchor)
         }
         TableArchetype::Survival(t) => {
             let rows = t.times.len().max(t.cohorts.iter().map(DataSetColumn::row_count).max().unwrap_or(0)).max(t.row_titles.len());
             let x_reaches = trimmed_cell_slice_len(&t.times) >= rows;
             let need_tail_anchor = rows > 0 && !x_reaches && !dataset_table_reaches_row_count(&t.row_titles, &t.cohorts, rows);
-            write_dataset_y_columns(w, &t.cohorts, 1, need_tail_anchor)
+            write_dataset_y_columns(w, &t.cohorts, SubcolumnMode::Single, need_tail_anchor)
         }
         TableArchetype::PartsOfWhole(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.slice_labels, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, 1, need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, SubcolumnMode::Single, need_tail_anchor)
         }
         TableArchetype::MultipleVariables(mv) => {
             let rows = mv.row_count();
@@ -1419,7 +1503,71 @@ fn dataset_table_reaches_row_count(row_titles: &[String], cols: &[DataSetColumn]
     cols.iter().any(|col| (0..col.subcolumn_count()).any(|s| col.cell(rows - 1, s).is_some_and(|c| !is_unexcluded_empty_cell(c))))
 }
 
-fn write_dataset_y_columns(w: &mut XmlWriter, cols: &[DataSetColumn], subcol_count: usize, preserve_tail_rows: bool) -> Result<(), FormatError> {
+fn write_x_advanced_column_if_present(w: &mut XmlWriter, xy: &curvebook_doc::XyTable, fm: &TableFormatMetadata) -> Result<(), FormatError> {
+    let has_second = fm.x_error_cells.iter().any(|c| !c.is_empty());
+    let td = fm.x_time_display.as_ref().filter(|t| !t.is_empty());
+    if td.is_none() && !has_second {
+        return Ok(());
+    }
+    let subcols_str = if has_second { "2" } else { "1" };
+    let dec_str = td.and_then(|t| t.display_decimals).map(clamp_decimals_str);
+    let mut attrs: Vec<(&str, &str)> = vec![("Width", DEFAULT_COLUMN_WIDTH)];
+    if let Some(ref d) = dec_str {
+        attrs.push(("Decimals", d.as_str()));
+    }
+    attrs.push(("Subcolumns", subcols_str));
+    attrs.push(("Version", "1"));
+    if let Some(ref zd) = fm.x_zero_date {
+        attrs.push(("ZeroDate", zd.as_str()));
+    }
+    w.start_element("XAdvancedColumn", &attrs)?;
+    let title = td.and_then(|t| t.title.as_deref()).unwrap_or(xy.x_title.as_str());
+    write_pzfx_markup_element(w, "Title", &[], title)?;
+    if let Some(labels) = td.map(|t| t.formatted_labels.as_slice()).filter(|l| l.iter().any(|s| !s.is_empty())) {
+        let populated = labels.iter().rposition(|s| !s.is_empty()).map_or(0, |i| i + 1);
+        write_compact_subcolumn(w, |w| {
+            for label in labels.get(..populated).unwrap_or_default() {
+                if label.is_empty() {
+                    w.empty_element("d", &[])?;
+                } else {
+                    write_pzfx_markup_element(w, "d", &[], label)?;
+                }
+            }
+            Ok(())
+        })?;
+    } else {
+        // Elapsed numbers are not dates, so a date column whose labels were all replaced stays blank.
+        let numbers_only = !xy.x_cells.iter().filter_map(|row| row.first()).any(|c| matches!(c.value, CellValue::Text(_)));
+        let populated = (0..xy.row_count())
+            .rev()
+            .find(|&r| xy.x_cells.get(r).and_then(|row| row.first()).is_some_and(|c| !is_unexcluded_empty_cell(c)))
+            .map_or(0, |r| r + 1);
+        if populated == 0 || (numbers_only && td.is_some_and(XTimeDisplayFormat::is_calendar_date)) {
+            w.empty_element("Subcolumn", &[])?;
+        } else {
+            write_compact_subcolumn(w, |w| {
+                for r in 0..populated {
+                    let cell = xy.x_cells.get(r).and_then(|row| row.first()).cloned().unwrap_or_else(Cell::empty);
+                    write_d_cell(w, &cell)?;
+                }
+                Ok(())
+            })?;
+        }
+    }
+    if has_second {
+        let populated = trimmed_cell_slice_len(&fm.x_error_cells);
+        write_compact_subcolumn(w, |w| {
+            for cell in fm.x_error_cells.get(..populated).unwrap_or_default() {
+                write_d_cell(w, cell)?;
+            }
+            Ok(())
+        })?;
+    }
+    w.end_element_named("XAdvancedColumn")
+}
+
+fn write_dataset_y_columns(w: &mut XmlWriter, cols: &[DataSetColumn], mode: SubcolumnMode, preserve_tail_rows: bool) -> Result<(), FormatError> {
+    let subcol_count = mode.subcolumn_count();
     let subs_str = subcol_count.to_string();
     for (c_idx, col) in cols.iter().enumerate() {
         if let Some(dec) = col.display_decimals {
@@ -1430,8 +1578,9 @@ fn write_dataset_y_columns(w: &mut XmlWriter, cols: &[DataSetColumn], subcol_cou
         }
         write_pzfx_markup_element(w, "Title", &[], &col.title)?;
         let row_count = col.row_count();
-        for s in 0..subcol_count {
-            let populated = if preserve_tail_rows && c_idx == 0 && s == 0 {
+        for wire_s in 0..subcol_count {
+            let s = pzfx_wire_subcol_index(mode, wire_s);
+            let populated = if preserve_tail_rows && c_idx == 0 && wire_s == 0 {
                 row_count
             } else {
                 (0..row_count).rev().find(|&r| col.cell(r, s).is_some_and(|c| !is_unexcluded_empty_cell(c))).map_or(0, |r| r + 1)
@@ -1532,345 +1681,9 @@ fn format_pzfx_f64(value: f64) -> String {
     normalized.to_string()
 }
 
-// ---------------------------------------------------------------------------
-// §4.3 / §6.2 Reusable Data-Layer Comparison Helper
-// ---------------------------------------------------------------------------
-
-/// Single discrepancy recorded by [`compare_pzfx_data_layer`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PzfxDataLayerDifference {
-    pub location: String,
-    pub expected: String,
-    pub actual: String,
-}
-
-/// Normalized tabular and info data-layer comparison result for `.pzfx` round-trip and re-export
-/// fidelity verification (§4.3, §6.2).
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PzfxDataLayerDiff {
-    pub tables_compared: usize,
-    pub cells_compared: usize,
-    pub info_sheets_compared: usize,
-    pub differences: Vec<PzfxDataLayerDifference>,
-}
-
-impl PzfxDataLayerDiff {
-    /// `true` when zero data-layer discrepancies were detected.
-    #[must_use]
-    pub fn is_identical(&self) -> bool {
-        self.differences.is_empty()
-    }
-
-    fn push(&mut self, location: impl Into<String>, expected: impl Into<String>, actual: impl Into<String>) {
-        self.differences.push(PzfxDataLayerDifference { location: location.into(), expected: expected.into(), actual: actual.into() });
-    }
-}
-
-/// Compare the representable tabular data layer, exclusions, display metadata, floating notes,
-/// info sheets, and active selection between `expected` and `actual` (§4.3 / §6.2).
-#[must_use]
-pub fn compare_pzfx_data_layer(expected: &ProjectDocument, actual: &ProjectDocument) -> PzfxDataLayerDiff {
-    let mut diff = PzfxDataLayerDiff::default();
-
-    if expected.data_sheets.len() != actual.data_sheets.len() {
-        diff.push("data_sheets.len", expected.data_sheets.len().to_string(), actual.data_sheets.len().to_string());
-    }
-    for (idx, (exp_ds, act_ds)) in expected.data_sheets.iter().zip(actual.data_sheets.iter()).enumerate() {
-        diff.tables_compared += 1;
-        compare_data_sheet(idx, exp_ds, act_ds, &mut diff);
-    }
-
-    if expected.info_sheets.len() != actual.info_sheets.len() {
-        diff.push("info_sheets.len", expected.info_sheets.len().to_string(), actual.info_sheets.len().to_string());
-    }
-    for (idx, (exp_info, act_info)) in expected.info_sheets.iter().zip(actual.info_sheets.iter()).enumerate() {
-        diff.info_sheets_compared += 1;
-        compare_info_sheet(idx, exp_info, act_info, &mut diff);
-    }
-
-    if let Some(exp_active) = &expected.active_sheet_id
-        && (expected.data_sheet(exp_active).is_some() || expected.info_sheet(exp_active).is_some())
-        && actual.active_sheet_id.as_ref() != Some(exp_active)
-    {
-        diff.push("active_sheet_id", exp_active.as_str(), actual.active_sheet_id.as_ref().map_or("<none>", SheetId::as_str));
-    }
-
-    diff
-}
-
-fn compare_data_sheet(idx: usize, exp: &DataSheet, act: &DataSheet, diff: &mut PzfxDataLayerDiff) {
-    let prefix = format!("data[{idx}:{}]", exp.id);
-    if exp.id != act.id {
-        diff.push(format!("{prefix}.id"), exp.id.as_str(), act.id.as_str());
-    }
-    if exp.title != act.title {
-        diff.push(format!("{prefix}.title"), &exp.title, &act.title);
-    }
-    if exp.kind() != act.kind() {
-        diff.push(format!("{prefix}.kind"), format!("{:?}", exp.kind()), format!("{:?}", act.kind()));
-        return;
-    }
-
-    compare_floating_notes(&prefix, &exp.floating_notes, &act.floating_notes, diff);
-    if let Some(exp_color) = exp.color_tag {
-        let (exp_hl, _) = color_to_pzfx_highlighted(exp_color);
-        let act_hl = act.color_tag.map(|c| color_to_pzfx_highlighted(c).0);
-        if act_hl != Some(exp_hl) {
-            diff.push(format!("{prefix}.color_tag"), exp_hl, act_hl.unwrap_or("<none>"));
-        }
-    }
-
-    match (&exp.archetype, &act.archetype) {
-        (TableArchetype::Xy(e), TableArchetype::Xy(a)) => compare_xy_table(&prefix, e, a, diff),
-        (TableArchetype::Column(e), TableArchetype::Column(a)) => {
-            if e.subcolumn_mode != a.subcolumn_mode {
-                diff.push(format!("{prefix}.subcolumn_mode"), format!("{:?}", e.subcolumn_mode), format!("{:?}", a.subcolumn_mode));
-            }
-            compare_row_titles(&prefix, &e.row_titles, &a.row_titles, diff);
-            compare_dataset_columns(&prefix, &e.data_sets, &a.data_sets, diff);
-        }
-        (TableArchetype::Grouped(e), TableArchetype::Grouped(a)) => {
-            if e.subcolumn_mode != a.subcolumn_mode {
-                diff.push(format!("{prefix}.subcolumn_mode"), format!("{:?}", e.subcolumn_mode), format!("{:?}", a.subcolumn_mode));
-            }
-            compare_row_titles(&prefix, &e.row_titles, &a.row_titles, diff);
-            compare_dataset_columns(&prefix, &e.data_sets, &a.data_sets, diff);
-        }
-        (TableArchetype::Contingency(e), TableArchetype::Contingency(a)) => {
-            compare_row_titles(&prefix, &e.row_titles, &a.row_titles, diff);
-            compare_dataset_columns(&prefix, &e.data_sets, &a.data_sets, diff);
-        }
-        (TableArchetype::Survival(e), TableArchetype::Survival(a)) => compare_survival_table(&prefix, e, a, diff),
-        (TableArchetype::PartsOfWhole(e), TableArchetype::PartsOfWhole(a)) => {
-            compare_row_titles(&prefix, &e.slice_labels, &a.slice_labels, diff);
-            compare_dataset_columns(&prefix, &e.data_sets, &a.data_sets, diff);
-        }
-        (TableArchetype::MultipleVariables(e), TableArchetype::MultipleVariables(a)) => compare_mv_table(&prefix, e, a, diff),
-        (TableArchetype::Nested(e), TableArchetype::Nested(a)) => compare_nested_table(&prefix, e, a, diff),
-        _ => {}
-    }
-}
-
-fn compare_xy_table(prefix: &str, e: &curvebook_doc::XyTable, a: &curvebook_doc::XyTable, diff: &mut PzfxDataLayerDiff) {
-    if e.x_title != a.x_title {
-        diff.push(format!("{prefix}.x_title"), &e.x_title, &a.x_title);
-    }
-    if let Some(dec) = e.x_display_decimals
-        && a.x_display_decimals != Some(dec)
-    {
-        diff.push(format!("{prefix}.x_display_decimals"), dec.to_string(), format!("{:?}", a.x_display_decimals));
-    }
-    if e.y_subcolumn_mode != a.y_subcolumn_mode {
-        diff.push(format!("{prefix}.y_subcolumn_mode"), format!("{:?}", e.y_subcolumn_mode), format!("{:?}", a.y_subcolumn_mode));
-    }
-    let x_mode_matches = match (&e.x_mode, &a.x_mode) {
-        (XColumnMode::GeneratedSequence { .. }, _) => true,
-        (XColumnMode::DateOrElapsedTime { unit_label: e_unit }, XColumnMode::DateOrElapsedTime { unit_label: a_unit }) => {
-            e_unit == a_unit || (e_unit != &e.x_title && a_unit == &e.x_title)
-        }
-        _ => e.x_mode == a.x_mode,
-    };
-    if !x_mode_matches {
-        diff.push(format!("{prefix}.x_mode"), format!("{:?}", e.x_mode), format!("{:?}", a.x_mode));
-    }
-    compare_row_titles(prefix, &e.row_titles, &a.row_titles, diff);
-    let rows = e.row_count().max(a.row_count());
-    let x_subs = match &e.x_mode {
-        XColumnMode::GeneratedSequence { .. } => 1,
-        other => other.subcolumn_count(),
-    };
-    for r in 0..rows {
-        for s in 0..x_subs {
-            let e_cell = match &e.x_mode {
-                XColumnMode::GeneratedSequence { .. } => e.materialized_x_cell_at(r),
-                _ => e.x_cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty),
-            };
-            let a_cell = a.x_cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
-            compare_cell(&format!("{prefix}.x[{r}][{s}]"), &e_cell, &a_cell, diff);
-        }
-    }
-    compare_dataset_columns(prefix, &e.data_sets, &a.data_sets, diff);
-}
-
-fn compare_survival_table(prefix: &str, e: &curvebook_doc::SurvivalTable, a: &curvebook_doc::SurvivalTable, diff: &mut PzfxDataLayerDiff) {
-    if e.time_title != a.time_title {
-        diff.push(format!("{prefix}.time_title"), &e.time_title, &a.time_title);
-    }
-    compare_row_titles(prefix, &e.row_titles, &a.row_titles, diff);
-    let rows = e.times.len().max(a.times.len());
-    for r in 0..rows {
-        let e_cell = e.times.get(r).cloned().unwrap_or_else(Cell::empty);
-        let a_cell = a.times.get(r).cloned().unwrap_or_else(Cell::empty);
-        compare_cell(&format!("{prefix}.time[{r}]"), &e_cell, &a_cell, diff);
-    }
-    compare_dataset_columns(prefix, &e.cohorts, &a.cohorts, diff);
-}
-
-fn compare_mv_table(
-    prefix: &str,
-    e: &curvebook_doc::MultipleVariablesTable,
-    a: &curvebook_doc::MultipleVariablesTable,
-    diff: &mut PzfxDataLayerDiff,
-) {
-    compare_row_titles(prefix, &e.row_titles, &a.row_titles, diff);
-    if e.variables.len() != a.variables.len() {
-        diff.push(format!("{prefix}.variables.len"), e.variables.len().to_string(), a.variables.len().to_string());
-    }
-    for (c, (ev, av)) in e.variables.iter().zip(a.variables.iter()).enumerate() {
-        if ev.title != av.title {
-            diff.push(format!("{prefix}.var[{c}].title"), &ev.title, &av.title);
-        }
-        if let Some(dec) = ev.display_decimals
-            && av.display_decimals != Some(dec)
-        {
-            diff.push(format!("{prefix}.var[{c}].display_decimals"), dec.to_string(), format!("{:?}", av.display_decimals));
-        }
-        if matches!(ev.role, VariableRole::Continuous | VariableRole::Categorical) && ev.role != av.role {
-            diff.push(format!("{prefix}.var[{c}].role"), format!("{:?}", ev.role), format!("{:?}", av.role));
-        }
-        let rows = ev.cells.len().max(av.cells.len());
-        for r in 0..rows {
-            let e_cell = ev.cells.get(r).cloned().unwrap_or_else(Cell::empty);
-            let a_cell = av.cells.get(r).cloned().unwrap_or_else(Cell::empty);
-            compare_cell(&format!("{prefix}.var[{c}][{r}]"), &e_cell, &a_cell, diff);
-        }
-    }
-}
-
-fn compare_nested_table(prefix: &str, e: &curvebook_doc::NestedTable, a: &curvebook_doc::NestedTable, diff: &mut PzfxDataLayerDiff) {
-    compare_row_titles(prefix, &e.row_titles, &a.row_titles, diff);
-    if e.groups.len() != a.groups.len() {
-        diff.push(format!("{prefix}.groups.len"), e.groups.len().to_string(), a.groups.len().to_string());
-    }
-    for (g, (eg, ag)) in e.groups.iter().zip(a.groups.iter()).enumerate() {
-        if eg.title != ag.title {
-            diff.push(format!("{prefix}.group[{g}].title"), &eg.title, &ag.title);
-        }
-        if eg.subcolumn_titles != ag.subcolumn_titles {
-            diff.push(format!("{prefix}.group[{g}].subcolumn_titles"), format!("{:?}", eg.subcolumn_titles), format!("{:?}", ag.subcolumn_titles));
-        }
-        let rows = eg.cells.len().max(ag.cells.len());
-        let subs = eg.biological_unit_count().max(ag.biological_unit_count());
-        for r in 0..rows {
-            for s in 0..subs {
-                let e_cell = eg.cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
-                let a_cell = ag.cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
-                compare_cell(&format!("{prefix}.group[{g}][{r}][{s}]"), &e_cell, &a_cell, diff);
-            }
-        }
-    }
-}
-
-fn compare_dataset_columns(prefix: &str, exp_cols: &[DataSetColumn], act_cols: &[DataSetColumn], diff: &mut PzfxDataLayerDiff) {
-    if exp_cols.len() != act_cols.len() {
-        diff.push(format!("{prefix}.cols.len"), exp_cols.len().to_string(), act_cols.len().to_string());
-    }
-    for (c, (ec, ac)) in exp_cols.iter().zip(act_cols.iter()).enumerate() {
-        if ec.title != ac.title {
-            diff.push(format!("{prefix}.col[{c}].title"), &ec.title, &ac.title);
-        }
-        if !ec.subcolumn_titles.is_empty() && ec.subcolumn_titles != ac.subcolumn_titles {
-            diff.push(format!("{prefix}.col[{c}].subcolumn_titles"), format!("{:?}", ec.subcolumn_titles), format!("{:?}", ac.subcolumn_titles));
-        }
-        if let Some(dec) = ec.display_decimals
-            && ac.display_decimals != Some(dec)
-        {
-            diff.push(format!("{prefix}.col[{c}].display_decimals"), dec.to_string(), format!("{:?}", ac.display_decimals));
-        }
-        let rows = ec.row_count().max(ac.row_count());
-        let subs = ec.subcolumn_count().max(ac.subcolumn_count());
-        for r in 0..rows {
-            for s in 0..subs {
-                let e_cell = ec.cell(r, s).cloned().unwrap_or_else(Cell::empty);
-                let a_cell = ac.cell(r, s).cloned().unwrap_or_else(Cell::empty);
-                compare_cell(&format!("{prefix}.col[{c}][{r}][{s}]"), &e_cell, &a_cell, diff);
-            }
-        }
-    }
-}
-
-fn compare_row_titles(prefix: &str, exp: &[String], act: &[String], diff: &mut PzfxDataLayerDiff) {
-    let rows = exp.len().max(act.len());
-    for r in 0..rows {
-        let e = exp.get(r).map_or("", String::as_str);
-        let a = act.get(r).map_or("", String::as_str);
-        if e != a {
-            diff.push(format!("{prefix}.row_title[{r}]"), e, a);
-        }
-    }
-}
-
-fn compare_floating_notes(prefix: &str, exp: &[FloatingNote], act: &[FloatingNote], diff: &mut PzfxDataLayerDiff) {
-    let exp_non_empty: Vec<&FloatingNote> = exp.iter().filter(|n| !n.body_markdown.trim().is_empty()).collect();
-    let act_non_empty: Vec<&FloatingNote> = act.iter().filter(|n| !n.body_markdown.trim().is_empty()).collect();
-    if exp_non_empty.len() != act_non_empty.len() {
-        diff.push(format!("{prefix}.floating_notes.len"), exp_non_empty.len().to_string(), act_non_empty.len().to_string());
-        return;
-    }
-    for (idx, (en, an)) in exp_non_empty.iter().zip(act_non_empty.iter()).enumerate() {
-        if en.body_markdown.trim() != an.body_markdown.trim() {
-            diff.push(format!("{prefix}.floating_notes[{idx}].body"), en.body_markdown.trim(), an.body_markdown.trim());
-        }
-    }
-}
-
-fn compare_info_sheet(idx: usize, exp: &InfoSheet, act: &InfoSheet, diff: &mut PzfxDataLayerDiff) {
-    let prefix = format!("info[{idx}:{}]", exp.id);
-    if exp.id != act.id {
-        diff.push(format!("{prefix}.id"), exp.id.as_str(), act.id.as_str());
-    }
-    if exp.title != act.title {
-        diff.push(format!("{prefix}.title"), &exp.title, &act.title);
-    }
-    if exp.notes_markdown.trim() != act.notes_markdown.trim() {
-        diff.push(format!("{prefix}.notes_markdown"), exp.notes_markdown.trim(), act.notes_markdown.trim());
-    }
-    if exp.constants.len() != act.constants.len() {
-        diff.push(format!("{prefix}.constants.len"), exp.constants.len().to_string(), act.constants.len().to_string());
-    }
-    for (c_idx, (ec, ac)) in exp.constants.iter().zip(act.constants.iter()).enumerate() {
-        if ec.name != ac.name {
-            diff.push(format!("{prefix}.constant[{c_idx}].name"), &ec.name, &ac.name);
-        }
-        if !constant_values_equal(&ec.value, &ac.value) {
-            diff.push(format!("{prefix}.constant[{c_idx}].value"), format!("{:?}", ec.value), format!("{:?}", ac.value));
-        }
-    }
-}
-
-fn compare_cell(location: &str, exp: &Cell, act: &Cell, diff: &mut PzfxDataLayerDiff) {
-    diff.cells_compared += 1;
-    if exp.excluded != act.excluded {
-        diff.push(format!("{location}.excluded"), exp.excluded.to_string(), act.excluded.to_string());
-    }
-    if !cell_values_equal(&exp.value, &act.value) {
-        diff.push(location, format!("{:?}", exp.value), format!("{:?}", act.value));
-    }
-}
-
-fn cell_values_equal(a: &CellValue, b: &CellValue) -> bool {
-    match (a, b) {
-        (CellValue::Empty, CellValue::Empty) => true,
-        (CellValue::Number(x), CellValue::Number(y)) => floats_close(*x, *y),
-        (CellValue::Text(x), CellValue::Text(y)) => x == y,
-        _ => false,
-    }
-}
-
-fn constant_values_equal(a: &ConstantValue, b: &ConstantValue) -> bool {
-    match (a, b) {
-        (ConstantValue::Empty, ConstantValue::Empty) => true,
-        (ConstantValue::Number(x), ConstantValue::Number(y)) => floats_close(*x, *y),
-        (ConstantValue::Date(x), ConstantValue::Date(y)) => x == y,
-        (ConstantValue::Text(x), ConstantValue::Text(y)) => x.trim() == y.trim(),
-        _ => false,
-    }
-}
-
-fn floats_close(a: f64, b: f64) -> bool {
-    let (a, b) = (if a == 0.0 { 0.0 } else { a }, if b == 0.0 { 0.0 } else { b });
-    a == b || (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
-}
+#[cfg(test)]
+use crate::export_diff::floats_close;
+pub use crate::export_diff::{PzfxDataLayerDiff, PzfxDataLayerDifference, compare_pzfx_data_layer};
 
 /// Inspect the structural features emitted by a `.pzfx` XML payload for conformance auditing
 /// (useful for synthetic verification tests).

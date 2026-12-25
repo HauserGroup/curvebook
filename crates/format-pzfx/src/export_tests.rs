@@ -103,16 +103,16 @@ fn collect_dataset_subcolumn_titles_preserves_partial_and_truncates_extra_titles
     let mut c1 = DataSetColumn::new("B", 3, 1).expect("col B");
     c1.subcolumn_titles = vec![String::from("R1"), String::from("R2"), String::from("R3"), String::from("Extra")]; // over-long: len 4 > 3
 
-    let (own_set, flat) = collect_dataset_subcolumn_titles(&[c0, c1], 3);
+    let (own_set, by_subcol) = collect_dataset_subcolumn_titles(&[c0, c1], SubcolumnMode::RawReplicates(3));
     assert!(own_set);
-    assert_eq!(flat, vec!["Rep A", "", "", "R1", "R2", "R3"]);
+    assert_eq!(by_subcol, vec![vec!["Rep A", "R1"], vec!["", "R2"], vec!["", "R3"]]);
 
     // Titles only beyond subcol_count must not emit an all-empty <SubColumnTitles> block.
     let mut c_only_extra = DataSetColumn::new("C", 2, 1).expect("col C");
     c_only_extra.subcolumn_titles = vec![String::new(), String::new(), String::from("Beyond")];
-    let (own2, flat2) = collect_dataset_subcolumn_titles(&[c_only_extra], 2);
+    let (own2, by_subcol2) = collect_dataset_subcolumn_titles(&[c_only_extra], SubcolumnMode::RawReplicates(2));
     assert!(!own2);
-    assert!(flat2.is_empty());
+    assert!(by_subcol2.is_empty());
 }
 
 #[test]

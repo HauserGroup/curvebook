@@ -2,14 +2,18 @@
 //! secondary `date_se` error columns.
 
 use curvebook_doc::{
-    Cell, CellAlignmentRange, CellRowRange, MAX_FORMAT_METADATA_RANGES, TableColumnTarget, TableFormatMetadata, TableKind, XColumnMode,
+    Cell, CellAlignmentRange, CellRowRange, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, MAX_DATA_SETS,
+    MAX_FORMAT_METADATA_RANGES, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, SequenceProgression, SubcolumnMode, TableColumnTarget,
+    TableFormatMetadata, TableKind, XColumnMode, scan_delimited,
 };
-use curvebook_format_core::error::{ImportWarning, ImportWarningKind};
+use curvebook_format_core::csv::CsvOptions;
+use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_pzfx::clamp_title;
 
-use crate::schema::{ExternalReplicate, RowIndexSet};
+use crate::schema::{ExternalDataSetJson, ExternalDataSheetJson, ExternalReplicate, RowIndexSet};
 use crate::schema_meta::{RawSheetAlignTarget, RawSheetAlignment};
 
+use super::MAX_PROJECT_CELLS;
 use super::external::{ExternalBuildInput, OffsetSubcolMapping, parse_x_cell};
 
 /// Assemble optional [`TableFormatMetadata`] for an imported `.prism` [`curvebook_doc::DataSheet`].
@@ -28,7 +32,7 @@ pub(super) fn build_external_format_metadata(
         warnings.push(ImportWarning::new(
             ImportWarningKind::MissingMetadata,
             inp.sheet_uid,
-            format!("X error values (`date_se`) on `{}` are kept in the project but not shown, plotted, analyzed or exported", inp.sheet_uid),
+            format!("X error values (`date_se`) on `{}` are kept in the project but not shown, plotted or analyzed", inp.sheet_uid),
         ));
     }
     populate_scalar_metadata(inp, &mut meta, warnings);
@@ -279,4 +283,156 @@ fn push_alignment_intervals(
         }
         meta.cell_alignments.push(CellAlignmentRange::new(target, start, end.min(max_row), alignment));
     }
+}
+
+/// Stream headerless `.prism` `data.csv` while stripping trailing blank padding fields per row
+/// so blank-padded tables do not trip artificial field or column caps.
+pub(super) fn parse_external_table_csv(input: &str, opts: &CsvOptions) -> Result<Vec<Vec<String>>, FormatError> {
+    let max_retained_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
+    let max_retained_fields = MAX_PROJECT_CELLS.saturating_add(65_536);
+    let max_scanned_fields = MAX_SHEET_CELLS;
+    let scan_opts = DelimitedScanOptions { delimiter: opts.delimiter, quote_char: Some(opts.quote_char) };
+    let mut records: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Vec<String> = Vec::new();
+    let mut retained_fields = 0_usize;
+    let mut scanned_fields = 0_usize;
+    let mut last_non_empty_in_row = 0_usize;
+
+    scan_delimited(input, scan_opts, |field| {
+        scanned_fields = scanned_fields.saturating_add(1);
+        if scanned_fields > max_scanned_fields {
+            return Err(FormatError::ZipBomb { reason: format!("`.prism` table CSV field count exceeds scan limit {max_scanned_fields}") });
+        }
+        let col_idx = current_row.len();
+        if !field.text.is_empty() {
+            if col_idx >= max_retained_cols {
+                return Err(FormatError::ZipBomb { reason: format!("`.prism` table CSV non-empty column count exceeds limit {max_retained_cols}") });
+            }
+            last_non_empty_in_row = col_idx + 1;
+        }
+        if col_idx < max_retained_cols {
+            current_row.push(field.text);
+        }
+        if field.end_of_record {
+            current_row.truncate(last_non_empty_in_row);
+            retained_fields = retained_fields.saturating_add(current_row.len());
+            if retained_fields > max_retained_fields {
+                return Err(FormatError::ZipBomb { reason: format!("`.prism` table CSV retained field count exceeds limit {max_retained_fields}") });
+            }
+            if records.len() >= MAX_ROWS + 16 {
+                return Err(FormatError::Doc(curvebook_doc::DocError::TooManyRows { count: records.len() + 1, max: MAX_ROWS }));
+            }
+            records.push(std::mem::take(&mut current_row));
+            last_non_empty_in_row = 0;
+        }
+        Ok(())
+    })
+    .map_err(|err| match err {
+        DelimitedVisitorError::Syntax(s) => match s {
+            DelimitedScanError::UnexpectedQuoteInUnquotedField { line } => {
+                FormatError::CsvParse { line, reason: String::from("unexpected quote inside unquoted field") }
+            }
+            DelimitedScanError::UnexpectedCharAfterClosingQuote { line, ch } => {
+                FormatError::CsvParse { line, reason: format!("unexpected character `{ch}` after closing quote") }
+            }
+            DelimitedScanError::UnclosedQuotedField { line } => FormatError::CsvParse { line, reason: String::from("unclosed quoted field at EOF") },
+        },
+        DelimitedVisitorError::Callback(e) => e,
+    })?;
+
+    Ok(records)
+}
+
+/// Estimate the per-dataset CSV column stride from `sheet_meta` before loading all dataset JSONs,
+/// used to trim trailing blank-padding datasets when `table.dataSets.len() > MAX_DATA_SETS`.
+pub(super) fn estimate_csv_dataset_stride(sheet_meta: &ExternalDataSheetJson) -> usize {
+    let raw = sheet_meta.table.data_format.as_deref().map(str::trim).unwrap_or("y_single");
+    match raw.to_ascii_lowercase().as_str() {
+        "y_replicates" | "text_replicates" => sheet_meta.table.replicates_count.unwrap_or(1).max(1),
+        "y_sd_n" | "y_se_n" | "y_cv_n" | "y_high_low" => 3,
+        "y_sd" | "y_cv" | "y_se" | "y_plus_minus" => 2,
+        _ => 1,
+    }
+}
+
+/// Return `true` when `trimmed` is a numeric-looking token with a redundant leading zero
+/// (for example `"02"`, `"00"`, `"-02"`, `"00.5"`), which should stay text rather than coercing.
+#[must_use]
+pub(super) fn has_redundant_leading_zero(trimmed: &str) -> bool {
+    let body = trimmed.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(trimmed);
+    let bytes = body.as_bytes();
+    bytes.first() == Some(&b'0') && bytes.get(1).is_some_and(u8::is_ascii_digit)
+}
+
+/// Resolve how many leading CSV columns hold *X* and how to read them.
+///
+/// `x_set` is `None` when the referenced X dataset file is missing. Returns `None` when the table must
+/// be skipped because the position of the *Y* columns cannot be known.
+pub(super) fn resolve_x_layout(
+    sheet_meta: &ExternalDataSheetJson,
+    x_set: Option<&ExternalDataSetJson>,
+    sheet_uid: &str,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<(usize, XColumnMode)> {
+    let Some(x_uid) = sheet_meta.table.x_data_set.as_deref() else {
+        return Some((0, XColumnMode::default()));
+    };
+    if x_set.is_none() {
+        let fmt = sheet_meta.table.x_data_set_format.as_deref().map(str::trim).filter(|f| !f.is_empty());
+        let is_series = fmt.is_some_and(|f| f.eq_ignore_ascii_case("series"));
+        let outcome = match fmt {
+            None => "its format is not recorded, so the Y columns cannot be located; skipping table",
+            Some(_) if is_series => "it holds the start and interval of the X series; the X values are left blank",
+            Some(_) => "importing X without its title, units and exclusions",
+        };
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::MissingMetadata,
+            x_uid,
+            format!("X dataset `{x_uid}` referenced by sheet `{sheet_uid}` was not found: {outcome}"),
+        ));
+        fmt?;
+        if is_series {
+            return Some((0, XColumnMode::default()));
+        }
+    }
+    let fmt = sheet_meta.table.x_data_set_format.as_deref().or_else(|| x_set.and_then(|s| s.format.as_deref())).unwrap_or("y_single").trim();
+    Some(match fmt.to_ascii_lowercase().as_str() {
+        "series" => {
+            let rep = x_set.and_then(|s| s.replicates.first());
+            let start = rep.and_then(|r| r.start_value).unwrap_or_else(|| {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("series X on `{sheet_uid}` missing startValue; defaulted to 0.0"),
+                ));
+                0.0
+            });
+            let step = rep.and_then(|r| r.interval).unwrap_or_else(|| {
+                warnings.push(ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("series X on `{sheet_uid}` missing interval; defaulted to 1.0"),
+                ));
+                1.0
+            });
+            (0, XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic })
+        }
+        "timespan" => {
+            let unit_label =
+                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Time"));
+            (1, XColumnMode::DateOrElapsedTime { unit_label })
+        }
+        "y_errorbar" => (2, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }),
+        "date" => {
+            let unit_label =
+                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
+            (1, XColumnMode::DateOrElapsedTime { unit_label })
+        }
+        "date_se" => {
+            let unit_label =
+                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
+            (2, XColumnMode::DateOrElapsedTime { unit_label })
+        }
+        _ => (1, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }),
+    })
 }

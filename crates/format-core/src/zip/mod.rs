@@ -52,7 +52,7 @@ pub const MAX_ARCHIVE_ZIP_ENTRIES: usize = 32_768;
 pub const fn external_archive_zip_limits() -> ZipLimits {
     ZipLimits {
         max_entries: MAX_ARCHIVE_ZIP_ENTRIES,
-        max_total_uncompressed_bytes: MAX_ZIP_UNCOMPRESSED_BYTES,
+        max_total_uncompressed_bytes: crate::archive::MAX_ARCHIVE_UNCOMPRESSED_BYTES,
         max_entry_uncompressed_bytes: MAX_ZIP_ENTRY_BYTES,
     }
 }

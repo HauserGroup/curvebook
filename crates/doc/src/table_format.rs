@@ -160,6 +160,15 @@ impl XTimeDisplayFormat {
         self.title.is_none() && self.display_decimals.is_none() && self.format_hint.is_none() && self.formatted_labels.is_empty()
     }
 
+    /// Whether [`Self::format_hint`] says that the labels are calendar dates rather than clock times.
+    #[must_use]
+    pub fn is_calendar_date(&self) -> bool {
+        self.format_hint
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|hint| ["date", "dates", "startenddate", "start-end-date"].iter().any(|name| hint.eq_ignore_ascii_case(name)))
+    }
+
     /// Validate string bounds, display decimals, and row count ceiling.
     pub fn validate(&self, kind: TableKind, row_count: usize) -> Result<(), DocError> {
         if let Some(title) = &self.title {
@@ -328,6 +337,18 @@ impl TableFormatMetadata {
         self.x_error_cells.clear();
         if let Some(td) = &mut self.x_time_display {
             td.formatted_labels.clear();
+        }
+    }
+
+    /// Blank the formatted *X* label of `row`, which described the *X* value it was imported with.
+    pub fn clear_x_label(&mut self, row: usize) {
+        if let Some(td) = &mut self.x_time_display
+            && let Some(label) = td.formatted_labels.get_mut(row)
+        {
+            label.clear();
+            if td.formatted_labels.iter().all(String::is_empty) {
+                td.formatted_labels.clear();
+            }
         }
     }
 

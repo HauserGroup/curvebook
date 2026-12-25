@@ -4,25 +4,27 @@ use serde_json::Value;
 
 use curvebook_doc::{
     Cell, CellValue, ConstantValue, DataSheet, FloatingNote, MAX_DATA_SETS, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, MAX_ROWS,
-    MAX_SHEET_CELLS, MAX_SUBCOLUMNS, ProjectDocument, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind,
-    VariableRole, XColumnMode, default_column_label, truncate_utf8_to_bytes,
+    MAX_SHEET_CELLS, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode,
+    default_column_label, truncate_utf8_to_bytes,
 };
 
-use super::format_meta::build_external_format_metadata;
+use super::format_meta::{
+    build_external_format_metadata, estimate_csv_dataset_stride, has_redundant_leading_zero, parse_external_table_csv, resolve_x_layout,
+};
 use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson, IdLookup,
     parse_strict_iso8601_date, resolve_sheet_title,
 };
 use crate::schema_meta::{parse_floating_note_json, parse_sheet_cell_alignments};
 use curvebook_format_core::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
-use curvebook_format_core::csv::{CsvOptions, parse_cell_token, parse_delimited_records};
+use curvebook_format_core::csv::{CsvOptions, parse_cell_token};
 use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_core::import_common::{
     NormalizedDatasetColumn, NormalizedInfoSheetInput, NormalizedTableInput, build_info_sheet, build_table_archetype_from_normalized,
     link_info_to_data_sheet,
 };
 use curvebook_format_core::zip::ZipIndex;
-use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
+use curvebook_format_pzfx::{UnnamedConstantNames, allocate_valid_unique_sheet_id, clamp_title};
 
 use super::MAX_PROJECT_CELLS;
 use super::legacy::accumulate_project_cells;
@@ -158,9 +160,30 @@ pub(super) fn import_external_data_sheet(
         return Ok(None);
     };
 
+    if sheet_meta.table.data_sets.len() > MAX_DATA_SETS {
+        let over_cap = sheet_meta.table.data_sets.len() > crate::import::MAX_ARCHIVE_ZIP_ENTRIES;
+        let all_unique = !over_cap && {
+            let mut seen = HashSet::with_capacity(sheet_meta.table.data_sets.len());
+            sheet_meta.table.data_sets.iter().all(|uid| seen.insert(uid.as_str()))
+        };
+        let has_excess_zip_entry = all_unique
+            && sheet_meta.table.data_sets.iter().skip(MAX_DATA_SETS).any(|uid| !matches!(id_index.find_dataset_json(uid), IdLookup::Missing));
+        if over_cap || !has_excess_zip_entry {
+            return Err(FormatError::Doc(curvebook_doc::DocError::TooManyDataSets { count: sheet_meta.table.data_sets.len(), max: MAX_DATA_SETS }));
+        }
+    }
+
     let Some(csv_path) = resolve_table_csv_path(id_index, table_uid, sheet_uid, warnings) else {
         return Ok(None);
     };
+
+    let Some(csv_bytes) = zip_index.read_entry(&csv_path)? else {
+        return Ok(None);
+    };
+    let csv_text = std::str::from_utf8(&csv_bytes)
+        .map_err(|err| FormatError::InvalidZip { reason: format!("table CSV `{csv_path}` is not valid UTF-8: {err}") })?;
+    let csv_opts = CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: false, ..CsvOptions::csv() };
+    let records = parse_external_table_csv(csv_text, &csv_opts)?;
 
     // Resolve row titles, X dataset, Y datasets, and optional subcolumn titles by whole-stem ID.
     let row_titles_set = match sheet_meta.table.row_titles_data_set.as_deref() {
@@ -171,17 +194,39 @@ pub(super) fn import_external_data_sheet(
         None => None,
     };
     let x_set = match sheet_meta.table.x_data_set.as_deref() {
+        Some(uid) if matches!(id_index.find_dataset_json(uid), IdLookup::Missing) => None,
         Some(uid) => match load_required_dataset(zip_index, id_index, uid, sheet_uid, remaining_attr_ranges, warnings)? {
             Some(ds) => Some(ds),
             None => return Ok(None),
         },
         None => None,
     };
-    if sheet_meta.table.data_sets.len() > MAX_DATA_SETS {
-        return Err(FormatError::Doc(curvebook_doc::DocError::TooManyDataSets { count: sheet_meta.table.data_sets.len(), max: MAX_DATA_SETS }));
+    let Some((x_csv_cols, x_mode)) = warnings.with_scratch(|buf| resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, buf)) else {
+        return Ok(None);
+    };
+    let mut effective_data_sets = sheet_meta.table.data_sets.clone();
+    if effective_data_sets.len() > MAX_DATA_SETS && effective_data_sets.len() <= crate::import::MAX_ARCHIVE_ZIP_ENTRIES {
+        let rt_cols = usize::from(sheet_meta.table.row_titles_data_set.is_some());
+        let max_csv_width = records.iter().map(Vec::len).max().unwrap_or(0);
+        let stride = estimate_csv_dataset_stride(&sheet_meta);
+        let populated_y = max_csv_width.saturating_sub(rt_cols + x_csv_cols).div_ceil(stride).max(1);
+        if populated_y <= MAX_DATA_SETS && populated_y < effective_data_sets.len() {
+            let trimmed = effective_data_sets.len() - populated_y;
+            effective_data_sets.truncate(populated_y);
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::TruncatedMetadata,
+                    sheet_uid,
+                    format!("trimmed {trimmed} trailing blank padding column(s) on `{sheet_uid}` beyond the {MAX_DATA_SETS}-column limit"),
+                )
+            });
+        }
     }
-    let mut y_sets = Vec::with_capacity(sheet_meta.table.data_sets.len());
-    for ds_uid in &sheet_meta.table.data_sets {
+    if effective_data_sets.len() > MAX_DATA_SETS {
+        return Err(FormatError::Doc(curvebook_doc::DocError::TooManyDataSets { count: effective_data_sets.len(), max: MAX_DATA_SETS }));
+    }
+    let mut y_sets = Vec::with_capacity(effective_data_sets.len());
+    for ds_uid in &effective_data_sets {
         match load_required_dataset(zip_index, id_index, ds_uid, sheet_uid, remaining_attr_ranges, warnings)? {
             Some(ds) => y_sets.push(ds),
             None => return Ok(None),
@@ -196,14 +241,6 @@ pub(super) fn import_external_data_sheet(
         return Ok(None);
     };
 
-    let Some(csv_bytes) = zip_index.read_entry(&csv_path)? else {
-        return Ok(None);
-    };
-    let csv_text = std::str::from_utf8(&csv_bytes)
-        .map_err(|err| FormatError::InvalidZip { reason: format!("table CSV `{csv_path}` is not valid UTF-8: {err}") })?;
-    let csv_opts = CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: false, ..CsvOptions::csv() };
-    let records = parse_delimited_records(csv_text, &csv_opts)?;
-
     let row_count = records.len().max(1);
     if row_count > MAX_ROWS {
         return Err(FormatError::Doc(curvebook_doc::DocError::TooManyRows { count: row_count, max: MAX_ROWS }));
@@ -217,7 +254,6 @@ pub(super) fn import_external_data_sheet(
         return Err(FormatError::Doc(curvebook_doc::DocError::TooManySubcolumns { count: y_subs, max: MAX_SUBCOLUMNS }));
     }
 
-    let (x_csv_cols, x_mode) = warnings.with_scratch(|buf| resolve_x_layout(&sheet_meta, x_set.as_ref(), sheet_uid, buf));
     let projected_cells = estimate_external_sheet_cells(plan.kind, row_count, x_mode.subcolumn_count(), ds_count, y_subs).ok_or_else(|| {
         FormatError::InvalidPipeline { reason: format!("sheet `{sheet_uid}` cell allocation overflows project budget cap ({MAX_PROJECT_CELLS})") }
     })?;
@@ -264,7 +300,7 @@ pub(super) fn import_external_data_sheet(
     ds.floating_notes = import_data_floating_notes(zip_index, id_index, &sheet_path, note_refs, warnings)?;
 
     *used_cells = accumulate_project_cells(*used_cells, &ds)?;
-    Ok(Some((ds, sheet_meta.table.data_sets)))
+    Ok(Some((ds, effective_data_sets)))
 }
 
 fn import_data_floating_notes(
@@ -328,10 +364,10 @@ fn load_required_dataset(
                 ImportWarning::new(
                     ImportWarningKind::MissingMetadata,
                     set_uid,
-                    format!("dataset `{set_uid}` referenced by sheet `{sheet_uid}` was not found; skipping table"),
+                    format!("dataset `{set_uid}` referenced by sheet `{sheet_uid}` was not found; importing with default metadata"),
                 )
             });
-            return Ok(None);
+            return Ok(Some(ExternalDataSetJson::default()));
         }
         IdLookup::Ambiguous(candidates) => {
             warnings.push_with(|| {
@@ -558,52 +594,6 @@ fn estimate_external_sheet_cells(kind: TableKind, row_count: usize, x_subs: usiz
     }
 }
 
-fn resolve_x_layout(
-    sheet_meta: &ExternalDataSheetJson,
-    x_set: Option<&ExternalDataSetJson>,
-    sheet_uid: &str,
-    warnings: &mut Vec<ImportWarning>,
-) -> (usize, XColumnMode) {
-    if sheet_meta.table.x_data_set.is_none() {
-        return (0, XColumnMode::default());
-    }
-    let fmt = sheet_meta.table.x_data_set_format.as_deref().or_else(|| x_set.and_then(|s| s.format.as_deref())).unwrap_or("y_single").trim();
-    match fmt.to_ascii_lowercase().as_str() {
-        "series" => {
-            let rep = x_set.and_then(|s| s.replicates.first());
-            let start = rep.and_then(|r| r.start_value).unwrap_or_else(|| {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    sheet_uid,
-                    format!("series X on `{sheet_uid}` missing startValue; defaulted to 0.0"),
-                ));
-                0.0
-            });
-            let step = rep.and_then(|r| r.interval).unwrap_or_else(|| {
-                warnings.push(ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    sheet_uid,
-                    format!("series X on `{sheet_uid}` missing interval; defaulted to 1.0"),
-                ));
-                1.0
-            });
-            (0, XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic })
-        }
-        "timespan" => {
-            let unit_label =
-                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Time"));
-            (1, XColumnMode::DateOrElapsedTime { unit_label })
-        }
-        "y_errorbar" => (2, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }),
-        "date_se" => {
-            let unit_label =
-                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
-            (2, XColumnMode::DateOrElapsedTime { unit_label })
-        }
-        _ => (1, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }),
-    }
-}
-
 fn build_external_archetype(inp: &ExternalBuildInput<'_>, warnings: &mut Vec<ImportWarning>) -> Result<TableArchetype, FormatError> {
     let row_count = inp.records.len().max(1);
     let has_rt = inp.sheet_meta.table.row_titles_data_set.is_some();
@@ -804,16 +794,24 @@ fn extract_standard_normalized_datasets(
     let uses_own_titles = inp.sheet_meta.uses_own_subcolumn_titles();
     let mut out = Vec::with_capacity(ds_count);
     let mut csv_col_base = y_start;
+    let any_plus_minus_three =
+        matches!(inp.plan.offset_mapping, OffsetSubcolMapping::PlusMinusPerDataset) && inp.y_sets.iter().any(|ds| ds.replicates.len() >= 3);
     for col_idx in 0..ds_count {
         let ds_meta = inp.y_sets.get(col_idx);
         let title = ds_meta.and_then(|m| m.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings));
         let display_decimals = ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.decimals_length);
         let ds_reps = ds_meta.map_or(0, |m| m.replicates.len());
-        let ds_width = if ds_reps > 0 { ds_reps } else { stride };
         let use_swap_3 = match inp.plan.offset_mapping {
             OffsetSubcolMapping::SwapHighLowOffsets => true,
-            OffsetSubcolMapping::PlusMinusPerDataset => ds_reps >= 3,
+            OffsetSubcolMapping::PlusMinusPerDataset => ds_reps >= 3 || (ds_reps == 0 && any_plus_minus_three),
             OffsetSubcolMapping::Direct => false,
+        };
+        let ds_width = if ds_reps > 0 {
+            ds_reps
+        } else if use_swap_3 {
+            3
+        } else {
+            stride
         };
         let mut subcolumn_titles = inp
             .subcol_titles
@@ -1049,7 +1047,7 @@ pub(super) fn import_external_info_sheets(
         let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
         let color_tag = attr.and_then(|a| a.highlight_color).or(info_meta.highlight_color);
-        let mut constants = Vec::with_capacity(info_meta.constants.len() + 1);
+        let mut constants: Vec<(String, ConstantValue, Option<String>)> = Vec::with_capacity(info_meta.constants.len() + 1);
 
         let has_exp_date_const = info_meta.constants.iter().any(|(k, _)| k.eq_ignore_ascii_case("Experiment Date"));
         if !has_exp_date_const && let Some(raw_date) = info_meta.experiment_date {
@@ -1060,8 +1058,21 @@ pub(super) fn import_external_info_sheets(
             constants.push((String::from("Experiment Date"), cval, None));
         }
 
+        let mut unnamed = UnnamedConstantNames::new(info_meta.constants.iter().map(|(name, _)| name.clone()));
         for (raw_name, raw_val) in info_meta.constants {
-            let cname = warnings.with_scratch(|buf| clamp_title(&raw_name, sid.as_str(), buf));
+            let cname = if raw_name.trim().is_empty() {
+                let fallback = unnamed.allocate();
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        info_uid,
+                        format!("info sheet `{info_uid}` contained an unnamed constant; assigned fallback name `{fallback}`"),
+                    )
+                });
+                fallback
+            } else {
+                warnings.with_scratch(|buf| clamp_title(&raw_name, sid.as_str(), buf))
+            };
             let cval = parse_info_string_value(&raw_val);
             constants.push((cname, cval, None));
         }
@@ -1117,7 +1128,8 @@ fn parse_info_string_value(raw: &str) -> ConstantValue {
     if let Some(iso) = parse_strict_iso8601_date(trimmed) {
         return ConstantValue::Date(iso);
     }
-    if let Ok(num) = trimmed.parse::<f64>()
+    if !has_redundant_leading_zero(trimmed)
+        && let Ok(num) = trimmed.parse::<f64>()
         && num.is_finite()
     {
         return ConstantValue::Number(num);

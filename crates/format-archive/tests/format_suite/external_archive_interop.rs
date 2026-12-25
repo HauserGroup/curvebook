@@ -328,13 +328,18 @@ fn external_archive_whole_segment_id_matching_prevents_prefix_collision_and_skip
         .column_sheet("id-missing-ds", "t-miss", "y_single", &["ds-does-not-exist"], "42\n")
         .build();
     let report = import_prism_bytes(&zip).unwrap();
-    assert_eq!(report.document.data_sheets.len(), 2);
+    // Ambiguous sheet UID (`id-ambig`) is skipped, while a missing dataset JSON (`id-missing-ds`)
+    // now falls back to a placeholder dataset with a `MissingMetadata` warning instead of dropping the table.
+    assert_eq!(report.document.data_sheets.len(), 3);
+    assert!(report.document.data_sheet(&SheetId::new("id-ambig")).is_none());
     let TableArchetype::Column(c1) = &report.document.data_sheet(&SheetId::new("id1")).unwrap().archetype else { panic!() };
     let TableArchetype::Column(c10) = &report.document.data_sheet(&SheetId::new("id10")).unwrap().archetype else { panic!() };
+    let TableArchetype::Column(cmiss) = &report.document.data_sheet(&SheetId::new("id-missing-ds")).unwrap().archetype else { panic!() };
     assert_eq!(c1.data_sets[0].title.as_str(), "Col1");
     assert_eq!(c1.data_sets[0].cell(0, 0).unwrap().value, CellValue::Number(11.0));
     assert_eq!(c10.data_sets[0].title.as_str(), "Col10");
     assert_eq!(c10.data_sets[0].cell(0, 0).unwrap().value, CellValue::Number(1010.0));
+    assert_eq!(cmiss.data_sets[0].cell(0, 0).unwrap().value, CellValue::Number(42.0));
     assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "id-ambig"));
     assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "ds-does-not-exist"));
 }
@@ -1755,13 +1760,14 @@ fn external_archive_lazy_zip_index_exceeds_4096_entries_while_native_limits_and_
     use curvebook_format_core::open_project_bytes;
     use curvebook_format_core::zip::{MAX_ZIP_ENTRIES, ZipLimits};
 
-    // Native default entry cap MUST remain 4_096 while external `.prism` raises only the lazy
-    // central-directory entry cap to 32_768 with identical cumulative decompressed byte bounds.
+    // Native default entry cap MUST remain 4_096 while external `.prism` raises the lazy
+    // central-directory entry cap to 32_768 and cumulative read cap to MAX_ARCHIVE_UNCOMPRESSED_BYTES (256 MiB)
+    // with identical per-entry decompressed byte bounds.
     assert_eq!(
         (MAX_ZIP_ENTRIES, ZipLimits::default().max_entries, MAX_ARCHIVE_ZIP_ENTRIES, external_archive_zip_limits().max_entries),
         (4_096, 4_096, 32_768, 32_768)
     );
-    assert_eq!(external_archive_zip_limits().max_total_uncompressed_bytes, ZipLimits::default().max_total_uncompressed_bytes);
+    assert_eq!(external_archive_zip_limits().max_total_uncompressed_bytes, curvebook_format_core::archive::MAX_ARCHIVE_UNCOMPRESSED_BYTES);
     assert_eq!(external_archive_zip_limits().max_entry_uncompressed_bytes, ZipLimits::default().max_entry_uncompressed_bytes);
 
     let mut b = ExternalArchiveZipBuilder::new("Large Multi-Study Archive")
