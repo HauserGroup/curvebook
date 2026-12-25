@@ -78,7 +78,7 @@ Data tables can hold live `=` calculated formulas (on Multiple Variables tables,
 | Multiplicative | `*`, `/`, `%` | Multiplication, division (a `0` divisor gives missing), and remainder. |
 | Additive | `+`, `-` | Addition and subtraction. |
 | Comparison | `<`, `<=`, `>`, `>=`, `==`, `=`, `!=`, `<>` | Numeric ordering and numeric or text equality (missing operands give missing). |
-| Unary word | `NOT` | Word negation; binds more loosely than comparisons (`NOT x == 0` parses as `NOT (x == 0)`). |
+| Unary word | `NOT` | Word negation; binds more loosely than comparisons (`NOT x == 0` parses as `NOT (x == 0)`). Arithmetic on a negated condition uses its result: `not(x > 5) * y` parses as `(NOT (x > 5)) * y`. |
 | Conjunction | `&&`, `AND` | Strong Kleene three-valued AND (`false && Missing` → `false`; `true && Missing` → `Missing`). |
 | Disjunction | `\|\|`, `OR` | Strong Kleene three-valued OR (`true \|\| Missing` → `true`; `false \|\| Missing` → `Missing`). |
 

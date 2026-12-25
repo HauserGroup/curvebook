@@ -206,3 +206,17 @@ fn word_not_binds_looser_than_comparisons_even_before_parentheses() {
     let conj = evaluate_formula_for_sheet("NOT (A + B) > 10 AND B > 2", &s, None).unwrap();
     assert_eq!(conj, vec![FormulaValue::Number(1.0), FormulaValue::Number(0.0)]);
 }
+
+#[test]
+fn bracketed_not_is_applied_before_arithmetic_on_its_result() {
+    let s = mv_sheet("not-arith", &[("A", &[num(1.0), num(8.0)]), ("B", &[num(7.0), num(7.0)]), ("F", &[num(0.0), num(1.0)])]);
+    let eval = |f: &str| evaluate_formula_for_sheet(f, &s, None).unwrap();
+    let pair = |a: f64, b: f64| vec![FormulaValue::Number(a), FormulaValue::Number(b)];
+    for f in ["not(A > 5) * B", "NOT (A > 5) * B", "not(F) * B", "B * not(A > 5)", "not(not(not(A > 5))) * B"] {
+        assert_eq!(eval(f), pair(7.0, 0.0), "{f}");
+    }
+    assert_eq!(eval("not(A > 5) + 1"), pair(2.0, 1.0));
+    assert_eq!(eval("not(A > 5) * B > 3 AND B > 2"), pair(1.0, 0.0));
+    // A spaced bracket that only groups arithmetic still belongs to the comparison.
+    assert_eq!(eval("NOT (A + B) * 2 > 20"), pair(1.0, 0.0));
+}

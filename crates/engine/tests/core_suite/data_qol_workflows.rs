@@ -1172,3 +1172,201 @@ fn batch_clear_exclude_audit_and_sparse_linked_region_guards_scale_linearly() {
     assert!(mv_after.variables[1].cells.iter().all(|c| c.is_empty() && !c.excluded));
     assert_eq!(mv_after.variables[0].role, VariableRole::Continuous);
 }
+
+/// Columns A, B, C, with replicates when `replicates > 1`, normalized into `t` and plotted as `g`.
+fn normalized_replicate_session(replicates: usize) -> Session {
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d", "kind": "grouped", "cols": 3, "rows": 3, "replicates": replicates }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "d", "titles": ["A", "B", "C"] }));
+    for col in 0..3 {
+        for row in 0..3 {
+            for sub in 0..replicates {
+                let value = 10 * (col + 1) + row + sub;
+                ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d", "row": row, "col": col, "subcol": sub, "value": value }));
+            }
+        }
+    }
+    ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "t", "source_sheet_id": "d", "kind": "math", "y_transform": "log10" }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g", "data_sheet_id": "t", "kind": "grouped" }));
+    s
+}
+
+/// `(series, point, subcolumn)` of one formatted point.
+type FormattedPoint = (usize, usize, Option<usize>);
+
+fn graph_columns_and_override_points(s: &Session) -> (Vec<usize>, Vec<FormattedPoint>) {
+    let spec = &s.document().graph_sheet(&SheetId::new("g")).unwrap().spec;
+    (spec.series.iter().map(|x| x.data_set_index).collect(), spec.point_overrides.iter().map(|o| (o.series_index, o.point_index, o.subcol)).collect())
+}
+
+#[test]
+fn graphs_of_a_frozen_transform_keep_their_columns_and_rows_until_it_is_unfrozen() {
+    let mut s = normalized_replicate_session(1);
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "live", "source_sheet_id": "t", "kind": "descriptive_stats", "selected_data_sets": [1] }));
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "stats", "source_sheet_id": "d", "kind": "descriptive_stats", "selected_data_sets": [1] }));
+    ok_cmd(&mut s, "graph.formatSelectedPoints", json!({ "sheet_id": "g", "points": [{ "series_index": 1, "point_index": 0 }], "color": "#ff0000" }));
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "t" }));
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "stats" }));
+    let before = graph_columns_and_override_points(&s);
+    assert_eq!(before.0, vec![0, 1, 2]);
+    let mean_b = rs(&s, "live").lookup_scalar("Mean", Some(1)).unwrap();
+
+    let ins_col = ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "d", "at_col": 0, "title": "New" }));
+    assert_eq!(graph_columns_and_override_points(&s), before, "a source column insert must not move a frozen result's graph");
+    let ins_row = ok_cmd(&mut s, "table.insertRows", json!({ "sheet_id": "d", "at_row": 0, "count": 1 }));
+    assert_eq!(graph_columns_and_override_points(&s), before, "a source row insert must not move a frozen result's graph");
+    assert!(ins_col.warnings.is_empty() && ins_row.warnings.is_empty(), "{:?} {:?}", ins_col.warnings, ins_row.warnings);
+
+    // A live analysis of the frozen table still reads column B of that unchanged table.
+    assert_eq!(rs(&s, "live").analysis.selected_data_sets, vec![1]);
+    assert_eq!(rs(&s, "live").lookup_scalar("Mean", Some(1)), Some(mean_b));
+    // The frozen result's own settings point into the live source, so they follow it.
+    assert_eq!(rs(&s, "stats").analysis.selected_data_sets, vec![2]);
+
+    // Unfreezing recomputes the table with the inserted column; its dependents follow the titles.
+    let unfrozen = ok_cmd(&mut s, "sheet.unfreeze", json!({ "sheet_id": "t" }));
+    assert_eq!(graph_columns_and_override_points(&s).0, vec![1, 2, 3], "series must stay on A, B and C");
+    assert_eq!(rs(&s, "live").analysis.selected_data_sets, vec![2]);
+    assert!((rs(&s, "live").lookup_scalar("Mean", Some(2)).unwrap() - mean_b).abs() < 1e-12);
+    assert!(unfrozen.warnings.iter().any(|w| w.contains("`g`") && w.contains("rows")), "{:?}", unfrozen.warnings);
+}
+
+#[test]
+fn inserting_a_source_column_keeps_replicate_point_formatting_on_the_last_transform_column() {
+    let mut s = normalized_replicate_session(2);
+    ok_cmd(
+        &mut s,
+        "graph.formatSelectedPoints",
+        json!({ "sheet_id": "g", "overrides": [{ "series_index": 2, "point_index": 0, "subcol": 1, "color": "#ff0000" }] }),
+    );
+    let out = ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "d", "at_col": 0, "title": "New" }));
+    let (columns, overrides) = graph_columns_and_override_points(&s);
+    assert_eq!(overrides.len(), 1, "override dropped: {:?}", out.warnings);
+    assert_eq!((columns[overrides[0].0], overrides[0].1, overrides[0].2), (3, 0, Some(1)));
+}
+
+fn two_measure_mv_table(s: &mut Session, id: &str, titles: &[&str]) {
+    ok_cmd(s, "sheet.createData", json!({ "sheet_id": id, "kind": "multiple_variables", "cols": titles.len(), "rows": 6 }));
+    ok_cmd(s, "table.setGroupTitles", json!({ "sheet_id": id, "titles": titles }));
+    for row in 0..6 {
+        for col in 0..titles.len() {
+            let value = if col == 0 { json!(if row < 3 { "Ctl" } else { "Trt" }) } else { json!((row * row + 1) * col + (row * 7) % 5) };
+            ok_cmd(s, "table.setCell", json!({ "sheet_id": id, "row": row, "col": col, "value": value }));
+        }
+    }
+}
+
+#[test]
+fn changing_the_analyzed_table_keeps_the_chosen_group_and_response_columns() {
+    let chosen = |s: &Session| match &rs(s, "r").analysis.kind {
+        AnalysisKind::TwoGroupComparison(tg) => (tg.mv_group_column, tg.mv_response_column),
+        other => panic!("expected a two-group comparison, got {other:?}"),
+    };
+    let mut s = Session::new();
+    two_measure_mv_table(&mut s, "s1", &["Group", "Weight", "Height"]);
+    two_measure_mv_table(&mut s, "s2", &["Group", "Weight", "Height"]);
+    two_measure_mv_table(&mut s, "narrow", &["Group", "Weight"]);
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({ "sheet_id": "r", "source_sheet_id": "s1", "kind": "unpaired_t", "mv_group_column": 0, "mv_response_column": 1 }),
+    );
+
+    // The dialog always sends the (here unchanged) selection along with the new table.
+    for params in [json!({ "sheet_id": "r", "source_sheet_id": "s2" }), json!({ "sheet_id": "r", "source_sheet_id": "s1", "selected_data_sets": [] })]
+    {
+        ok_cmd(&mut s, "analysis.retargetData", params);
+        assert_eq!(chosen(&s), (Some(0), Some(1)));
+    }
+
+    // Columns the new table does not have are replaced by its defaults, and the command says so.
+    ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "r", "mv_response_column": 2 }));
+    let out = ok_cmd(&mut s, "analysis.retargetData", json!({ "sheet_id": "r", "source_sheet_id": "narrow" }));
+    assert_eq!(chosen(&s), (Some(0), Some(1)));
+    assert!(out.warnings.iter().any(|w| w.contains("column settings")), "{:?}", out.warnings);
+
+    // A different explicit selection still replaces the stored columns.
+    ok_cmd(&mut s, "analysis.retargetData", json!({ "sheet_id": "r", "source_sheet_id": "s1", "selected_data_sets": [0, 2] }));
+    assert_eq!(chosen(&s), (Some(0), Some(2)));
+
+    // Nonlinear fits and Kaplan-Meier curves keep their columns too.
+    ok_cmd(
+        &mut s,
+        "fit.run",
+        json!({ "sheet_id": "f", "source_sheet_id": "s1", "equation_id": "straight_line", "mv_x_columns": [2], "mv_y_column": 1, "allow_failed": true }),
+    );
+    ok_cmd(&mut s, "analysis.retargetData", json!({ "sheet_id": "f", "source_sheet_id": "s2", "allow_failed": true }));
+    let AnalysisKind::NonlinearRegression(nl) = &rs(&s, "f").analysis.kind else { panic!("expected a nonlinear fit") };
+    assert_eq!((nl.mv_x_columns.as_slice(), nl.mv_y_column), ([2].as_slice(), Some(1)));
+
+    for id in ["k1", "k2"] {
+        two_measure_mv_table(&mut s, id, &["Group", "Early", "Late", "Event"]);
+        for row in 0..6 {
+            ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": id, "row": row, "col": 3, "value": usize::from(row != 2) }));
+        }
+    }
+    let km = json!({ "sheet_id": "km", "source_sheet_id": "k1", "kind": "kaplan_meier", "mv_time_column": 2, "mv_status_column": 3, "mv_group_column": 0 });
+    ok_cmd(&mut s, "stats.run", km);
+    ok_cmd(&mut s, "analysis.retargetData", json!({ "sheet_id": "km", "source_sheet_id": "k2" }));
+    let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, .. }) =
+        &rs(&s, "km").analysis.kind
+    else {
+        panic!("expected Kaplan-Meier")
+    };
+    assert_eq!((*mv_time_column, *mv_status_column, *mv_group_column), (Some(2), Some(3), Some(0)));
+}
+
+#[test]
+fn reference_level_can_change_while_the_stored_order_names_a_level_no_longer_in_the_data() {
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "m", "kind": "multiple_variables", "cols": 1, "rows": 3 }));
+    for (row, level) in ["Vehicle", "Low", "High"].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "m", "row": row, "col": 0, "value": level }));
+    }
+    ok_cmd(&mut s, "table.setCategoricalOrder", json!({ "sheet_id": "m", "col": 0, "levels": ["Vehicle", "Low", "High"] }));
+    ok_cmd(&mut s, "table.setCells", json!({ "sheet_id": "m", "edits": [{ "row": 2, "col": 0, "value": null }] }));
+    let out = ok_cmd(&mut s, "table.setCategoricalOrder", json!({ "sheet_id": "m", "col": 0, "reference_level": "Low" }));
+    assert_eq!(out.payload["levels"], json!(["Low", "Vehicle"]));
+    // Levels typed by the caller are still checked, and so is the reference level itself.
+    err_cmd(&mut s, "table.setCategoricalOrder", json!({ "sheet_id": "m", "col": 0, "levels": ["Vehicle", "Hihg"] }));
+    err_cmd(&mut s, "table.setCategoricalOrder", json!({ "sheet_id": "m", "col": 0, "reference_level": "High" }));
+}
+
+#[test]
+fn table_archive_with_a_plain_manifest_opens_under_an_unknown_extension() {
+    let archive = |manifest: &str| {
+        let mut zip = curvebook_format::zip::ZipWriter::new();
+        zip.add_file("manifest.json", manifest.as_bytes().to_vec()).unwrap();
+        zip.add_file("tables/dose.csv", b"X,Control\n1,10\n2,20\n".to_vec()).unwrap();
+        zip.finish().unwrap()
+    };
+    let load = |bytes: &[u8]| curvebook_engine::services::load_project_from_bytes(std::path::Path::new("study.zip"), bytes, false);
+
+    let plain = archive(r#"{ "title": "Study", "tables": [{ "id": "t1", "title": "Dose", "csv": "tables/dose.csv" }] }"#);
+    assert_eq!(load(&plain).unwrap().doc.data_sheets.len(), 1);
+    // A manifest that names a project format is CurveBook's own and keeps CurveBook's error.
+    let damaged = load(&archive(r#"{ "format": "curvebook-project" }"#)).unwrap_err();
+    assert!(!damaged.message().contains(".prism"), "{}", damaged.message());
+}
+
+#[test]
+fn drawn_only_curve_reports_automatic_start_values_recorded_by_the_run() {
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy", "kind": "xy", "cols": 1, "rows": 5 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "xy", "values": [1.0, 2.0, 4.0, 8.0, 16.0] }));
+    for (row, y) in [10.0, 18.0, 29.0, 41.0, 52.0].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "xy", "row": row, "col": 0, "value": y }));
+    }
+    let rules = json!([{ "name": "Vmax", "scope": "local", "initial_override": 60.0 }]);
+    ok_cmd(
+        &mut s,
+        "fit.run",
+        json!({ "sheet_id": "drawn", "source_sheet_id": "xy", "equation_id": "michaelis_menten", "plot_function_only": true, "parameter_rules": rules }),
+    );
+    let id = SheetId::new("drawn");
+    let km = s.document().result_sheet(&id).unwrap().lookup_scalar("Km", Some(0)).expect("a drawn curve records its values");
+    let text =
+        curvebook_engine::methods_report::generate_methods_report(s.document(), &id, curvebook_engine::methods_report::ReportFormat::PlainText)
+            .unwrap();
+    assert!(text.contains("Vmax: set to 60") && text.contains("Km: automatic start value (") && km.is_finite(), "{text}");
+}

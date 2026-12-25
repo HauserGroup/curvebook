@@ -747,7 +747,7 @@ impl ExternalPathPolicy {
                         bytes_len: saved.bytes_len,
                         saved_path: dir.display_root().to_path_buf(),
                         saved_fingerprint: saved.fingerprint,
-                        durability_warnings: Vec::new(),
+                        durability_warnings: saved.warnings,
                     })
                 } else {
                     if wg.is_dir(raw_path).map_err(|err| map_write_platform_err(err, raw_path))? {
@@ -794,7 +794,7 @@ impl ExternalPathPolicy {
                         bytes_len: saved.bytes_len,
                         saved_path: resolved,
                         saved_fingerprint: saved.fingerprint,
-                        durability_warnings: Vec::new(),
+                        durability_warnings: saved.warnings,
                     })
                 } else {
                     let archive_bytes = match pre_serialized {

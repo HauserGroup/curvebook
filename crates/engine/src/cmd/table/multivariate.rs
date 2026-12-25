@@ -430,6 +430,7 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
         None
     };
 
+    let levels_given = explicit_spec.is_some();
     let raw_id = p.sheet_id.clone();
     let (id, (col_idx, applied_levels), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let (col_idx, old_levels, applied_levels, col_level_counts_before) = {
@@ -456,7 +457,8 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
                     spec
                 }
             };
-            if let LevelOrderKind::Explicit(ref list) = base_spec.order {
+            // A stored order may name levels no longer in the data; only levels given in this call are checked.
+            if levels_given && let LevelOrderKind::Explicit(ref list) = base_spec.order {
                 let unknown: Vec<&str> = list.iter().map(String::as_str).filter(|lvl| !observed_set.contains(lvl)).collect();
                 if !unknown.is_empty() {
                     return Err(bad_input(format!(

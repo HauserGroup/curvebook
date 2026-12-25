@@ -901,16 +901,29 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
         updated.selected_data_sets.clone()
     };
 
-    let selection_changed = parsed.selected_data_sets.is_some() || parsed.clear_selected_data_sets == Some(true);
+    // The stored group, response, X and time columns override `selected_data_sets`, so a new selection
+    // resets them (CB-1685). A new table alone keeps them. The dialog clears the selection when another
+    // table is picked, so an empty selection for a new table is not a new choice of columns.
+    let selection_changed = parsed.clear_selected_data_sets == Some(true)
+        || (next_selected != updated.selected_data_sets && !(source_changed && next_selected.is_empty()));
     let explicit_empty_retarget = parsed.clear_selected_data_sets == Some(true) || parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     updated.retarget_source(new_source.clone(), new_table_kind, next_selected)?;
     if source_changed && let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
         ba.xy_compare_x_vs_y = None;
     }
-    if (source_changed || selection_changed) && new_table_kind == curvebook_doc::TableKind::MultipleVariables {
-        clear_mv_default_columns_for_retarget(&mut updated.kind);
-    }
     let new_source_ds = require_analyzable_data_sheet(doc, &new_source)?;
+    let mut reset_notice = None;
+    if new_table_kind == curvebook_doc::TableKind::MultipleVariables {
+        let missing_column = highest_stored_mv_column(&updated.kind).is_some_and(|c| c >= new_source_ds.archetype.column_count());
+        if selection_changed || missing_column {
+            clear_unexplicit_mv_columns_on_selection_change(&mut updated.kind, &Value::Null, None);
+        }
+        if missing_column && !selection_changed {
+            reset_notice = Some(format!(
+                "`{new_source}` has fewer columns than the previous table, so the column settings of `{id}` were reset to its defaults"
+            ));
+        }
+    }
     validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, (source_changed || selection_changed).then_some(explicit_empty_retarget))?;
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
@@ -918,6 +931,7 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
     let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), summary.payload);
     outcome.warnings = summary.warnings;
+    outcome.warnings.extend(reset_notice);
     if source_changed {
         for gs in &doc.graph_sheets {
             if gs.spec.primary_source_sheet_id == new_source {
@@ -991,8 +1005,23 @@ fn clear_unexplicit_mv_columns_on_selection_change(kind: &mut AnalysisKind, comb
     }
 }
 
-fn clear_mv_default_columns_for_retarget(kind: &mut AnalysisKind) {
-    clear_unexplicit_mv_columns_on_selection_change(kind, &Value::Null, None);
+/// Highest column index among the settings [`clear_unexplicit_mv_columns_on_selection_change`] resets.
+fn highest_stored_mv_column(kind: &AnalysisKind) -> Option<usize> {
+    match kind {
+        AnalysisKind::TwoGroupComparison(tg) => tg.mv_group_column.max(tg.mv_response_column),
+        AnalysisKind::NonlinearRegression(nl) => {
+            nl.mv_x_columns.iter().chain(&nl.mv_y_column).chain(&nl.mv_y_columns).chain(&nl.mv_group_columns).copied().max()
+        }
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
+            mv_time_column,
+            mv_status_column,
+            mv_status_columns,
+            mv_group_column,
+            mv_group_columns,
+            ..
+        }) => mv_time_column.iter().chain(mv_status_column).chain(mv_status_columns).chain(mv_group_column).chain(mv_group_columns).copied().max(),
+        _ => None,
+    }
 }
 
 fn map_analysis_failure_code(code: ErrorCode, message: &str) -> ErrorCode {

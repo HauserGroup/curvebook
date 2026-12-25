@@ -1,5 +1,7 @@
 //! Regression, curve calculus, smoothing, AUC, nonlinear fitting, and equation formula narratives.
 
+mod plot_only;
+
 use curvebook_doc::{
     AreaUnderCurveSpec, AucBaseline, ConvergenceStrictness, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily,
     CurveParameterContrastSpec, DistributionTailShade, FitMethod, HookSource, IdentifiabilityMode, LinearRegressionSpec, ModelComparisonMethod,
@@ -9,6 +11,7 @@ use curvebook_doc::{
 };
 use curvebook_fit::{get_builtin_model, resolve_model_from_spec};
 
+use self::plot_only::describe_plot_function_only;
 use super::render::{escape_latex_inline_text, escape_latex_math_mode};
 use super::{ReportBlock, TextRun, bold, bullet_kv, code, format_exact_float, math_pm, math_same, pct_math, plain, plain_para};
 
@@ -414,78 +417,12 @@ fn result_withheld_likelihood_criteria_in_predicted_y_irls(s: &NonlinearFitSpec,
     false
 }
 
-fn describe_plot_function_only(doc: Option<&ProjectDocument>, s: &NonlinearFitSpec, manuscript: bool) -> Vec<ReportBlock> {
-    let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);
-    let mut blocks = Vec::new();
-    let mut lead = if manuscript {
-        vec![
-            plain(format!("A theoretical curve for the {model_name} equation (")),
-            math_pm(formula_plain, formula_latex),
-            plain(if model_params.is_empty() {
-                String::from(
-                    ") was plotted directly from user-specified parameter values without fitting to data (no parameters were estimated and no confidence intervals were computed).",
-                )
-            } else {
-                format!(
-                    "; parameters: {}) was plotted directly from user-specified parameter values without fitting to data (no parameters were estimated and no confidence intervals were computed).",
-                    model_params.join(", ")
-                )
-            }),
-        ]
-    } else {
-        bullet_kv(
-            "Plotted curve (no fitting)",
-            [
-                plain(format!("{model_name} (")),
-                code(display_equation_id(s)),
-                plain("). Equation: "),
-                math_pm(formula_plain, formula_latex),
-                plain(if model_params.is_empty() {
-                    String::from(
-                        ". Curve was evaluated directly from specified parameter values without fitting to data; no parameters were estimated and no confidence intervals were computed.",
-                    )
-                } else {
-                    format!(
-                        "; parameters: {}. Curve was evaluated directly from specified parameter values without fitting to data; no parameters were estimated and no confidence intervals were computed.",
-                        model_params.join(", ")
-                    )
-                }),
-            ],
-        )
-    };
-    if let Some((x_lo, x_hi)) = s.x_range_filter {
-        lead.push(plain(format!(" Evaluated across X in [{}, {}].", opt_bound_str(x_lo), opt_bound_str(x_hi))));
-    }
-    blocks.push(ReportBlock::Paragraph(lead));
-    if !s.parameter_rules.is_empty() {
-        let part = partition_parameter_rules(&s.parameter_rules, &model_params);
-        let (fixed_or_shared, _) = split_fixed_and_bounded_rules(&part.applied);
-        if !fixed_or_shared.is_empty() {
-            if manuscript {
-                let mut details = Vec::new();
-                push_rule_sentence(&mut details, "Specified parameter values", &fixed_or_shared, |cname, rule| {
-                    describe_fixed_or_shared_rule_runs(doc, cname, rule)
-                });
-                if !details.is_empty() {
-                    blocks.push(ReportBlock::Paragraph(details));
-                }
-            } else {
-                let rule_bullets: Vec<Vec<TextRun>> =
-                    fixed_or_shared.iter().map(|&(cname, r)| describe_fixed_or_shared_rule_runs(doc, cname, r)).collect();
-                blocks.push(ReportBlock::Paragraph(vec![bold("Specified parameter values:")]));
-                blocks.push(ReportBlock::Bullets(rule_bullets));
-            }
-        }
-    }
-    blocks
-}
-
 pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     if let Some(dist_spec) = &s.plot_distribution {
         return describe_theoretical_distribution_plot(dist_spec);
     }
     if s.plot_function_only {
-        return describe_plot_function_only(Some(doc), s, true);
+        return describe_plot_function_only(Some(doc), s, res);
     }
     let mut blocks = Vec::new();
     let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
@@ -819,7 +756,7 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
         return describe_theoretical_distribution_plot(dist_spec);
     }
     if s.plot_function_only {
-        return describe_plot_function_only(None, s, false);
+        return describe_plot_function_only(None, s, res);
     }
     let mut blocks = Vec::new();
 

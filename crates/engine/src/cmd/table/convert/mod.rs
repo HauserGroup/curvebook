@@ -320,7 +320,10 @@ fn remap_result_and_graph_dependents(
                     outlier.col = new_c;
                 }
             }
+            // A frozen result's settings follow the live source above, because unfreezing recalculates with
+            // them. Its table stays as it is, so nothing built on that table may move; unfreezing does that.
             if let Some(old_spec) = old_spec_opt
+                && !rs.frozen
                 && rs.analyzable_data.is_some()
             {
                 let out_kind = rs.analyzable_data.as_ref().map_or(curr_plan.target_table_kind, DataSheet::kind);
@@ -328,6 +331,7 @@ fn remap_result_and_graph_dependents(
                 let out_bounds = rs.analyzable_data.as_ref().map(ConvertedSheetBounds::from_data_sheet);
                 if let Some(derived_plan) = derive_transform_output_col_plan(&old_spec, &rs.analysis, &curr_plan, out_kind) {
                     if !is_identity_col_plan(&derived_plan) {
+                        let out_bounds = out_bounds.map(|bounds| bounds.with_moved_columns(&derived_plan));
                         next_children.push((rs.id.clone(), derived_plan, out_meta, out_bounds));
                     }
                 } else if curr_non_identity {
@@ -360,39 +364,82 @@ fn remap_result_and_graph_dependents(
     warnings
 }
 
-/// Carry positional analysis and graph references across a permutation of pivot datasets.
-pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) {
-    fn datasets(archetype: &TableArchetype) -> &[DataSetColumn] {
-        match archetype {
-            TableArchetype::Xy(table) => &table.data_sets,
-            TableArchetype::Column(table) => &table.data_sets,
-            TableArchetype::Grouped(table) => &table.data_sets,
-            TableArchetype::Contingency(table) => &table.data_sets,
-            _ => &[],
-        }
+fn output_datasets(archetype: &TableArchetype) -> &[DataSetColumn] {
+    match archetype {
+        TableArchetype::Xy(table) => &table.data_sets,
+        TableArchetype::Column(table) => &table.data_sets,
+        TableArchetype::Grouped(table) => &table.data_sets,
+        TableArchetype::Contingency(table) => &table.data_sets,
+        _ => &[],
     }
+}
 
-    let old = datasets(&before.archetype);
-    let new = datasets(&after.archetype);
-    if before.kind() != after.kind() || old.len() != new.len() || old.iter().zip(new).all(|(a, b)| a.title == b.title) {
-        return;
-    }
+/// Map every column of `before` to the column of `after` with the same title, or `None` when a title
+/// is missing or repeated.
+fn dataset_title_col_plan(before: &DataSheet, after: &DataSheet) -> Option<ConversionColPlan> {
+    let new = output_datasets(&after.archetype);
     let indices: BTreeMap<&str, usize> = new.iter().enumerate().map(|(idx, ds)| (ds.title.as_str(), idx)).collect();
+    if before.kind() != after.kind() || indices.len() != new.len() {
+        return None;
+    }
     let mut mapped = HashSet::new();
-    let Some(cols) = old
+    let cols = output_datasets(&before.archetype)
         .iter()
         .map(|ds| indices.get(ds.title.as_str()).copied().filter(|idx| mapped.insert(*idx)).map(ColMapTarget::Exact))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return;
-    };
-    let plan = ConversionColPlan {
+        .collect::<Option<Vec<_>>>()?;
+    Some(ConversionColPlan {
         cols,
         x_injected_at_col0: false,
         preserves_cell_shape: true,
         transposes_row_subcol: false,
         target_table_kind: after.kind(),
         converted_col_count: new.len(),
+    })
+}
+
+fn same_dataset_titles(before: &DataSheet, after: &DataSheet) -> bool {
+    output_datasets(&before.archetype).iter().map(|ds| &ds.title).eq(output_datasets(&after.archetype).iter().map(|ds| &ds.title))
+}
+
+/// Move analyses and graphs built on result `id` along when unfreezing replaced its table `before`.
+/// While it was frozen its source may have gained columns or rows, which its dependents ignored.
+/// Columns are matched by title; rows have no identity to match, so they are only reported.
+/// Returns whether any reference moved, and the warnings.
+pub(crate) fn remap_dependents_of_unfrozen_result(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet) -> (bool, Vec<String>) {
+    let Some(after) = doc.result_sheet(id).and_then(|rs| rs.analyzable_data.clone()) else {
+        return (false, Vec::new());
+    };
+    let mut warnings = Vec::new();
+    if before.archetype.row_count() != after.archetype.row_count() {
+        for gs in doc.graph_sheets.iter().filter(|gs| !gs.spec.point_overrides.is_empty() && graph_references_sheet(&gs.spec, id)) {
+            warnings.push(format!("`{id}` has a different number of rows than when it was frozen; check the formatted points on graph `{}`", gs.id));
+        }
+    }
+    // Pivot results with an unchanged column count were already matched during recalculation.
+    let is_pivot = doc.result_sheet(id).is_some_and(|rs| {
+        matches!(&rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. }) if !roles.is_empty())
+    });
+    let same_width = before.archetype.column_count() == after.archetype.column_count();
+    if !sheet_has_downstream_dependents(doc, id) || same_dataset_titles(before, &after) || (is_pivot && same_width) {
+        return (false, warnings);
+    }
+    let Some(plan) = dataset_title_col_plan(before, &after) else {
+        warnings.push(format!(
+            "The columns of `{id}` changed while it was frozen and could not be matched by title; check the analyses and graphs built on it"
+        ));
+        return (false, warnings);
+    };
+    warnings.extend(remap_result_and_graph_dependents(doc, id, &plan, &SourceRemapMeta::from_data_sheet(before), Some(&after)));
+    (true, warnings)
+}
+
+/// Carry positional analysis and graph references across a permutation of pivot datasets.
+pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) {
+    if output_datasets(&before.archetype).len() != output_datasets(&after.archetype).len() || same_dataset_titles(before, after) {
+        return;
+    }
+    let Some(plan) = dataset_title_col_plan(before, after) else {
+        return;
     };
     let source_meta = SourceRemapMeta::from_data_sheet(before);
     let _ = remap_result_and_graph_dependents(doc, id, &plan, &source_meta, Some(after));

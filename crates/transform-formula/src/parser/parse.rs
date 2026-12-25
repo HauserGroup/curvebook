@@ -4,6 +4,7 @@ use super::ast::{BinaryOp, Expr, FrameBound, NullsOrder, OrderByExpr, SortDirect
 use super::lexer::{Token, TokenKind, tokenize};
 use super::rewrite::{ColRefKind, ColRefSpan, CollectedSpans, LevelCompareKind, LevelCompareSpan};
 use super::{MAX_FORMULA_BYTES, MAX_PARSE_DEPTH};
+use crate::agg::is_condition_ast;
 
 /// Parse a formula string into an [`Expr`] AST.
 ///
@@ -127,7 +128,12 @@ impl Parser {
 
     fn parse_expr_inner(&mut self, min_bp: u8) -> Result<Expr, TransformError> {
         let lhs_start = self.cursor;
-        let mut lhs = self.parse_prefix()?;
+        let lhs = self.parse_prefix()?;
+        self.parse_infix(lhs_start, lhs, min_bp)
+    }
+
+    /// Continue an expression whose left operand `lhs` was read from token `lhs_start`.
+    fn parse_infix(&mut self, lhs_start: usize, mut lhs: Expr, min_bp: u8) -> Result<Expr, TransformError> {
         let mut lhs_span = self.single_text_token_span(lhs_start);
         while let Some((op, l_bp, r_bp)) = self.peek_infix_op() {
             if l_bp < min_bp {
@@ -195,10 +201,23 @@ impl Parser {
             TokenKind::Ident(ref name) if name.eq_ignore_ascii_case("not") => {
                 self.advance();
                 // Word-form `not` binds looser than comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=` at bp 5..8)
-                // and tighter than logical `and` (bp 3..4) and `or` (bp 1..2). Treating `not (` uniformly as
-                // the prefix operator ensures `NOT (A + B) > 10` parses as `NOT ((A + B) > 10)` while
-                // `not(X)` continues to evaluate as `UnaryOp::Not(X)`.
-                let rhs = self.parse_expr(5)?;
+                // and tighter than logical `and` (bp 3..4) and `or` (bp 1..2), also before a bracket:
+                // `NOT (A + B) > 10` parses as `NOT ((A + B) > 10)`. The exception is arithmetic on the
+                // negated value, `not(X) * Y`, where the bracket is a call argument (no space before it)
+                // or already a condition.
+                let operand_start = self.cursor;
+                let bracket_pos = self.peek().filter(|t| matches!(t.kind, TokenKind::LParen)).map(|t| t.pos);
+                let rhs = if let Some(bracket_pos) = bracket_pos {
+                    let operand = self.parse_primary()?;
+                    let arithmetic_follows = self.peek_infix_op().is_some_and(|(_, l_bp, _)| l_bp >= 9);
+                    if arithmetic_follows && (bracket_pos == tok.end || is_condition_ast(&operand)) {
+                        operand
+                    } else {
+                        self.parse_infix(operand_start, operand, 5)?
+                    }
+                } else {
+                    self.parse_expr(5)?
+                };
                 Ok(Expr::Unary { op: UnaryOp::Not, expr: Box::new(rhs) })
             }
             _ => self.parse_primary(),

@@ -271,7 +271,8 @@ pub fn import_csv_sheets_with_filter(
     let scanned = parse_delimited_window_with_quotes_and_limits(
         effective_input,
         &parse_opts,
-        filter.row_window,
+        // The stripped `sep=` line is still row 0 of the file the window counts in.
+        filter.row_window.map(|(s, e)| (s, e, usize::from(sep_override.is_some()))),
         filter.col_window,
         capture_preamble,
         max_cols,
@@ -407,10 +408,11 @@ struct DelimitedWindowScan {
     max_raw_cols_in_active: usize,
 }
 
+/// `row_window` is `(start, end, first)`: inclusive source rows, and the source row `input` begins at.
 fn parse_delimited_window_with_quotes_and_limits(
     input: &str,
     opts: &CsvOptions,
-    row_window: Option<(usize, usize)>,
+    row_window: Option<(usize, usize, usize)>,
     col_window: Option<(usize, usize)>,
     capture_preamble: bool,
     max_cols: usize,
@@ -421,8 +423,9 @@ fn parse_delimited_window_with_quotes_and_limits(
         Err(FormatError),
     }
 
-    let r_start = row_window.map_or(0, |(s, _)| s);
-    let r_end = row_window.map(|(_, e)| e);
+    let r_start = row_window.map_or(0, |(s, _, _)| s);
+    let r_end = row_window.map(|(_, e, _)| e);
+    let first_row = row_window.map_or(0, |(_, _, first)| first);
     let c_start = col_window.map_or(0, |(s, _)| s);
     let c_end = col_window.map(|(_, e)| e);
 
@@ -437,7 +440,7 @@ fn parse_delimited_window_with_quotes_and_limits(
     let scan_opts = DelimitedScanOptions { delimiter: opts.delimiter, quote_char: Some(opts.quote_char) };
 
     match scan_delimited(input, scan_opts, |field| {
-        let r = field.record_index;
+        let r = field.record_index.saturating_add(first_row);
         let c = field.field_index;
         if r < r_start {
             if capture_preamble {
@@ -1045,5 +1048,30 @@ mod tests {
             "expected warning for dropped asterisk exclusions in MV categorical column, got {:?}",
             mv_res.warnings
         );
+    }
+
+    #[test]
+    fn row_window_counts_the_separator_line_as_a_source_row() {
+        let import = |row_window, extract_preamble_info| {
+            let filter = ImportFilterSpec { row_window: Some(row_window), ..ImportFilterSpec::default() };
+            let spec = CsvFilteredImportSpec {
+                target_kind: TableKind::Column,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &CsvOptions::csv(),
+                filter: &filter,
+                split_by_column: None,
+                extract_preamble_info,
+            };
+            let res = import_csv_sheets_with_filter("w", "Window", "sep=;\nDose;Resp\n1;10\n2;20\n3;30\n", &spec).unwrap();
+            let TableArchetype::Column(col) = &res.sheets[0].archetype else { panic!("expected Column") };
+            let resp = &col.data_sets[1];
+            (resp.title.clone(), (0..col.row_count()).filter_map(|r| resp.cell(r, 0).and_then(|c| c.active_number())).collect::<Vec<_>>())
+        };
+        // Rows as shown in the file: 0 = `sep=;`, 1 = titles, 2.. = data.
+        for preamble in [false, true] {
+            assert_eq!(import((1, 100), preamble), (String::from("Resp"), vec![10.0, 20.0, 30.0]));
+            assert_eq!(import((1, 3), preamble), (String::from("Resp"), vec![10.0, 20.0]));
+        }
+        assert_eq!(import((0, 3), false), (String::from("Resp"), vec![10.0, 20.0]));
     }
 }

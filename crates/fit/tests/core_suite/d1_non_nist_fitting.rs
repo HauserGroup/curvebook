@@ -277,6 +277,11 @@ fn column_title_constant_converts_mixed_concentration_units_and_rejects_incompat
     let ki_veh = cell_num(&tab_row(&res_veh, "nonlinear_parameters", "Ki")[0]);
     assert!((ki_veh - 50.0).abs() < 1e-4, "expected Ki = 50 nM with unitless 0, got {ki_veh}");
 
+    // Words around the concentration describe the column and are not units.
+    let named_sheet = xy_sheet("xy-named", "Named Inhibitors", &s_vals, &[("0 vehicle", &c0), ("100 nM DrugA", &c1), ("1 uM DrugB", &c2)]);
+    let ki_named = cell_num(&tab_row(&exec_nl(&named_sheet, nl.clone()), "nonlinear_parameters", "Ki")[0]);
+    assert!((ki_named - 50.0).abs() < 1e-4, "expected Ki = 50 nM with descriptive titles, got {ki_named}");
+
     // Incompatible units ("100 nM" vs "1 mg/mL") must fail closed with HookResolutionError.
     let bad_sheet = xy_sheet("xy-bad-units", "Incompatible Units", &s_vals, &[("0 nM", &c0), ("100 nM", &c1), ("1 mg/mL", &c2)]);
     let spec = AnalysisSpec::new(SheetId::new("ana-bad-u"), bad_sheet.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
