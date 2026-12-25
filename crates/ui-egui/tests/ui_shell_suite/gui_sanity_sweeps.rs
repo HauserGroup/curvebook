@@ -1091,8 +1091,12 @@ fn dark_high_contrast_and_german_sanity_sweep() -> TestRes {
                 {
                     continue;
                 }
-                let has_vis =
-                    shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, &role_lc, &radios));
+                let check_role =
+                    if role_lc == "button" && n.value.as_ref().and_then(|v| v.get("expanded")).is_some() { "disclosure" } else { role_lc.as_str() };
+                let has_vis = shapes
+                    .iter()
+                    .skip(modal_start_idx)
+                    .any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, check_role, &radios));
                 if !has_vis {
                     issues.push(format!("[{cfg}/{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
                 }

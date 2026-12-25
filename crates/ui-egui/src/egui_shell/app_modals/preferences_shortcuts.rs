@@ -10,12 +10,11 @@ use crate::i18n::{command_label, tr};
 use crate::inspect::ZLayer;
 use crate::menus::shortcuts::{ShortcutBinding, ShortcutRegistry, format_shortcut_for_platform_locale, normalize_shortcut_combo};
 use crate::menus::{command_aliases, localized_command_synonyms, ui_command_menu_info};
-use crate::theme::UiThemeMode;
 
 use super::super::fonts::section_heading_font_id;
 use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{
-    self, ButtonSpec, ButtonWidth, SegmentedOption, StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipMode, TooltipSpec,
+    self, ButtonBorder, ButtonSpec, ButtonWidth, SegmentedOption, StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipMode, TooltipSpec,
     apply_muted_scroll_visuals, centered_singleline_text_y, elided_galley, ghost_button, input_border_scope, paint_focus_ring_snapped,
     paint_hline_snapped, paint_scroll_overflow_cue, paint_shortcut_pill_right_aligned, paint_status_badge_in_rect, segmented_control, settings_card,
     show_card_frame, show_tooltip_with_mode, singleline_text_edit, toggle_button,
@@ -218,10 +217,6 @@ fn measure_segmented_w(ui: &Ui, tokens: &Tokens, labels: &[&str]) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     let total = max_cell * (labels.len() as f32) + m.space_xs * 2.0;
     total.ceil()
-}
-
-fn high_contrast_ghost_border(tokens: &Tokens, enabled: bool) -> Option<egui::Color32> {
-    matches!(tokens.mode, UiThemeMode::HighContrast).then_some(if enabled { tokens.button_border } else { tokens.divider })
 }
 
 fn show_shortcut_card(ui: &mut Ui, tokens: &Tokens, compact: bool, add_contents: impl FnOnce(&mut Ui)) {
@@ -500,7 +495,7 @@ fn render_shortcuts_toolbar(
                 height: ctrl_h,
                 enabled: has_any_customized,
                 disabled_reason,
-                border_override: high_contrast_ghost_border(tokens, has_any_customized),
+                border: ButtonBorder::HighContrastOnly,
                 z_layer: ZLayer::ModalDialog,
                 tooltip_mode: TooltipMode::ModalAlwaysOpen,
                 ..ButtonSpec::new(tr(locale, "prefs.shortcuts.reset_all"))
@@ -892,7 +887,7 @@ fn render_shortcut_editor_card(
                         width: ButtonWidth::Fixed(apply_w),
                         height: ctrl_h,
                         strong_text: true,
-                        border_override: high_contrast_ghost_border(tokens, true),
+                        border: ButtonBorder::HighContrastOnly,
                         z_layer: ZLayer::ModalDialog,
                         tooltip_mode: TooltipMode::ModalAlwaysOpen,
                         ..ButtonSpec::new(tr(locale, "prefs.shortcuts.apply"))
@@ -916,7 +911,7 @@ fn render_shortcut_editor_card(
                         height: ctrl_h,
                         enabled: can_clear,
                         disabled_reason: clear_disabled_reason,
-                        border_override: high_contrast_ghost_border(tokens, can_clear),
+                        border: ButtonBorder::HighContrastOnly,
                         z_layer: ZLayer::ModalDialog,
                         tooltip_mode: TooltipMode::ModalAlwaysOpen,
                         ..ButtonSpec::new(tr(locale, "prefs.shortcuts.clear"))
@@ -941,7 +936,7 @@ fn render_shortcut_editor_card(
                         height: ctrl_h,
                         enabled: is_customized,
                         disabled_reason: reset_disabled_reason,
-                        border_override: high_contrast_ghost_border(tokens, is_customized),
+                        border: ButtonBorder::HighContrastOnly,
                         z_layer: ZLayer::ModalDialog,
                         tooltip_mode: TooltipMode::ModalAlwaysOpen,
                         ..ButtonSpec::new(tr(locale, "btn.reset"))

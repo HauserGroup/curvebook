@@ -612,16 +612,26 @@ pub const fn studio_two_col_gap(tokens: &Tokens) -> f32 {
     tokens.metrics.space_xs
 }
 
-/// Shared right-hand control-column width for 2-column Inspector property rows (`V4.11`, `R10.65`).
+/// Shared right-hand control-column width for 2-column Inspector and modal settings rows (`V4.11`, `R10.65`).
 ///
-/// Used identically by [`render_scrub_unit_field`] and `trailing_studio::helpers::studio_two_col_widths`
-/// so sibling dropdowns, segmented pickers, and scrub-unit spinners share one vertical leading edge
-/// with zero horizontal jumps while giving 2–3-segment controls (`Orientation`, `Direction`) room to
-/// render without truncation at the default `280 pt` inspector width.
+/// Used identically by [`render_scrub_unit_field`], [`studio_two_col_widths`], and wide modal
+/// settings cards (`Export Figure`, `Page Layout Composer`) so sibling dropdowns, segmented
+/// pickers, and scrub-unit spinners share one vertical leading edge with zero horizontal jumps.
 #[must_use]
 pub fn studio_control_col_width(avail_w: f32, tokens: &Tokens) -> f32 {
     let min_right = (tokens.metrics.min_hit_target_pt * 4.25).max(102.0);
-    (avail_w * 0.55).clamp_or_lo(min_right, 148.0)
+    if avail_w > 340.0 { (avail_w * 0.54).clamp_or_lo(148.0, 310.0) } else { (avail_w * 0.55).clamp_or_lo(min_right, 148.0) }
+}
+
+/// Shared two-column `(label_w, control_w)` split matching [`render_scrub_unit_field`] (`V4.11`, `V7.8`).
+#[must_use]
+pub(crate) fn studio_two_col_widths(avail_w: f32, tokens: &Tokens) -> (f32, f32) {
+    let m = tokens.metrics;
+    let gap = studio_two_col_gap(tokens);
+    let right = studio_control_col_width(avail_w, tokens);
+    let left = (avail_w - right - gap).max(40.0);
+    let final_right = (avail_w - left - gap).max(m.min_hit_target_pt * 3.0);
+    (left, final_right)
 }
 
 /// Lay out a 2-column Inspector label in `label_w`, wrapping up to 2 lines before eliding (`V4.11`, `V5.7`).

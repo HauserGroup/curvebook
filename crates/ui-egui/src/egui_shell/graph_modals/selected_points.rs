@@ -78,12 +78,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
             };
             let stroke = if resp.has_focus() {
                 Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-            } else if selected {
-                Stroke::new(1.5, tokens.accent)
-            } else if resp.hovered() {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.hover_border)
             } else {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
+                crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, resp.hovered())
             };
             paint_rect_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_md), bg, stroke, StrokeKind::Inside);
             ui.painter().circle_filled(rect.center(), 7.5, swatch);
@@ -142,12 +138,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
             };
             let stroke = if resp.has_focus() {
                 Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-            } else if selected {
-                Stroke::new(1.5, tokens.accent)
-            } else if resp.hovered() {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.hover_border)
             } else {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
+                crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, resp.hovered())
             };
             paint_rect_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_md), bg, stroke, StrokeKind::Inside);
             let glyph_col = if selected { tokens.selected_accent_text() } else { tokens.text_strong };

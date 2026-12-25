@@ -293,7 +293,12 @@ fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<
     let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let bg = form.tokens.panel_bg;
     form.ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-    form.ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, form.tokens.border), StrokeKind::Inside);
+    form.ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(form.tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::card_edge_color(form.tokens)),
+        StrokeKind::Inside,
+    );
 
     let caption = if rc.ep.paired_or_matched && reml_active {
         tr(rc.locale, "anova.schematic.reml")

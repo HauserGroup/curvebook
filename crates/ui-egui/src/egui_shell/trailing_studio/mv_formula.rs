@@ -290,7 +290,7 @@ fn render_mv_variable_selector(
                 &StudioChipSpec::new(&wid, &var.title, "", max_w, ctx_in.enabled)
                     .with_selected(idx == active_col)
                     .with_pick_one(true)
-                    .with_border(hl),
+                    .with_operand_highlight(hl),
             );
             if r {
                 state.mv.selected_col = idx;
@@ -306,20 +306,15 @@ fn render_mv_variable_selector(
             }
         }
         let new_col_lbl = format!("+ {}", tr(tokens.locale, "toolbar.new"));
-        let new_col_border = if creating_new_col {
-            tokens.accent
-        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-            tokens.input_border
-        } else {
-            tokens.divider.lerp_to_gamma(tokens.border, 0.40)
-        };
+        let new_col_border =
+            if creating_new_col { crate::egui_shell::ui_kit::ButtonBorder::None } else { crate::egui_shell::ui_kit::ButtonBorder::QuietHairline };
         let new_col_clicked = studio_chip(
             ui,
             tokens,
             meta,
             &StudioChipSpec::new("inspector.mv.new_calc_col", &new_col_lbl, tr(tokens.locale, "studio.tip.mv_new_calc"), 92.0, editable)
                 .with_selected(creating_new_col)
-                .with_border(Some(new_col_border))
+                .with_border(new_col_border)
                 .with_disabled_reason(frozen_reason),
         );
         if new_col_clicked {
@@ -740,7 +735,7 @@ pub(super) fn render_mv_formula_studio(
                             ui.available_width(),
                             true,
                         )
-                        .with_border(Some(hl.color32()))
+                        .with_operand_highlight(Some(hl.color32()))
                         .with_role("text"),
                     );
                 }
@@ -864,7 +859,7 @@ pub(super) fn render_mv_formula_studio(
                     tokens,
                     meta,
                     &StudioChipSpec::new(&wid, &format!("[{}]", var.title), tr(locale, "studio.tip.mv_insert_var"), max_w, editable)
-                        .with_border(hl)
+                        .with_operand_highlight(hl)
                         .with_disabled_reason(frozen_reason),
                 );
                 if r {

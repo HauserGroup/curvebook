@@ -10,9 +10,9 @@ use egui::{Color32, Context, CornerRadius, FontId, Id, Key, Modifiers, Order, Po
 use serde_json::{Value, json};
 
 use super::{
-    ButtonRole, ControlTooltipSpec, TooltipMode, centered_singleline_text_y, elided_galley, nested_corner_radius, paint_focus_ring_snapped,
-    paint_rect_snapped, record_visible_viewport, record_visible_viewport_ranked, role_colors, show_float_frame, show_resolved_tooltip, snap_rect_px,
-    snap_stroke_px,
+    ButtonBorder, ButtonRole, ControlTooltipSpec, TooltipMode, centered_singleline_text_y, elided_galley, nested_corner_radius,
+    paint_focus_ring_snapped, paint_rect_snapped, record_visible_viewport, record_visible_viewport_ranked, role_colors, show_float_frame,
+    show_resolved_tooltip, snap_rect_px, snap_stroke_px,
 };
 use crate::z_layer::ZLayer;
 use crate::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, Tokens};
@@ -230,7 +230,7 @@ fn render_gallery_card(
 
     let hovered = item.enabled && resp.hovered();
     let pressed = item.enabled && resp.is_pointer_button_down_on();
-    let (bg, stroke) = role_colors(tokens, ButtonRole::Picker, item.selected, item.enabled, hovered, pressed, None);
+    let (bg, stroke) = role_colors(tokens, ButtonRole::Picker, item.selected, item.enabled, hovered, pressed, ButtonBorder::None);
     if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
         paint_rect_snapped(grid_ui.painter(), card_rect, card_radius, bg, stroke, StrokeKind::Inside);
     }
@@ -320,7 +320,7 @@ fn render_gallery_more_button(
 
     let hovered = more.enabled && resp.hovered();
     let pressed = more.enabled && resp.is_pointer_button_down_on();
-    let (bg, stroke) = role_colors(tokens, ButtonRole::Ghost, false, more.enabled, hovered, pressed, None);
+    let (bg, stroke) = role_colors(tokens, ButtonRole::Ghost, false, more.enabled, hovered, pressed, ButtonBorder::None);
     if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
         paint_rect_snapped(grid_ui.painter(), more_rect, card_radius, bg, stroke, StrokeKind::Inside);
     }

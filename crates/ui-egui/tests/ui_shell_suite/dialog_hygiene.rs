@@ -1196,7 +1196,8 @@ fn issue_647_export_figure_shows_clamped_dimensions_note() -> TestRes {
         }
 
         // Journal 174 mm preset at 2400 DPI (16441 px > 9600) must also clamp and display the note.
-        driver.click_widget_id("export.preset.174mm")?;
+        driver.click_widget_id("export.journal_width")?;
+        driver.click_widget_id("export.journal_width.174mm")?;
         assert!(
             driver.frame_meta().find_by_widget_id("export.dimensions.clamp_note").is_some(),
             "locale={locale}: 174 mm preset at 2400 DPI must show clamp note"

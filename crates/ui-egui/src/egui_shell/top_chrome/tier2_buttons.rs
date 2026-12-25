@@ -161,7 +161,15 @@ pub(super) fn render_band_item_button_sized(
     // strictly for active toggles (`selected`), hover, and press so heroes never look highlighted.
     let hovered = act.enabled && resp.hovered();
     let pressed = act.enabled && resp.is_pointer_button_down_on();
-    let (mut bg, mut stroke) = crate::egui_shell::ui_kit::role_colors(tokens, ButtonRole::Ghost, selected, act.enabled, hovered, pressed, None);
+    let (mut bg, mut stroke) = crate::egui_shell::ui_kit::role_colors(
+        tokens,
+        ButtonRole::Ghost,
+        selected,
+        act.enabled,
+        hovered,
+        pressed,
+        crate::egui_shell::ui_kit::ButtonBorder::None,
+    );
     bg = toolbar_ghost_bg(tokens, bg);
     if selected && act.enabled && stroke == Stroke::NONE {
         stroke = toggle_outline(tokens, hovered && !pressed);
@@ -329,7 +337,7 @@ pub(super) fn render_split_band_button(
         act.enabled || trigger.enabled,
         any_hov,
         left_press || right_press,
-        None,
+        crate::egui_shell::ui_kit::ButtonBorder::None,
     );
     if any_hov && !selected && !trig_open {
         outer_bg = tokens.toolbar_hover_bg().linear_multiply(0.55);

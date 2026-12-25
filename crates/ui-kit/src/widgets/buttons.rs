@@ -7,6 +7,23 @@ use super::{
     show_resolved_tooltip, show_tooltip_for_control_with_mode,
 };
 
+/// Semantic resting/accent border policy for [`ButtonSpec`] and [`role_colors`] (`V6.3`, `V6.4`, `V6.7`).
+///
+/// Every variant resolves strictly to `tokens.metrics.stroke_thin_pt` (`1.0 pt`) or `Stroke::NONE`;
+/// `2.0 pt` strokes remain reserved for keyboard focus rings (`V6.4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonBorder {
+    /// Follow [`control_stroke`] for the active [`ButtonRole`] and theme (`Stroke::NONE` at rest in Light/Dark).
+    #[default]
+    None,
+    /// Quiet `1 pt` `tokens.divider` hairline (for resting modal ghost-toggle affordance).
+    QuietHairline,
+    /// `1 pt` `tokens.button_border` in `HighContrast` only (`Stroke::NONE` in Light/Dark).
+    HighContrastOnly,
+    /// `1 pt` `tokens.link_red` semantic border for destructive confirmation actions.
+    DestructiveAccent,
+}
+
 /// Interactive visual role from `docs/design-language.md` §7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonRole {
@@ -79,6 +96,58 @@ pub struct InteractiveChromeSpec {
     pub enabled: bool,
 }
 
+fn role_stroke(tokens: &Tokens, role: ButtonRole, selected: bool, hovered: bool, pressed: bool, border: ButtonBorder) -> Stroke {
+    let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    let thin = tokens.metrics.stroke_thin_pt;
+    let interactive_hc_color = |rest: Color32| {
+        if selected && hovered && !pressed {
+            tokens.accent_hover
+        } else if selected {
+            tokens.accent
+        } else if hovered || pressed {
+            tokens.hover_border
+        } else {
+            rest
+        }
+    };
+    match border {
+        ButtonBorder::QuietHairline => Stroke::new(thin, if high_contrast && (hovered || pressed) { tokens.hover_border } else { tokens.divider }),
+        ButtonBorder::HighContrastOnly => {
+            if high_contrast {
+                Stroke::new(thin, interactive_hc_color(tokens.button_border))
+            } else {
+                Stroke::NONE
+            }
+        }
+        ButtonBorder::DestructiveAccent => Stroke::new(thin, tokens.link_red),
+        ButtonBorder::None => match role {
+            ButtonRole::Primary => Stroke::NONE,
+            ButtonRole::Ghost => {
+                if (pressed || selected || hovered) && high_contrast {
+                    Stroke::new(thin, interactive_hc_color(tokens.hover_border))
+                } else {
+                    Stroke::NONE
+                }
+            }
+            ButtonRole::Secondary => control_stroke(tokens, true, false, hovered || pressed),
+            ButtonRole::DestructiveSecondary => {
+                if high_contrast {
+                    Stroke::new(thin, if hovered || pressed { tokens.error } else { tokens.button_border })
+                } else {
+                    Stroke::NONE
+                }
+            }
+            ButtonRole::Toggle | ButtonRole::Picker => {
+                if selected {
+                    Stroke::new(thin, if hovered && !pressed { tokens.accent_hover } else { tokens.accent })
+                } else {
+                    control_stroke(tokens, true, false, hovered || pressed)
+                }
+            }
+        },
+    }
+}
+
 /// Single source of truth for fill and border colors across all [`ButtonRole`] variants.
 #[must_use]
 pub fn role_colors(
@@ -88,12 +157,16 @@ pub fn role_colors(
     enabled: bool,
     hovered: bool,
     pressed: bool,
-    border_override: Option<Color32>,
+    border: ButtonBorder,
 ) -> (Color32, Stroke) {
     let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    let thin = tokens.metrics.stroke_thin_pt;
     if !enabled {
         return match role {
-            ButtonRole::Ghost => (Color32::TRANSPARENT, Stroke::NONE),
+            ButtonRole::Ghost => {
+                let stroke = if high_contrast && border == ButtonBorder::HighContrastOnly { Stroke::new(thin, tokens.divider) } else { Stroke::NONE };
+                (Color32::TRANSPARENT, stroke)
+            }
             ButtonRole::Toggle | ButtonRole::Picker => {
                 if high_contrast {
                     (tokens.panel_bg, control_stroke(tokens, false, false, false))
@@ -150,44 +223,7 @@ pub fn role_colors(
             }
         }
     };
-    let stroke = if let Some(ov) = border_override {
-        Stroke::new(1.5, ov)
-    } else {
-        match role {
-            ButtonRole::Primary => Stroke::NONE,
-            ButtonRole::Ghost => {
-                if (pressed || selected || hovered) && high_contrast {
-                    Stroke::new(
-                        tokens.metrics.stroke_thin_pt,
-                        if selected && hovered && !pressed {
-                            tokens.accent_hover
-                        } else if selected {
-                            tokens.accent
-                        } else {
-                            tokens.hover_border
-                        },
-                    )
-                } else {
-                    Stroke::NONE
-                }
-            }
-            ButtonRole::Secondary => control_stroke(tokens, true, false, hovered || pressed),
-            ButtonRole::DestructiveSecondary => {
-                if high_contrast {
-                    Stroke::new(tokens.metrics.stroke_thin_pt, if hovered || pressed { tokens.error } else { tokens.button_border })
-                } else {
-                    Stroke::NONE
-                }
-            }
-            ButtonRole::Toggle | ButtonRole::Picker => {
-                if selected {
-                    Stroke::new(tokens.metrics.stroke_thin_pt, if hovered && !pressed { tokens.accent_hover } else { tokens.accent })
-                } else {
-                    control_stroke(tokens, true, false, hovered || pressed)
-                }
-            }
-        }
-    };
+    let stroke = role_stroke(tokens, role, selected, hovered, pressed, border);
     (bg, stroke)
 }
 
@@ -258,7 +294,7 @@ pub struct ButtonSpec<'a> {
     pub enabled: bool,
     pub strong_text: bool,
     pub accent_text_when_selected: bool,
-    pub border_override: Option<Color32>,
+    pub border: ButtonBorder,
     pub value: Option<Value>,
     pub disabled_reason: Option<&'a str>,
     pub z_layer: ZLayer,
@@ -296,7 +332,7 @@ impl<'a> ButtonSpec<'a> {
             enabled: true,
             strong_text: false,
             accent_text_when_selected: false,
-            border_override: None,
+            border: ButtonBorder::None,
             value: None,
             disabled_reason: None,
             z_layer: ZLayer::Workspace,
@@ -453,7 +489,7 @@ fn button_impl(
         spec.enabled,
         spec.enabled && resp.hovered(),
         spec.enabled && resp.is_pointer_button_down_on(),
-        spec.border_override,
+        spec.border,
     );
     if spec.draw_focus_ring && spec.enabled && resp.has_focus() {
         stroke = Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring);
@@ -571,7 +607,7 @@ pub fn toolbar_action_button(
         spec.enabled,
         spec.enabled && resp.hovered(),
         spec.enabled && resp.is_pointer_button_down_on(),
-        None,
+        ButtonBorder::None,
     );
     if spec.enabled && resp.has_focus() {
         stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
@@ -781,11 +817,11 @@ fn role_fg_color(tokens: &Tokens, role: ButtonRole, selected: bool, hovered: boo
 impl egui::Widget for StyledEguiButton<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let t = Tokens::get(ui.ctx());
-        let (default_rest_bg, rest_stroke) = role_colors(&t, self.role, self.selected, true, false, false, None);
+        let (default_rest_bg, rest_stroke) = role_colors(&t, self.role, self.selected, true, false, false, ButtonBorder::None);
         let rest_bg = self.rest_bg_override.unwrap_or(default_rest_bg);
-        let (hover_bg, hover_stroke) = role_colors(&t, self.role, self.selected, true, true, false, None);
-        let (active_bg, active_stroke) = role_colors(&t, self.role, self.selected, true, true, true, None);
-        let (disabled_bg, disabled_stroke) = role_colors(&t, self.role, self.selected, false, false, false, None);
+        let (hover_bg, hover_stroke) = role_colors(&t, self.role, self.selected, true, true, false, ButtonBorder::None);
+        let (active_bg, active_stroke) = role_colors(&t, self.role, self.selected, true, true, true, ButtonBorder::None);
+        let (disabled_bg, disabled_stroke) = role_colors(&t, self.role, self.selected, false, false, false, ButtonBorder::None);
         let rest_fg = role_fg_color(&t, self.role, self.selected, false);
         let hover_fg = role_fg_color(&t, self.role, self.selected, true);
 

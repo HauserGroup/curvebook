@@ -91,3 +91,22 @@ fn batch_raster_export_keeps_aspect_when_a_tall_sheet_hits_the_pixel_limit() {
     app.canvas_dialogs.export_figure.set_width_preserving_aspect(1800, 1.5);
     assert_eq!(batch_sizes(&app, &ids), vec![(1800, 1200), (960, 9600)]);
 }
+
+#[test]
+fn matched_journal_width_preset_honours_half_millimeter_tolerance_and_clamps() {
+    let mut ef = crate::dialogs_canvas::ExportFigureState { dpi: 300, ..Default::default() };
+    for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
+        ef.width_px = ((mm / 25.4) * 300.0).round() as u32;
+        assert_eq!(matched_journal_width_preset(&ef), Some(mm), "exact {mm} mm at 300 DPI");
+    }
+    // Within ±0.5 mm still matches 85 mm; beyond 0.5 mm switches to Custom (`None`).
+    ef.width_px = ((85.45_f64 / 25.4) * 300.0).round() as u32;
+    assert_eq!(matched_journal_width_preset(&ef), Some(85.0));
+    ef.width_px = ((85.65_f64 / 25.4) * 300.0).round() as u32;
+    assert_eq!(matched_journal_width_preset(&ef), None);
+
+    // Clamped 2400 DPI export (`9600 px` = `101.6 mm`) honestly reports `Custom` (`None`).
+    ef.dpi = 2400;
+    ef.width_px = 9600;
+    assert_eq!(matched_journal_width_preset(&ef), None);
+}

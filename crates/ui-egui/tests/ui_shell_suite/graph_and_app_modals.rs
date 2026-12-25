@@ -2373,7 +2373,8 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
     }
 
     driver.click_widget_id("export.fmt.png")?;
-    driver.click_widget_id("export.preset.174mm")?;
+    driver.click_widget_id("export.journal_width")?;
+    driver.click_widget_id("export.journal_width.174mm")?;
     let ef = &driver.state().app.canvas_dialogs.export_figure;
     let (w, h, dpi) = (ef.width_px, ef.height_px, ef.dpi);
     let (cmd, params, _) = capture_export_ok(&driver)?;
@@ -2440,17 +2441,17 @@ fn export_figure_modal_gates_unsupported_vector_dimensions_and_color_spaces() ->
         (
             "export.fmt.pdf",
             &["export.cs.srgb", "export.cs.cmyk", "export.cs.gray"],
-            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.p3"],
+            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.journal_width", "export.cs.p3"],
         ),
         ("export.fmt.svg", &[], &["export.cs.cmyk", "export.cs.gray", "export.width"]),
         (
             "export.fmt.png",
-            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.srgb", "export.cs.gray"],
+            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.journal_width", "export.cs.srgb", "export.cs.gray"],
             &["export.cs.cmyk", "export.cs.p3"],
         ),
         (
             "export.fmt.jpg",
-            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.preset.85mm", "export.cs.srgb", "export.cs.gray"],
+            &["export.dpi", "export.width", "export.height", "export.unit.px", "export.journal_width", "export.cs.srgb", "export.cs.gray"],
             &["export.cs.cmyk", "export.cs.p3"],
         ),
     ];
@@ -4464,7 +4465,8 @@ fn cb121_export_figure_seeds_aspect_ratio_and_locks_width_height_and_presets() -
 
     let mut driver = make_sync_driver(app, 1280.0, 800.0);
     driver.run_settled();
-    driver.click_widget_id("export.preset.85mm")?;
+    driver.click_widget_id("export.journal_width")?;
+    driver.click_widget_id("export.journal_width.85mm")?;
     let ef = &driver.state().app.canvas_dialogs.export_figure;
     let expected_85 = ((85.0_f64 / 25.4) * 300.0).round() as u32;
     assert_eq!((ef.width_px, ef.height_px), (expected_85, expected_85), "85mm preset on 1:1 graph must keep height_px == width_px");

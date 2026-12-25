@@ -40,7 +40,9 @@ mod tests {
             ];
             for role in roles {
                 for selected in [false, true] {
-                    let fill = |hovered: bool, pressed: bool| role_colors(&t, role, selected, true, hovered, pressed, None).0;
+                    let fill = |hovered: bool, pressed: bool| {
+                        role_colors(&t, role, selected, true, hovered, pressed, crate::egui_shell::ui_kit::ButtonBorder::None).0
+                    };
                     let (rest, hover, pressed) = (fill(false, false), fill(true, false), fill(true, true));
                     assert!(
                         rest != hover && hover != pressed && rest != pressed,
