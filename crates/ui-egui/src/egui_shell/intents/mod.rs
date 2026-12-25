@@ -49,6 +49,7 @@ pub enum AnalyzePickerIntent {
     SetDuplicateChoice { choice: DuplicateChoice },
     SetDuplicateTarget { target_id: String },
     SetEquationId { equation_id: String },
+    ToggleFactorialThreeWay,
 }
 
 /// Typed `EditAnalysisParameters` statistical modal actions (with `R1`–`R9` predicate gating).

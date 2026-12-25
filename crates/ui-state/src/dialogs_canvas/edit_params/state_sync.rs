@@ -176,7 +176,8 @@ impl EditAnalysisParametersState {
             }
             AnalysisKind::FactorialAnova(spec) => {
                 self.assume_gaussian = true;
-                self.paired_or_matched = spec.repeated_measures != RepeatedMeasuresDesign::None;
+                self.paired_or_matched = spec.repeated_measures != RepeatedMeasuresDesign::None
+                    || (spec.three_way && spec.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&v| v)));
                 self.sync_dunnett_control(&spec.multiplicity);
             }
             AnalysisKind::Ancova(spec) => {

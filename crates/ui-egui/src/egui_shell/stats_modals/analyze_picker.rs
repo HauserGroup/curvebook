@@ -965,17 +965,7 @@ fn render_analyze_entry_specific_options(
         }
     }
     if matches!(az.selected_entry_id.as_deref(), Some("stats.factorial_anova" | "two_way_anova")) {
-        form.ui.add_space(6.0);
-        form.section_title("REML Residual Covariance Structure");
-        let cov_en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.residual_covariance");
-        let cov_lbl = match az.factorial_residual_covariance {
-            curvebook_doc::ResidualCovariance::CompoundSymmetry => "Compound Symmetry",
-            curvebook_doc::ResidualCovariance::Unstructured => "Unstructured",
-            curvebook_doc::ResidualCovariance::Ar1 => "AR(1)",
-        };
-        if form.modal_seg_btn("analyze.factorial.residual_covariance", cov_lbl, false, &cov_en) {
-            intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.factorial.residual_covariance") });
-        }
+        super::factorial_three_way::render_analyze_factorial_options(form, app, az, intents);
     }
 }
 

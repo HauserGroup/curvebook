@@ -202,16 +202,21 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
                     || table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets))
         }
         AnalysisKind::FactorialAnova(f) => {
-            f.repeated_measures != RepeatedMeasuresDesign::None
+            let any_rm = f.repeated_measures != RepeatedMeasuresDesign::None
+                || (f.three_way && f.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&v| v)));
+            let is_mv =
+                resolve_data_sheet(doc, spec.source_sheet_id.as_ref()).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_)));
+            any_rm
+                && !is_mv
                 && (f.mixed_effects_reml
                     || f.residual_covariance != ResidualCovariance::CompoundSymmetry
-                    || f.three_way
+                    || (f.three_way && f.three_way_rm_factors.is_none() && f.sphericity_correction == curvebook_doc::RmSphericityCorrection::None)
                     || (f.fit_reml_on_missing
                         && table_has_incomplete_rm_blocks_for_design(
                             doc,
                             spec.source_sheet_id.as_ref(),
                             &spec.selected_data_sets,
-                            f.repeated_measures,
+                            if f.three_way { RepeatedMeasuresDesign::BothFactorsMatched } else { f.repeated_measures },
                         )))
         }
         _ => false,
@@ -724,6 +729,84 @@ pub fn r_fit_contrast_control_picker(contrasts_enabled: bool, is_vs_control: boo
         ControlEnablement::disabled("Select \"Compare vs. control\" to choose a reference control dataset.")
     } else {
         ControlEnablement::enabled()
+    }
+}
+
+/// Enablement predicate for `analyze.factorial.three_way` in `Analyze Data...` picker.
+#[must_use]
+pub fn r_factorial_three_way_analyze_allowed(
+    doc: &ProjectDocument,
+    source_sheet_id: Option<&SheetId>,
+    selected_data_sets: &[usize],
+) -> ControlEnablement {
+    let Some(ds) = resolve_data_sheet(doc, source_sheet_id) else {
+        return ControlEnablement::disabled("Select a Grouped (4 columns) or Multiple Variables (>= 3 factor columns) table for three-way ANOVA.");
+    };
+    match &ds.archetype {
+        TableArchetype::Grouped(grp) => {
+            let selected_count = if selected_data_sets.is_empty() {
+                grp.data_sets.len()
+            } else {
+                selected_data_sets.iter().filter(|&&c| c < grp.data_sets.len()).count()
+            };
+            if selected_count == 4 {
+                ControlEnablement::enabled()
+            } else {
+                ControlEnablement::disabled(format!(
+                    "Three-way ANOVA (2\u{00d7}2\u{00d7}R) on a Grouped table requires exactly 4 selected data-set columns (currently {selected_count} selected)."
+                ))
+            }
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            let non_label = mv.variables.iter().filter(|v| !matches!(v.role, VariableRole::Label)).count();
+            if non_label >= 3 {
+                ControlEnablement::enabled()
+            } else {
+                ControlEnablement::disabled(format!(
+                    "Three-way ANOVA on a Multiple Variables table requires at least 3 non-label columns (currently {non_label} available)."
+                ))
+            }
+        }
+        _ => ControlEnablement::disabled("Three-way ANOVA requires a 4-column Grouped table or a Multiple Variables table with at least 3 factors."),
+    }
+}
+
+/// Enablement predicate for `edit.fac.three_way` inside `Parameters: Factorial / Multifactor ANOVA`.
+#[must_use]
+pub fn r_factorial_three_way_edit_allowed(
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    f: &curvebook_doc::FactorialAnovaSpec,
+) -> ControlEnablement {
+    let Some(ds) = resolve_data_sheet(doc, spec.source_sheet_id.as_ref()) else {
+        return ControlEnablement::disabled("Three-way ANOVA requires a compatible source data table.");
+    };
+    match &ds.archetype {
+        TableArchetype::Grouped(grp) => {
+            let selected_count = if spec.selected_data_sets.is_empty() {
+                grp.data_sets.len()
+            } else {
+                spec.selected_data_sets.iter().filter(|&&c| c < grp.data_sets.len()).count()
+            };
+            if selected_count == 4 || f.three_way {
+                ControlEnablement::enabled()
+            } else {
+                ControlEnablement::disabled(format!(
+                    "Three-way ANOVA (2 \u{00d7} 2 column factors \u{00d7} row factor) requires exactly 4 selected data-set columns (currently {selected_count} selected)."
+                ))
+            }
+        }
+        TableArchetype::MultipleVariables(_) => {
+            if f.multifactor_columns.len() == 3 || f.three_way {
+                ControlEnablement::enabled()
+            } else {
+                ControlEnablement::disabled(format!(
+                    "Three-way ANOVA on a Multiple Variables table requires exactly 3 selected factor columns (currently {} selected).",
+                    f.multifactor_columns.len()
+                ))
+            }
+        }
+        _ => ControlEnablement::disabled("Three-way ANOVA requires a 4-column Grouped table or a Multiple Variables table with 3 selected factors."),
     }
 }
 

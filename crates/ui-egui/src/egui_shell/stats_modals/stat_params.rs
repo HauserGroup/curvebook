@@ -12,10 +12,7 @@ use egui::{Context, Key, Modifiers, Ui};
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 use crate::i18n::{normalize_locale, tr};
-use crate::modal_predicates::{
-    ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active, r1_sphericity_or_reml_control,
-    r1b_sphericity_correction,
-};
+use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active};
 
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
@@ -1098,27 +1095,29 @@ fn render_stat_rm_tab(
     let reml_active = state.predicate_cache.is_reml_mixed_effects_active(app.mutation_seq(), ep, app.document());
     let mut form = FormCtx::modal(ui, tokens, meta);
     if let AnalysisKind::FactorialAnova(f) = &spec.kind {
-        let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
-        let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
-        let sph_en = r1b_sphericity_correction(rm_active, reml_active);
-        form.section_title_with_tooltip(
-            "Repeated-Measures Matching Axis",
-            "Specify whether repeated measurements on the same subject are arranged across rows or columns.",
-        );
-        if let Some(rm) = form.radio_grid(
-            [
-                RadioItem::new("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
-                RadioItem::new("edit.fac.rm.row", "Matched along Row Factor", RepeatedMeasuresDesign::RowFactorMatched),
-                RadioItem::new("edit.fac.rm.col", "Matched along Column Factor", RepeatedMeasuresDesign::ColumnFactorMatched),
-                RadioItem::new("edit.fac.rm.both", "Repeated measures in both factors", RepeatedMeasuresDesign::BothFactorsMatched),
-            ],
-            |&r| f.repeated_measures == r,
-        ) {
-            edit_analysis_draft(spec, intents, |kind| {
-                if let AnalysisKind::FactorialAnova(fa) = kind {
-                    fa.repeated_measures = rm;
-                }
-            });
+        let (fac_reml_ctrl_en, sph_en) = super::factorial_mv::factorial_rm_enablements(app.document(), spec, f, reml_active);
+        if f.three_way {
+            super::factorial_mv::render_factorial_three_way_rm_controls(&mut form, app.document(), spec, f, intents);
+        } else {
+            form.section_title_with_tooltip(
+                "Repeated-Measures Matching Axis",
+                "Specify whether repeated measurements on the same subject are arranged across rows or columns.",
+            );
+            if let Some(rm) = form.radio_grid(
+                [
+                    RadioItem::new("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
+                    RadioItem::new("edit.fac.rm.row", "Matched along Row Factor", RepeatedMeasuresDesign::RowFactorMatched),
+                    RadioItem::new("edit.fac.rm.col", "Matched along Column Factor", RepeatedMeasuresDesign::ColumnFactorMatched),
+                    RadioItem::new("edit.fac.rm.both", "Repeated measures in both factors", RepeatedMeasuresDesign::BothFactorsMatched),
+                ],
+                |&r| f.repeated_measures == r,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::FactorialAnova(fa) = kind {
+                        fa.repeated_measures = rm;
+                    }
+                });
+            }
         }
         form.ui.add_space(4.0);
         form.section_title_with_tooltip(

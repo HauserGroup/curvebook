@@ -431,6 +431,12 @@ pub(super) fn evaluate_edit_params_widget(
     if norm.contains("repeatedmeasures") && norm.contains("tab") {
         return r1_repeated_measures_tab(edit.paired_or_matched);
     }
+    if widget_id == "edit.fac.three_way"
+        && let Some(spec) = edit.draft.as_ref()
+        && let AnalysisKind::FactorialAnova(f) = &spec.kind
+    {
+        return super::r_factorial_three_way_edit_allowed(doc, spec, f);
+    }
     if widget_id.starts_with("edit.fac.sphericity.")
         || norm.contains("geissergreenhouse")
         || norm.contains("assumesphericity")
@@ -667,7 +673,15 @@ pub(super) fn evaluate_analyze_widget(
     if norm == "analyzekmtrendtest" || norm == "analyzekmlogrankfortrend" {
         return r_km_trend_test(survival_group_count(doc, source_sheet_id, analyze.mv_group_column));
     }
+    if norm == "analyzefactorialthreeway" {
+        return super::r_factorial_three_way_analyze_allowed(doc, source_sheet_id, &analyze.selected_data_sets);
+    }
     if norm == "analyzefactorialresidualcovariance" {
+        if analyze.factorial_three_way {
+            return ControlEnablement::disabled(
+                "Configure three-way repeated-measures covariance in Parameters: Factorial ANOVA after choosing factors.",
+            );
+        }
         return r1_sphericity_or_reml_control(analyze.factorial_repeated_measures != RepeatedMeasuresDesign::None);
     }
     if norm.contains("heatmap") {

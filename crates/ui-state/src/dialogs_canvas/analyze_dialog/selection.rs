@@ -66,6 +66,10 @@ impl AnalyzeDialogState {
                     .unwrap_or_default();
                 self.equation_id = String::from(curvebook_fit::suggested_default_dose_response_equation(&xs));
             }
+            TableArchetype::Grouped(grp) => {
+                self.equation_id = String::from("log_agonist_vs_response_4pl");
+                self.factorial_three_way = grp.three_way_grouping.is_some();
+            }
             _ => {
                 self.equation_id = String::from("log_agonist_vs_response_4pl");
             }
