@@ -614,7 +614,7 @@ pub const fn studio_two_col_gap(tokens: &Tokens) -> f32 {
 
 /// Shared right-hand control-column width for 2-column Inspector and modal settings rows (`V4.11`, `R10.65`).
 ///
-/// Used identically by [`render_scrub_unit_field`], [`studio_two_col_widths`], and wide modal
+/// Used identically by [`render_scrub_unit_field`], `studio_two_col_widths`, and wide modal
 /// settings cards (`Export Figure`, `Page Layout Composer`) so sibling dropdowns, segmented
 /// pickers, and scrub-unit spinners share one vertical leading edge with zero horizontal jumps.
 #[must_use]
