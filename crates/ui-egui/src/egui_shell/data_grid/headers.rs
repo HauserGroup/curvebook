@@ -120,9 +120,7 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
     let blocked = mctx.blocked;
     let cr = geom.corner_rect;
     ui.painter().rect_filled(cr, 0.0, tokens.header_bg);
-    if geom.nested_summary_rect.is_some() {
-        ui.painter().line_segment([pos2(cr.max.x, cr.min.y), pos2(cr.max.x, cr.max.y)], Stroke::new(1.25, tokens.border));
-    } else {
+    if geom.nested_summary_rect.is_none() {
         ui.painter().rect_stroke(cr, 0.0, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
     }
 
@@ -267,6 +265,9 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
     }
     let x_mid_bottom = if is_nested && geom.h_tier2 > 0.0 { y2 } else { y3 };
     p.line_segment([pos2(x_mid, y1), pos2(x_mid, x_mid_bottom)], Stroke::new(1.0, tokens.divider));
+    if geom.nested_summary_rect.is_some() {
+        p.line_segment([pos2(cr.max.x, y1), pos2(cr.max.x, y3)], Stroke::new(1.5, tokens.border));
+    }
     p.line_segment([pos2(cr.min.x, y3), pos2(cr.max.x, y3)], Stroke::new(1.5, tokens.border));
 }
 

@@ -305,7 +305,6 @@ pub(super) fn paint_nested_group_header_title(
     let small_font = FontId::proportional(m.font_ui_small_pt);
     let group_tag = tr(locale, "grid.nested.group");
 
-    let not_scrolled_sliver = clip_rect.width() + 1.0 >= layout_rect.width();
     let tag_galley = hdr_ui.fonts_mut(|f| f.layout_no_wrap(group_tag.to_owned(), small_font.clone(), tokens.text_muted));
     let title_galley = hdr_ui.fonts_mut(|f| f.layout_no_wrap(col_title.to_owned(), body_font.clone(), tokens.text_strong));
 
@@ -315,7 +314,7 @@ pub(super) fn paint_nested_group_header_title(
     let combined_w = tag_w + gap + title_galley.size().x;
     let avail_inner_w = clip_rect.width() - CELL_PAD_X_PT * 2.0;
 
-    if not_scrolled_sliver && !col_title.is_empty() && avail_inner_w >= combined_w + m.space_xs {
+    if !col_title.is_empty() && avail_inner_w >= combined_w + m.space_xs {
         let start_x = clip_rect.center().x - combined_w * 0.5;
         let tag_h = (clip_rect.height() - m.space_xs).clamp_or_lo(14.0, 18.0);
         let tag_rect = Rect::from_min_size(pos2(start_x, clip_rect.center().y - tag_h * 0.5), vec2(tag_w, tag_h));
@@ -379,7 +378,10 @@ pub(super) fn render_nested_corner_tier2_label(ui: &mut Ui, mctx: &MultiGridCtx<
         })
         .inner;
 
-    let text_rect = tier2_r.shrink2(vec2(tokens.metrics.space_xs, 1.0));
+    let text_rect = Rect::from_min_max(
+        pos2(tier2_r.min.x + tokens.metrics.space_xs, tier2_r.min.y + 1.0),
+        pos2((tier2_r.max.x - tokens.metrics.space_md).max(tier2_r.min.x + tokens.metrics.space_xs), tier2_r.max.y - 1.0),
+    );
     let max_w = (text_rect.width() - CELL_PAD_X_PT * 2.0).max(0.0);
     let full_w = ui.fonts_mut(|f| f.layout_no_wrap(full_label.to_owned(), font.clone(), tokens.text_muted).size().x);
     let short_w = ui.fonts_mut(|f| f.layout_no_wrap(short_label.to_owned(), font.clone(), tokens.text_muted).size().x);

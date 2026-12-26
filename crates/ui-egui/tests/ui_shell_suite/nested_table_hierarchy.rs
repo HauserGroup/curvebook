@@ -195,6 +195,31 @@ fn nested_table_two_tier_headers_and_pill_clean_in_en_de_and_narrow_viewports() 
         }
     }
 
+    // German compact (1024x640): even when the trailing subcolumn clips horizontally at the scroll edge,
+    // both `Control` and `Treated` must retain their `[Gruppe]` badge pill because ample visible width remains.
+    {
+        let app = build_realistic_nested_app("de", UiThemeMode::Light)?;
+        let mut driver = make_shell_driver(app, ViewportMetrics::new(1024.0, 640.0, 1.0));
+        driver.set_bleed_policy(TextBleedPolicy::AllowVerticalScrollClip);
+        driver.run_settled();
+        assert_nested_header_widgets_non_overlapping(driver.frame_meta(), "de-1024x640-compact")?;
+        fn collect_texts(shapes: &[Shape], out: &mut Vec<String>) {
+            for shape in shapes {
+                match shape {
+                    Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                    Shape::Vec(v) => collect_texts(v, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut painted = Vec::new();
+        for cs in driver.clipped_shapes() {
+            collect_texts(std::slice::from_ref(&cs.shape), &mut painted);
+        }
+        let gruppe_pills = painted.iter().filter(|s| s.as_str() == "Gruppe").count();
+        assert_eq!(gruppe_pills, 2, "both Control and partially-clipped Treated must display the [Gruppe] pill; painted={painted:?}");
+    }
+
     // Ultra-narrow standalone grid (260 pt wide): pill cleanly steps down to compact form without overlapping or crashing.
     for locale in ["en", "de"] {
         let app = build_realistic_nested_app(locale, UiThemeMode::Light)?;
