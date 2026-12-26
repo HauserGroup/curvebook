@@ -70,6 +70,8 @@ fn d1_oracle_per_subject_auc_and_missing_timepoints() {
     let res1 = execute_area_under_curve(&sheet1, &analysis1, &spec1).unwrap();
 
     let derived1 = res1.analyzable_data.as_ref().expect("per-subject AUC must emit analyzable Column sheet");
+    let sum_tab1 = res1.tabs.iter().find(|t| t.id == "auc-summary").expect("auc-summary tab");
+    assert_eq!(&sum_tab1.column_headers[..5], &["Mean AUC", "95% CI", "N", "SD", "SEM"]);
     let TableArchetype::Column(col1) = &derived1.archetype else {
         panic!("expected Column analyzable_data, got {:?}", derived1.archetype);
     };

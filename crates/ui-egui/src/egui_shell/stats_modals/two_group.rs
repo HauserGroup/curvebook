@@ -286,7 +286,7 @@ fn render_two_group_design_and_methods_card(
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
     let one_sample_cols = if t.method.is_one_sample() && t.mv_response_column.is_none() { spec.selected_data_sets.len() } else { 0 };
-    render_one_sample_multiplicity_controls(&mut form, spec, t, one_sample_cols, locale, intents);
+    render_one_sample_multiplicity_controls(&mut form, state, spec, t, one_sample_cols, locale, intents);
     render_yuen_and_shift_controls(&mut form, app, state, spec, t, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
     if form.modal_info_disclosure_with_tooltip(

@@ -42,27 +42,31 @@ fn validate_one_sample_multiplicity(mult: &MultiplicitySpec) -> Result<Multiplic
     Ok(proc_eff)
 }
 
+fn one_sample_method_display_name(method: curvebook_doc::MultiplicityMethod) -> &'static str {
+    use curvebook_doc::MultiplicityMethod;
+    match method {
+        MultiplicityMethod::HolmBonferroni => "Holm\u{2013}Bonferroni",
+        MultiplicityMethod::HolmSidak => "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k",
+        MultiplicityMethod::Sidak => "\u{0160}\u{00ed}d\u{00e1}k",
+        MultiplicityMethod::BenjaminiHochbergFdr => "Benjamini\u{2013}Hochberg (FDR)",
+        MultiplicityMethod::BenjaminiYekutieliFdr => "Benjamini\u{2013}Yekutieli (FDR)",
+        MultiplicityMethod::TwoStageBkyFdr => "Two-stage Benjamini\u{2013}Krieger\u{2013}Yekutieli (FDR)",
+        other => other.display_name(),
+    }
+}
+
 fn format_one_sample_family_footnote(mult: &MultiplicitySpec, m: usize, conf: ConfidenceLevel) -> String {
     let method = mult.method;
+    let method_name = one_sample_method_display_name(method);
     let alpha = conf.alpha();
     let mut parts = Vec::with_capacity(4);
     parts.push(format!("Family: multi-column one-sample tests (m = {m}); all {m} columns reported."));
     if method.is_fdr() {
-        parts.push(format!(
-            "Correction: {} (controls {}, Q = {:.4}; FDR q values reported).",
-            method.display_name(),
-            method.error_rate_label(),
-            mult.threshold
-        ));
+        parts.push(format!("Correction: {method_name} (controls {}, Q = {:.4}; FDR q values reported).", method.error_rate_label(), mult.threshold));
     } else if method.is_unadjusted() {
-        parts.push(format!("Correction: {} (error rate: {}; P values unadjusted).", method.display_name(), method.error_rate_label()));
+        parts.push(format!("Correction: {method_name} (error rate: {}; P values unadjusted).", method.error_rate_label()));
     } else {
-        parts.push(format!(
-            "Correction: {} (controls {} at alpha = {:.4}; P values adjusted).",
-            method.display_name(),
-            method.error_rate_label(),
-            alpha
-        ));
+        parts.push(format!("Correction: {method_name} (controls {} at alpha = {:.4}; P values adjusted).", method.error_rate_label(), alpha));
     }
     parts.push(format!(
         "Confidence intervals are marginal (single-column {}% coverage, unadjusted for multiplicity because adjusting P values alone does not adjust intervals).",
@@ -126,6 +130,34 @@ fn push_family_scalars(res: &mut ResultSheet, col_indices: &[usize], raw_p: &[f6
     }
 }
 
+fn annotate_single_column_tab_scope(res: &mut ResultSheet, tab_id: &str, kind_label: &str, primary_label: &str, total_cols: usize) {
+    let note = format!(
+        "Single-column scope: {kind_label} was evaluated on the primary column \"{primary_label}\" only (1 of {total_cols} selected columns); run single-column analyses to evaluate individual remaining columns."
+    );
+    if tab_id == "bayes-factor-robustness"
+        && let Some(main_tab) = res.tabs.first_mut()
+    {
+        for row in &mut main_tab.rows {
+            if row.len() == 1 && total_cols > 1 {
+                row.resize(total_cols, ResultCell::Text(String::from("\u{2014}")));
+            }
+        }
+        main_tab.footnotes.push(note.clone());
+    }
+    if let Some(tab) = res.tabs.iter_mut().find(|t| t.id == tab_id) {
+        if tab_id == "bayes-factor-robustness" {
+            tab.title = format!("Bayes Factor Robustness ({primary_label}; 1 of {total_cols})");
+        }
+        tab.footnotes.push(note.clone());
+    }
+    res.checklist.push(checklist_item(
+        format!("{kind_label} scope"),
+        ChecklistStatus::Info,
+        Some(format!("{primary_label} (1 of {total_cols} columns)")),
+        note,
+    ));
+}
+
 struct MultiOneSampleTConfig<'a> {
     tg: &'a TwoGroupSpec,
     alternative: AlternativeHypothesis,
@@ -156,14 +188,14 @@ fn populate_multi_column_t_sheet(
     tab.push_row("Hypothetical mean", outs.iter().map(|o| num_cell(o.hypothetical_mean)));
     tab.push_row("Sample mean", outs.iter().map(|o| num_cell(o.sample_mean)));
     tab.push_row("Discrepancy", outs.iter().map(|o| num_cell(o.discrepancy)));
+    tab.push_row(format!("{ci_lbl} CI (marginal)"), outs.iter().map(|o| ci_cell(o.ci.0, o.ci.1)));
+    tab.push_row("Hedges' g", outs.iter().map(|o| opt_num_cell(o.hedges_g)));
+    tab.push_row("g CI (marginal)", outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
     tab.push_row("t statistic", outs.iter().map(|o| num_cell(o.t_statistic)));
     tab.push_row("df", outs.iter().map(|o| num_cell(o.df)));
     tab.push_row("Raw P value", raw_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, false)));
     tab.push_row(adj_header, adj_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, show_stars)));
-    tab.push_row("Hypothesis alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
-    tab.push_row(format!("Discrepancy {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.ci.0, o.ci.1)));
-    tab.push_row("Hedges' g (sample SD)", outs.iter().map(|o| opt_num_cell(o.hedges_g)));
-    tab.push_row(format!("Hedges' g {pct}% CI (marg.)"), outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
+    tab.push_row("Alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
     tab.push_row("N", outs.iter().map(|o| count_cell(o.n)));
 
     if alternative != AlternativeHypothesis::TwoSided {
@@ -182,12 +214,15 @@ fn populate_multi_column_t_sheet(
     if let Some(ref eq) = tg.equivalence
         && let (Some(lbl), Some(out)) = (labels.first(), outs.first())
     {
-        append_tost_or_warn(res, lbl, tost_from_one_sample_result(out, eq.clone(), fmt.conf), fmt);
+        let scoped_hdr = format!("{lbl} (1 of {})", outs.len());
+        append_tost_or_warn(res, &scoped_hdr, tost_from_one_sample_result(out, eq.clone(), fmt.conf), fmt);
+        annotate_single_column_tab_scope(res, "tost-equivalence", "TOST equivalence", lbl, outs.len());
     }
     if let Some(r) = bf_prior_r
-        && let Some(out) = outs.first()
+        && let (Some(lbl), Some(out)) = (labels.first(), outs.first())
     {
         append_jzs_bayes_factor_or_warn(res, out.t_statistic, out.n as f64, out.df, r, matches!(alternative, AlternativeHypothesis::TwoSided));
+        annotate_single_column_tab_scope(res, "bayes-factor-robustness", "JZS Bayes factor", lbl, outs.len());
     }
 
     let ns: Vec<usize> = outs.iter().map(|o| o.n).collect();
@@ -215,7 +250,7 @@ fn populate_multi_column_t_sheet(
                 "One-sample Gaussian assumption",
                 ChecklistStatus::Warn,
                 Some(departures.join("; ")),
-                format!("Shapiro-Wilk test indicates departure from Gaussian normality in {} of {} columns.", departures.len(), outs.len()),
+                format!("Shapiro\u{2013}Wilk test indicates departure from Gaussian normality in {} of {} columns.", departures.len(), outs.len()),
             ));
         }
     } else {
@@ -335,20 +370,20 @@ pub(super) fn run_multi_column_one_sample_wilcoxon(
     let mut tab = TabBuilder::new("one-sample-w", "One-sample Wilcoxon test", ResultTabKind::MainSummary).headers(labels.iter().map(String::as_str));
     tab.push_row("Hypothetical median", outs.iter().map(|o| num_cell(o.hypothetical_median)));
     tab.push_row("Sample median", outs.iter().map(|o| num_cell(o.sample_median)));
-    tab.push_row("W statistic (W+ - W-)", outs.iter().map(|o| num_cell(o.w_stat)));
+    tab.push_row("HL pseudomedian", outs.iter().map(|o| num_cell(o.pseudomedian_hl)));
+    tab.push_row(format!("{pct}% CI (marginal)"), outs.iter().map(|o| opt_ci_cell(o.pseudomedian_ci)));
+    tab.push_row("HL CI actual (%)", outs.iter().map(|o| opt_num_cell(o.ci_actual_confidence_percent)));
+    tab.push_row("W (W+ - W-)", outs.iter().map(|o| num_cell(o.w_stat)));
     tab.push_row("Raw P value", raw_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, false)));
     tab.push_row(adj_header, adj_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, show_stars)));
-    tab.push_row("Hypothesis alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
-    tab.push_row("Hodges-Lehmann pseudomedian", outs.iter().map(|o| num_cell(o.pseudomedian_hl)));
-    tab.push_row(format!("Pseudomedian {pct}% CI (marg.)"), outs.iter().map(|o| opt_ci_cell(o.pseudomedian_ci)));
-    tab.push_row("HL CI actual confidence (%)", outs.iter().map(|o| opt_num_cell(o.ci_actual_confidence_percent)));
+    tab.push_row("Alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
     tab.push_row("N", outs.iter().map(|o| count_cell(o.n_total)));
 
     if alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }
     tab.push_footnote(
-        "Hodges-Lehmann pseudomedians and their marginal confidence intervals assume that observations in each column are symmetrically distributed around the population median.",
+        "Hodges\u{2013}Lehmann pseudomedians and their marginal confidence intervals assume that observations in each column are symmetrically distributed around the population median.",
     );
     tab.push_footnote(format_one_sample_family_footnote(&tg.multiplicity, outs.len(), fmt.conf));
 
@@ -446,22 +481,22 @@ pub(super) fn run_multi_column_one_sample_ratio_t(
 
     let mut tab =
         TabBuilder::new("one-sample-ratio-t", "One-sample ratio t test", ResultTabKind::MainSummary).headers(labels.iter().map(String::as_str));
-    tab.push_row("Hypothetical geometric mean", outs.iter().map(|o| num_cell(o.hypothetical_geo_mean)));
+    tab.push_row("Hypothetical GM", outs.iter().map(|o| num_cell(o.hypothetical_geo_mean)));
     tab.push_row("Geometric mean", outs.iter().map(|o| num_cell(o.geometric_mean)));
-    tab.push_row("Geometric SD factor", outs.iter().map(|o| num_cell(o.geometric_sd_factor)));
-    tab.push_row(format!("Geometric mean {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.geometric_mean_ci.0, o.geometric_mean_ci.1)));
-    tab.push_row("Geometric mean ratio (GM / Hypothetical)", outs.iter().map(|o| num_cell(o.ratio_gm_over_hypothetical)));
-    tab.push_row(format!("GM ratio {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.ratio_ci.0, o.ratio_ci.1)));
+    tab.push_row("GM CI (marginal)", outs.iter().map(|o| ci_cell(o.geometric_mean_ci.0, o.geometric_mean_ci.1)));
+    tab.push_row("Geo. SD factor", outs.iter().map(|o| num_cell(o.geometric_sd_factor)));
+    tab.push_row("GM ratio", outs.iter().map(|o| num_cell(o.ratio_gm_over_hypothetical)));
+    tab.push_row(format!("{ci_lbl} CI (marginal)"), outs.iter().map(|o| ci_cell(o.ratio_ci.0, o.ratio_ci.1)));
     tab.push_row("Mean of ln(Y)", outs.iter().map(|o| num_cell(o.mean_ln)));
-    tab.push_row("Discrepancy (ln scale)", outs.iter().map(|o| num_cell(o.discrepancy_ln)));
-    tab.push_row(format!("ln discrepancy {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.ci_ln.0, o.ci_ln.1)));
+    tab.push_row("Discrepancy (ln)", outs.iter().map(|o| num_cell(o.discrepancy_ln)));
+    tab.push_row("ln CI (marginal)", outs.iter().map(|o| ci_cell(o.ci_ln.0, o.ci_ln.1)));
+    tab.push_row("Hedges' g (ln)", outs.iter().map(|o| opt_num_cell(o.hedges_g)));
+    tab.push_row("g CI (marginal)", outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
     tab.push_row("t statistic", outs.iter().map(|o| num_cell(o.t_statistic)));
     tab.push_row("df", outs.iter().map(|o| num_cell(o.df)));
     tab.push_row("Raw P value", raw_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, false)));
     tab.push_row(adj_header, adj_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, show_stars)));
-    tab.push_row("Hypothesis alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
-    tab.push_row("Hedges' g (sample SD, ln scale)", outs.iter().map(|o| opt_num_cell(o.hedges_g)));
-    tab.push_row(format!("Hedges' g (ln) {pct}% CI (marg.)"), outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
+    tab.push_row("Alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
     tab.push_row("N", outs.iter().map(|o| count_cell(o.n)));
 
     tab.push_footnote(
@@ -483,9 +518,10 @@ pub(super) fn run_multi_column_one_sample_ratio_t(
     }
 
     if let Some(r) = bf_prior_r
-        && let Some(out) = outs.first()
+        && let (Some(lbl), Some(out)) = (labels.first(), outs.first())
     {
         append_jzs_bayes_factor_or_warn(res, out.t_statistic, out.n as f64, out.df, r, matches!(alternative, AlternativeHypothesis::TwoSided));
+        annotate_single_column_tab_scope(res, "bayes-factor-robustness", "JZS Bayes factor", lbl, outs.len());
     }
 
     let ns: Vec<usize> = outs.iter().map(|o| o.n).collect();
@@ -512,7 +548,7 @@ pub(super) fn run_multi_column_one_sample_ratio_t(
             "One-sample lognormal assumption",
             ChecklistStatus::Warn,
             Some(departures.join("; ")),
-            format!("Shapiro-Wilk test on ln(Y) indicates departure from lognormality in {} of {} columns.", departures.len(), outs.len()),
+            format!("Shapiro\u{2013}Wilk test on ln(Y) indicates departure from lognormality in {} of {} columns.", departures.len(), outs.len()),
         ));
     }
     res.observation_accounting = Some(unpaired_observation_accounting(total_n, total_ignored, total_excluded));

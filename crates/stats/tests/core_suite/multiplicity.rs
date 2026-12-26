@@ -1287,11 +1287,41 @@ fn d1_oracle_one_sample_multi_column_multiplicity() {
     cf.assert_case("one_sample_t_4col_multiplicity", &refs_t);
     assert_approx_eq(scalar(&r_holm, "MultiplicityFamilySize"), 4.0, 1e-12, 0.0, "family size m=4");
     let tab_holm = tab_by_id(&r_holm, "one-sample-t");
-    assert!(tab_holm.row_labels.iter().any(|l| l == "Adjusted P"));
-    assert!(tab_holm.row_labels.iter().any(|l| l.starts_with("Discrepancy") && l.contains("CI (marg.)")));
-    assert!(tab_holm.row_labels.iter().any(|l| l.starts_with("Hedges' g") && l.contains("CI (marg.)")));
-    assert!(tab_holm.footnotes.iter().any(|f| f.contains("m = 4") && f.contains("FWER")));
+    let disc_row = tab_holm.row_labels.iter().position(|l| l == "Discrepancy").expect("Discrepancy row");
+    let ci_row = tab_holm.row_labels.iter().position(|l| l == "95% CI (marginal)").expect("95% CI (marginal) row");
+    let p_row = tab_holm.row_labels.iter().position(|l| l == "Adjusted P").expect("Adjusted P row");
+    assert_eq!(ci_row, disc_row + 1, "95% CI (marginal) must immediately follow Discrepancy");
+    assert!(ci_row < p_row, "marginal CI must lead ahead of P values (SP1)");
+    assert!(tab_holm.row_labels.iter().any(|l| l == "g CI (marginal)"));
+    assert!(tab_holm.footnotes.iter().any(|f| f.contains("m = 4") && f.contains("FWER") && f.contains("Holm\u{2013}Bonferroni")));
     assert!(tab_by_id(&r_bh, "one-sample-t").row_labels.iter().any(|l| l == "FDR q value"));
+
+    // Multi-column TOST & JZS Bayes factor must explicitly label evaluated primary column and single-column scope.
+    let r_tost_bf = run_kind_sel(
+        &ds_t,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleT { hypothetical: h0 },
+            multiplicity: MultiplicitySpec::holm_default(),
+            equivalence: Some(curvebook_doc::EquivalenceSpec {
+                lower: -2.0,
+                upper: 2.0,
+                unit: curvebook_doc::EquivalenceBoundsUnit::Raw,
+                reason: None,
+            }),
+            bayes_factor: Some(curvebook_doc::BayesFactorSpec { prior_scale_r: 0.707 }),
+            ..TwoGroupSpec::default()
+        }),
+        sel4.clone(),
+    )
+    .unwrap();
+    let tost_tab = tab_by_id(&r_tost_bf, "tost-equivalence");
+    assert!(tost_tab.column_headers[0].contains("G0") && tost_tab.column_headers[0].contains("1 of 4"));
+    assert!(tost_tab.footnotes.iter().any(|f| f.contains("Single-column scope") && f.contains("G0")));
+    let bf_tab = tab_by_id(&r_tost_bf, "bayes-factor-robustness");
+    assert!(bf_tab.title.contains("G0") && bf_tab.title.contains("1 of 4"));
+    assert!(bf_tab.footnotes.iter().any(|f| f.contains("Single-column scope") && f.contains("G0")));
+    let main_tost_bf = tab_by_id(&r_tost_bf, "one-sample-t");
+    assert!(main_tost_bf.rows.iter().all(|r| r.len() == 4), "multi-column one-sample-t rows must stay rectangular with Bayes factor enabled");
 
     // 2. 3-column OneSampleRatioT with Holm-Bonferroni.
     let c_r = cf.case("one_sample_ratio_t_3col_holm").unwrap();

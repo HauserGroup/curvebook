@@ -207,6 +207,10 @@ fn one_sample_multiplicity_modal_defaults_and_accesskit() {
     assert_eq!(d1.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets, vec![1, 2]);
     let holm_node = d1.frame_meta().find_by_widget_id("edit.tg.mult.holm_bonferroni").expect("multi-column one-sample must show multiplicity radios");
     assert!(!holm_node.label.is_empty(), "AccessKit label must be non-empty on edit.tg.mult.holm_bonferroni");
+    assert!(d1.frame_meta().find_by_widget_id("edit.tg.mult.bonferroni").is_none(), "I5.6: secondary one-sample multiplicity must start collapsed");
+    d1.click_widget_id("edit.tg.mult.more_toggle").unwrap();
+    d1.run_settled();
+    assert!(d1.frame_meta().find_by_widget_id("edit.tg.mult.bonferroni").is_some(), "More methods disclosure must reveal secondary procedures");
     assert!(matches!(
         &d1.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
         AnalysisKind::TwoGroupComparison(tg) if tg.multiplicity.method == MultiplicityMethod::HolmBonferroni

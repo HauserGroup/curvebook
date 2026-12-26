@@ -114,7 +114,7 @@ pub(super) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultShee
     let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
     let mode_text = match s.effective_replicate_mode() {
         curvebook_doc::AucReplicateMode::IndependentCohortsBailer => String::from(
-            "Replicate time-point means were integrated across rows; because independent time-point cohorts/subjects were declared, analytical Bailer (1988) standard errors of signed net AUC (NetAreaSe) were computed from exact linear-functional knot weights whenever every contributing knot carried a finite point SE (n >= 2).",
+            "Replicate time-point means were integrated across rows; because independent time-point cohorts/subjects were declared, analytical Bailer (1988) standard errors of signed net AUC were computed from exact linear-functional knot weights whenever every contributing knot carried a finite point SE (n >= 2).",
         ),
         curvebook_doc::AucReplicateMode::RowMeanOnly => String::from(
             "Replicate time-point means were integrated across rows without a Bailer (1988) net-area standard error (row-mean-only mode), because longitudinal/repeated-measures time points violate the independent-cohort assumption.",

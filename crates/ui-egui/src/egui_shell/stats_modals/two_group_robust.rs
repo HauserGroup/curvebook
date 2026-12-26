@@ -183,9 +183,23 @@ pub(super) fn render_yuen_and_shift_controls(
     }
 }
 
-/// Render the multiplicity-adjustment selector for multi-column one-sample tests (`#3.1b`, `SP8.4`).
+/// Return `true` when `method` is staged under the multi-column one-sample `More methods` disclosure (`I5.6`).
+pub(super) const fn is_secondary_one_sample_multiplicity_method(method: MultiplicityMethod) -> bool {
+    matches!(
+        method,
+        MultiplicityMethod::Bonferroni
+            | MultiplicityMethod::Sidak
+            | MultiplicityMethod::Hochberg
+            | MultiplicityMethod::Hommel
+            | MultiplicityMethod::BenjaminiYekutieliFdr
+            | MultiplicityMethod::TwoStageBkyFdr
+    )
+}
+
+/// Render the multiplicity-adjustment selector for multi-column one-sample tests (`#3.1b`, `SP8.4`, `I5.6`).
 pub(super) fn render_one_sample_multiplicity_controls(
     form: &mut FormCtx<'_>,
+    state: &mut StatsModalsEguiState,
     spec: &AnalysisSpec,
     t: &TwoGroupSpec,
     selected_col_count: usize,
@@ -201,21 +215,7 @@ pub(super) fn render_one_sample_multiplicity_controls(
     let summary = format!("{} (m = {selected_col_count})", tr(locale, "two_group.multiplicity.hint"));
     form.ui.add(egui::Label::new(egui::RichText::new(summary).size(m.font_ui_small_pt).color(form.tokens.text_muted)).wrap());
     let cur = t.multiplicity.method;
-    let items = [
-        ("holm_bonferroni", tr(locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
-        ("holm_sidak", tr(locale, "stat_params.post_hoc.holm_sidak"), MultiplicityMethod::HolmSidak),
-        ("bonferroni", tr(locale, "stat_params.post_hoc.bonferroni"), MultiplicityMethod::Bonferroni),
-        ("sidak", tr(locale, "stat_params.post_hoc.sidak"), MultiplicityMethod::Sidak),
-        ("hochberg", tr(locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
-        ("hommel", tr(locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
-        ("bh", tr(locale, "stat_params.post_hoc.bh"), MultiplicityMethod::BenjaminiHochbergFdr),
-        ("by", tr(locale, "stat_params.post_hoc.by"), MultiplicityMethod::BenjaminiYekutieliFdr),
-        ("bky", tr(locale, "stat_params.post_hoc.bky"), MultiplicityMethod::TwoStageBkyFdr),
-        ("none", tr(locale, "stat_params.post_hoc.none"), MultiplicityMethod::None),
-    ]
-    .into_iter()
-    .map(|(slug, lbl, method)| RadioItem::new(format!("edit.tg.mult.{slug}"), lbl, method));
-    if let Some(method) = form.radio_grid(items, |&cand| cur == cand) {
+    let apply_method = |method: MultiplicityMethod, intents: &mut PendingUiIntents| {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::TwoGroupComparison(tg) = kind {
                 tg.multiplicity.method = method;
@@ -223,5 +223,45 @@ pub(super) fn render_one_sample_multiplicity_controls(
                 tg.multiplicity.selected_pairs = None;
             }
         });
+    };
+
+    let primary_items = [
+        ("holm_bonferroni", tr(locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
+        ("holm_sidak", tr(locale, "stat_params.post_hoc.holm_sidak"), MultiplicityMethod::HolmSidak),
+        ("bh", tr(locale, "stat_params.post_hoc.bh"), MultiplicityMethod::BenjaminiHochbergFdr),
+        ("none", tr(locale, "stat_params.post_hoc.none"), MultiplicityMethod::None),
+    ]
+    .into_iter()
+    .map(|(slug, lbl, method)| RadioItem::new(format!("edit.tg.mult.{slug}"), lbl, method));
+    if let Some(method) = form.radio_two_col(primary_items, |&cand| cur == cand) {
+        apply_method(method, intents);
+    }
+
+    form.ui.add_space(m.space_xs);
+    let secondary_modified = usize::from(is_secondary_one_sample_multiplicity_method(cur));
+    if form.modal_disclosure_with_tooltip(
+        "edit.tg.mult.more_toggle",
+        tr(locale, "stat_params.post_hoc.more_methods"),
+        state.stat_more_post_hoc_open,
+        secondary_modified,
+        "Show additional FWER, step-up, and FDR multiplicity methods.",
+    ) {
+        state.stat_more_post_hoc_open = !state.stat_more_post_hoc_open;
+    }
+    if state.stat_more_post_hoc_open {
+        form.ui.add_space(m.space_xs);
+        let secondary_items = [
+            ("bonferroni", tr(locale, "stat_params.post_hoc.bonferroni"), MultiplicityMethod::Bonferroni),
+            ("sidak", tr(locale, "stat_params.post_hoc.sidak"), MultiplicityMethod::Sidak),
+            ("hochberg", tr(locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
+            ("hommel", tr(locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
+            ("by", tr(locale, "stat_params.post_hoc.by"), MultiplicityMethod::BenjaminiYekutieliFdr),
+            ("bky", tr(locale, "stat_params.post_hoc.bky"), MultiplicityMethod::TwoStageBkyFdr),
+        ]
+        .into_iter()
+        .map(|(slug, lbl, method)| RadioItem::new(format!("edit.tg.mult.{slug}"), lbl, method));
+        if let Some(method) = form.radio_two_col(secondary_items, |&cand| cur == cand) {
+            apply_method(method, intents);
+        }
     }
 }

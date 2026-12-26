@@ -67,14 +67,14 @@ pub(super) fn execute_per_subject_auc(xy: &XyTable, analysis: &AnalysisSpec, spe
     let SubcolumnMode::RawReplicates(n_replicates) = xy.y_subcolumn_mode else {
         return Err(TransformError::InvalidSpec {
             message: String::from(
-                "Per-subject AUC requires raw replicate Y subcolumns (y_replicates >= 2); pre-summarized XY tables do not contain individual subject trajectories",
+                "Per-subject AUC requires raw replicate Y subcolumns (at least 2); pre-summarized XY tables do not contain individual subject trajectories",
             ),
         });
     };
     if n_replicates < 2 {
         return Err(TransformError::InvalidSpec {
             message: format!(
-                "Per-subject AUC requires at least 2 raw Y replicate subcolumns (found {n_replicates}); use RowMeanOnly for single-replicate XY curves"
+                "Per-subject AUC requires at least 2 raw replicate Y subcolumns (found {n_replicates}); use Row means only for single-replicate XY curves"
             ),
         });
     }
@@ -366,16 +366,16 @@ fn ci_cell_opt(ci: Option<(f64, f64)>) -> ResultCell {
 fn build_per_subject_summary_tab(outcomes: &[DatasetPerSubjectOutcome], spec: &AreaUnderCurveSpec, conf: ConfidenceLevel) -> ResultTab {
     let pct = conf.percent();
     let column_headers = vec![
+        String::from("Mean AUC"),
+        format!("{pct}% CI"),
+        String::from("N"),
+        String::from("SD"),
+        String::from("SEM"),
+        String::from("Omitted"),
+        String::from("Bridged"),
         String::from("Start X"),
         String::from("End X"),
         String::from("Span"),
-        String::from("N"),
-        String::from("Omitted"),
-        String::from("Bridged"),
-        String::from("Mean AUC"),
-        String::from("SD"),
-        String::from("SEM"),
-        format!("{pct}% CI"),
         String::from("Pos. Area"),
         String::from("Neg. Area"),
         String::from("Total Area"),
@@ -395,16 +395,16 @@ fn build_per_subject_summary_tab(outcomes: &[DatasetPerSubjectOutcome], spec: &A
                 #[allow(clippy::cast_precision_loss)]
                 let n_bridged = s.total_bridged_missing as f64;
                 rows.push(vec![
+                    auc_num_cell(s.mean_net_auc),
+                    ci_cell_opt(s.ci_net_auc),
+                    auc_num_cell(n_sub),
+                    s.sd_net_auc.map_or(ResultCell::Empty, auc_num_cell),
+                    s.sem_net_auc.map_or(ResultCell::Empty, auc_num_cell),
+                    auc_num_cell(n_omit),
+                    auc_num_cell(n_bridged),
                     auc_num_cell(s.start_x),
                     auc_num_cell(s.end_x),
                     auc_num_cell(s.span),
-                    auc_num_cell(n_sub),
-                    auc_num_cell(n_omit),
-                    auc_num_cell(n_bridged),
-                    auc_num_cell(s.mean_net_auc),
-                    s.sd_net_auc.map_or(ResultCell::Empty, auc_num_cell),
-                    s.sem_net_auc.map_or(ResultCell::Empty, auc_num_cell),
-                    ci_cell_opt(s.ci_net_auc),
                     auc_num_cell(s.mean_pos_auc),
                     auc_num_cell(s.mean_neg_auc),
                     auc_num_cell(s.mean_total_auc),
@@ -710,7 +710,7 @@ fn build_per_subject_checklist(
                     status: ChecklistStatus::Warn,
                     diagnostic_metric: Some(detail.clone()),
                     explanation: format!(
-                        "Evaluated datasets integrate over different effective [Start X, End X] windows because at least one integration bound was omitted: {detail}. Specify both x_min and x_max to enforce a common integration window."
+                        "Evaluated datasets integrate over different effective [Start X, End X] windows because at least one integration bound was omitted: {detail}. Specify both Start X and End X bounds to enforce a common integration window."
                     ),
                     remediation: None,
                 });
