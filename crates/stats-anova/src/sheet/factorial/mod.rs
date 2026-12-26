@@ -26,8 +26,8 @@ use crate::posthoc::{FactorialMultiplicityOpts, FactorialPostHocContext, run_fac
 use crate::results::FactorialAnovaResult;
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
-    append_uncheckable_assumptions, checklist_item, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell,
-    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, constant_sample_value, enforce_summary_mode_matrix,
+    init_result_sheet, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
 
@@ -295,6 +295,13 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         fac_spec.preselected_pairs.clone()
     };
 
+    let two_way_interaction_p = if obs.factor_levels.len() == 2 && obs.factor_names.len() == 2 {
+        let inter_name = format!("{} × {}", obs.factor_names[0], obs.factor_names[1]);
+        result.terms.iter().find(|t| t.name == inter_name).and_then(|t| t.p_value)
+    } else {
+        None
+    };
+
     run_factorial_multiplicity_with_options(
         &mut out,
         &obs,
@@ -308,6 +315,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
             swap_direction: fac_spec.swap_direction,
             p_fmt,
             confidence,
+            two_way_interaction_p,
         },
     )?;
 
@@ -342,11 +350,24 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         append_listwise_filtered_checklist_and_footnote(&mut out, anova_ctx, accounting.rows_omitted(), accounting.analyzed);
     }
     append_ignored_text_checklist_and_footnote(&mut out, anova_ctx, &ignored_non_numeric);
-    let mut cell_counts: std::collections::BTreeMap<&[usize], usize> = std::collections::BTreeMap::new();
-    for (lvl, _) in &obs.rows {
-        *cell_counts.entry(lvl.as_slice()).or_insert(0) += 1;
+    let mut cell_values: std::collections::BTreeMap<&[usize], Vec<f64>> = std::collections::BTreeMap::new();
+    for (lvl, y) in &obs.rows {
+        cell_values.entry(lvl.as_slice()).or_default().push(*y);
     }
-    let cell_ns: Vec<usize> = cell_counts.values().copied().collect();
+    let mut zero_var_cells = Vec::new();
+    for (coords, vals) in &cell_values {
+        if let Some(constant) = constant_sample_value(vals) {
+            let label = coords
+                .iter()
+                .enumerate()
+                .map(|(f_idx, &lvl)| obs.factor_levels.get(f_idx).and_then(|v| v.get(lvl)).map_or("?", String::as_str))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            zero_var_cells.push((label, vals.len(), constant));
+        }
+    }
+    append_zero_variance_groups_warning(&mut out.checklist, &zero_var_cells);
+    let cell_ns: Vec<usize> = cell_values.values().map(Vec::len).collect();
     append_small_sample_note(&mut out.checklist, &cell_ns, "per cell");
     append_uncheckable_assumptions(&mut out.checklist, None);
     out.observation_accounting = Some(accounting);

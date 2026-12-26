@@ -707,7 +707,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             } else {
                 match curvebook_stats::run_analysis_cancellable(source_ds, &existing.analysis, cancelled) {
                     Ok(mut rs) => {
-                        maybe_append_control_normalised_one_sample_note(doc, source_id, &existing.analysis, &mut rs);
+                        super::fingerprint::maybe_append_control_normalisation_notes(doc, source_id, &existing.analysis, &mut rs);
                         Ok(rs)
                     }
                     Err(curvebook_stats::CancellableStatsError::Cancelled) => {

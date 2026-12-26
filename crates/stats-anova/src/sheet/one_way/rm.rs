@@ -32,8 +32,8 @@ use crate::reml::reml_response;
 use crate::run_blocked::{RunBlockInput, run_blocked_comparison};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
-    append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, ci_cell, count_cell, detect_zero_variance_slices, num_cell,
+    opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
@@ -287,6 +287,14 @@ pub(crate) fn run_rm_one_way_reml(
             &[(String::from("Selected columns"), scan.non_numeric_cells)],
         );
     }
+    let mut reml_cond_vals: Vec<Vec<f64>> = vec![Vec::new(); k];
+    for (&y, &c) in scan.y_vec.iter().zip(scan.cond_ids.iter()) {
+        if let Some(bucket) = reml_cond_vals.get_mut(c) {
+            bucket.push(if is_lognormal { y.exp() } else { y });
+        }
+    }
+    let zero_var_reml = detect_zero_variance_slices(cond_labels.iter().zip(reml_cond_vals.iter()).map(|(lbl, v)| (lbl.as_str(), v.as_slice())));
+    append_zero_variance_groups_warning(&mut out.checklist, &zero_var_reml);
     append_small_sample_note(&mut out.checklist, &[n_subjects], "subjects");
     append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
@@ -553,6 +561,16 @@ pub(crate) fn run_rm_one_way_anova_sheet(
     if scan.non_numeric_cells > 0 {
         append_ignored_text_checklist_and_footnote(out, rm_analysis_name, &[(String::from("Selected columns"), scan.non_numeric_cells)]);
     }
+    let cond_slices_raw: Vec<(String, Vec<f64>)> = indices
+        .iter()
+        .enumerate()
+        .map(|(pos, &col_idx)| {
+            let vals: Vec<f64> = blocks.iter().map(|b| if is_lognormal { b[pos].exp() } else { b[pos] }).collect();
+            (col_tab.data_sets[col_idx].title.clone(), vals)
+        })
+        .collect();
+    let zero_var_rm = detect_zero_variance_slices(cond_slices_raw.iter().map(|(lbl, v)| (lbl.as_str(), v.as_slice())));
+    append_zero_variance_groups_warning(&mut out.checklist, &zero_var_rm);
     append_small_sample_note(&mut out.checklist, &[blocks.len()], "subjects");
     append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;

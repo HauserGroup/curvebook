@@ -138,3 +138,85 @@ fn survival_uncheckable_assumptions_include_followup_extent_and_censoring() {
     assert!(metric.contains("median follow-up") && metric.contains("N at risk (start) = 8"), "unexpected follow-up metric: {metric}");
     assert_small_n_present(&rs, "Kaplan-Meier n=4");
 }
+
+#[test]
+fn zero_variance_group_detector_and_welch_error_context_in_two_group_tests() {
+    use curvebook_stats::StatsError;
+
+    // 1. Positive (constant 100): pooled Student's t and Welch's t both succeed non-blocking and emit
+    // a Warn naming the zero-variance group and 100, never suggesting a one-sample test.
+    let sh_norm = col_sheet("zv-100", &[("Control", &[100.0, 100.0, 100.0, 100.0]), ("Drug", &[118.0, 124.0, 131.0, 127.0])]);
+    for method in [TwoGroupMethod::UnpairedT, TwoGroupMethod::WelchT] {
+        let rs = run_kind(&sh_norm, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }))
+            .expect("one constant group must succeed");
+        let zv = rs
+            .checklist
+            .iter()
+            .find(|c| c.assumption == "Zero-variance group")
+            .unwrap_or_else(|| panic!("{method:?}: expected Zero-variance group warning"));
+        assert_eq!(zv.status, ChecklistStatus::Warn);
+        let metric = zv.diagnostic_metric.as_deref().unwrap_or("");
+        assert!(metric.contains("Control") && metric.contains("100"), "metric={metric}");
+        assert!(zv.explanation.contains("Control") && zv.explanation.contains("100"), "expl={}", zv.explanation);
+        assert!(!zv.explanation.to_ascii_lowercase().contains("one-sample"), "must never offer one-sample test: {}", zv.explanation);
+    }
+
+    // 2. Non-dyadic constant 0.1 and 1-ULP dust (0.3 - 0.2): detected cleanly without 1/100 note.
+    let sh_dust = col_sheet("zv-dust", &[("Baseline", &[0.1, 0.3 - 0.2, 0.1, 0.1]), ("Treated", &[0.4, 0.5, 0.6, 0.7])]);
+    let rs_dust = run_kind(&sh_dust, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }))
+        .expect("0.1 dust group succeeds");
+    let zv_dust = rs_dust.checklist.iter().find(|c| c.assumption == "Zero-variance group").expect("expected 0.1 dust warning");
+    assert_eq!(zv_dust.status, ChecklistStatus::Warn);
+    assert!(zv_dust.explanation.contains("Baseline") && zv_dust.explanation.contains("0.1"), "expl={}", zv_dust.explanation);
+    assert!(!zv_dust.explanation.contains("Constant 1 or 100"), "0.1 must not trigger 1/100 wording: {}", zv_dust.explanation);
+
+    // 3. Welch's t test with BOTH groups constant names both groups in ZeroVarianceGroups error.
+    let sh_both = col_sheet("zv-both", &[("Placebo", &[1.0, 1.0, 1.0]), ("Compound", &[2.0, 2.0, 2.0])]);
+    let err = run_kind(&sh_both, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }))
+        .expect_err("Welch with two constant groups must fail");
+    match err {
+        StatsError::ZeroVarianceGroups { ref groups, .. } => {
+            assert_eq!(groups, &vec![String::from("Placebo"), String::from("Compound")]);
+            let msg = err.to_string();
+            assert!(msg.contains("Placebo") && msg.contains("Compound"), "msg={msg}");
+        }
+        other => panic!("expected ZeroVarianceGroups, got {other:?}"),
+    }
+
+    // 4. Negative: varying groups emit no Zero-variance group warning.
+    let sh_ok = col_sheet("zv-ok", &[("Control", &[100.0, 101.2, 98.9, 100.5]), ("Drug", &[118.0, 124.0, 131.0, 127.0])]);
+    let rs_ok = run_kind(&sh_ok, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    assert!(rs_ok.checklist.iter().all(|c| c.assumption != "Zero-variance group"));
+}
+
+#[test]
+fn two_group_primary_summary_tables_lead_with_raw_unit_effects_and_cis_ahead_of_p_values() {
+    let sh = col_sheet("ef-tg", &[("Control", &[10.0, 11.2, 12.1, 10.8, 11.5, 12.4]), ("Drug", &[14.1, 15.6, 16.0, 14.9, 15.2, 16.8])]);
+    let cases: &[(TwoGroupMethod, &str, &str, &str)] = &[
+        (TwoGroupMethod::WelchT, "two-group", "Difference between means (A - B)", "95% CI of difference"),
+        (TwoGroupMethod::UnpairedT, "two-group", "Difference between means (A - B)", "95% CI of difference"),
+        (TwoGroupMethod::LognormalWelchT, "two-group", "Geometric mean ratio (A / B)", "95% CI of geometric ratio"),
+        (TwoGroupMethod::PairedT, "paired-t", "Mean of differences (A - B)", "95% CI of difference"),
+        (TwoGroupMethod::RatioPairedT, "paired-t", "Geometric mean of ratios (A / B)", "95% CI of ratio"),
+        (TwoGroupMethod::OneSampleT { hypothetical: 10.0 }, "one-sample-t", "Discrepancy", "95% CI of discrepancy"),
+        (TwoGroupMethod::MannWhitneyU, "mann-whitney", "Hodges-Lehmann median diff.", "CI of median diff."),
+        (TwoGroupMethod::WilcoxonSignedRank, "wilcoxon-paired", "Hodges-Lehmann pseudomedian", "CI of pseudomedian"),
+        (TwoGroupMethod::BrunnerMunzel, "brunner-munzel", "Relative effect (p_hat = P(A < B) + 0.5*P(A = B))", "95% CI of relative effect"),
+        (TwoGroupMethod::PairedSignTest, "paired-sign-test", "Median difference (A - B)", "95% CI of median difference"),
+        (TwoGroupMethod::YuenT, "yuen-t", "Difference of trimmed means (A - B)", "95% CI of trimmed-mean difference"),
+        (TwoGroupMethod::PairedYuenT, "paired-yuen-t", "Trimmed-mean contrast estimate", "95% CI of trimmed-mean contrast"),
+    ];
+    for &(method, tab_id, effect_row, ci_substr) in cases {
+        let rs = run_kind(&sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }))
+            .unwrap_or_else(|e| panic!("{method:?} failed: {e}"));
+        let tab = rs.tabs.iter().find(|t| t.id == tab_id).unwrap_or_else(|| panic!("{method:?}: missing tab {tab_id}"));
+        let eff_idx = tab.row_labels.iter().position(|l| l == effect_row).unwrap_or_else(|| panic!("{method:?}: missing {effect_row}"));
+        let ci_idx = tab.row_labels.iter().position(|l| l.contains(ci_substr)).unwrap_or_else(|| panic!("{method:?}: missing CI `{ci_substr}`"));
+        let p_idx = tab.row_labels.iter().position(|l| l == "P value").unwrap_or_else(|| panic!("{method:?}: missing P value"));
+        assert!(eff_idx < p_idx, "{method:?}: effect row ({eff_idx}) must lead ahead of P value ({p_idx}); labels={:?}", tab.row_labels);
+        assert!(ci_idx < p_idx, "{method:?}: CI row ({ci_idx}) must lead ahead of P value ({p_idx}); labels={:?}", tab.row_labels);
+        // Pinned scalar keys remain intact.
+        let p_key = if method == TwoGroupMethod::PairedSignTest { "p_value" } else { "PValue" };
+        assert!(rs.lookup_scalar(p_key, None).is_some(), "{method:?}: pinned scalar `{p_key}` missing");
+    }
+}

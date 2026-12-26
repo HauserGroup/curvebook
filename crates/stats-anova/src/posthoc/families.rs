@@ -7,7 +7,7 @@ use curvebook_math::dist::{
     StudentizedRangeCache, dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_isf, f_sf, student_t_two_sided_isf, student_t_two_sided_p,
 };
 
-use super::factorial_families::record_simple_effect_cells;
+use super::factorial_families::{maybe_emit_simple_effects_interaction_note, record_simple_effect_cells};
 use super::{ContrastEstimate, FactorialPostHocContext, NamedSliceContrast, dot_slice};
 use crate::factorial::FactorialObservations;
 use curvebook_stats_core::error::StatsError;
@@ -840,27 +840,8 @@ pub(crate) struct SimpleEffectsSpec<'a> {
     pub(crate) title: &'a str,
     pub(crate) p_fmt: PValueFormat,
     pub(crate) confidence: ConfidenceLevel,
-}
-
-/// Resolved single-factor target for either a control-versus-all or selected-pairs factorial family.
-pub(crate) enum FactorialFamilyTarget {
-    Control { factor: usize, control: usize },
-    SelectedPairs { factor: usize, pairs: Vec<(usize, usize)> },
-}
-
-impl FactorialFamilyTarget {
-    pub(super) const fn factor(&self) -> usize {
-        match self {
-            Self::Control { factor, .. } | Self::SelectedPairs { factor, .. } => *factor,
-        }
-    }
-
-    pub(super) fn pair_indices(&self, k_var: usize) -> Vec<(usize, usize)> {
-        match self {
-            Self::Control { control, .. } => (0..k_var).filter(|&tr| tr != *control).map(|tr| (tr, *control)).collect(),
-            Self::SelectedPairs { pairs, .. } => pairs.clone(),
-        }
-    }
+    /// Omnibus two-way interaction *P* value (`None` when no interaction term is in the model).
+    pub(crate) interaction_p: Option<f64>,
 }
 
 pub(crate) fn validate_dunnett_ctrl(mult_spec: &MultiplicitySpec, n_levels: usize) -> Result<(), StatsError> {
@@ -883,78 +864,6 @@ pub(crate) fn validate_dunnett_ctrl(mult_spec: &MultiplicitySpec, n_levels: usiz
         }
     }
     Ok(())
-}
-
-/// Resolve the single factorial factor targeted by a control-versus-all or selected-pairs post-hoc
-/// comparison.
-///
-/// When `control_factor` is `Some(f)`, validates that factor `f` exists, has at least 2 levels,
-/// and contains `control_column` or every pair member in `selected_pairs`. Otherwise selects the
-/// first factor with at least 2 levels whose level count contains the requested indices.
-pub(crate) fn resolve_factorial_family_target(
-    obs: &FactorialObservations,
-    mult_spec: &MultiplicitySpec,
-    control_factor: Option<usize>,
-) -> Result<Option<FactorialFamilyTarget>, StatsError> {
-    match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult_spec)? {
-        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => Ok(None),
-        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {
-            let target_f = match control_factor {
-                Some(f) => {
-                    let Some(levels) = obs.factor_levels.get(f) else {
-                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
-                    };
-                    if levels.len() < 2 {
-                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
-                    }
-                    if control_column >= levels.len() {
-                        return Err(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 });
-                    }
-                    f
-                }
-                None => resolve_factorial_dunnett_target(obs, control_column)?,
-            };
-            Ok(Some(FactorialFamilyTarget::Control { factor: target_f, control: control_column }))
-        }
-        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
-            let max_idx = pairs.iter().map(|&(a, b)| a.max(b)).max().unwrap_or(0);
-            let target_f = match control_factor {
-                Some(f) => {
-                    let Some(levels) = obs.factor_levels.get(f) else {
-                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
-                    };
-                    if levels.len() < 2 {
-                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
-                    }
-                    if max_idx >= levels.len() {
-                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: max_idx as f64 });
-                    }
-                    f
-                }
-                None => obs
-                    .factor_levels
-                    .iter()
-                    .enumerate()
-                    .find_map(|(f_idx, levels)| (levels.len() >= 2 && max_idx < levels.len()).then_some(f_idx))
-                    .ok_or(StatsError::InvalidParameter { name: "selected_pairs", value: max_idx as f64 })?,
-            };
-            Ok(Some(FactorialFamilyTarget::SelectedPairs { factor: target_f, pairs: pairs.to_vec() }))
-        }
-    }
-}
-
-/// Resolve the single factorial factor targeted by `MultiplicityMethod::Dunnett { control_column }`.
-///
-/// Prefers primary factor `0` when `control_column` is in bounds there, otherwise falls back to the
-/// first factor with at least 2 levels where `control_column < levels.len()`, returning
-/// `StatsError::InvalidParameter` when `control_column` is out of bounds for every factor.
-pub(crate) fn resolve_factorial_dunnett_target(obs: &FactorialObservations, control_column: usize) -> Result<usize, StatsError> {
-    for (f_idx, levels) in obs.factor_levels.iter().enumerate() {
-        if levels.len() >= 2 && control_column < levels.len() {
-            return Ok(f_idx);
-        }
-    }
-    Err(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 })
 }
 
 pub(crate) fn is_unequal_variance_method(method: MultiplicityMethod) -> bool {
@@ -1101,16 +1010,22 @@ pub(crate) fn run_simple_effects_for_pair(
             cfg.mult_spec.report_confidence_intervals,
             crit_memo,
         )?;
-        let note = if scheffe_replaced_with_sidak {
-            Some(format!(
+        let pair_keys: Vec<(usize, usize)> = vec![(idx_a, idx_b); combined.len()];
+        let interaction_note =
+            maybe_emit_simple_effects_interaction_note(out, cfg.interaction_p, &pair_keys, &combined, ci_alpha, sig_alpha, cfg.p_fmt);
+        let mut notes = Vec::new();
+        if scheffe_replaced_with_sidak {
+            notes.push(format!(
                 "Scheffe correction was replaced with Sidak for 2-level simple effects (1 df per slice), adjusted across all {} simple-effect comparisons.",
                 combined.len()
-            ))
+            ));
         } else if combined.len() >= 2 && !matches!(cfg.mult_spec.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
-            Some(format!("Multiplicity adjusted across all {} simple-effect comparisons.", combined.len()))
-        } else {
-            None
-        };
+            notes.push(format!("Multiplicity adjusted across all {} simple-effect comparisons.", combined.len()));
+        }
+        if let Some(inote) = interaction_note {
+            notes.push(inote);
+        }
+        let note = (!notes.is_empty()).then(|| notes.join(" "));
         let method_override = scheffe_replaced_with_sidak.then_some(MultiplicityMethod::Sidak);
         push_pairwise_outputs_with_effective_method(out, &combined, (cfg.tab_id, cfg.title), cfg.p_fmt, cfg.confidence, method_override, note);
         return Ok(());
@@ -1134,6 +1049,8 @@ pub(crate) fn run_simple_effects_for_pair(
     }
 
     let n_slices = slice_groups.len();
+    let pair_keys: Vec<(usize, usize)> = slice_groups.iter().flat_map(|(_, pairs)| pairs.iter().map(|&(i, j, _)| (i, j))).collect();
+    let sig_alpha = cfg.mult_spec.effective_significance_alpha(ci_alpha);
     let mut dunnett_fallback_note: Option<String> = None;
     let combined = if is_contrast_count_multiplicity_method(cfg.mult_spec.method) {
         let mut flat_refs = Vec::new();
@@ -1150,7 +1067,6 @@ pub(crate) fn run_simple_effects_for_pair(
                 });
             }
         }
-        let sig_alpha = cfg.mult_spec.effective_significance_alpha(ci_alpha);
         compare_independent_contrast_family_with_memo(
             &flat_refs,
             cfg.mult_spec.method.into(),
@@ -1188,6 +1104,9 @@ pub(crate) fn run_simple_effects_for_pair(
     }
     if let Some(dn) = dunnett_fallback_note {
         notes.push(dn);
+    }
+    if let Some(inote) = maybe_emit_simple_effects_interaction_note(out, cfg.interaction_p, &pair_keys, &combined, ci_alpha, sig_alpha, cfg.p_fmt) {
+        notes.push(inote);
     }
     let merged_note = if notes.is_empty() { None } else { Some(notes.join(" ")) };
     push_pairwise_outputs_with_footnote(out, &combined, cfg.tab_id, cfg.title, cfg.p_fmt, cfg.confidence, merged_note);

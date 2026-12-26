@@ -63,6 +63,13 @@ pub enum StatsError {
         /// Name of the routine encountering zero variance.
         context: &'static str,
     },
+    /// One or more named analyzed groups have zero sample variance where strict within-group positivity is required (e.g. Welch one-way ANOVA or Welch *t*-test with constant groups).
+    ZeroVarianceGroups {
+        /// Name of the routine encountering zero-variance group(s).
+        context: &'static str,
+        /// Display labels of the analyzed group(s) with zero within-group variance.
+        groups: Vec<String>,
+    },
     /// Referenced dataset, predictor, response, or factor column index is out of bounds for the source table.
     MissingColumn {
         /// Zero-based column/dataset index requested by the caller or spec.
@@ -112,6 +119,14 @@ impl fmt::Display for StatsError {
             Self::ZeroVariance { context } => {
                 write!(f, "{context}: sample variance is zero")
             }
+            Self::ZeroVarianceGroups { context, groups } => match groups.as_slice() {
+                [] => write!(f, "{context}: sample variance is zero"),
+                [only] => write!(f, "{context}: group \"{only}\" has zero variance (all active observations are identical)"),
+                many => {
+                    let quoted: Vec<String> = many.iter().map(|g| format!("\"{g}\"")).collect();
+                    write!(f, "{context}: groups {} have zero variance (all active observations are identical)", quoted.join(", "))
+                }
+            },
             Self::MissingColumn { index } => {
                 write!(f, "requested column index {index} does not exist")
             }

@@ -28,8 +28,141 @@ pub const UNCHECKABLE_ASSUMPTIONS_TITLE: &str = "Uncheckable assumptions";
 /// Canonical `ChecklistItem.assumption` title for the shared small-sample (`n <= 5`) note (`SP7.5`).
 pub const SMALL_SAMPLE_NOTE_TITLE: &str = "Small-sample note (n <= 5)";
 
+/// Canonical `ChecklistItem.assumption` title for the zero-variance group detector (`#2.1`, `SPA18`, `SP10.3`).
+pub const ZERO_VARIANCE_GROUP_TITLE: &str = "Zero-variance group";
+
 /// Inclusive group-size threshold at or below which the shared small-sample note is emitted (`SP7.5`).
 pub const SMALL_SAMPLE_THRESHOLD: usize = 5;
+
+/// Return `Some(constant)` when `values` has `n >= 2` finite observations that are all identical
+/// (or lie within 4 ULPs of a constant value, avoiding floating-point dust around non-dyadic
+/// constants such as `0.1`; `pitfalls.md` #19).
+#[must_use]
+pub fn constant_sample_value(values: &[f64]) -> Option<f64> {
+    if values.len() < 2 {
+        return None;
+    }
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for &v in values {
+        if !v.is_finite() {
+            return None;
+        }
+        if v < min_v {
+            min_v = v;
+        }
+        if v > max_v {
+            max_v = v;
+        }
+    }
+    if min_v == max_v {
+        return Some(curvebook_math::normalize_zero(min_v));
+    }
+    let span = max_v - min_v;
+    let scale = min_v.abs().max(max_v.abs());
+    if span.is_finite() && scale > 0.0 && span <= 4.0 * f64::EPSILON * scale {
+        return Some(curvebook_math::normalize_zero(0.5 * (min_v + max_v)));
+    }
+    None
+}
+
+/// Detect analyzed groups with `n >= 2` whose active values are all identical (up to ULP dust).
+#[must_use]
+pub fn detect_zero_variance_slices<'a, I>(groups: I) -> Vec<(String, usize, f64)>
+where
+    I: IntoIterator<Item = (&'a str, &'a [f64])>,
+{
+    let mut out = Vec::new();
+    for (label, vals) in groups {
+        if let Some(constant) = constant_sample_value(vals) {
+            out.push((label.to_owned(), vals.len(), constant));
+        }
+    }
+    out
+}
+
+/// Detect pre-summarized groups with `n >= 2` and `sd == 0.0`.
+#[must_use]
+pub fn detect_zero_variance_summaries<'a, I>(groups: I) -> Vec<(String, usize, f64)>
+where
+    I: IntoIterator<Item = (&'a str, f64, f64, f64)>,
+{
+    let mut out = Vec::new();
+    for (label, n, mean, sd) in groups {
+        if n.is_finite() && n >= 2.0 && mean.is_finite() && sd == 0.0 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let n_usize = n.round().max(2.0) as usize;
+            out.push((label.to_owned(), n_usize, curvebook_math::normalize_zero(mean)));
+        }
+    }
+    out
+}
+
+fn format_constant_value_tag(val: f64) -> (String, bool) {
+    if (val - 1.0).abs() <= 4.0 * f64::EPSILON {
+        (String::from("1"), true)
+    } else if (val - 100.0).abs() <= 4.0 * f64::EPSILON * 100.0 {
+        (String::from("100"), true)
+    } else {
+        (curvebook_math::format_adaptive_scalar(val, 4), false)
+    }
+}
+
+/// Append a concise, factual, non-blocking [`ChecklistStatus::Warn`] item when one or more
+/// analyzed groups/cells with `n >= 2` have identical active values (`#2.1`, `SPA18`, `SP10.3`).
+///
+/// Notes constant `1` or `100` values without ever offering one-sample tests against `1` or `100`.
+pub fn append_zero_variance_groups_warning(checklist: &mut Vec<ChecklistItem>, zero_var_groups: &[(String, usize, f64)]) {
+    if zero_var_groups.is_empty() || checklist.iter().any(|c| c.assumption == ZERO_VARIANCE_GROUP_TITLE) {
+        return;
+    }
+    let mut has_one_or_hundred = false;
+    let mut metric_parts = Vec::new();
+    let mut name_parts = Vec::new();
+    for (idx, (label, n, val)) in zero_var_groups.iter().enumerate() {
+        let (val_str, is_norm_const) = format_constant_value_tag(*val);
+        if is_norm_const {
+            has_one_or_hundred = true;
+        }
+        if idx < 3 {
+            metric_parts.push(format!("{label} (n = {n}, all = {val_str})"));
+            name_parts.push(format!("\"{label}\""));
+        }
+    }
+    if zero_var_groups.len() > 3 {
+        let rem = zero_var_groups.len() - 3;
+        metric_parts.push(format!("and {rem} more"));
+        name_parts.push(format!("and {rem} more"));
+    }
+    let metric = metric_parts.join("; ");
+    let explanation = match (zero_var_groups, has_one_or_hundred) {
+        ([(label, n, val)], true) => {
+            let (val_str, _) = format_constant_value_tag(*val);
+            format!(
+                "Group \"{label}\" has {n} identical observations equal to {val_str} (zero within-group variance). Constant 1 or 100 values commonly reflect control normalisation, which removes control variation from the comparison; analysing the unnormalised raw data (paired, blocked, or ratio analysis) preserves that variation."
+            )
+        }
+        ([(label, n, val)], false) => {
+            let (val_str, _) = format_constant_value_tag(*val);
+            format!(
+                "Group \"{label}\" has {n} identical observations equal to {val_str} (zero within-group variance), which affects variance estimates and standard errors."
+            )
+        }
+        (_, true) => {
+            format!(
+                "Groups {} have identical observations within each group (zero within-group variance), including constant 1 or 100 values. Constant 1 or 100 values commonly reflect control normalisation, which removes control variation from the comparison; analysing the unnormalised raw data (paired, blocked, or ratio analysis) preserves that variation.",
+                name_parts.join(", ")
+            )
+        }
+        (_, false) => {
+            format!(
+                "Groups {} have identical observations within each group (zero within-group variance), which affects variance estimates and standard errors.",
+                name_parts.join(", ")
+            )
+        }
+    };
+    checklist.push(checklist_item(ZERO_VARIANCE_GROUP_TITLE, ChecklistStatus::Warn, Some(metric), explanation));
+}
 
 /// Follow-up summary attached to [`UNCHECKABLE_ASSUMPTIONS_TITLE`] for time-to-event analyses
 /// (`SP8.3`; Pocock, Clayton, & Altman 2002).

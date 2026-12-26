@@ -16,7 +16,7 @@ use curvebook_doc::{
     analyzed_column_indices,
 };
 
-use super::recalc::{resolve_origin_info_sheet_id, source_traces_to_control_normalisation};
+use super::recalc::resolve_origin_info_sheet_id;
 
 /// 128-bit deterministic fingerprint of a [`ResultSheet`]'s computational inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -494,7 +494,137 @@ pub(crate) fn compute_result_input_fingerprint(
         }
     }
 
-    hasher.write_bool(source_traces_to_control_normalisation(doc, source_id));
+    let (traced_norm, origin_raw) = trace_control_normalisation_origin(doc, source_id);
+    hasher.write_bool(traced_norm);
+    match origin_raw {
+        Some((raw_id, raw_title)) => {
+            hasher.write_tag(1);
+            hasher.write_str(raw_id.as_str());
+            hasher.write_str(&raw_title);
+        }
+        None => hasher.write_tag(0),
+    }
 
     Some(hasher.finish())
+}
+
+/// Trace whether `source_id` passes through an upstream control-normalisation transform and, when
+/// so, return the originating unnormalised raw [`DataSheet`] `(id, title)` if reachable.
+pub(super) fn trace_control_normalisation_origin(doc: &ProjectDocument, source_id: &SheetId) -> (bool, Option<(SheetId, String)>) {
+    use curvebook_doc::{AnalysisKind, BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec};
+
+    let mut visited: std::collections::HashSet<&SheetId> = std::collections::HashSet::new();
+    let mut cursor = Some(source_id);
+    let mut saw_control_norm = false;
+    let mut origin_data: Option<(SheetId, String)> = None;
+    while let Some(sid) = cursor {
+        if !visited.insert(sid) {
+            break;
+        }
+        if let Some(ds) = doc.data_sheet(sid) {
+            origin_data = Some((ds.id.clone(), ds.title.clone()));
+            break;
+        }
+        let Some(up) = doc.result_sheet(sid) else {
+            break;
+        };
+        match &up.analysis.kind {
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. })
+                if matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
+                    || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. }) =>
+            {
+                saw_control_norm = true;
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                baseline_columns,
+                operation: BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange,
+                baseline_kind,
+                ..
+            }) => {
+                let uses_control_col = match baseline_kind {
+                    None => !baseline_columns.is_empty(),
+                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
+                    Some(
+                        BaselineKind::Constant(_)
+                        | BaselineKind::RowRangeMean { .. }
+                        | BaselineKind::FirstAndLastLinear { .. }
+                        | BaselineKind::OlsLinearWithX { .. },
+                    ) => false,
+                };
+                if uses_control_col {
+                    saw_control_norm = true;
+                }
+            }
+            _ => {}
+        }
+        cursor = up.analysis.source_sheet_id.as_ref();
+    }
+    (saw_control_norm, if saw_control_norm { origin_data } else { None })
+}
+
+/// Append or enrich non-blocking control-normalisation lineage checklist notes on downstream
+/// one-sample tests (`ControlNormalisedOneSample`), two-group tests, one-way ANOVAs, and factorial
+/// ANOVAs (`#2.1`, `SPA18`, `SP10.3`).
+pub(super) fn maybe_append_control_normalisation_notes(
+    doc: &ProjectDocument,
+    source_id: &SheetId,
+    spec: &curvebook_doc::AnalysisSpec,
+    rs: &mut curvebook_doc::ResultSheet,
+) {
+    use curvebook_doc::{AnalysisKind, ChecklistItem, ChecklistStatus, TwoGroupMethod};
+
+    let (traced, origin_data) = trace_control_normalisation_origin(doc, source_id);
+    if !traced {
+        return;
+    }
+
+    let is_one_sample = matches!(
+        &spec.kind,
+        AnalysisKind::TwoGroupComparison(s)
+            if matches!(s.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. })
+    );
+    if is_one_sample {
+        if rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample")) {
+            return;
+        }
+        rs.checklist.push(ChecklistItem {
+            assumption: String::from("Control-normalised one-sample test"),
+            status: ChecklistStatus::Info,
+            explanation: String::from("The control's own variation isn't in this test. Comparing with the control directly would include it."),
+            diagnostic_metric: Some(String::from("ControlNormalisedOneSample")),
+            remediation: None,
+        });
+        return;
+    }
+
+    let is_group_comparison =
+        matches!(&spec.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_) | AnalysisKind::FactorialAnova(_));
+    if !is_group_comparison {
+        return;
+    }
+
+    let raw_ref = match origin_data {
+        Some((raw_id, raw_title)) => format!("the unnormalised raw source sheet \"{raw_title}\" (`{raw_id}`)"),
+        None => String::from("the unnormalised raw source sheet"),
+    };
+    let lineage_sentence = format!(
+        "Control variation was removed by upstream control normalisation. Analysing {raw_ref} directly with a paired, blocked, or ratio analysis preserves the control group's variation."
+    );
+    if let Some(zv_item) = rs.checklist.iter_mut().find(|c| c.assumption == curvebook_stats::common::ZERO_VARIANCE_GROUP_TITLE) {
+        if !zv_item.explanation.contains("Control variation was removed by upstream control normalisation") {
+            zv_item.explanation.push(' ');
+            zv_item.explanation.push_str(&lineage_sentence);
+        }
+        return;
+    }
+    if rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedSource")) {
+        return;
+    }
+    rs.checklist.push(ChecklistItem {
+        assumption: String::from("Control-normalised source data"),
+        status: ChecklistStatus::Warn,
+        explanation: lineage_sentence,
+        diagnostic_metric: Some(String::from("ControlNormalisedSource")),
+        remediation: None,
+    });
 }

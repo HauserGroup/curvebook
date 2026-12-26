@@ -967,3 +967,139 @@ fn normalisation_records_divisor_and_emits_quiet_control_note_on_one_sample_test
         generate_methods_report_with_scope(session.document(), &SheetId::new("res-os-raw"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
     assert!(!raw_rep.contains("Input values were normalised") && !raw_rep.contains("control's own variation"));
 }
+
+#[test]
+fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decimal_hint() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BaselineKind, BaselineOperation, Cell, ChecklistStatus, ContingencySpec, ContingencyTable, DataSheet,
+        FactorialAnovaSpec, GroupedTable, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, SubcolumnMode, TableArchetype, TransformAnalysisSpec,
+        TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::{EngineError, ErrorCode};
+
+    // 1. Column table -> ControlColumnMean Normalize -> two-group t test and one-way ANOVA.
+    let raw_col = col_sheet(
+        "col-raw-assay",
+        "Raw Assay",
+        &[("Control", &[10.0, 11.0, 9.5, 10.5]), ("DrugA", &[15.0, 16.5, 14.5, 16.0]), ("DrugB", &[21.0, 22.5, 20.0, 21.5])],
+    );
+    // Grouped table (2 rows x 3 columns) -> RemoveBaseline Ratio (control col 0) -> two-way factorial ANOVA on the 2 remaining treatment columns.
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
+    gt.row_titles = vec![String::from("Day 1"), String::from("Day 2")];
+    gt.data_sets[0].title = String::from("Control");
+    gt.data_sets[1].title = String::from("DrugA");
+    gt.data_sets[2].title = String::from("DrugB");
+    for r in 0..2 {
+        for s in 0..3 {
+            gt.data_sets[0].cells[r][s] = Cell::number(10.0 + (r as f64) + (s as f64) * 0.5);
+            gt.data_sets[1].cells[r][s] = Cell::number(18.0 + (r as f64) * 2.0 + (s as f64) * 0.7);
+            gt.data_sets[2].cells[r][s] = Cell::number(25.0 + (r as f64) * 3.0 + (s as f64) * 0.9);
+        }
+    }
+    let raw_grp = DataSheet::new("grp-raw-assay", "Raw Grouped Assay", TableArchetype::Grouped(gt)).unwrap();
+
+    let mut session = session_with("Control Norm DAG", vec![raw_col, raw_grp]);
+
+    let norm_col = AnalysisSpec::new(
+        "res-norm-col",
+        "col-raw-assay",
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(0.0),
+            hundred_anchor: NormalizeAnchor::ControlColumnMean { column: 0 },
+            output_percent: true,
+            per_data_set: false,
+        }),
+    )
+    .unwrap();
+    let ratio_grp = AnalysisSpec::new(
+        "res-ratio-grp",
+        "grp-raw-assay",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::ColumnsRowWise(vec![0])),
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+    let mut tg_norm = AnalysisSpec::new(
+        "res-tg-norm",
+        "res-norm-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    tg_norm.selected_data_sets = vec![0, 1];
+    let ow_norm =
+        AnalysisSpec::new("res-ow-norm", "res-norm-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)))
+            .unwrap();
+    let fac_norm = AnalysisSpec::new("res-fac-norm", "res-ratio-grp", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+
+    // Negative controls: same tests directly on unnormalised raw sheets.
+    let mut tg_raw = AnalysisSpec::new(
+        "res-tg-raw",
+        "col-raw-assay",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    tg_raw.selected_data_sets = vec![0, 1];
+    let ow_raw =
+        AnalysisSpec::new("res-ow-raw", "col-raw-assay", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)))
+            .unwrap();
+
+    for spec in [norm_col, ratio_grp, tg_norm, ow_norm, fac_norm, tg_raw, ow_raw] {
+        ok_cmd(&mut session, "analysis.run", json!({ "spec": spec }));
+    }
+
+    for (id, expected_raw_title, expected_raw_id) in [
+        ("res-tg-norm", "Raw Assay", "col-raw-assay"),
+        ("res-ow-norm", "Raw Assay", "col-raw-assay"),
+        ("res-fac-norm", "Raw Grouped Assay", "grp-raw-assay"),
+    ] {
+        let sheet = rs(&session, id);
+        let note = sheet
+            .checklist
+            .iter()
+            .find(|c| c.status == ChecklistStatus::Warn && c.explanation.contains("Control variation was removed by upstream control normalisation"))
+            .unwrap_or_else(|| panic!("{id}: expected control-normalisation lineage warning; checklist={:?}", sheet.checklist));
+        assert!(
+            note.explanation.contains(expected_raw_title) && note.explanation.contains(expected_raw_id),
+            "{id}: expected raw sheet pointer ({expected_raw_title} / {expected_raw_id}), got: {}",
+            note.explanation
+        );
+        assert!(note.explanation.contains("paired, blocked, or ratio"), "{id}: expected paired/blocked/ratio guidance, got: {}", note.explanation);
+        assert!(
+            !note.explanation.to_ascii_lowercase().contains("one-sample"),
+            "{id}: must never offer one-sample test against 1 or 100: {}",
+            note.explanation
+        );
+    }
+
+    // Negative controls on raw data emit no control-normalisation warning.
+    for id in ["res-tg-raw", "res-ow-raw"] {
+        let sheet = rs(&session, id);
+        assert!(
+            sheet.checklist.iter().all(|c| !c.explanation.contains("upstream control normalisation")),
+            "{id}: raw analysis must not emit control-normalisation warning"
+        );
+    }
+
+    // 2. Contingency decimal rejection carries BadInput and clear percentages/decimals remediation hint.
+    let mut ct = ContingencyTable::new(2, 2).unwrap();
+    ct.data_sets[0].cells[0][0] = Cell::number(34.5);
+    ct.data_sets[1].cells[0][0] = Cell::number(65.5);
+    ct.data_sets[0].cells[1][0] = Cell::number(50.0);
+    ct.data_sets[1].cells[1][0] = Cell::number(50.0);
+    let doc_err = ct.validate_counts().expect_err("decimal contingency count must fail");
+    let eng_err = EngineError::from(doc_err);
+    assert_eq!(eng_err.code, ErrorCode::BadInput);
+    assert!(eng_err.message().contains("whole-number raw counts") && eng_err.message().contains("percentages"), "msg={}", eng_err.message());
+    let hint = eng_err.remediation.as_deref().expect("contingency decimal error must carry remediation hint");
+    assert!(hint.contains("whole-number raw counts") && hint.contains("percentages") && hint.contains("decimals"), "hint={hint}");
+    // Also verify end-to-end session execution rejects the decimal contingency table with BadInput and clear guidance.
+    let cont_ds = DataSheet::new("ct-dec", "Decimal Contingency", TableArchetype::Contingency(ct)).unwrap();
+    let mut ct_session = session_with("Decimal Contingency", vec![cont_ds]);
+    let ct_spec = AnalysisSpec::new("res-ct-dec", "ct-dec", AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
+    let run_err = ct_session.execute("analysis.run", json!({ "spec": ct_spec })).expect_err("decimal contingency table must fail");
+    assert_eq!(run_err.code, ErrorCode::BadInput);
+    assert!(run_err.message().contains("whole-number raw counts") && run_err.message().contains("percentages"), "msg={}", run_err.message());
+}

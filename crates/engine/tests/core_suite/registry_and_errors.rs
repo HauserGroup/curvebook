@@ -353,6 +353,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         StatsError::IncompatibleTable { analysis: "one_way_anova", actual: TableKind::Xy },
         StatsError::IncompatibleAnalysisSpec { expected: "t_test" },
         StatsError::ZeroVariance { context: "col" },
+        StatsError::ZeroVarianceGroups { context: "welch", groups: vec![String::from("Control")] },
         StatsError::MissingColumn { index: 5 },
         StatsError::ReferenceLevelWithoutData { level: String::from("Vehicle") },
         StatsError::NotConverged { algorithm: "reml" },
@@ -364,6 +365,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             StatsError::EmptyInput
             | StatsError::InsufficientSampleSize { .. }
             | StatsError::ZeroVariance { .. }
+            | StatsError::ZeroVarianceGroups { .. }
             | StatsError::ReferenceLevelWithoutData { .. } => ErrorCode::InsufficientData,
             StatsError::InvalidParameter { .. }
             | StatsError::DimensionMismatch { .. }
