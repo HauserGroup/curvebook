@@ -772,7 +772,7 @@ pub fn default_rationales_for_result(result: &ResultSheet) -> Vec<&'static Stati
 }
 
 /// Return the statistical default rationales relevant to a group graph's styling (`SP2.2`, `SP4.1`,
-/// `SP10.4`), surfacing [`points_with_95_ci_graph`] when a Column or Grouped graph displays
+/// `SP10.4`), surfacing the `points_with_95_ci_graph` rationale when a Column or Grouped graph displays
 /// individual data points (`AlignedDotPlot`) with 95% confidence interval error bars.
 #[must_use]
 pub fn default_rationales_for_graph(spec: &crate::GraphSpec) -> Vec<&'static StatisticalDefaultRationale> {
