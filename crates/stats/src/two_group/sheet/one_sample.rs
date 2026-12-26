@@ -161,9 +161,9 @@ fn populate_multi_column_t_sheet(
     tab.push_row("Raw P value", raw_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, false)));
     tab.push_row(adj_header, adj_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, show_stars)));
     tab.push_row("Hypothesis alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
-    tab.push_row(format!("{ci_lbl} Marginal CI of discrepancy"), outs.iter().map(|o| ci_cell(o.ci.0, o.ci.1)));
+    tab.push_row(format!("Discrepancy {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.ci.0, o.ci.1)));
     tab.push_row("Hedges' g (sample SD)", outs.iter().map(|o| opt_num_cell(o.hedges_g)));
-    tab.push_row(format!("{pct}% Marginal CI of Hedges' g (sample SD)"), outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
+    tab.push_row(format!("Hedges' g {pct}% CI (marg.)"), outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
     tab.push_row("N", outs.iter().map(|o| count_cell(o.n)));
 
     if alternative != AlternativeHypothesis::TwoSided {
@@ -340,7 +340,7 @@ pub(super) fn run_multi_column_one_sample_wilcoxon(
     tab.push_row(adj_header, adj_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, show_stars)));
     tab.push_row("Hypothesis alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
     tab.push_row("Hodges-Lehmann pseudomedian", outs.iter().map(|o| num_cell(o.pseudomedian_hl)));
-    tab.push_row(format!("{pct}% Marginal CI of pseudomedian (assumes symmetry)"), outs.iter().map(|o| opt_ci_cell(o.pseudomedian_ci)));
+    tab.push_row(format!("Pseudomedian {pct}% CI (marg.)"), outs.iter().map(|o| opt_ci_cell(o.pseudomedian_ci)));
     tab.push_row("HL CI actual confidence (%)", outs.iter().map(|o| opt_num_cell(o.ci_actual_confidence_percent)));
     tab.push_row("N", outs.iter().map(|o| count_cell(o.n_total)));
 
@@ -449,19 +449,19 @@ pub(super) fn run_multi_column_one_sample_ratio_t(
     tab.push_row("Hypothetical geometric mean", outs.iter().map(|o| num_cell(o.hypothetical_geo_mean)));
     tab.push_row("Geometric mean", outs.iter().map(|o| num_cell(o.geometric_mean)));
     tab.push_row("Geometric SD factor", outs.iter().map(|o| num_cell(o.geometric_sd_factor)));
-    tab.push_row(format!("{ci_lbl} Marginal CI of geometric mean"), outs.iter().map(|o| ci_cell(o.geometric_mean_ci.0, o.geometric_mean_ci.1)));
+    tab.push_row(format!("Geometric mean {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.geometric_mean_ci.0, o.geometric_mean_ci.1)));
     tab.push_row("Geometric mean ratio (GM / Hypothetical)", outs.iter().map(|o| num_cell(o.ratio_gm_over_hypothetical)));
-    tab.push_row(format!("{ci_lbl} Marginal CI of ratio"), outs.iter().map(|o| ci_cell(o.ratio_ci.0, o.ratio_ci.1)));
+    tab.push_row(format!("GM ratio {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.ratio_ci.0, o.ratio_ci.1)));
     tab.push_row("Mean of ln(Y)", outs.iter().map(|o| num_cell(o.mean_ln)));
     tab.push_row("Discrepancy (ln scale)", outs.iter().map(|o| num_cell(o.discrepancy_ln)));
-    tab.push_row(format!("{ci_lbl} Marginal CI of ln discrepancy"), outs.iter().map(|o| ci_cell(o.ci_ln.0, o.ci_ln.1)));
+    tab.push_row(format!("ln discrepancy {ci_lbl} CI (marg.)"), outs.iter().map(|o| ci_cell(o.ci_ln.0, o.ci_ln.1)));
     tab.push_row("t statistic", outs.iter().map(|o| num_cell(o.t_statistic)));
     tab.push_row("df", outs.iter().map(|o| num_cell(o.df)));
     tab.push_row("Raw P value", raw_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, false)));
     tab.push_row(adj_header, adj_p.iter().map(|&p| format_p_cell(p, fmt, sig_alpha, show_stars)));
     tab.push_row("Hypothesis alternative", vec![ResultCell::Text(alt_label.to_owned()); outs.len()]);
     tab.push_row("Hedges' g (sample SD, ln scale)", outs.iter().map(|o| opt_num_cell(o.hedges_g)));
-    tab.push_row(format!("{pct}% Marginal CI of Hedges' g (sample SD, ln scale)"), outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
+    tab.push_row(format!("Hedges' g (ln) {pct}% CI (marg.)"), outs.iter().map(|o| opt_ci_cell(o.hedges_g_ci)));
     tab.push_row("N", outs.iter().map(|o| count_cell(o.n)));
 
     tab.push_footnote(

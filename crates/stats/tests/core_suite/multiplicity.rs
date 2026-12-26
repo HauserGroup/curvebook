@@ -1288,7 +1288,8 @@ fn d1_oracle_one_sample_multi_column_multiplicity() {
     assert_approx_eq(scalar(&r_holm, "MultiplicityFamilySize"), 4.0, 1e-12, 0.0, "family size m=4");
     let tab_holm = tab_by_id(&r_holm, "one-sample-t");
     assert!(tab_holm.row_labels.iter().any(|l| l == "Adjusted P"));
-    assert!(tab_holm.row_labels.iter().any(|l| l.contains("Marginal CI")));
+    assert!(tab_holm.row_labels.iter().any(|l| l.starts_with("Discrepancy") && l.contains("CI (marg.)")));
+    assert!(tab_holm.row_labels.iter().any(|l| l.starts_with("Hedges' g") && l.contains("CI (marg.)")));
     assert!(tab_holm.footnotes.iter().any(|f| f.contains("m = 4") && f.contains("FWER")));
     assert!(tab_by_id(&r_bh, "one-sample-t").row_labels.iter().any(|l| l == "FDR q value"));
 

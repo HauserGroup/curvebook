@@ -326,7 +326,11 @@ pub(in super::super) fn factorial_control_levels(
 ///
 /// The numbers and names come from the numbering that the analysis itself uses, so the name shown
 /// is the group that is compared.
-pub(in super::super) fn dunnett_control_options(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec) -> (String, Vec<(usize, String)>) {
+pub(in super::super) fn dunnett_control_options(
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    locale: &str,
+) -> (String, Vec<(usize, String)>) {
     let source_ds = spec.source_sheet_id.as_ref().and_then(|src| super::super::helpers::resolve_source_data_sheet(doc, src));
     let numbering = source_ds.and_then(|ds| match (&spec.kind, &ds.archetype) {
         (AnalysisKind::Ancova(anc), TableArchetype::MultipleVariables(_)) => curvebook_stats::anova::ancova_level_numbering(ds, spec, anc),
@@ -376,7 +380,7 @@ pub(in super::super) fn dunnett_control_options(doc: &ProjectDocument, spec: &cu
                 })
                 .collect();
             if !levels.is_empty() {
-                return (String::from("Control Level (Row factor)"), levels);
+                return (format!("Control Level ({})", tr(locale, "stat_params.fac.row_factor")), levels);
             }
         }
         _ => {}
@@ -409,7 +413,9 @@ pub(super) fn render_stat_multiplicity_tab(
         _ => MultiplicityMethod::None,
     };
     let is_row_t = matches!(spec.kind, AnalysisKind::MultipleRowTTests(_));
-    let (ctrl_card_title, ctrl_options) = dunnett_control_options(app.document(), spec);
+    let locale = tokens.locale;
+    let m = tokens.metrics;
+    let (ctrl_card_title, ctrl_options) = dunnett_control_options(app.document(), spec, locale);
     let (control_factor, factor_levels) = match &spec.kind {
         AnalysisKind::FactorialAnova(f) => factorial_control_levels(app.document(), spec, f),
         _ => (None, Vec::new()),
@@ -423,10 +429,14 @@ pub(super) fn render_stat_multiplicity_tab(
             if ctrl_options.iter().any(|(idx, _)| *idx == cand) { cand } else { ctrl_options.first().map_or(0, |(idx, _)| *idx) }
         }
     };
-    let locale = tokens.locale;
-    let m = tokens.metrics;
     if matches!(spec.kind, AnalysisKind::FactorialAnova(_)) {
         super::super::factorial_question::render_factorial_posthoc_question_controls(ui, app.document(), spec, tokens, meta, intents);
+        if cur == MultiplicityMethod::None {
+            state.numeric_field_errors.remove("edit.fac.preselected_pairs");
+            state.numeric_field_errors.remove("edit.fac.comparison_family_mode");
+            ui.add(egui::Label::new(egui::RichText::new(tr(locale, "stat_params.fac.optin_hint")).small().color(tokens.text_muted)).wrap());
+            return;
+        }
     }
     let gate = |method: MultiplicityMethod| {
         if is_row_t

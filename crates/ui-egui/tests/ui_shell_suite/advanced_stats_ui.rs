@@ -293,14 +293,21 @@ fn two_way_anova_opt_in_holm_question_modal_ui() {
     d3.run_settled();
     let q_none = d3.frame_meta().find_by_widget_id("edit.fac.question.none").expect("opt-in question radio");
     assert!(!q_none.label.is_empty(), "AccessKit label must be non-empty on edit.fac.question.none");
+    assert!(
+        d3.frame_meta().find_by_widget_id("edit.post_hoc.tukey").is_none()
+            && d3.frame_meta().find_by_widget_id("edit.fac.comparison_family_mode").is_none(),
+        "downstream post-hoc & family cards must stay hidden while omnibus-only is selected"
+    );
     assert!(matches!(
         &d3.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
         AnalysisKind::FactorialAnova(f) if f.multiplicity.method == MultiplicityMethod::None
     ));
     d3.click_widget_id("edit.fac.question.all_pairs").unwrap();
     d3.run_settled();
+    assert!(d3.frame_meta().find_by_widget_id("edit.post_hoc.holm_bonferroni").is_some());
     let tf0 = d3.frame_meta().find_by_widget_id("edit.fac.target_factor.0").expect("target factor 0 radio");
     assert!(!tf0.label.is_empty(), "AccessKit label must be non-empty on edit.fac.target_factor.0");
+    assert_eq!(tf0.role, "radio", "Factor to Compare must use standard radio controls");
     d3.click_widget_id("edit.fac.target_factor.0").unwrap();
     d3.click_widget_id("modal.ok").unwrap();
     d3.run_settled();

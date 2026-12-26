@@ -256,6 +256,7 @@ S16\tKO\tDrug\t24\t17.0";
     click_to_select(&mut run, "edit.fac.col.2", true)?;
     click_to_select(&mut run, "edit.fac.col.3", true)?;
     run.click("edit.tab.multiple_comparisons")?;
+    run.click("edit.fac.question.all_pairs")?;
     run.click("edit.post_hoc.tukey")?;
     run.commit_modal_ok()?;
 

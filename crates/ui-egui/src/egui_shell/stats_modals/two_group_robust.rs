@@ -203,15 +203,15 @@ pub(super) fn render_one_sample_multiplicity_controls(
     let cur = t.multiplicity.method;
     let items = [
         ("holm_bonferroni", tr(locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
-        ("holm_sidak", "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k (step-down FWER)", MultiplicityMethod::HolmSidak),
-        ("bonferroni", "Bonferroni (FWER)", MultiplicityMethod::Bonferroni),
-        ("sidak", "\u{0160}\u{00ed}d\u{00e1}k (FWER)", MultiplicityMethod::Sidak),
+        ("holm_sidak", tr(locale, "stat_params.post_hoc.holm_sidak"), MultiplicityMethod::HolmSidak),
+        ("bonferroni", tr(locale, "stat_params.post_hoc.bonferroni"), MultiplicityMethod::Bonferroni),
+        ("sidak", tr(locale, "stat_params.post_hoc.sidak"), MultiplicityMethod::Sidak),
         ("hochberg", tr(locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
         ("hommel", tr(locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
-        ("bh", "Benjamini\u{2013}Hochberg (FDR)", MultiplicityMethod::BenjaminiHochbergFdr),
-        ("by", "Benjamini\u{2013}Yekutieli (FDR)", MultiplicityMethod::BenjaminiYekutieliFdr),
-        ("bky", "Two-Stage BKY (adaptive FDR)", MultiplicityMethod::TwoStageBkyFdr),
-        ("none", "None (uncorrected)", MultiplicityMethod::None),
+        ("bh", tr(locale, "stat_params.post_hoc.bh"), MultiplicityMethod::BenjaminiHochbergFdr),
+        ("by", tr(locale, "stat_params.post_hoc.by"), MultiplicityMethod::BenjaminiYekutieliFdr),
+        ("bky", tr(locale, "stat_params.post_hoc.bky"), MultiplicityMethod::TwoStageBkyFdr),
+        ("none", tr(locale, "stat_params.post_hoc.none"), MultiplicityMethod::None),
     ]
     .into_iter()
     .map(|(slug, lbl, method)| RadioItem::new(format!("edit.tg.mult.{slug}"), lbl, method));

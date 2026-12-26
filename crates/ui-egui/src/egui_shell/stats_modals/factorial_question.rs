@@ -5,7 +5,7 @@ use curvebook_doc::{
 };
 use egui::Ui;
 
-use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
+use crate::egui_shell::form_ctx::{FormCtx, RadioItem, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 use crate::i18n::tr;
 
@@ -32,7 +32,12 @@ fn current_factorial_question(f: &FactorialAnovaSpec) -> FactorialComparisonQues
 }
 
 /// Resolve `(factor_index, factor_label, level_labels)` for the factors of a factorial ANOVA.
-pub(super) fn factorial_factor_metadata(doc: &ProjectDocument, spec: &AnalysisSpec, f: &FactorialAnovaSpec) -> Vec<(usize, String, Vec<String>)> {
+pub(super) fn factorial_factor_metadata(
+    doc: &ProjectDocument,
+    spec: &AnalysisSpec,
+    f: &FactorialAnovaSpec,
+    locale: &str,
+) -> Vec<(usize, String, Vec<String>)> {
     let source_ds = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src));
     match source_ds.map(|ds| &ds.archetype) {
         Some(TableArchetype::MultipleVariables(mv)) if !f.multifactor_columns.is_empty() => f
@@ -65,7 +70,10 @@ pub(super) fn factorial_factor_metadata(doc: &ProjectDocument, spec: &AnalysisSp
                     if t.is_empty() { format!("Column {}", i + 1) } else { t.to_owned() }
                 })
                 .collect();
-            vec![(0, String::from("Row factor"), row_levels), (1, String::from("Column factor"), col_levels)]
+            vec![
+                (0, String::from(tr(locale, "stat_params.fac.row_factor")), row_levels),
+                (1, String::from(tr(locale, "stat_params.fac.column_factor")), col_levels),
+            ]
         }
         _ => Vec::new(),
     }
@@ -98,7 +106,7 @@ pub(super) fn render_factorial_posthoc_question_controls(
     };
     let locale = tokens.locale;
     let m = tokens.metrics;
-    let factors = factorial_factor_metadata(doc, spec, f);
+    let factors = factorial_factor_metadata(doc, spec, f, locale);
     let cur_q = current_factorial_question(f);
     let def_factor = default_target_factor(f, &factors);
     let conf_alpha = spec.confidence_level.alpha();
@@ -200,10 +208,9 @@ pub(super) fn render_factorial_posthoc_question_controls(
         form.ui.add_space(m.space_sm);
         form.section_title_with_tooltip(tr(locale, "stat_params.fac.target_factor_title"), tr(locale, "stat_params.fac.target_factor_tooltip"));
         let active_f = f.control_factor;
-        if let Some(picked_f) = form.segmented_row(
-            factors
-                .iter()
-                .map(|(f_idx, lbl, _)| SegmentItem::new(format!("edit.fac.target_factor.{f_idx}"), lbl.as_str(), *f_idx, active_f == Some(*f_idx))),
+        if let Some(picked_f) = form.radio_grid(
+            factors.iter().map(|(f_idx, lbl, _)| RadioItem::new(format!("edit.fac.target_factor.{f_idx}"), lbl.as_str(), *f_idx)),
+            |&cand| active_f == Some(cand),
         ) {
             let n_levels = factors.iter().find(|(i, _, _)| *i == picked_f).map_or(0, |(_, _, lv)| lv.len());
             edit_analysis_draft(spec, intents, |kind| {

@@ -884,7 +884,7 @@ fn cb_1895_cb_1896_dunnett_lists_mv_group_levels_and_formula_preview_reflects_cu
         AnalysisKind::Ancova(AncovaSpec { response_column: 0, group_column: 1, covariate_columns: vec![2], ..Default::default() }),
     )
     .unwrap();
-    let (title, opts) = dunnett_control_options(&doc, &anc_spec);
+    let (title, opts) = dunnett_control_options(&doc, &anc_spec, "en");
     assert!(title.contains("Group"), "expected group title, got {title}");
     assert_eq!(opts, vec![(0, String::from("Vehicle")), (1, String::from("Low")), (2, String::from("High"))]);
 
