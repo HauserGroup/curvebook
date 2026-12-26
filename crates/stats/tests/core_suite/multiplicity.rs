@@ -4,10 +4,10 @@
 use crate::common::{cell_num, cell_p, col_sheet, group_input, grouped_sheet_fill, run_kind, run_kind_sel, scalar, scalar_ds, tab_by_id};
 use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GroupedTable,
-    MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat,
-    PValueStackMethod, PValueStackSpec, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype,
-    VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, FactorialAnovaSpec,
+    FactorialComparisonFamilyMode, GroupedTable, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec,
+    OneWayMethod, PValueFormat, PValueStackMethod, PValueStackSpec, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode,
+    TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
 };
 use curvebook_math::MathError;
 use curvebook_math::dist::{dunnett_two_sided_p, max_studentized_range_sf, student_t_two_sided_p};
@@ -1241,4 +1241,183 @@ fn pvalue_stack_bky_labels_decision_values_and_carries_target_q() {
     let detail_bh = tab_by_id(&res_bh, "pvalue-stack-adjusted");
     assert!(detail_bh.column_headers.iter().any(|h| h == "q-value"));
     assert!(detail_bh.column_headers.iter().all(|h| h != "Target Q"));
+}
+
+#[test]
+fn d1_oracle_one_sample_multi_column_multiplicity() {
+    let cf = load_oracle("crates/stats/tests/oracles/one_sample_multiplicity.json", include_str!("../oracles/one_sample_multiplicity.json"));
+
+    // 1. 4-column OneSampleT across Holm, Bonferroni, Holm-Sidak, BH FDR, and Unadjusted.
+    let c_t = cf.case("one_sample_t_4col_multiplicity").unwrap();
+    let h0 = c_t.input_f64(&cf.file, "hypothetical").unwrap();
+    let cols_t = c_t.input_f64_matrix(&cf.file, "columns").unwrap();
+    let named_t: Vec<(&str, &[f64])> = ["G0", "G1", "G2", "G3"].into_iter().zip(cols_t.iter().map(Vec::as_slice)).collect();
+    let ds_t = col_sheet("os-t4", &named_t);
+    let sel4 = vec![0, 1, 2, 3];
+
+    let run_os_t = |method: MultiplicityMethod| {
+        run_kind_sel(
+            &ds_t,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::OneSampleT { hypothetical: h0 },
+                multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
+                ..TwoGroupSpec::default()
+            }),
+            sel4.clone(),
+        )
+        .unwrap()
+    };
+    let r_holm = run_os_t(MultiplicityMethod::HolmBonferroni);
+    let r_bonf = run_os_t(MultiplicityMethod::Bonferroni);
+    let r_hs = run_os_t(MultiplicityMethod::HolmSidak);
+    let r_bh = run_os_t(MultiplicityMethod::BenjaminiHochbergFdr);
+    let r_none = run_os_t(MultiplicityMethod::None);
+
+    let mut actual_t: Vec<(String, curvebook_testkit::oracle::ActualValue)> = Vec::new();
+    for i in 0..4 {
+        actual_t.push((format!("t_{i}"), scalar_ds(&r_holm, "t", Some(i)).into()));
+        actual_t.push((format!("raw_p_{i}"), scalar_ds(&r_holm, "PValue", Some(i)).into()));
+        actual_t.push((format!("holm_p_{i}"), scalar_ds(&r_holm, "AdjustedPValue", Some(i)).into()));
+        actual_t.push((format!("bonf_p_{i}"), scalar_ds(&r_bonf, "AdjustedPValue", Some(i)).into()));
+        actual_t.push((format!("holm_sidak_p_{i}"), scalar_ds(&r_hs, "AdjustedPValue", Some(i)).into()));
+        actual_t.push((format!("bh_q_{i}"), scalar_ds(&r_bh, "FdrQValue", Some(i)).into()));
+        assert_approx_eq(scalar_ds(&r_none, "AdjustedPValue", Some(i)), scalar_ds(&r_none, "PValue", Some(i)), 1e-15, 0.0, "unadjusted");
+    }
+    let refs_t: Vec<(&str, curvebook_testkit::oracle::ActualValue)> = actual_t.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    cf.assert_case("one_sample_t_4col_multiplicity", &refs_t);
+    assert_approx_eq(scalar(&r_holm, "MultiplicityFamilySize"), 4.0, 1e-12, 0.0, "family size m=4");
+    let tab_holm = tab_by_id(&r_holm, "one-sample-t");
+    assert!(tab_holm.row_labels.iter().any(|l| l == "Adjusted P"));
+    assert!(tab_holm.row_labels.iter().any(|l| l.contains("Marginal CI")));
+    assert!(tab_holm.footnotes.iter().any(|f| f.contains("m = 4") && f.contains("FWER")));
+    assert!(tab_by_id(&r_bh, "one-sample-t").row_labels.iter().any(|l| l == "FDR q value"));
+
+    // 2. 3-column OneSampleRatioT with Holm-Bonferroni.
+    let c_r = cf.case("one_sample_ratio_t_3col_holm").unwrap();
+    let h_r = c_r.input_f64(&cf.file, "hypothetical").unwrap();
+    let cols_r = c_r.input_f64_matrix(&cf.file, "columns").unwrap();
+    let named_r: Vec<(&str, &[f64])> = ["R0", "R1", "R2"].into_iter().zip(cols_r.iter().map(Vec::as_slice)).collect();
+    let ds_r = col_sheet("os-r3", &named_r);
+    let r_ratio = run_kind_sel(
+        &ds_r,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleRatioT { hypothetical: h_r },
+            multiplicity: MultiplicitySpec::holm_default(),
+            ..TwoGroupSpec::default()
+        }),
+        vec![0, 1, 2],
+    )
+    .unwrap();
+    let mut actual_r: Vec<(String, curvebook_testkit::oracle::ActualValue)> = Vec::new();
+    for i in 0..3 {
+        actual_r.push((format!("t_{i}"), scalar_ds(&r_ratio, "t", Some(i)).into()));
+        actual_r.push((format!("raw_p_{i}"), scalar_ds(&r_ratio, "PValue", Some(i)).into()));
+        actual_r.push((format!("holm_p_{i}"), scalar_ds(&r_ratio, "AdjustedPValue", Some(i)).into()));
+    }
+    let refs_r: Vec<(&str, curvebook_testkit::oracle::ActualValue)> = actual_r.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    cf.assert_case("one_sample_ratio_t_3col_holm", &refs_r);
+
+    // 3. 3-column OneSampleWilcoxon with Holm-Bonferroni.
+    let c_w = cf.case("one_sample_wilcoxon_3col_holm").unwrap();
+    let h_w = c_w.input_f64(&cf.file, "hypothetical").unwrap();
+    let cols_w = c_w.input_f64_matrix(&cf.file, "columns").unwrap();
+    let named_w: Vec<(&str, &[f64])> = ["W0", "W1", "W2"].into_iter().zip(cols_w.iter().map(Vec::as_slice)).collect();
+    let ds_w = col_sheet("os-w3", &named_w);
+    let r_wilc = run_kind_sel(
+        &ds_w,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleWilcoxon { hypothetical: h_w },
+            multiplicity: MultiplicitySpec::holm_default(),
+            ..TwoGroupSpec::default()
+        }),
+        vec![0, 1, 2],
+    )
+    .unwrap();
+    let mut actual_w: Vec<(String, curvebook_testkit::oracle::ActualValue)> = Vec::new();
+    for i in 0..3 {
+        actual_w.push((format!("raw_p_{i}"), scalar_ds(&r_wilc, "PValue", Some(i)).into()));
+        actual_w.push((format!("holm_p_{i}"), scalar_ds(&r_wilc, "AdjustedPValue", Some(i)).into()));
+    }
+    let refs_w: Vec<(&str, curvebook_testkit::oracle::ActualValue)> = actual_w.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    cf.assert_case("one_sample_wilcoxon_3col_holm", &refs_w);
+
+    // 4. Single-column one-sample stays unadjusted without multiplicity row/scalars; ANOVA-only Tukey rejected.
+    let r_single = run_kind_sel(
+        &ds_t,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleT { hypothetical: h0 },
+            multiplicity: MultiplicitySpec::holm_default(),
+            ..TwoGroupSpec::default()
+        }),
+        vec![0],
+    )
+    .unwrap();
+    assert!(r_single.lookup_scalar("MultiplicityFamilySize", None).is_none());
+    assert!(tab_by_id(&r_single, "one-sample-t").row_labels.iter().all(|l| l != "Adjusted P"));
+    assert!(matches!(
+        run_kind_sel(
+            &ds_t,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::OneSampleT { hypothetical: h0 },
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..TwoGroupSpec::default()
+            }),
+            sel4
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
+}
+
+#[test]
+fn factorial_anova_opt_in_single_family_holm_simple_effects() {
+    // 2 rows (Dose: Low, High) x 3 cols (Drug: Vehicle, A, B), n=4 per cell.
+    let ds = grouped_sheet_fill("fac-holm", 3, 2, 4, |c, r, s| {
+        let mean = 10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + (r * c) as f64 * 2.5;
+        Some(mean + ((s as f64) - 1.5) * 0.6)
+    });
+
+    // 1. Default 2-way ANOVA stays opt-in (MultiplicityMethod::None) with no post-hoc tab.
+    let res_opt_in = run_kind(&ds, AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+    assert!(res_opt_in.tabs.iter().all(|t| t.kind != ResultTabKind::MultipleComparisons));
+
+    // 2. Enabling simple-effects Holm on factor 1 (3 cols x 2 row slices = 6 pairs) uses one family of m = 6.
+    let mut spec_all = FactorialAnovaSpec::default();
+    spec_all.enable_simple_effects_holm(1);
+    assert_eq!(spec_all.multiplicity.method, MultiplicityMethod::HolmBonferroni);
+    assert_eq!(spec_all.comparison_family_mode, FactorialComparisonFamilyMode::TwoFactorFamilies);
+    assert_eq!(spec_all.control_factor, Some(1));
+    let res_all = run_kind(&ds, AnalysisKind::FactorialAnova(spec_all)).unwrap();
+    assert_eq!(res_all.pairwise_comparisons.len(), 6, "2 row slices * C(3,2) = 6 pairs in one family");
+    assert!(res_all.tabs.iter().any(|t| t.kind == ResultTabKind::MultipleComparisons));
+
+    // Compare against unadjusted Fisher LSD on the exact same factor-1 family + Holm-Bonferroni adjustment.
+    let mut spec_lsd = FactorialAnovaSpec::default();
+    spec_lsd.enable_simple_effects_holm(1);
+    spec_lsd.multiplicity.method = MultiplicityMethod::FisherLsd;
+    let res_lsd = run_kind(&ds, AnalysisKind::FactorialAnova(spec_lsd)).unwrap();
+    assert_eq!(res_lsd.pairwise_comparisons.len(), 6);
+    let raw_ps: Vec<f64> = res_lsd.pairwise_comparisons.iter().map(|p| p.raw_p_or_q).collect();
+    let (expected_holm, _) = curvebook_stats::multiplicity::adjust_p_values(&raw_ps, MultiplicityProcedure::HolmBonferroni, 0.05);
+    for (got, exp) in res_all.pairwise_comparisons.iter().zip(expected_holm.iter()) {
+        assert_approx_eq(got.raw_p_or_q, *exp, 1e-12, 1e-11, "factorial single-family Holm vs Fisher LSD");
+    }
+
+    // 3. Control-vs-all and selected-pairs on factor 1 preserve single-family Holm sizing (m=4 and m=2).
+    let mut spec_ctrl = FactorialAnovaSpec::default();
+    spec_ctrl.enable_simple_effects_holm(1);
+    spec_ctrl.multiplicity.control_column = Some(0);
+    let res_ctrl = run_kind(&ds, AnalysisKind::FactorialAnova(spec_ctrl)).unwrap();
+    assert_eq!(res_ctrl.pairwise_comparisons.len(), 4, "2 row slices * 2 non-control cols = 4 pairs");
+
+    let mut spec_sel = FactorialAnovaSpec::default();
+    spec_sel.enable_simple_effects_holm(1);
+    spec_sel.multiplicity.selected_pairs = Some(vec![(0, 2)]);
+    let res_sel = run_kind(&ds, AnalysisKind::FactorialAnova(spec_sel)).unwrap();
+    assert_eq!(res_sel.pairwise_comparisons.len(), 2, "2 row slices * 1 selected pair = 2 pairs");
+
+    // 4. Targeting factor 0 (2 rows across 3 col slices = 3 pairs) also scopes cleanly.
+    let mut spec_rows = FactorialAnovaSpec::default();
+    spec_rows.enable_simple_effects_holm(0);
+    let res_rows = run_kind(&ds, AnalysisKind::FactorialAnova(spec_rows)).unwrap();
+    assert_eq!(res_rows.pairwise_comparisons.len(), 3, "3 col slices * C(2,2) = 3 pairs");
 }

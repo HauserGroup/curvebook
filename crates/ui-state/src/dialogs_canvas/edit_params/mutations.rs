@@ -13,6 +13,7 @@ use super::submethod_memory::draft_forces_reml_mode;
 
 fn multiplicity_mut(kind: &mut AnalysisKind) -> Option<&mut curvebook_doc::MultiplicitySpec> {
     match kind {
+        AnalysisKind::TwoGroupComparison(t) if t.method.is_one_sample() => Some(&mut t.multiplicity),
         AnalysisKind::OneWayAnova(a) => Some(&mut a.multiplicity),
         AnalysisKind::Ancova(a) => Some(&mut a.multiplicity),
         AnalysisKind::FactorialAnova(f) => Some(&mut f.multiplicity),
@@ -186,34 +187,69 @@ impl EditAnalysisParametersState {
         self.compare_against_control = enabled;
         let ctrl = self.control_column;
         let mut handled = false;
-        self.update_draft_kind(|updated| {
-            let AnalysisKind::OneWayAnova(a) = updated else {
-                return false;
-            };
-            let prev_threshold = a.multiplicity.threshold;
-            let prev_ci = a.multiplicity.report_confidence_intervals;
-            if enabled {
-                let reml_active = a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry;
-                a.multiplicity = a.method.default_vs_control_multiplicity(ctrl);
-                if reml_active && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(a.multiplicity.method) {
-                    a.multiplicity.method = MultiplicityMethod::Bonferroni;
-                    a.multiplicity.control_column = Some(ctrl);
-                }
-                a.multiplicity.threshold = prev_threshold;
-                a.multiplicity.report_confidence_intervals = prev_ci;
-            } else {
-                a.multiplicity.control_column = None;
-                a.multiplicity.selected_pairs = None;
-                let reml_active = a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry;
-                let next_method = a.method.default_all_pairs_multiplicity();
-                a.multiplicity.method = if reml_active && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(next_method) {
-                    MultiplicityMethod::Bonferroni
+        self.update_draft_kind(|updated| match updated {
+            AnalysisKind::OneWayAnova(a) => {
+                let prev_threshold = a.multiplicity.threshold;
+                let prev_ci = a.multiplicity.report_confidence_intervals;
+                if enabled {
+                    let reml_active = a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry;
+                    a.multiplicity = a.method.default_vs_control_multiplicity(ctrl);
+                    if reml_active && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(a.multiplicity.method) {
+                        a.multiplicity.method = MultiplicityMethod::Bonferroni;
+                        a.multiplicity.control_column = Some(ctrl);
+                    }
+                    a.multiplicity.threshold = prev_threshold;
+                    a.multiplicity.report_confidence_intervals = prev_ci;
                 } else {
-                    next_method
-                };
+                    a.multiplicity.control_column = None;
+                    a.multiplicity.selected_pairs = None;
+                    let reml_active = a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry;
+                    let next_method = a.method.default_all_pairs_multiplicity();
+                    a.multiplicity.method = if reml_active && !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(next_method) {
+                        MultiplicityMethod::Bonferroni
+                    } else {
+                        next_method
+                    };
+                }
+                handled = true;
+                true
             }
-            handled = true;
-            true
+            AnalysisKind::FactorialAnova(f) => {
+                if enabled {
+                    let was_none = f.multiplicity.method == MultiplicityMethod::None;
+                    if was_none || !curvebook_doc::MultiplicitySpec::supports_control_column(f.multiplicity.method) {
+                        f.multiplicity.method = MultiplicityMethod::HolmBonferroni;
+                    }
+                    if matches!(f.multiplicity.method, MultiplicityMethod::Dunnett { .. }) {
+                        f.multiplicity.method = MultiplicityMethod::Dunnett { control_column: ctrl };
+                        f.multiplicity.control_column = None;
+                    } else {
+                        f.multiplicity.control_column = Some(ctrl);
+                    }
+                    f.multiplicity.selected_pairs = None;
+                    if was_none
+                        || !matches!(
+                            f.comparison_family_mode,
+                            curvebook_doc::FactorialComparisonFamilyMode::Standard
+                                | curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies
+                                | curvebook_doc::FactorialComparisonFamilyMode::PerSliceFamilies
+                        )
+                    {
+                        f.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
+                    }
+                    if f.control_factor.is_none() {
+                        f.control_factor = Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 });
+                    }
+                } else {
+                    f.multiplicity.control_column = None;
+                    if matches!(f.multiplicity.method, MultiplicityMethod::Dunnett { .. }) {
+                        f.multiplicity.method = MultiplicityMethod::HolmBonferroni;
+                    }
+                }
+                handled = true;
+                true
+            }
+            _ => false,
         });
         if handled {
             self.sync_rule_flags_from_kind();
@@ -276,6 +312,25 @@ impl EditAnalysisParametersState {
         let mut prev_method_to_save = None;
         let restored_method = if enabled { None } else { self.saved_non_selected_pairs_posthoc.take() };
         self.update_draft_kind(|updated| {
+            let is_factorial = matches!(updated, AnalysisKind::FactorialAnova(_));
+            if let AnalysisKind::FactorialAnova(f) = updated
+                && enabled
+            {
+                let was_none = f.multiplicity.method == MultiplicityMethod::None;
+                if was_none
+                    || !matches!(
+                        f.comparison_family_mode,
+                        curvebook_doc::FactorialComparisonFamilyMode::Standard
+                            | curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies
+                            | curvebook_doc::FactorialComparisonFamilyMode::PerSliceFamilies
+                    )
+                {
+                    f.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
+                }
+                if f.control_factor.is_none() {
+                    f.control_factor = Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 });
+                }
+            }
             let Some(mult) = multiplicity_mut(updated) else {
                 return false;
             };
@@ -285,7 +340,13 @@ impl EditAnalysisParametersState {
                 }
                 mult.control_column = None;
                 if !curvebook_doc::MultiplicitySpec::supports_selected_pairs(mult.method) {
-                    mult.method = if assume_gaussian { MultiplicityMethod::Sidak } else { MultiplicityMethod::DunnRankSum };
+                    mult.method = if is_factorial {
+                        MultiplicityMethod::HolmBonferroni
+                    } else if assume_gaussian {
+                        MultiplicityMethod::Sidak
+                    } else {
+                        MultiplicityMethod::DunnRankSum
+                    };
                 }
                 if mult.selected_pairs.as_ref().is_none_or(Vec::is_empty) {
                     mult.selected_pairs = Some(vec![default_pair]);

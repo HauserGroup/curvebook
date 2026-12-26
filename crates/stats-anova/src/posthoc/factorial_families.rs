@@ -6,8 +6,8 @@ use curvebook_math::{ConfidenceLevel, SafeClamp};
 use super::families::{
     ContrastFamilyEval, CriticalValueMemo, PairwiseTabOpts, SimpleEffectsSpec, collect_factor_pairs, compare_contrast_family_with_memo,
     compare_independent_contrast_family, compare_independent_contrast_family_with_memo, eval_scheffe_contrast_entries, eval_tukey_contrast_entries,
-    is_contrast_count_multiplicity_method, is_unequal_variance_method, push_pairwise_outputs_with_footnote, push_pairwise_outputs_with_opts,
-    run_simple_effects_for_pair, validate_dunnett_ctrl,
+    is_contrast_count_multiplicity_method, is_unequal_variance_method, push_pairwise_outputs_with_effective_method,
+    push_pairwise_outputs_with_footnote, push_pairwise_outputs_with_opts, validate_dunnett_ctrl,
 };
 use super::{ContrastEstimate, FactorialPostHocContext, NamedSliceContrast, enumerate_cartesian};
 use crate::factorial::FactorialObservations;
@@ -93,6 +93,7 @@ pub(crate) fn maybe_emit_simple_effects_interaction_note(
 }
 
 enum FactorialFamilyTarget {
+    AllPairs { factor: usize },
     Control { factor: usize, control: usize },
     SelectedPairs { factor: usize, pairs: Vec<(usize, usize)> },
 }
@@ -100,12 +101,25 @@ enum FactorialFamilyTarget {
 impl FactorialFamilyTarget {
     const fn factor(&self) -> usize {
         match self {
-            Self::Control { factor, .. } | Self::SelectedPairs { factor, .. } => *factor,
+            Self::AllPairs { factor } | Self::Control { factor, .. } | Self::SelectedPairs { factor, .. } => *factor,
         }
+    }
+
+    const fn is_subset_target(&self) -> bool {
+        matches!(self, Self::Control { .. } | Self::SelectedPairs { .. })
     }
 
     fn pair_indices(&self, k_var: usize) -> Vec<(usize, usize)> {
         match self {
+            Self::AllPairs { .. } => {
+                let mut pairs = Vec::with_capacity(k_var.saturating_mul(k_var.saturating_sub(1)) / 2);
+                for a in 0..k_var {
+                    for b in (a + 1)..k_var {
+                        pairs.push((a, b));
+                    }
+                }
+                pairs
+            }
             Self::Control { control, .. } => (0..k_var).filter(|&tr| tr != *control).map(|tr| (tr, *control)).collect(),
             Self::SelectedPairs { pairs, .. } => pairs.clone(),
         }
@@ -118,7 +132,18 @@ fn resolve_factorial_family_target(
     control_factor: Option<usize>,
 ) -> Result<Option<FactorialFamilyTarget>, StatsError> {
     match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult_spec)? {
-        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => Ok(None),
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => match control_factor {
+            Some(f) => {
+                let Some(levels) = obs.factor_levels.get(f) else {
+                    return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                };
+                if levels.len() < 2 {
+                    return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                }
+                Ok(Some(FactorialFamilyTarget::AllPairs { factor: f }))
+            }
+            None => Ok(None),
+        },
         curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {
             let target_f = match control_factor {
                 Some(f) => {
@@ -750,6 +775,10 @@ fn run_factor_slice_families(
         let n_slices = eval.slice_meta.n_slices;
         let f_name = obs.factor_names.get(target_f).map_or("Factor", String::as_str);
         let note = match (per_slice, target) {
+            (false, FactorialFamilyTarget::AllPairs { .. }) => format!(
+                "Multiplicity adjusted across the single family of {} all-pairwise simple-effect comparisons varying {f_name}.",
+                eval.details.len()
+            ),
             (false, FactorialFamilyTarget::Control { control, .. }) => {
                 let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
                 format!(
@@ -762,6 +791,9 @@ fn run_factor_slice_families(
                 eval.details.len(),
                 pairs.len()
             ),
+            (true, FactorialFamilyTarget::AllPairs { .. }) => {
+                format!("Each slice of {} levels of {f_name} is adjusted independently as its own comparison family ({n_slices} slices).", k_var)
+            }
             (true, FactorialFamilyTarget::Control { control, .. }) => {
                 let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
                 format!(
@@ -922,7 +954,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             Ok(())
         }
         FactorialComparisonFamilyMode::CellsDifferingByOneFactor => {
-            if family_target.is_some() {
+            if family_target.as_ref().is_some_and(FactorialFamilyTarget::is_subset_target) {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
                 });
@@ -930,7 +962,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             run_one_factor_diff_posthoc(out, obs, post_hoc, mult_spec, swap_direction, p_fmt, confidence)
         }
         FactorialComparisonFamilyMode::SingleGrandFamily => {
-            if family_target.is_some() {
+            if family_target.as_ref().is_some_and(FactorialFamilyTarget::is_subset_target) {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
                 });
@@ -954,7 +986,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             p_fmt,
         ),
         FactorialComparisonFamilyMode::PreselectedPairs => {
-            if family_target.is_some() {
+            if family_target.as_ref().is_some_and(FactorialFamilyTarget::is_subset_target) {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
                 });
@@ -1047,6 +1079,9 @@ fn run_factorial_multiplicity_standard(
             && obs.factor_levels.len() >= 2
         {
             match target {
+                FactorialFamilyTarget::AllPairs { .. } => {
+                    notes.push(format!("All-pairwise comparisons target {f_name}."));
+                }
                 FactorialFamilyTarget::Control { control, .. } => {
                     let ctrl_lbl = levels.get(*control).map_or("control", String::as_str);
                     let label = if matches!(mult_spec.method, MultiplicityMethod::Dunnett { .. }) {
@@ -1113,5 +1148,171 @@ fn run_factorial_multiplicity_standard(
         }
     }
 
+    Ok(())
+}
+
+fn run_simple_effects_for_pair(
+    out: &mut ResultSheet,
+    obs: &FactorialObservations,
+    post_hoc: &FactorialPostHocContext,
+    cfg: &SimpleEffectsSpec<'_>,
+    next_group_id: &mut usize,
+    crit_memo: &mut CriticalValueMemo,
+) -> Result<(), StatsError> {
+    let cond_levels = &obs.factor_levels[cfg.cond_factor];
+    let target_levels = &obs.factor_levels[cfg.target_factor];
+    let k_t = target_levels.len();
+    if k_t < 2 {
+        return Ok(());
+    }
+    validate_dunnett_ctrl(cfg.mult_spec, k_t)?;
+    let unequal = is_unequal_variance_method(cfg.mult_spec.method);
+    let ci_alpha = cfg.confidence.alpha();
+
+    if k_t == 2 {
+        let (idx_a, idx_b) = if let Some(pairs) = cfg.mult_spec.selected_pairs.as_deref()
+            && let Some(&(a, b)) = pairs.first()
+        {
+            (a, b)
+        } else {
+            match cfg.mult_spec.effective_control_column() {
+                Some(0) => (1, 0),
+                _ => (0, 1),
+            }
+        };
+        struct TwoLvlItem {
+            id_a: usize,
+            id_b: usize,
+            lbl_a: String,
+            lbl_b: String,
+            est: ContrastEstimate,
+        }
+        let mut items = Vec::with_capacity(cond_levels.len());
+        for (c_idx, cond_label) in cond_levels.iter().enumerate() {
+            if let Some(est) = post_hoc.eval_simple_pair(cfg.cond_factor, c_idx, cfg.target_factor, idx_a, idx_b, unequal)? {
+                let id_a = *next_group_id;
+                let id_b = *next_group_id + 1;
+                *next_group_id += 2;
+                items.push(TwoLvlItem {
+                    id_a,
+                    id_b,
+                    lbl_a: format!("{cond_label} | {}", target_levels[idx_a]),
+                    lbl_b: format!("{cond_label} | {}", target_levels[idx_b]),
+                    est,
+                });
+            }
+        }
+        let slice_refs: Vec<NamedSliceContrast<'_>> = items
+            .iter()
+            .map(|it| NamedSliceContrast {
+                id_a: it.id_a,
+                id_b: it.id_b,
+                label_a: it.lbl_a.as_str(),
+                label_b: it.lbl_b.as_str(),
+                diff: it.est.diff,
+                se: it.est.se,
+                df: it.est.df,
+            })
+            .collect();
+        let scheffe_replaced_with_sidak = cfg.mult_spec.method == MultiplicityMethod::Scheffe;
+        let eff_proc = if scheffe_replaced_with_sidak { MultiplicityProcedure::Sidak } else { MultiplicityProcedure::from(cfg.mult_spec.method) };
+        let sig_alpha = cfg.mult_spec.effective_significance_alpha(ci_alpha);
+        let combined = compare_independent_contrast_family_with_memo(
+            &slice_refs,
+            eff_proc,
+            sig_alpha,
+            ci_alpha,
+            cfg.mult_spec.report_confidence_intervals,
+            crit_memo,
+        )?;
+        let note = if scheffe_replaced_with_sidak {
+            Some(format!(
+                "Scheffe correction was replaced with Sidak for 2-level simple effects (1 df per slice), adjusted across all {} simple-effect comparisons.",
+                combined.len()
+            ))
+        } else if combined.len() >= 2 && !matches!(cfg.mult_spec.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
+            Some(format!("Multiplicity adjusted across all {} simple-effect comparisons.", combined.len()))
+        } else {
+            None
+        };
+        let method_override = scheffe_replaced_with_sidak.then_some(MultiplicityMethod::Sidak);
+        push_pairwise_outputs_with_effective_method(out, &combined, (cfg.tab_id, cfg.title), cfg.p_fmt, cfg.confidence, method_override, note);
+        return Ok(());
+    }
+
+    let mut slice_groups = Vec::with_capacity(cond_levels.len());
+    for (c_idx, cond_label) in cond_levels.iter().enumerate() {
+        let base_id = *next_group_id;
+        *next_group_id += k_t;
+        let slice_levels: Vec<(usize, String)> =
+            target_levels.iter().enumerate().map(|(i, l)| (base_id + i, format!("{cond_label} | {l}"))).collect();
+        let pairs =
+            collect_factor_pairs(k_t, cfg.mult_spec, |i, j| post_hoc.eval_simple_pair(cfg.cond_factor, c_idx, cfg.target_factor, i, j, unequal))?;
+        if !pairs.is_empty() {
+            slice_groups.push((slice_levels, pairs));
+        }
+    }
+    if slice_groups.is_empty() {
+        return Ok(());
+    }
+
+    let n_slices = slice_groups.len();
+    let mut dunnett_fallback_note: Option<String> = None;
+    let combined = if is_contrast_count_multiplicity_method(cfg.mult_spec.method) {
+        let mut flat_refs = Vec::new();
+        for (slice_levels, pairs) in &slice_groups {
+            for &(i, j, ref est) in pairs {
+                flat_refs.push(NamedSliceContrast {
+                    id_a: slice_levels[i].0,
+                    id_b: slice_levels[j].0,
+                    label_a: slice_levels[i].1.as_str(),
+                    label_b: slice_levels[j].1.as_str(),
+                    diff: est.diff,
+                    se: est.se,
+                    df: est.df,
+                });
+            }
+        }
+        let sig_alpha = cfg.mult_spec.effective_significance_alpha(ci_alpha);
+        compare_independent_contrast_family_with_memo(
+            &flat_refs,
+            cfg.mult_spec.method.into(),
+            sig_alpha,
+            ci_alpha,
+            cfg.mult_spec.report_confidence_intervals,
+            crit_memo,
+        )?
+    } else {
+        let level_means: Vec<Option<f64>> = vec![None; k_t];
+        let mut all_details = Vec::new();
+        for (slice_levels, pairs) in slice_groups {
+            let (details, note_opt) = compare_contrast_family_with_memo(
+                ContrastFamilyEval {
+                    levels: &slice_levels,
+                    level_means: &level_means,
+                    mult_spec: cfg.mult_spec,
+                    confidence: cfg.confidence,
+                    n_slices,
+                    pairs,
+                },
+                crit_memo,
+            )?;
+            if dunnett_fallback_note.is_none() {
+                dunnett_fallback_note = note_opt;
+            }
+            all_details.extend(details);
+        }
+        all_details
+    };
+
+    let mut notes = Vec::new();
+    if combined.len() >= 2 && !matches!(cfg.mult_spec.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
+        notes.push(format!("Multiplicity adjusted across all {} simple-effect comparisons.", combined.len()));
+    }
+    if let Some(dn) = dunnett_fallback_note {
+        notes.push(dn);
+    }
+    let merged_note = if notes.is_empty() { None } else { Some(notes.join(" ")) };
+    push_pairwise_outputs_with_footnote(out, &combined, cfg.tab_id, cfg.title, cfg.p_fmt, cfg.confidence, merged_note);
     Ok(())
 }

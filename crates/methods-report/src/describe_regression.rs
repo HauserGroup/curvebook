@@ -88,7 +88,7 @@ pub(super) fn describe_spline_lowess(s: &SplineLowessSpec) -> Vec<ReportBlock> {
     vec![ReportBlock::Paragraph(vec![plain(format!("{method_text} {}", extras.join(" ")))])]
 }
 
-pub(super) fn describe_area_under_curve(s: &AreaUnderCurveSpec) -> Vec<ReportBlock> {
+pub(super) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let baseline_text = match s.baseline {
         AucBaseline::Fixed { value } => format!("a fixed horizontal reference baseline at Y = {}", format_exact_float(value)),
         AucBaseline::FirstPoint => String::from(
@@ -111,14 +111,35 @@ pub(super) fn describe_area_under_curve(s: &AreaUnderCurveSpec) -> Vec<ReportBlo
         ),
         (None, None) => String::from("the full observed finite X span of each series"),
     };
-    let se_text = if s.independent_time_points {
-        String::from(
-            "Because independent time-point cohorts/subjects were declared, analytical Bailer (1988) standard errors of signed net AUC (NetAreaSe) were computed from exact linear-functional knot weights whenever every contributing knot carried a finite point SE (n >= 2).",
-        )
-    } else {
-        String::from(
-            "Bailer (1988) net-area standard errors were omitted (independent_time_points = false), because longitudinal/repeated-measures time points violate the independence assumption and omitting within-subject/well covariance can bias SE in either direction.",
-        )
+    let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
+    let mode_text = match s.effective_replicate_mode() {
+        curvebook_doc::AucReplicateMode::IndependentCohortsBailer => String::from(
+            "Replicate time-point means were integrated across rows; because independent time-point cohorts/subjects were declared, analytical Bailer (1988) standard errors of signed net AUC (NetAreaSe) were computed from exact linear-functional knot weights whenever every contributing knot carried a finite point SE (n >= 2).",
+        ),
+        curvebook_doc::AucReplicateMode::RowMeanOnly => String::from(
+            "Replicate time-point means were integrated across rows without a Bailer (1988) net-area standard error (row-mean-only mode), because longitudinal/repeated-measures time points violate the independent-cohort assumption.",
+        ),
+        curvebook_doc::AucReplicateMode::PerSubject => {
+            let mut extra = String::new();
+            if res.is_computed_readable() {
+                let omitted_total: usize = res.scalars.iter().filter(|sc| sc.key == "OmittedSubjects").map(|sc| sc.value.round() as usize).sum();
+                let bridged_total: usize =
+                    res.scalars.iter().filter(|sc| sc.key == "BridgedMissingTimepoints").map(|sc| sc.value.round() as usize).sum();
+                if omitted_total > 0 {
+                    extra.push_str(&format!(
+                        " Across the analyzed datasets, {omitted_total} subject(s) missing the integration endpoints were excluded from the comparable summaries."
+                    ));
+                }
+                if bridged_total > 0 {
+                    extra.push_str(&format!(
+                        " A total of {bridged_total} interior missing timepoint(s) were linearly bridged between adjacent active observations."
+                    ));
+                }
+            }
+            format!(
+                "Each replicate subcolumn was integrated independently as an individual longitudinal subject trajectory (Matthews et al., 1990), summarizing each dataset by subject count, mean net AUC, between-subject SD, SEM, and exact Student-t {conf_pct}% confidence interval while linearly bridging interior missing timepoints and excluding subjects missing the integration endpoints.{extra}"
+            )
+        }
     };
     let mut peak_filters = Vec::new();
     if s.min_peak_height > 0.0 {
@@ -127,13 +148,15 @@ pub(super) fn describe_area_under_curve(s: &AreaUnderCurveSpec) -> Vec<ReportBlo
     if s.min_area_fraction > 0.0 {
         peak_filters.push(format!("minimum positive area fraction >= {}", format_exact_float(s.min_area_fraction)));
     }
-    let peak_text = if peak_filters.is_empty() {
+    let peak_text = if s.effective_replicate_mode() == curvebook_doc::AucReplicateMode::PerSubject {
+        String::from("Per-subject net AUCs were emitted as an analyzable Column output for downstream group comparisons.")
+    } else if peak_filters.is_empty() {
         String::from("All baseline-crossing peaks within the effective integration window were retained.")
     } else {
         format!("Peaks within the effective integration window were filtered by {}.", peak_filters.join(" and "))
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Area under the curve (AUC) was computed by the linear trapezoidal rule (Yeh & Kwan 1978) over {window_text}, using {baseline_text} and linear bridging across interior missing or excluded observations. {se_text} {peak_text}"
+        "Area under the curve (AUC) was computed by the linear trapezoidal rule (Yeh & Kwan 1978) over {window_text}, using {baseline_text} and linear bridging across interior missing or excluded observations. {mode_text} {peak_text}"
     ))])]
 }
 

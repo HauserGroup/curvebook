@@ -324,11 +324,11 @@ pub struct FactorialAnovaSpec {
     pub compute_effect_sizes: bool,
     /// Post-hoc cell/simple-effect/main-effect multiple-comparisons configuration.
     pub multiplicity: MultiplicitySpec,
-    /// Optional zero-based factor axis targeted by a one-dimensional control-versus-all
-    /// (`MultiplicitySpec::control_column`) or selected-pairs (`MultiplicitySpec::selected_pairs`)
-    /// post-hoc comparison (`Some(0)` = row factor, `Some(1)` = column factor on a two-way
-    /// `GroupedTable`). When `None`, legacy Dunnett/planned-pairs factor resolution selects the
-    /// first factor whose level count contains the requested indices.
+    /// Optional zero-based factor axis targeted by post-hoc simple-effects, control-versus-all
+    /// (`MultiplicitySpec::control_column`), or selected-pairs (`MultiplicitySpec::selected_pairs`)
+    /// comparisons (`Some(0)` = row factor, `Some(1)` = column factor on a two-way `GroupedTable`).
+    /// When `None`, all-pairs modes evaluate all factors and legacy Dunnett/planned-pairs factor
+    /// resolution selects the first factor whose level count contains the requested indices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_factor: Option<usize>,
     /// Sphericity epsilon adjustment (`None`, `GreenhouseGeisser`, or `HuynhFeldt`) applied to RM factorial *F*-tests.
@@ -540,6 +540,20 @@ impl FactorialAnovaSpec {
         } else if is_new_analysis && !was_rm && self.sphericity_correction == RmSphericityCorrection::None {
             self.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
         }
+    }
+
+    /// Enable opt-in post-hoc simple-effect comparisons on `target_factor` using CurveBook's
+    /// single-family Holm–Bonferroni default (`SP8.4`).
+    ///
+    /// Uses [`FactorialComparisonFamilyMode::TwoFactorFamilies`] (single family across the chosen
+    /// factor's simple effects, without forcing `CellsDifferingByOneFactor`) so all-pairs,
+    /// control-vs-all, and selected-pairs comparisons work uniformly across the targeted factor.
+    pub fn enable_simple_effects_holm(&mut self, target_factor: usize) {
+        self.control_factor = Some(target_factor);
+        self.comparison_family_mode = FactorialComparisonFamilyMode::TwoFactorFamilies;
+        self.multiplicity.method = MultiplicityMethod::HolmBonferroni;
+        self.multiplicity.control_column = None;
+        self.multiplicity.selected_pairs = None;
     }
 }
 

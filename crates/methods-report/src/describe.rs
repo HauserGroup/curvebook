@@ -57,7 +57,7 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::LinearRegression(s) => describe_linear_regression(s, res),
         AnalysisKind::NonlinearRegression(s) => describe_nonlinear_regression(s, res),
         AnalysisKind::FitSplineLowess(s) => describe_spline_lowess(s),
-        AnalysisKind::AreaUnderCurve(s) => describe_area_under_curve(s),
+        AnalysisKind::AreaUnderCurve(s) => describe_area_under_curve(s, res),
         AnalysisKind::DescriptiveStats(s) => describe_descriptive(s, res, source_ds),
         AnalysisKind::OutlierDetection(s) => describe_outlier_detection(s),
         AnalysisKind::Transform(s) => describe_transform(s, source_ds),

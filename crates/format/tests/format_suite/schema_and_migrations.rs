@@ -134,6 +134,7 @@ fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
         x_min: Some(0.0),
         x_max: Some(60.0),
         independent_time_points: false,
+        replicate_mode: None,
         min_peak_height: 0.25,
         min_area_fraction: 0.05,
     };

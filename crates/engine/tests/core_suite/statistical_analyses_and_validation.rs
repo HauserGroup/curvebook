@@ -1420,8 +1420,7 @@ fn cb058_mv_two_group_defaults_and_explicit_count_validation() {
     assert_bad_inputs(
         &mut session,
         &[
-            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "one_sample_t", "selected_data_sets": [0, 1] })),
-            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "one_sample_t", "selected_data_sets": [0, 1], "allow_failed": true })),
+            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0] })),
             ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0, 1, 2] })),
             ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0, 1, 2], "allow_failed": true })),
         ],

@@ -362,6 +362,23 @@ pub(in super::super) fn dunnett_control_options(doc: &ProjectDocument, spec: &cu
             let options = selected.iter().filter_map(|&c| xy.data_sets.get(c)).map(|d| d.title.clone()).enumerate().collect();
             return (String::from("Dunnett Control Group Column"), options);
         }
+        (AnalysisKind::FactorialAnova(fac), Some(TableArchetype::Grouped(g))) if !fac.three_way && fac.control_factor == Some(0) => {
+            let levels: Vec<(usize, String)> = (0..g.row_count())
+                .map(|r| {
+                    let lbl = g
+                        .row_titles
+                        .get(r)
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(|| format!("Row {}", r + 1), str::to_owned);
+                    (r, lbl)
+                })
+                .collect();
+            if !levels.is_empty() {
+                return (String::from("Control Level (Row factor)"), levels);
+            }
+        }
         _ => {}
     }
     let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
@@ -408,6 +425,9 @@ pub(super) fn render_stat_multiplicity_tab(
     };
     let locale = tokens.locale;
     let m = tokens.metrics;
+    if matches!(spec.kind, AnalysisKind::FactorialAnova(_)) {
+        super::super::factorial_question::render_factorial_posthoc_question_controls(ui, app.document(), spec, tokens, meta, intents);
+    }
     let gate = |method: MultiplicityMethod| {
         if is_row_t
             && matches!(
@@ -506,7 +526,14 @@ pub(super) fn render_stat_multiplicity_tab(
         }
     });
 
-    if let MultiplicityMethod::Dunnett { control_column } = cur
+    let active_ctrl_col = match &spec.kind {
+        AnalysisKind::Ancova(a) => a.multiplicity.effective_control_column(),
+        AnalysisKind::FactorialAnova(f) => f.multiplicity.effective_control_column(),
+        AnalysisKind::NestedComparison(n) => n.multiplicity.effective_control_column(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.effective_control_column(),
+        _ => None,
+    };
+    if let Some(control_column) = active_ctrl_col
         && !ctrl_options.is_empty()
     {
         ui.add_space(m.space_lg);
@@ -539,16 +566,25 @@ pub(super) fn render_stat_multiplicity_tab(
                     .iter()
                     .map(|(ci, lbl)| SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), lbl.as_str(), *ci, control_column == *ci)),
             ) {
-                let updated = MultiplicityMethod::Dunnett { control_column: ci };
-                edit_analysis_draft(spec, intents, |kind| match kind {
-                    AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
-                    AnalysisKind::FactorialAnova(f) => {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::FactorialAnova(f) = kind {
                         f.control_factor = control_factor;
-                        f.multiplicity.method = updated;
                     }
-                    AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
-                    AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
-                    _ => {}
+                    let mult_opt = match kind {
+                        AnalysisKind::Ancova(a) => Some(&mut a.multiplicity),
+                        AnalysisKind::FactorialAnova(f) => Some(&mut f.multiplicity),
+                        AnalysisKind::NestedComparison(n) => Some(&mut n.multiplicity),
+                        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+                        _ => None,
+                    };
+                    if let Some(mult) = mult_opt {
+                        if let MultiplicityMethod::Dunnett { ref mut control_column } = mult.method {
+                            *control_column = ci;
+                            mult.control_column = None;
+                        } else {
+                            mult.control_column = Some(ci);
+                        }
+                    }
                 });
             }
         });

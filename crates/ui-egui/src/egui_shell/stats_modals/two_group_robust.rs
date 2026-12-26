@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, PairedTrimmedEstimand, SheetId, TwoGroupMethod, TwoGroupSpec};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, MultiplicityMethod, PairedTrimmedEstimand, SheetId, TwoGroupMethod, TwoGroupSpec};
 use egui::Id;
 
 use crate::UiApp;
@@ -15,6 +15,46 @@ use super::StatsModalsEguiState;
 
 /// Widget ID and error key for the Two-Group Yuen trimming percentage input.
 pub(super) const TWO_GROUP_TRIM_ERR_KEY: &str = "edit.tg.trim_percent";
+
+pub(super) fn alternative_selector_labels(
+    method: TwoGroupMethod,
+) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+    match method {
+        TwoGroupMethod::BrunnerMunzel => (
+            "edit.tg.bm_alt.two_sided",
+            "Two-sided (p \u{2260} 0.5)",
+            "edit.tg.bm_alt.greater",
+            "Greater (B > A)",
+            "edit.tg.bm_alt.less",
+            "Less (B < A)",
+        ),
+        TwoGroupMethod::OneSampleRatioT { .. } => (
+            "edit.tg.alt.two_sided",
+            "Two-sided (GM \u{2260} hyp.)",
+            "edit.tg.alt.greater",
+            "Greater (GM > hyp.)",
+            "edit.tg.alt.less",
+            "Less (GM < hyp.)",
+        ),
+        TwoGroupMethod::OneSampleT { .. } => (
+            "edit.tg.alt.two_sided",
+            "Two-sided (mean \u{2260} hyp.)",
+            "edit.tg.alt.greater",
+            "Greater (mean > hyp.)",
+            "edit.tg.alt.less",
+            "Less (mean < hyp.)",
+        ),
+        TwoGroupMethod::OneSampleWilcoxon { .. } => (
+            "edit.tg.alt.two_sided",
+            "Two-sided (median \u{2260} hyp.)",
+            "edit.tg.alt.greater",
+            "Greater (median > hyp.)",
+            "edit.tg.alt.less",
+            "Less (median < hyp.)",
+        ),
+        _ => ("edit.tg.alt.two_sided", "Two-sided (A \u{2260} B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
+    }
+}
 
 /// Context for rendering a localized per-tail trimming percentage input (`[0%, 50%)`).
 pub(in crate::egui_shell) struct TrimPercentFieldCtx<'a> {
@@ -140,5 +180,48 @@ pub(super) fn render_yuen_and_shift_controls(
         let note = tr(locale, "stats.trimmed.shift_note");
         let resp = form.ui.add(egui::Label::new(egui::RichText::new(note).small().color(form.tokens.text_muted)).wrap());
         form.record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new("edit.tg.shift_function.note", "label", note));
+    }
+}
+
+/// Render the multiplicity-adjustment selector for multi-column one-sample tests (`#3.1b`, `SP8.4`).
+pub(super) fn render_one_sample_multiplicity_controls(
+    form: &mut FormCtx<'_>,
+    spec: &AnalysisSpec,
+    t: &TwoGroupSpec,
+    selected_col_count: usize,
+    locale: &str,
+    intents: &mut PendingUiIntents,
+) {
+    if !t.method.is_one_sample() || selected_col_count < 2 {
+        return;
+    }
+    let m = form.tokens.metrics;
+    form.ui.add_space(m.space_xs);
+    form.section_title_with_tooltip(tr(locale, "two_group.multiplicity.section"), tr(locale, "two_group.multiplicity.tooltip"));
+    let summary = format!("{} (m = {selected_col_count})", tr(locale, "two_group.multiplicity.hint"));
+    form.ui.add(egui::Label::new(egui::RichText::new(summary).size(m.font_ui_small_pt).color(form.tokens.text_muted)).wrap());
+    let cur = t.multiplicity.method;
+    let items = [
+        ("holm_bonferroni", tr(locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
+        ("holm_sidak", "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k (step-down FWER)", MultiplicityMethod::HolmSidak),
+        ("bonferroni", "Bonferroni (FWER)", MultiplicityMethod::Bonferroni),
+        ("sidak", "\u{0160}\u{00ed}d\u{00e1}k (FWER)", MultiplicityMethod::Sidak),
+        ("hochberg", tr(locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
+        ("hommel", tr(locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
+        ("bh", "Benjamini\u{2013}Hochberg (FDR)", MultiplicityMethod::BenjaminiHochbergFdr),
+        ("by", "Benjamini\u{2013}Yekutieli (FDR)", MultiplicityMethod::BenjaminiYekutieliFdr),
+        ("bky", "Two-Stage BKY (adaptive FDR)", MultiplicityMethod::TwoStageBkyFdr),
+        ("none", "None (uncorrected)", MultiplicityMethod::None),
+    ]
+    .into_iter()
+    .map(|(slug, lbl, method)| RadioItem::new(format!("edit.tg.mult.{slug}"), lbl, method));
+    if let Some(method) = form.radio_grid(items, |&cand| cur == cand) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::TwoGroupComparison(tg) = kind {
+                tg.multiplicity.method = method;
+                tg.multiplicity.control_column = None;
+                tg.multiplicity.selected_pairs = None;
+            }
+        });
     }
 }

@@ -230,3 +230,141 @@ fn estimation_and_volcano_set_spec_and_20k_hybrid_svg_pdf_export() {
     let pdf = curvebook_pdf::render_pdf(&scene, &curvebook_pdf::PdfExportOptions::default()).expect("render 20k PDF");
     assert!(pdf.starts_with(b"%PDF-"), "PDF export must produce a valid PDF document");
 }
+
+#[test]
+fn one_sample_multiplicity_defaults_and_methods_report() {
+    use curvebook_doc::MultiplicityMethod;
+
+    let ds_col = col_sheet(
+        "col-os",
+        "Assay",
+        &[("A", &[12.4, 13.1, 11.8, 12.9, 13.5, 12.2]), ("B", &[10.8, 11.4, 10.2, 11.1, 10.6, 11.0]), ("C", &[10.1, 9.8, 10.4, 10.2, 9.9, 10.3])],
+    );
+    let mut s = session_with("One-Sample Multiplicity", vec![ds_col]);
+
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({ "sheet_id": "r-os-multi", "source_sheet_id": "col-os", "kind": "one_sample_t", "hypothetical": 10.0, "selected_data_sets": [0, 1, 2] }),
+    );
+    assert!(matches!(
+        &s.document().result_sheet(&SheetId::new("r-os-multi")).unwrap().analysis.kind,
+        AnalysisKind::TwoGroupComparison(tg) if tg.multiplicity.method == MultiplicityMethod::HolmBonferroni
+    ));
+    let rpt_os_multi = generate_methods_report(s.document(), &SheetId::new("r-os-multi"), ReportFormat::Markdown).unwrap();
+    assert!(rpt_os_multi.contains("Holm") && rpt_os_multi.contains('3'), "multi-col methods report:\n{rpt_os_multi}");
+
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({ "sheet_id": "r-os-single", "source_sheet_id": "col-os", "kind": "one_sample_t", "hypothetical": 10.0, "selected_data_sets": [0] }),
+    );
+    assert!(matches!(
+        &s.document().result_sheet(&SheetId::new("r-os-single")).unwrap().analysis.kind,
+        AnalysisKind::TwoGroupComparison(tg) if tg.multiplicity.method == MultiplicityMethod::None
+    ));
+    let rpt_os_single = generate_methods_report(s.document(), &SheetId::new("r-os-single"), ReportFormat::Markdown).unwrap();
+    assert!(!rpt_os_single.contains("Holm") && !rpt_os_single.contains("family size"), "single-col must omit multiplicity:\n{rpt_os_single}");
+
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({ "sheet_id": "r-os-bonf", "source_sheet_id": "col-os", "kind": "one_sample_t", "hypothetical": 10.0, "selected_data_sets": [0, 1, 2], "multiplicity": "bonferroni" }),
+    );
+    assert!(matches!(
+        &s.document().result_sheet(&SheetId::new("r-os-bonf")).unwrap().analysis.kind,
+        AnalysisKind::TwoGroupComparison(tg) if tg.multiplicity.method == MultiplicityMethod::Bonferroni
+    ));
+}
+
+#[test]
+fn per_subject_auc_to_downstream_welch_t_oracle_workflow() {
+    use curvebook_doc::{AucReplicateMode, SubcolumnMode, XyTable};
+
+    let times = [0.0, 1.0, 2.0, 4.0, 8.0, 12.0];
+    let ctrl = [[0.0, 0.0, 0.0, 0.0], [4.2, 3.8, 4.6, 3.9], [7.5, 6.9, 8.1, 7.2], [6.1, 5.5, 6.8, 5.9], [3.0, 2.6, 3.5, 2.8], [1.1, 0.9, 1.4, 1.0]];
+    let drug =
+        [[0.0, 0.0, 0.0, 0.0], [6.4, 5.9, 7.0, 6.2], [11.2, 10.4, 12.1, 10.8], [9.8, 8.9, 10.5, 9.2], [5.4, 4.8, 6.1, 5.1], [2.2, 1.9, 2.7, 2.0]];
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(4), 2, times.len()).unwrap();
+    xy.data_sets[0].title = String::from("Control");
+    xy.data_sets[1].title = String::from("Drug");
+    for (r, &t) in times.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(t)).unwrap();
+        xy.data_sets[0].cells[r] = ctrl[r].iter().map(|&v| Cell::number(v)).collect();
+        xy.data_sets[1].cells[r] = drug[r].iter().map(|&v| Cell::number(v)).collect();
+    }
+    let ds_xy = DataSheet::new(SheetId::new("xy-pk"), "PK Curves", TableArchetype::Xy(xy)).unwrap();
+    let mut s = session_with("Per-Subject AUC", vec![ds_xy]);
+
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-auc-ps", "source_sheet_id": "xy-pk", "kind": "auc", "replicate_mode": "per_subject" }));
+    let r_auc = s.document().result_sheet(&SheetId::new("r-auc-ps")).unwrap();
+    assert!(matches!(
+        &r_auc.analysis.kind,
+        AnalysisKind::AreaUnderCurve(a) if a.effective_replicate_mode() == AucReplicateMode::PerSubject
+    ));
+    assert!(r_auc.analyzable_data.is_some());
+    let rpt_auc = generate_methods_report(s.document(), &SheetId::new("r-auc-ps"), ReportFormat::Markdown).unwrap();
+    assert!(rpt_auc.contains("Matthews et al., 1990") && rpt_auc.contains("Per-subject"), "per-subject AUC report:\n{rpt_auc}");
+
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-auc-welch", "source_sheet_id": "r-auc-ps", "kind": "welch_t" }));
+    let r_welch = s.document().result_sheet(&SheetId::new("r-auc-welch")).unwrap();
+    assert_approx_eq(r_welch.lookup_scalar("t", None).unwrap(), -7.4130613057240415, 1e-10, 1e-10, "downstream Welch t");
+    let df_tab = r_welch.tabs.iter().find(|t| t.id == "two-group").expect("two-group tab");
+    let df_row = df_tab.row_labels.iter().position(|l| l == "df").expect("df row");
+    let curvebook_doc::ResultCell::Number { value: df_val, .. } = df_tab.rows[df_row][0] else { panic!("expected numeric df") };
+    assert_approx_eq(df_val, 5.437934705517061, 1e-10, 1e-10, "downstream Welch df");
+    assert_approx_eq(r_welch.lookup_scalar("PValue", None).unwrap(), 0.0004857613598279648, 1e-11, 1e-10, "downstream Welch P");
+
+    assert!(
+        s.execute(
+            "analysis.run",
+            json!({ "source_sheet_id": "xy-pk", "kind": "auc", "replicate_mode": "per_subject", "independent_time_points": true })
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn two_way_anova_opt_in_single_family_holm_workflow() {
+    use curvebook_doc::{FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, SubcolumnMode};
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 2).unwrap();
+    grp.row_titles = vec!["Low".into(), "High".into()];
+    for (c, title) in ["Vehicle", "DrugA", "DrugB"].into_iter().enumerate() {
+        grp.data_sets[c].title = title.into();
+        for r in 0..2 {
+            for s_idx in 0..4 {
+                grp.data_sets[c].cells[r][s_idx] = Cell::number(10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + ((s_idx as f64) - 1.5) * 0.5);
+            }
+        }
+    }
+    let ds_grp = DataSheet::new(SheetId::new("grp-2w"), "Factorial", TableArchetype::Grouped(grp)).unwrap();
+    let mut s = session_with("Two-Way Opt-In Holm", vec![ds_grp]);
+
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-fac-optin", "source_sheet_id": "grp-2w", "kind": "two_way_anova" }));
+    assert!(matches!(
+        &s.document().result_sheet(&SheetId::new("r-fac-optin")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(f) if f.multiplicity.method == MultiplicityMethod::None
+    ));
+
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-fac-holm", "source_sheet_id": "grp-2w", "kind": "two_way_anova", "control_factor": 1 }));
+    let r_fac_holm = s.document().result_sheet(&SheetId::new("r-fac-holm")).unwrap();
+    assert!(matches!(
+        &r_fac_holm.analysis.kind,
+        AnalysisKind::FactorialAnova(f)
+            if f.multiplicity.method == MultiplicityMethod::HolmBonferroni
+                && f.comparison_family_mode == FactorialComparisonFamilyMode::TwoFactorFamilies
+                && f.control_factor == Some(1)
+    ));
+    assert_eq!(r_fac_holm.pairwise_comparisons.len(), 6);
+
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({ "sheet_id": "r-fac-tukey", "source_sheet_id": "grp-2w", "kind": "two_way_anova", "control_factor": 1, "multiplicity": "tukey_hsd" }),
+    );
+    assert!(matches!(
+        &s.document().result_sheet(&SheetId::new("r-fac-tukey")).unwrap().analysis.kind,
+        AnalysisKind::FactorialAnova(f) if f.multiplicity.method == MultiplicityMethod::TukeyHsd
+    ));
+}

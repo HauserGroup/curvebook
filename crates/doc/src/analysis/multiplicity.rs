@@ -293,6 +293,19 @@ impl MultiplicitySpec {
         }
     }
 
+    /// Default step-down Holm–Bonferroni FWER specification (`HolmBonferroni` at `alpha = 0.05`)
+    /// for multi-column one-sample and opt-in factorial simple-effects families (`SP8.4`).
+    #[must_use]
+    pub const fn holm_default() -> Self {
+        Self {
+            method: MultiplicityMethod::HolmBonferroni,
+            threshold: 0.05,
+            report_confidence_intervals: true,
+            control_column: None,
+            selected_pairs: None,
+        }
+    }
+
     /// Plain-language description of the comparison family defined by this specification (`SP8.6`).
     #[must_use]
     pub const fn family_description(&self) -> &'static str {

@@ -786,6 +786,13 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
                 _ => "factor",
             };
             runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s).", pairs.len())));
+        } else if let Some(target_f) = s.control_factor {
+            let factor_desc = match target_f {
+                0 => "row factor",
+                1 => "column factor",
+                _ => "selected factor",
+            };
+            runs.push(plain(format!(" Simple-effect comparisons targeted the {factor_desc} (factor {}).", target_f + 1)));
         }
     }
     para(runs)

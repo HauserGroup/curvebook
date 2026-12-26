@@ -1,0 +1,237 @@
+//! Opt-in comparison question and target-factor controls for Factorial ANOVA (`#1.3b`).
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, FactorialAnovaSpec, FactorialComparisonFamilyMode, MultiplicityMethod, ProjectDocument, TableArchetype,
+};
+use egui::Ui;
+
+use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+use crate::i18n::tr;
+
+use super::helpers::resolve_source_data_sheet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FactorialComparisonQuestion {
+    None,
+    AllPairs,
+    VsControl,
+    SelectedPairs,
+}
+
+fn current_factorial_question(f: &FactorialAnovaSpec) -> FactorialComparisonQuestion {
+    if f.multiplicity.method == MultiplicityMethod::None {
+        FactorialComparisonQuestion::None
+    } else if f.multiplicity.effective_control_column().is_some() {
+        FactorialComparisonQuestion::VsControl
+    } else if f.multiplicity.selected_pairs.is_some() {
+        FactorialComparisonQuestion::SelectedPairs
+    } else {
+        FactorialComparisonQuestion::AllPairs
+    }
+}
+
+/// Resolve `(factor_index, factor_label, level_labels)` for the factors of a factorial ANOVA.
+pub(super) fn factorial_factor_metadata(doc: &ProjectDocument, spec: &AnalysisSpec, f: &FactorialAnovaSpec) -> Vec<(usize, String, Vec<String>)> {
+    let source_ds = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src));
+    match source_ds.map(|ds| &ds.archetype) {
+        Some(TableArchetype::MultipleVariables(mv)) if !f.multifactor_columns.is_empty() => f
+            .multifactor_columns
+            .iter()
+            .enumerate()
+            .filter_map(|(f_idx, &col_idx)| {
+                let v = mv.variables.get(col_idx)?;
+                let levels: Vec<String> = v.ordered_levels_with(&v.level_order).into_iter().map(|s| s.level).collect();
+                Some((f_idx, v.title.clone(), levels))
+            })
+            .collect(),
+        Some(TableArchetype::Grouped(g)) if !f.three_way => {
+            let row_levels: Vec<String> = (0..g.row_count())
+                .map(|r| {
+                    g.row_titles
+                        .get(r)
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(|| format!("Row {}", r + 1), str::to_owned)
+                })
+                .collect();
+            let col_levels: Vec<String> = g
+                .data_sets
+                .iter()
+                .enumerate()
+                .map(|(i, ds)| {
+                    let t = ds.title.trim();
+                    if t.is_empty() { format!("Column {}", i + 1) } else { t.to_owned() }
+                })
+                .collect();
+            vec![(0, String::from("Row factor"), row_levels), (1, String::from("Column factor"), col_levels)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn default_target_factor(f: &FactorialAnovaSpec, factors: &[(usize, String, Vec<String>)]) -> usize {
+    if let Some(cf) = f.control_factor
+        && factors.iter().any(|(idx, _, _)| *idx == cf)
+    {
+        return cf;
+    }
+    if f.multifactor_columns.is_empty() && !f.three_way && factors.iter().any(|(idx, _, lv)| *idx == 1 && lv.len() >= 2) {
+        return 1;
+    }
+    factors.iter().find(|(_, _, lv)| lv.len() >= 2).map_or(0, |(idx, _, _)| *idx)
+}
+
+/// Render the opt-in comparison question and target-factor picker at the top of the Factorial
+/// ANOVA Comparisons tab (`#1.3b`, `SP8.4`).
+pub(super) fn render_factorial_posthoc_question_controls(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    spec: &AnalysisSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let AnalysisKind::FactorialAnova(f) = &spec.kind else {
+        return;
+    };
+    let locale = tokens.locale;
+    let m = tokens.metrics;
+    let factors = factorial_factor_metadata(doc, spec, f);
+    let cur_q = current_factorial_question(f);
+    let def_factor = default_target_factor(f, &factors);
+    let conf_alpha = spec.confidence_level.alpha();
+
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title_with_tooltip(tr(locale, "stat_params.fac.question_title"), tr(locale, "stat_params.fac.question_tooltip"));
+
+    if let Some(next_q) = form.radio_two_col(
+        [
+            RadioItem::new("edit.fac.question.none", tr(locale, "stat_params.fac.question.none"), FactorialComparisonQuestion::None),
+            RadioItem::new("edit.fac.question.all_pairs", tr(locale, "stat_params.fac.question.all_pairs"), FactorialComparisonQuestion::AllPairs),
+            RadioItem::new("edit.fac.question.vs_control", tr(locale, "stat_params.fac.question.vs_control"), FactorialComparisonQuestion::VsControl),
+            RadioItem::new(
+                "edit.fac.question.selected_pairs",
+                tr(locale, "stat_params.fac.question.selected_pairs"),
+                FactorialComparisonQuestion::SelectedPairs,
+            ),
+        ],
+        |&q| cur_q == q,
+    ) && next_q != cur_q
+    {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::FactorialAnova(fa) = kind {
+                let was_none = fa.multiplicity.method == MultiplicityMethod::None;
+                match next_q {
+                    FactorialComparisonQuestion::None => {
+                        fa.multiplicity.method = MultiplicityMethod::None;
+                        fa.multiplicity.control_column = None;
+                        fa.multiplicity.selected_pairs = None;
+                    }
+                    FactorialComparisonQuestion::AllPairs => {
+                        if was_none || matches!(fa.multiplicity.method, MultiplicityMethod::Dunnett { .. }) {
+                            fa.enable_simple_effects_holm(def_factor);
+                            fa.multiplicity.threshold = conf_alpha;
+                        } else {
+                            fa.multiplicity.control_column = None;
+                            fa.multiplicity.selected_pairs = None;
+                            if fa.control_factor.is_none() {
+                                fa.control_factor = Some(def_factor);
+                            }
+                        }
+                    }
+                    FactorialComparisonQuestion::VsControl => {
+                        let target_f = fa.control_factor.unwrap_or(def_factor);
+                        fa.control_factor = Some(target_f);
+                        if was_none || !curvebook_doc::MultiplicitySpec::supports_control_column(fa.multiplicity.method) {
+                            fa.multiplicity.method = MultiplicityMethod::HolmBonferroni;
+                            fa.multiplicity.threshold = conf_alpha;
+                        }
+                        if matches!(fa.multiplicity.method, MultiplicityMethod::Dunnett { .. }) {
+                            fa.multiplicity.control_column = None;
+                        } else if fa.multiplicity.control_column.is_none() {
+                            fa.multiplicity.control_column = Some(0);
+                        }
+                        fa.multiplicity.selected_pairs = None;
+                        if was_none
+                            || !matches!(
+                                fa.comparison_family_mode,
+                                FactorialComparisonFamilyMode::Standard
+                                    | FactorialComparisonFamilyMode::TwoFactorFamilies
+                                    | FactorialComparisonFamilyMode::PerSliceFamilies
+                            )
+                        {
+                            fa.comparison_family_mode = FactorialComparisonFamilyMode::TwoFactorFamilies;
+                        }
+                    }
+                    FactorialComparisonQuestion::SelectedPairs => {
+                        let target_f = fa.control_factor.unwrap_or(def_factor);
+                        fa.control_factor = Some(target_f);
+                        if was_none || !curvebook_doc::MultiplicitySpec::supports_selected_pairs(fa.multiplicity.method) {
+                            fa.multiplicity.method = MultiplicityMethod::HolmBonferroni;
+                            fa.multiplicity.threshold = conf_alpha;
+                        }
+                        fa.multiplicity.control_column = None;
+                        if fa.multiplicity.selected_pairs.as_ref().is_none_or(Vec::is_empty) {
+                            fa.multiplicity.selected_pairs = Some(vec![(0, 1)]);
+                        }
+                        if was_none
+                            || !matches!(
+                                fa.comparison_family_mode,
+                                FactorialComparisonFamilyMode::Standard
+                                    | FactorialComparisonFamilyMode::TwoFactorFamilies
+                                    | FactorialComparisonFamilyMode::PerSliceFamilies
+                            )
+                        {
+                            fa.comparison_family_mode = FactorialComparisonFamilyMode::TwoFactorFamilies;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let family_uses_target = matches!(
+        f.comparison_family_mode,
+        FactorialComparisonFamilyMode::Standard | FactorialComparisonFamilyMode::TwoFactorFamilies | FactorialComparisonFamilyMode::PerSliceFamilies
+    );
+    if cur_q != FactorialComparisonQuestion::None && family_uses_target && factors.len() >= 2 {
+        form.ui.add_space(m.space_sm);
+        form.section_title_with_tooltip(tr(locale, "stat_params.fac.target_factor_title"), tr(locale, "stat_params.fac.target_factor_tooltip"));
+        let active_f = f.control_factor;
+        if let Some(picked_f) = form.segmented_row(
+            factors
+                .iter()
+                .map(|(f_idx, lbl, _)| SegmentItem::new(format!("edit.fac.target_factor.{f_idx}"), lbl.as_str(), *f_idx, active_f == Some(*f_idx))),
+        ) {
+            let n_levels = factors.iter().find(|(i, _, _)| *i == picked_f).map_or(0, |(_, _, lv)| lv.len());
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FactorialAnova(fa) = kind {
+                    fa.control_factor = Some(picked_f);
+                    if let MultiplicityMethod::Dunnett { ref mut control_column } = fa.multiplicity.method
+                        && n_levels > 0
+                        && *control_column >= n_levels
+                    {
+                        *control_column = 0;
+                    }
+                    if let Some(ref mut ctrl) = fa.multiplicity.control_column
+                        && n_levels > 0
+                        && *ctrl >= n_levels
+                    {
+                        *ctrl = 0;
+                    }
+                    if let Some(ref mut pairs) = fa.multiplicity.selected_pairs
+                        && n_levels >= 2
+                    {
+                        pairs.retain(|&(a, b)| a != b && a < n_levels && b < n_levels);
+                        if pairs.is_empty() {
+                            pairs.push((0, 1));
+                        }
+                    }
+                }
+            });
+        }
+    }
+    ui.add_space(m.space_sm);
+}

@@ -230,6 +230,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
             "bayes_factor",
             "trim_proportion",
             "paired_trimmed_estimand",
+            "multiplicity",
         ],
         supports_multiplicity: false,
         supports_info_hooks: false,

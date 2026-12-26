@@ -21,7 +21,9 @@ use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
-use super::two_group_robust::{TWO_GROUP_TRIM_ERR_KEY, render_yuen_and_shift_controls};
+use super::two_group_robust::{
+    TWO_GROUP_TRIM_ERR_KEY, alternative_selector_labels, render_one_sample_multiplicity_controls, render_yuen_and_shift_controls,
+};
 use super::{TwoGroupOptionTerm, two_group_method_definition, two_group_option_definition};
 
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
@@ -70,44 +72,6 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
     )
 }
 
-fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
-    match method {
-        TwoGroupMethod::BrunnerMunzel => (
-            "edit.tg.bm_alt.two_sided",
-            "Two-sided (p \u{2260} 0.5)",
-            "edit.tg.bm_alt.greater",
-            "Greater (B > A)",
-            "edit.tg.bm_alt.less",
-            "Less (B < A)",
-        ),
-        TwoGroupMethod::OneSampleRatioT { .. } => (
-            "edit.tg.alt.two_sided",
-            "Two-sided (GM \u{2260} hyp.)",
-            "edit.tg.alt.greater",
-            "Greater (GM > hyp.)",
-            "edit.tg.alt.less",
-            "Less (GM < hyp.)",
-        ),
-        TwoGroupMethod::OneSampleT { .. } => (
-            "edit.tg.alt.two_sided",
-            "Two-sided (mean \u{2260} hyp.)",
-            "edit.tg.alt.greater",
-            "Greater (mean > hyp.)",
-            "edit.tg.alt.less",
-            "Less (mean < hyp.)",
-        ),
-        TwoGroupMethod::OneSampleWilcoxon { .. } => (
-            "edit.tg.alt.two_sided",
-            "Two-sided (median \u{2260} hyp.)",
-            "edit.tg.alt.greater",
-            "Greater (median > hyp.)",
-            "edit.tg.alt.less",
-            "Less (median < hyp.)",
-        ),
-        _ => ("edit.tg.alt.two_sided", "Two-sided (A \u{2260} B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
-    }
-}
-
 /// Return `true` when `method` is staged inside the collapsed "More methods" disclosure (`I5.6`).
 #[must_use]
 pub(super) const fn is_specialist_two_group_method(method: TwoGroupMethod) -> bool {
@@ -129,7 +93,13 @@ pub(super) const fn count_two_group_advanced_modifications(t: &TwoGroupSpec) -> 
     (t.equivalence.is_some() as usize) + (t.bayes_factor.is_some() as usize) + (t.bootstrap_ci.is_some() as usize)
 }
 
-fn apply_two_group_method_selection(state: &mut StatsModalsEguiState, spec: &AnalysisSpec, method: TwoGroupMethod, intents: &mut PendingUiIntents) {
+fn apply_two_group_method_selection(
+    state: &mut StatsModalsEguiState,
+    ep: &EditAnalysisParametersState,
+    spec: &AnalysisSpec,
+    method: TwoGroupMethod,
+    intents: &mut PendingUiIntents,
+) {
     state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
     if !curvebook_stats::two_group::two_group_method_supports_tost(method) {
         clear_tost_errors(state);
@@ -143,10 +113,16 @@ fn apply_two_group_method_selection(state: &mut StatsModalsEguiState, spec: &Ana
     if !matches!(method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
         state.numeric_field_errors.remove(TWO_GROUP_TRIM_ERR_KEY);
     }
+    let default_multi_col_holm = ep.pending_create && method.is_one_sample() && spec.selected_data_sets.len() >= 2;
+    let alpha = spec.confidence_level.alpha();
     edit_two_group(spec, intents, |tg| {
         let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
         tg.method = method;
         crate::modal_predicates::sanitize_two_group_method_options(tg);
+        if default_multi_col_holm && tg.multiplicity.method == curvebook_doc::MultiplicityMethod::None {
+            tg.multiplicity = curvebook_doc::MultiplicitySpec::holm_default();
+            tg.multiplicity.threshold = alpha;
+        }
         if !uses_explicit_alternative_selector(tg.method) || (was_bm != (tg.method == TwoGroupMethod::BrunnerMunzel)) {
             tg.alternative = None;
         }
@@ -225,7 +201,7 @@ fn render_two_group_design_and_methods_card(
         ],
         |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
     ) {
-        apply_two_group_method_selection(state, spec, method, intents);
+        apply_two_group_method_selection(state, ep, spec, method, intents);
     }
 
     let specialist_modified = usize::from(is_specialist_two_group_method(t.method));
@@ -269,7 +245,7 @@ fn render_two_group_design_and_methods_card(
                 ],
                 |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
             ) {
-                apply_two_group_method_selection(state, spec, method, intents);
+                apply_two_group_method_selection(state, ep, spec, method, intents);
             }
 
             sub.disclosure_subgroup_title(
@@ -303,12 +279,14 @@ fn render_two_group_design_and_methods_card(
                 ],
                 |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
             ) {
-                apply_two_group_method_selection(state, spec, method, intents);
+                apply_two_group_method_selection(state, ep, spec, method, intents);
             }
         });
     }
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
+    let one_sample_cols = if t.method.is_one_sample() && t.mv_response_column.is_none() { spec.selected_data_sets.len() } else { 0 };
+    render_one_sample_multiplicity_controls(&mut form, spec, t, one_sample_cols, locale, intents);
     render_yuen_and_shift_controls(&mut form, app, state, spec, t, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
     if form.modal_info_disclosure_with_tooltip(

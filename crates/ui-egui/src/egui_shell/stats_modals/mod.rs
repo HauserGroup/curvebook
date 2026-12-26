@@ -8,6 +8,7 @@ mod curve_ops;
 mod data_generation;
 mod descriptive_outlier;
 mod factorial_mv;
+mod factorial_question;
 mod factorial_three_way;
 mod helpers;
 mod linear_regression;

@@ -391,6 +391,29 @@ impl TwoGroupMethod {
             | Self::ShiftFunction => false,
         }
     }
+
+    /// Return `true` for one-sample location/ratio tests (`OneSampleT`, `OneSampleWilcoxon`,
+    /// `OneSampleRatioT`) comparing one or more columns against a hypothetical reference constant.
+    #[must_use]
+    pub const fn is_one_sample(self) -> bool {
+        match self {
+            Self::OneSampleT { .. } | Self::OneSampleWilcoxon { .. } | Self::OneSampleRatioT { .. } => true,
+            Self::UnpairedT
+            | Self::WelchT
+            | Self::PairedT
+            | Self::RatioPairedT
+            | Self::LognormalUnpairedT
+            | Self::LognormalWelchT
+            | Self::MannWhitneyU
+            | Self::BrunnerMunzel
+            | Self::WilcoxonSignedRank
+            | Self::KolmogorovSmirnov
+            | Self::PairedSignTest
+            | Self::ShiftFunction
+            | Self::YuenT
+            | Self::PairedYuenT => false,
+        }
+    }
 }
 
 /// Target population estimand for paired trimmed-mean comparisons ([`TwoGroupMethod::PairedYuenT`]).
@@ -542,6 +565,14 @@ pub struct TwoGroupSpec {
     /// Target population estimand for [`TwoGroupMethod::PairedYuenT`] (default [`PairedTrimmedEstimand::WithinPairDifferences`]).
     #[serde(default, skip_serializing_if = "is_default")]
     pub paired_trimmed_estimand: PairedTrimmedEstimand,
+    /// Multiplicity adjustment applied across columns when a one-sample test
+    /// ([`TwoGroupMethod::is_one_sample`]) evaluates `>= 2` columns simultaneously (`SP8.4`, `SP8.6`).
+    ///
+    /// Legacy saved files omitting this field deserialize as [`MultiplicitySpec::default`]
+    /// (`MultiplicityMethod::None`, `SP4.3`). New multi-column one-sample analyses created via the
+    /// desktop modal or engine commands default to [`super::MultiplicityMethod::HolmBonferroni`].
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub multiplicity: MultiplicitySpec,
 }
 
 impl Default for TwoGroupSpec {
@@ -561,6 +592,7 @@ impl Default for TwoGroupSpec {
             bayes_factor: None,
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             paired_trimmed_estimand: PairedTrimmedEstimand::default(),
+            multiplicity: MultiplicitySpec::default(),
         }
     }
 }
@@ -850,63 +882,6 @@ impl LeveneCenter {
         match self {
             Self::Mean => "mean",
             Self::Median => "median",
-        }
-    }
-}
-
-/// Reference baseline policy for [`AreaUnderCurveSpec`] (`R17.7` / `R19.2`).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum AucBaseline {
-    /// Constant horizontal reference *Y* baseline (default `0.0`).
-    Fixed {
-        /// Finite baseline *Y* value.
-        value: f64,
-    },
-    /// Use each series's *Y* value at the start of its active integration window
-    /// (`x_min`, linearly interpolated if between sampled knots; first finite point when `x_min` is omitted).
-    FirstPoint,
-}
-
-impl Default for AucBaseline {
-    fn default() -> Self {
-        Self::Fixed { value: 0.0 }
-    }
-}
-
-/// Standalone trapezoidal Area Under the Curve (AUC) and peak-detection specification (`R17.7` / `R19.2`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct AreaUnderCurveSpec {
-    /// Horizontal reference baseline (default [`AucBaseline::Fixed`] at `0.0`).
-    #[serde(default)]
-    pub baseline: AucBaseline,
-    /// Optional lower *X* integration bound (linearly interpolated when falling between sampled knots).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x_min: Option<f64>,
-    /// Optional upper *X* integration bound (linearly interpolated when falling between sampled knots).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x_max: Option<f64>,
-    /// Whether replicate time-point means come from independent cohorts/subjects (Bailer 1988).
-    /// Default `false`: leaves `NetAreaSe` blank on longitudinal / repeated-measures assays.
-    #[serde(default)]
-    pub independent_time_points: bool,
-    /// Minimum peak height above baseline required to retain a peak (default `0.0`).
-    #[serde(default)]
-    pub min_peak_height: f64,
-    /// Minimum fraction of positive area in `[0.0, 1.0]` required to retain a peak (default `0.0`).
-    #[serde(default)]
-    pub min_area_fraction: f64,
-}
-
-impl Default for AreaUnderCurveSpec {
-    fn default() -> Self {
-        Self {
-            baseline: AucBaseline::default(),
-            x_min: None,
-            x_max: None,
-            independent_time_points: false,
-            min_peak_height: 0.0,
-            min_area_fraction: 0.0,
         }
     }
 }

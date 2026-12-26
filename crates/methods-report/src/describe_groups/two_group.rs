@@ -164,6 +164,33 @@ fn describe_yuen_paired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
     )
 }
 
+fn append_one_sample_multiplicity_runs(s: &TwoGroupSpec, res: &ResultSheet, runs: &mut Vec<TextRun>) {
+    if !s.method.is_one_sample() {
+        return;
+    }
+    let family_size = if res.is_computed_readable() {
+        res.scalars
+            .iter()
+            .find(|sc| sc.key == "MultiplicityFamilySize")
+            .map(|sc| sc.value.round() as usize)
+            .unwrap_or_else(|| res.tabs.first().map_or(1, |t| t.column_headers.len()))
+    } else {
+        res.analysis.selected_data_sets.len().max(1)
+    };
+    if family_size < 2 {
+        return;
+    }
+    runs.push(plain(format!(" Across the family of {family_size} columns tested simultaneously: ")));
+    runs.extend(describe_non_anova_multiplicity_runs(
+        &s.multiplicity,
+        "P values were left unadjusted across columns (no multiplicity correction applied).",
+        "P values were left unadjusted across columns (no multiplicity correction applied).",
+        matches!(res.status, ResultStatus::Failed { .. })
+            .then_some("The requested ANOVA-only post-hoc procedure is not valid for raw one-sample P-value adjustment."),
+    ));
+    runs.push(plain(" Per-column confidence intervals remain marginal (single-column coverage, unadjusted for multiplicity)."));
+}
+
 pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let tail_text = two_group_tail_text(s);
     let levene_reported = source_ds.is_none_or(|ds| match &ds.archetype {
@@ -331,6 +358,7 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         }
         _ => {}
     }
+    append_one_sample_multiplicity_runs(s, res, &mut runs);
     let is_pre_summarized =
         source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized);
     let up_to_date = res.is_computed_readable();

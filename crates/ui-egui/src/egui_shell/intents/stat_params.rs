@@ -192,9 +192,11 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
 
 fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
     let total = source_sheet_col_count(app).max(idx + 1);
+    let pending_create = app.canvas_dialogs.edit_params.pending_create;
     let Some(spec) = &mut app.canvas_dialogs.edit_params.draft else {
         return;
     };
+    let prev_explicit_len = spec.selected_data_sets.len();
     if spec.selected_data_sets.is_empty() {
         spec.selected_data_sets = (0..total).filter(|&i| i != idx).collect();
     } else if let Some(pos) = spec.selected_data_sets.iter().position(|&i| i == idx) {
@@ -207,6 +209,17 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
         if spec.selected_data_sets.len() == total {
             spec.selected_data_sets.clear();
         }
+    }
+    let alpha = spec.confidence_level.alpha();
+    if pending_create
+        && prev_explicit_len < 2
+        && spec.selected_data_sets.len() >= 2
+        && let AnalysisKind::TwoGroupComparison(tg) = &mut spec.kind
+        && tg.method.is_one_sample()
+        && tg.multiplicity.method == MultiplicityMethod::None
+    {
+        tg.multiplicity = curvebook_doc::MultiplicitySpec::holm_default();
+        tg.multiplicity.threshold = alpha;
     }
     let effective_cols = if spec.selected_data_sets.is_empty() { total } else { spec.selected_data_sets.len() };
     if let AnalysisKind::FactorialAnova(f) = &mut spec.kind
@@ -298,6 +311,10 @@ fn step_multiplicity_threshold(app: &mut UiApp, delta: f64) {
     let mut updated = spec.kind.clone();
     let mut changed = false;
     match &mut updated {
+        AnalysisKind::TwoGroupComparison(t) if t.method.is_one_sample() => {
+            t.multiplicity.threshold = (t.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
+            changed = true;
+        }
         AnalysisKind::OneWayAnova(a) => {
             a.multiplicity.threshold = (a.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;

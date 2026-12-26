@@ -504,7 +504,11 @@ fn resolve_stat_params_banner_inner(
                 (None, Some(hi)) => format!("X <= {hi}"),
                 (None, None) => String::from("Full X range"),
             };
-            let se = if auc.independent_time_points { ", Bailer SE (indep.)" } else { "" };
+            let se = match auc.effective_replicate_mode() {
+                curvebook_doc::AucReplicateMode::RowMeanOnly => "",
+                curvebook_doc::AucReplicateMode::IndependentCohortsBailer => ", Bailer SE (indep.)",
+                curvebook_doc::AucReplicateMode::PerSubject => ", Per-subject (Matthews 1990)",
+            };
             (String::from("Parameters: Area Under the Curve (AUC)"), format!("{base}, {window}{se}"))
         }
         AnalysisKind::LeveneTest(lt) => {

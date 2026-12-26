@@ -68,6 +68,9 @@ pub(super) fn try_raw_analysis_spec(
                 study_intent: parsed.study_intent.as_ref(),
             },
         )?;
+        if !parsed.kind.as_ref().is_some_and(Value::is_object) {
+            // Note: raw `spec` path preserves saved/explicit specs untouched (`SP4.3`).
+        }
         let table_kind = require_analyzable_data_sheet(doc, &spec_src)?.kind();
         validate_domain_and_compat(&spec.kind, domain, table_kind)?;
         return Ok(Some(spec));
@@ -151,6 +154,9 @@ pub(super) fn build_analysis_spec(
                 study_intent: parsed.study_intent.as_ref(),
             },
         )?;
+        if !parsed.kind.as_ref().is_some_and(Value::is_object) {
+            compare_groups::apply_new_one_sample_multiplicity_default(&mut spec, source_ds, combined);
+        }
         let explicit_conf = parsed.confidence_percent.is_some();
         let explicit_alpha = has_explicit_alpha_param(combined) || (!explicit_conf && kind_object_has_multiplicity_threshold(combined));
         sync_multiplicity_and_confidence(&mut spec, explicit_conf, explicit_alpha)?;
@@ -996,6 +1002,7 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "derived_columns",
     "roles",
     "baseline",
+    "replicate_mode",
     "summary",
     "denominator",
     "ci_method",
