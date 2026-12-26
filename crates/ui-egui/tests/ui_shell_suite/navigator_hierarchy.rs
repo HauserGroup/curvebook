@@ -453,7 +453,7 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
             assert_eq!(sheet.role, "treeitem", "{mode:?}: unexpected ui_inspect role on {}", sheet.widget_id);
         }
 
-        let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+        let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 1150.0, 1.0));
         assert_clean_parity(&driver, &format!("navigator+family {mode:?}"))?;
 
         assert!(driver.frame_meta().find_by_widget_id("family.header.expand").is_none(), "{mode:?}: family.header.expand must be removed");
@@ -531,7 +531,7 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
     ctx.set_fonts(build_driver_font_definitions());
     let mut meta = FrameInspectMeta::new();
     let mut out =
-        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() }, |ui| {
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 1150.0))), ..Default::default() }, |ui| {
             meta.begin_pass(ui.ctx());
             let mut intents = PendingUiIntents::new();
             let _ = render_egui_shell_frame(ui, &modal_app, &mut modal_app.egui_views.clone(), &mut meta, &mut intents);
@@ -557,7 +557,7 @@ fn family_pane_rect(
 }
 
 #[test]
-fn family_default_open_auto_split_all_8_rows_and_narrow_height_floor() -> BoxRes {
+fn family_default_open_steady_split_and_narrow_height_floor() -> BoxRes {
     // 1. Default `family_open == true` on both new projects and loaded projects, with explicit collapse/re-expand
     // and narrow-height collapse (`< 420 pt` window height floor per `R31.9`).
     let fresh = UiApp::new();
@@ -568,81 +568,182 @@ fn family_default_open_auto_split_all_8_rows_and_narrow_height_floor() -> BoxRes
     assert_eq!(app.nav.family_nodes.len(), 7, "PublicationFigureLayout should have 7 linked sheets excluding scoped layout-1");
 
     let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
-    assert_clean_parity(&driver, "7-linked-sheet example default auto-split")?;
+    assert_clean_parity(&driver, "7-linked-sheet example default steady split")?;
 
-    // 2. All 7 linked rows fit cleanly inside `family_pane_rect` with ZERO clipping and ZERO scrollbar at 1440x900.
+    // 2. Default steady 68/32 split keeps rendered linked-sheet rows cleanly clipped inside `family_pane_rect`.
+    let dock_rect = driver.state().leading_rect_pt.ok_or("missing leading_rect_pt")?;
     let fam_rect = family_pane_rect(&driver)?;
-    let expected_family_ids: Vec<String> =
-        driver.state().app.nav.family_nodes.iter().map(|n| format!("family.node.{}", n.sheet_id.as_str())).collect();
-    assert_eq!(expected_family_ids.len(), 7);
-    let mut max_row_bottom = f32::NEG_INFINITY;
-    for wid in &expected_family_ids {
-        let entry = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("clipped or missing Family row `{wid}`"))?;
-        assert!(entry.clipped_rect.height() >= 25.0, "`{wid}` clipped vertically to {:.1} pt", entry.clipped_rect.height());
-        assert!(fam_rect.expand(1.0).contains_rect(entry.clipped_rect), "`{wid}` ({:?}) escaped family_rect ({:?})", entry.clipped_rect, fam_rect);
-        max_row_bottom = max_row_bottom.max(entry.clipped_rect.bottom());
-    }
     assert!(
-        fam_rect.bottom() - max_row_bottom >= 4.0,
-        "last Family row sits too close to status bar divider (gap={:.1} pt < 4.0 pt)",
-        fam_rect.bottom() - max_row_bottom
+        (fam_rect.height() / dock_rect.height() - 0.32).abs() <= 0.03,
+        "default steady split should allocate ~32% of dock height to lower pane ({:.1} / {:.1})",
+        fam_rect.height(),
+        dock_rect.height()
     );
+    let visible_family_rows = driver
+        .state()
+        .app
+        .nav
+        .family_nodes
+        .iter()
+        .filter_map(|n| driver.frame_meta().find_by_widget_id(&format!("family.node.{}", n.sheet_id.as_str())))
+        .collect::<Vec<_>>();
+    assert!(!visible_family_rows.is_empty(), "expanded Family pane must render visible rows");
+    for entry in &visible_family_rows {
+        assert!(fam_rect.expand(1.0).contains_rect(entry.clipped_rect), "`{}` escaped family_rect", entry.widget_id);
+    }
     let sw = driver.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or("missing status.sheet_switcher")?;
     assert!(!sw.ellipsized, "status.sheet_switcher must not prematurely truncate active layout sheet title when middle status bar is empty: {sw:?}");
-    let ak = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
-    let fam_has_scrollbar = ak.nodes.iter().any(|(_, node)| {
-        node.role() == egui::accesskit::Role::ScrollBar
-            && node.bounds().is_some_and(|b| {
-                let r = Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32));
-                fam_rect.intersects(r)
-            })
-    });
-    assert!(!fam_has_scrollbar, "7-linked-sheet Family pane must fit at 1440x900 without spawning a vertical scrollbar");
     assert!(driver.frame_meta().find_by_widget_id("nav.section.data").is_some(), "upper Navigator top must remain visible");
     assert!(driver.frame_meta().find_by_widget_id("nav.sheet.layout-1").is_some(), "upper Navigator bottom sheet must remain visible");
 
     // Collapse via `family.header.toggle` and re-expand cleanly.
     driver.click_widget_id("family.header.toggle")?;
     assert!(!driver.state().app.family_open);
-    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
     driver.click_widget_id("family.header.toggle")?;
     assert!(driver.state().app.family_open);
-    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("family.node.data-1").is_some());
 
     // Narrow viewport height (< 420 pt floor) collapses Family body cleanly while keeping user preference intact.
     driver.set_viewport(ViewportMetrics::new(1440.0, 380.0, 1.0));
     assert!(driver.state().app.family_open, "narrow-height collapse must not overwrite user's family_open preference");
-    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_none(), "Family body must collapse below 420 pt height floor");
+    assert!(driver.frame_meta().find_by_widget_id("family.node.data-1").is_none(), "Family body must collapse below 420 pt height floor");
     driver.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.0));
-    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_some(), "Family body must restore above 420 pt height floor");
+    assert!(driver.frame_meta().find_by_widget_id("family.node.data-1").is_some(), "Family body must restore above 420 pt height floor");
     Ok(())
 }
 
 #[test]
-fn family_splitter_pin_reset_and_compact_small_families() -> BoxRes {
-    let mut driver = ShellFixture::driver_at(build_publication_figure_app()?, 1440.0, 900.0);
-    let auto_fam_h = family_pane_rect(&driver)?.height();
+fn linked_sheets_steady_divider_drag_reset_clamp_and_sheet_invariance() -> BoxRes {
+    use curvebook_ui_egui::{DEFAULT_NAV_SPLIT_FRACTION, WorkspacePreset};
 
-    // Dragging `nav.splitter` pins manual ratio; double-clicking resets to content-aware auto-split.
+    let mut app = build_publication_figure_app()?;
+    app.apply_workspace_preset(WorkspacePreset::Default);
+    // Add an unlinked standalone sheet so we can verify switching between linked and unlinked sheets never moves the divider.
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "unlinked-solo", "title": "Unlinked Solo Table", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false, "auto_info": false }),
+    )?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "navigator" }))?;
+    app.sync_views();
+
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    let dock_rect = driver.state().leading_rect_pt.ok_or("missing leading_rect_pt")?;
+    let default_nav_h = driver.state().views.leading_dock.nav_split_fraction;
+    assert!((default_nav_h - DEFAULT_NAV_SPLIT_FRACTION).abs() < 1e-4, "default nav_split_fraction must be 0.68, got {default_nav_h}");
+    let default_fam_rect = family_pane_rect(&driver)?;
+    let default_split_y = widget_center(&driver, "nav.splitter")?.y;
+
+    // 1. Default split gives Navigator ~68% of dock height (32% lower pane).
+    let expected_nav_h = dock_rect.height() * DEFAULT_NAV_SPLIT_FRACTION;
+    let actual_nav_h = default_split_y - dock_rect.top();
+    assert!(
+        (actual_nav_h - expected_nav_h).abs() <= 4.0,
+        "default split must give Navigator 68% of dock height ({actual_nav_h:.1} vs {expected_nav_h:.1})"
+    );
+
+    // 2. Changing sheet, changing scope, or selecting an unlinked sheet NEVER moves the divider.
+    for (sheet_id, mode) in [("data-2", "navigator"), ("unlinked-solo", "navigator"), ("layout-1", "navigator"), ("data-1", "family")] {
+        driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": sheet_id, "mode": mode }))?;
+        driver.state_mut().app.sync_views();
+        driver.run_settled();
+        let fam_rect = family_pane_rect(&driver)?;
+        let split_y = widget_center(&driver, "nav.splitter")?.y;
+        assert!(
+            (fam_rect.height() - default_fam_rect.height()).abs() <= 0.1 && (split_y - default_split_y).abs() <= 0.1,
+            "selecting {sheet_id} ({mode}) must never move the divider (fam_h {:.2} vs {:.2}, split_y {:.2} vs {:.2})",
+            fam_rect.height(),
+            default_fam_rect.height(),
+            split_y,
+            default_split_y
+        );
+    }
+
+    // 3. Dragging `nav.splitter` moves the divider, updates nav_split_fraction, and keeps active preset intact.
+    assert_eq!(driver.state().app.active_workspace_preset(), Some(WorkspacePreset::Default));
     let split_pt = widget_center(&driver, "nav.splitter")?;
     driver.drag(split_pt, Pos2::new(split_pt.x, split_pt.y - 120.0))?;
-    assert!(driver.state().views.leading_dock.family_split_user_pinned, "dragging nav.splitter must pin manual split");
-    let pinned_fam_h = family_pane_rect(&driver)?.height();
-    assert!(pinned_fam_h > auto_fam_h + 60.0, "upward splitter drag should enlarge Family ({pinned_fam_h:.1} vs auto {auto_fam_h:.1})");
+    let dragged_frac = driver.state().app.egui_views.leading_dock.nav_split_fraction;
+    assert!((0.30..DEFAULT_NAV_SPLIT_FRACTION - 0.10).contains(&dragged_frac), "dragged_frac={dragged_frac}");
+    let dragged_fam_h = family_pane_rect(&driver)?.height();
+    assert!(
+        dragged_fam_h > default_fam_rect.height() + 90.0,
+        "upward splitter drag should enlarge lower pane ({dragged_fam_h:.1} vs default {:.1})",
+        default_fam_rect.height()
+    );
+    assert_eq!(
+        driver.state().app.active_workspace_preset(),
+        Some(WorkspacePreset::Default),
+        "dragging divider must not clear active workspace preset checkmark"
+    );
 
+    // 4. Temporary small-window clamp enforces 140 pt Navigator and 96 pt lower-pane minimums without overwriting saved nav_split_fraction.
+    let splitter_half_h = LayoutMetrics::CANONICAL.splitter_visual_w * 0.5;
+    driver.state_mut().app.egui_views.leading_dock.nav_split_fraction = 0.85;
+    driver.state_mut().views.leading_dock.nav_split_fraction = 0.85;
+    driver.set_viewport(ViewportMetrics::new(1440.0, 440.0, 1.0));
+    let small_dock = driver.state().leading_rect_pt.ok_or("missing small dock")?;
+    let small_split_y = widget_center(&driver, "nav.splitter")?.y;
+    let small_fam_h = small_dock.bottom() - (small_split_y + splitter_half_h);
+    assert!(small_fam_h >= 95.5, "small window must enforce >= 96 pt lower pane minimum, got {small_fam_h:.1}");
+    assert!(
+        (driver.state().app.egui_views.leading_dock.nav_split_fraction - 0.85).abs() < 1e-4,
+        "temporary small-window clamp must NOT overwrite saved nav_split_fraction"
+    );
+
+    driver.state_mut().app.egui_views.leading_dock.nav_split_fraction = 0.30;
+    driver.state_mut().views.leading_dock.nav_split_fraction = 0.30;
+    driver.run_settled();
+    let small_split_y_lo = widget_center(&driver, "nav.splitter")?.y;
+    let small_nav_h = (small_split_y_lo - splitter_half_h) - small_dock.top();
+    assert!(small_nav_h >= 139.5, "small window must enforce >= 140 pt Navigator minimum, got {small_nav_h:.1}");
+    assert!(
+        (driver.state().app.egui_views.leading_dock.nav_split_fraction - 0.30).abs() < 1e-4,
+        "temporary small-window clamp must NOT overwrite saved 0.30 nav_split_fraction"
+    );
+
+    driver.state_mut().app.egui_views.leading_dock.nav_split_fraction = 0.85;
+    driver.state_mut().views.leading_dock.nav_split_fraction = 0.85;
+    driver.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.0));
+    let restored_split_y = widget_center(&driver, "nav.splitter")?.y;
+    let restored_dock = driver.state().leading_rect_pt.ok_or("missing restored dock")?;
+    assert!(
+        ((restored_split_y - splitter_half_h - restored_dock.top()) / restored_dock.height() - 0.85).abs() <= 0.02,
+        "resizing back up must restore saved 0.85 split"
+    );
+
+    // 5. Double-clicking `nav.splitter` resets nav_split_fraction to 0.68.
     let pinned_split_pt = widget_center(&driver, "nav.splitter")?;
     dclick_at(&mut driver, pinned_split_pt)?;
-    assert!(!driver.state().views.leading_dock.family_split_user_pinned, "double-clicking nav.splitter must reset to content-aware auto-split");
+    assert!(
+        (driver.state().app.egui_views.leading_dock.nav_split_fraction - DEFAULT_NAV_SPLIT_FRACTION).abs() < 1e-4,
+        "double-clicking nav.splitter must reset nav_split_fraction to 0.68"
+    );
     let reset_fam_h = family_pane_rect(&driver)?.height();
-    assert!((reset_fam_h - auto_fam_h).abs() <= 2.0, "double-click reset should return to auto height ({reset_fam_h:.1} vs {auto_fam_h:.1})");
+    assert!(
+        (reset_fam_h - default_fam_rect.height()).abs() <= 2.0,
+        "double-click reset should return to default 68/32 height ({reset_fam_h:.1} vs {:.1})",
+        default_fam_rect.height()
+    );
 
-    // 70% expand button (`family.header.expand`) and `focused_expanded` metadata are removed.
+    // 70% expand button (`family.header.expand`) and `focused_expanded` metadata remain removed.
     assert!(driver.frame_meta().find_by_widget_id("family.header.expand").is_none());
     let splitter_meta = driver.frame_meta().find_by_widget_id("nav.splitter").ok_or("missing nav.splitter")?;
     assert!(splitter_meta.value.as_ref().and_then(|v| v.get("focused_expanded")).is_none());
 
-    // Standalone single-sheet project shows the 26 pt scope line + `No linked sheets`, omits 0 from header,
-    // and grows cleanly once a linked sheet exists.
+    // 6. Applying a workspace preset replaces the saved split.
+    driver.state_mut().app.apply_workspace_preset(WorkspacePreset::Modeling);
+    driver.state_mut().views = driver.state().app.egui_views.clone();
+    driver.run_settled();
+    assert!((driver.state().app.egui_views.leading_dock.nav_split_fraction - 0.60).abs() < 1e-4);
+    driver.state_mut().app.apply_workspace_preset(WorkspacePreset::Default);
+    driver.state_mut().views = driver.state().app.egui_views.clone();
+    driver.run_settled();
+    assert!((driver.state().app.egui_views.leading_dock.nav_split_fraction - DEFAULT_NAV_SPLIT_FRACTION).abs() < 1e-4);
+    assert_clean_parity(&driver, "steady divider after reset")?;
+
+    // 7. Standalone 0-linked sheet keeps the exact same steady 68/32 height before and after adding a linked graph,
+    // while omitting `(0)` from the header and keeping the 26 pt scope line visible.
     let mut small_app = UiApp::new();
     small_app.execute_command(
         "sheet.createData",
@@ -651,31 +752,21 @@ fn family_splitter_pin_reset_and_compact_small_families() -> BoxRes {
     small_app.sync_views();
     assert_eq!(small_app.nav.family_nodes.len(), 0);
     let mut small_driver = ShellFixture::driver_at(small_app, 1440.0, 900.0);
-    assert_clean_parity(&small_driver, "standalone 0-linked compact family")?;
+    let solo_fam_h = family_pane_rect(&small_driver)?.height();
+    assert!((solo_fam_h - default_fam_rect.height()).abs() <= 2.0, "0-linked sheet must keep steady 68/32 height ({solo_fam_h:.1})");
     let solo_hdr = small_driver.frame_meta().find_by_widget_id("family.header.toggle").ok_or("missing solo header")?;
     assert!(!solo_hdr.label.contains("(0)"), "0 count must be omitted from header, got `{}`", solo_hdr.label);
     assert!(small_driver.frame_meta().find_by_widget_id("family.scope.target").is_some(), "scope line must stay visible even with 0 linked sheets");
     assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-1").is_none());
-    assert!(small_driver.frame_meta().find_by_widget_id("family.header.expand").is_none());
-
     small_driver
         .state_mut()
         .app
         .execute_command("graph.create", json!({ "sheet_id": "solo-g1", "data_sheet_id": "solo-1", "title": "Dose-Response 4PL Inhibition" }))?;
     small_driver.state_mut().app.sync_views();
     small_driver.run_settled();
-    assert_clean_parity(&small_driver, "1-linked-sheet compact family")?;
     let pair_fam_rect = family_pane_rect(&small_driver)?;
-    let pair_fam_h = pair_fam_rect.height();
-    let pair_dock_h = small_driver.state().leading_rect_pt.ok_or("missing 2-sheet dock_rect")?.height();
-    assert!(
-        pair_fam_h <= 160.0 && pair_fam_h < pair_dock_h * 0.25,
-        "1-linked-sheet Family must stay compact (got {pair_fam_h:.1} pt on {pair_dock_h:.1} pt dock)"
-    );
-    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-1").is_none());
-    let r_g1 = small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").ok_or("missing family.node.solo-g1")?.clipped_rect;
-    let pair_bottom_gap = pair_fam_rect.bottom() - r_g1.bottom();
-    assert!(pair_bottom_gap >= 8.0, "1-linked-sheet Family last row needs >= 8 pt bottom breathing padding, got {pair_bottom_gap:.1} pt");
+    assert!((pair_fam_rect.height() - solo_fam_h).abs() <= 0.1, "adding a linked sheet must not move the steady divider");
+    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").is_some());
     Ok(())
 }
 
@@ -997,7 +1088,7 @@ fn linked_sheets_pr1_checks_1_2_scope_stability_double_click_go_to_source_and_sc
     // Scope on `layout-1` via Navigator.
     app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "navigator" }))?;
     app.sync_views();
-    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 1150.0);
 
     // Scope line when active == scoped: 26 pt height, target is a label, Use current sheet is hidden.
     let target_before = driver.frame_meta().find_by_widget_id("family.scope.target").ok_or("missing scope target")?;
@@ -1179,7 +1270,7 @@ fn linked_sheets_pr1_checks_3_4_ordering_navigator_tiebreak_and_symmetric_info_r
     // Check 3 & 4 when scoped on `layout-1`:
     // Sources order: Data (`data-z`, `data-a` — Navigator order "Zebra" before "Alpha") -> Info (`info-note`, `info-empty`)
     // -> Results (`res-t` furthest hop 3 before `res-a` hop 2) -> Graphs (`graph-1`).
-    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 1150.0);
     assert!(driver.frame_meta().find_by_widget_id("family.info_cue").is_none(), "family.info_cue card must not exist");
     let ordered_sources = [
         "family.node.data-z",

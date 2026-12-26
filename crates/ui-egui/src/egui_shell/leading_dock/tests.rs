@@ -391,65 +391,42 @@ fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
 }
 
 #[test]
-fn solve_family_pane_height_handles_standalone_auto_overflow_and_pinned_modes() {
-    let mut state = LeadingDockEguiState::default();
+fn solve_nav_split_heights_respects_default_bounds_minimums_and_short_docks() {
     let inner_h = 732.0;
     let splitter_h = 4.0;
+    let avail = inner_h - splitter_h;
 
-    // 1. Standalone single-sheet stays comfortable (~72 pt) without cramping the bottom edge.
-    let solo = state::solve_family_pane_height(inner_h, splitter_h, 240.0, 72.0, 1, &state);
-    assert!((solo - 72.0).abs() <= 0.5, "solo={solo}");
+    // 1. Default 0.68 split allocates 68% of dock height to Navigator and remainder to Linked sheets.
+    let (nav_def, fam_def) = state::solve_nav_split_heights(inner_h, splitter_h, crate::workspace_prefs::DEFAULT_NAV_SPLIT_FRACTION);
+    assert!((nav_def - inner_h * 0.68).abs() <= 0.5, "nav_def={nav_def}");
+    assert!((nav_def + fam_def - avail).abs() <= 0.01, "sum={} vs avail={avail}", nav_def + fam_def);
 
-    // 2. Both panes fit -> Family gets exact natural height (8-sheet example: 260 pt).
-    let fit8 = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
-    assert!((fit8 - 260.0).abs() <= 0.5, "fit8={fit8}");
+    // 2. Clamps out-of-bounds fractions into 0.30..=0.85 and falls back to 0.68 on NaN.
+    let (nav_lo, fam_lo) = state::solve_nav_split_heights(inner_h, splitter_h, 0.10);
+    assert!((nav_lo - inner_h * 0.30).abs() <= 0.5, "nav_lo={nav_lo}");
+    assert!((nav_lo + fam_lo - avail).abs() <= 0.01);
 
-    // 3. Large Navigator + small 2-sheet Family -> Family stays compact without dead whitespace.
-    let small_on_big = state::solve_family_pane_height(inner_h, splitter_h, 1000.0, 104.0, 2, &state);
-    assert!((small_on_big - 104.0).abs() <= 0.5, "small_on_big={small_on_big}");
+    let (nav_hi, fam_hi) = state::solve_nav_split_heights(inner_h, splitter_h, 0.99);
+    assert!((nav_hi - inner_h * 0.85).abs() <= 0.5, "nav_hi={nav_hi}");
+    assert!((nav_hi + fam_hi - avail).abs() <= 0.01);
 
-    // 4. Both panes overflow -> balanced ~55 / 45 split (42%..=48% for Family).
-    let both_full = state::solve_family_pane_height(inner_h, splitter_h, 900.0, 500.0, 15, &state);
-    assert!(both_full >= inner_h * 0.42 && both_full <= inner_h * 0.48 + 0.5, "both_full={both_full}");
+    let (nav_nan, _) = state::solve_nav_split_heights(inner_h, splitter_h, f32::NAN);
+    assert!((nav_nan - nav_def).abs() <= 0.01);
 
-    // 5. User-pinned splitter ratio honored.
-    state.family_split_user_pinned = true;
-    state.nav_split_fraction = 0.40;
-    let pinned = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
-    assert!((pinned - inner_h * 0.60).abs() <= 0.5, "pinned={pinned}");
-}
+    // 3. Small window temporarily enforces 140 pt Navigator and 96 pt Linked sheets minimums without mutating saved fraction.
+    let small_h = 280.0;
+    let small_avail = small_h - splitter_h;
+    let (nav_min, fam_after_nav_min) = state::solve_nav_split_heights(small_h, splitter_h, 0.30);
+    assert!((nav_min - 140.0).abs() <= 0.01, "expected 140 pt Navigator floor, got {nav_min}");
+    assert!((nav_min + fam_after_nav_min - small_avail).abs() <= 0.01);
 
-#[test]
-fn cb_1294_nested_height_reads_is_two_line_from_visible_nodes_without_scanning_all_entries() {
-    let mut app = crate::UiApp::new();
-    app.nav.nesting_mode = crate::workspace_nav::NavigatorNestingMode::NestedResultsUnderData;
-    app.nav.all_entries.clear();
-    let state = LeadingDockEguiState::default();
-    let tokens = Tokens::default();
+    let (nav_after_fam_min, fam_min) = state::solve_nav_split_heights(small_h, splitter_h, 0.85);
+    assert!((fam_min - 96.0).abs() <= 0.01, "expected 96 pt Linked sheets floor, got {fam_min}");
+    assert!((nav_after_fam_min + fam_min - small_avail).abs() <= 0.01);
 
-    let single_nodes = vec![VisibleNavNode {
-        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
-        parent: None,
-        can_collapse: false,
-        collapsed: false,
-        first_child: None,
-        is_two_line: false,
-    }];
-    let two_line_nodes = vec![VisibleNavNode {
-        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
-        parent: None,
-        can_collapse: false,
-        collapsed: false,
-        first_child: None,
-        is_two_line: true,
-    }];
-
-    let h_single = state::estimate_navigator_needed_height(&app, &state, &single_nodes, &tokens);
-    let h_two = state::estimate_navigator_needed_height(&app, &state, &two_line_nodes, &tokens);
-    assert!(
-        (h_two - h_single - tokens.metrics.space_lg).abs() <= 1.0,
-        "two-line VisibleNavNode must add space_lg without consulting app.nav.all_entries: single={h_single}, two={h_two}"
-    );
+    // 4. Very short dock below 140 + 96 pt shares proportionally without overflow.
+    let (tiny_nav, tiny_fam) = state::solve_nav_split_heights(224.0, splitter_h, 0.68);
+    assert!(tiny_nav > 0.0 && tiny_fam > 0.0 && (tiny_nav + tiny_fam - 220.0).abs() <= 0.01);
 }
 
 #[test]

@@ -991,11 +991,7 @@ mod compact_toolbar_tests {
         let base = super::WorkspacePreset::Default.preferences();
         let dragged = super::WorkspaceLayoutPreferences { nav_split_fraction: Some(0.45), ..base }.normalized();
         assert_ne!(base.fingerprint(), dragged.fingerprint(), "dragging divider must dirty save fingerprint");
-        assert_eq!(
-            base.preset_fingerprint(),
-            dragged.preset_fingerprint(),
-            "dragging divider must not change preset matching fingerprint"
-        );
+        assert_eq!(base.preset_fingerprint(), dragged.preset_fingerprint(), "dragging divider must not change preset matching fingerprint");
         assert_eq!(
             super::WorkspacePreset::from_preferences(dragged),
             Some(super::WorkspacePreset::Default),

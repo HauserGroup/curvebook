@@ -256,7 +256,6 @@ pub(super) struct VisibleNavNode {
     pub(super) can_collapse: bool,
     pub(super) collapsed: bool,
     pub(super) first_child: Option<NavigatorTreeNode>,
-    pub(super) is_two_line: bool,
 }
 
 pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp, state: &LeadingDockEguiState) -> Vec<VisibleNavNode> {
@@ -300,7 +299,6 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                     can_collapse: has_children,
                     collapsed,
                     first_child,
-                    is_two_line: data_entry.has_duplicate_title && data_entry.subtitle.is_some(),
                 });
                 for child in &matching_children {
                     placed.insert(child.sheet_id.clone());
@@ -313,7 +311,6 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                             can_collapse: false,
                             collapsed: false,
                             first_child: None,
-                            is_two_line: child.has_duplicate_title && child.subtitle.is_some(),
                         });
                     }
                 }
@@ -331,7 +328,6 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                         can_collapse: false,
                         collapsed: false,
                         first_child: None,
-                        is_two_line: entry.has_duplicate_title && entry.subtitle.is_some(),
                     });
                 }
             }
@@ -345,14 +341,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
         let filtered: Vec<&NavigatorEntry> = folder.entries.iter().filter(|e| entry_matches_query(e, &q)).collect();
         let collapsed = app.nav.is_section_collapsed(folder.section);
         let first_child = filtered.first().map(|e| NavigatorTreeNode::Sheet(e.sheet_id.clone()));
-        nodes.push(VisibleNavNode {
-            node: NavigatorTreeNode::Section(folder.section),
-            parent: None,
-            can_collapse: true,
-            collapsed,
-            first_child,
-            is_two_line: false,
-        });
+        nodes.push(VisibleNavNode { node: NavigatorTreeNode::Section(folder.section), parent: None, can_collapse: true, collapsed, first_child });
         if !collapsed {
             for entry in filtered {
                 nodes.push(VisibleNavNode {
@@ -361,7 +350,6 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                     can_collapse: false,
                     collapsed: false,
                     first_child: None,
-                    is_two_line: entry.has_duplicate_title && entry.subtitle.is_some(),
                 });
             }
         }
@@ -565,101 +553,27 @@ pub(super) const fn section_header_widget_id(section: SheetSection) -> &'static 
     }
 }
 
-/// Estimate the natural content height of the upper Project Navigator pane so the Leading Dock
-/// split can automatically hand unused vertical whitespace to `Family` without per-frame document scans.
-#[must_use]
-pub(super) fn estimate_navigator_needed_height(app: &UiApp, state: &LeadingDockEguiState, visible_nodes: &[VisibleNavNode], tokens: &Tokens) -> f32 {
-    let m = tokens.metrics;
-    let chrome_h = m.panel_header_h + m.space_xs * 2.0 + m.min_hit_target_pt + m.space_xxs;
-    let row_gap = m.space_xxs;
-    let folder_h = m.min_hit_target_pt + m.space_xxs;
-    let single_row_h = m.min_hit_target_pt + m.space_xxs;
-    let two_line_row_h = single_row_h + m.space_lg;
-    let q = state.search_draft.trim().to_lowercase();
+/// Minimum height allocated to the upper Project Navigator pane when Linked sheets is expanded (`140 pt`).
+pub(super) const MIN_NAVIGATOR_HEIGHT_PT: f32 = 140.0;
 
-    if app.nav.nesting_mode == NavigatorNestingMode::NestedResultsUnderData {
-        let mut content_h = 0.0_f32;
-        let mut count = 0usize;
-        for node in visible_nodes {
-            if matches!(node.node, NavigatorTreeNode::Sheet(_)) {
-                content_h += if node.is_two_line { two_line_row_h } else { single_row_h };
-                count += 1;
-            }
-        }
-        if count > 1 {
-            content_h += (count - 1) as f32 * row_gap;
-        }
-        return (chrome_h + content_h).ceil();
-    }
+/// Minimum height allocated to the lower Linked sheets pane when expanded (`96 pt`).
+pub(super) const MIN_LINKED_SHEETS_HEIGHT_PT: f32 = 96.0;
 
-    let mut content_h = 0.0_f32;
-    let mut item_count = 0usize;
-    let mut seen_folder = false;
-    for folder in &app.nav.folders {
-        if !state.kind_chip.matches_section(folder.section) {
-            continue;
-        }
-        if seen_folder {
-            content_h += m.space_md;
-            item_count += 1;
-        }
-        seen_folder = true;
-        content_h += folder_h;
-        item_count += 1;
-        if !app.nav.is_section_collapsed(folder.section) {
-            for entry in &folder.entries {
-                if entry_matches_query(entry, &q) {
-                    content_h += if entry.has_duplicate_title && entry.subtitle.is_some() { two_line_row_h } else { single_row_h };
-                    item_count += 1;
-                }
-            }
-        }
-    }
-    if item_count > 1 {
-        content_h += (item_count - 1) as f32 * row_gap;
-    }
-    (chrome_h + content_h).ceil()
-}
-
-/// Solve the vertical height allocated to the expanded `Family` sub-pane.
+/// Solve steady vertical heights `(navigator_h, linked_sheets_h)` for the Leading Dock split.
 ///
-/// Honors user-dragged `family_split_user_pinned` ratios; otherwise applies a content-aware
-/// auto-split that stays comfortable (`~72 pt`) on standalone single-sheet projects, fits both
-/// panes cleanly when their natural heights fit within `inner_h`, and settles to a balanced
-/// `~55 / 45` split (`42%..=48%` for `Family`) when both panes overflow.
+/// Depends strictly on `inner_h`, `splitter_h`, and the saved `nav_split_fraction` — never on
+/// sheet selection, scope, or row count. Temporary clamping in short windows enforces the
+/// `140 pt` / `96 pt` minimums without modifying the saved `nav_split_fraction`.
 #[must_use]
-pub(super) fn solve_family_pane_height(
-    inner_h: f32,
-    splitter_h: f32,
-    nav_needed_h: f32,
-    family_needed_h: f32,
-    family_node_count: usize,
-    state: &LeadingDockEguiState,
-) -> f32 {
-    let avail = (inner_h - splitter_h).max(60.0);
-    let min_nav_h = 140.0_f32.min(avail * 0.5).max(60.0);
-    let compact_min_h = 72.0_f32;
-    let min_family_h = if family_node_count <= 1 { compact_min_h } else { 104.0_f32 };
-    let max_family_h = (avail - min_nav_h).max(min_family_h);
-
-    if state.family_split_user_pinned {
-        let pinned = inner_h * (1.0 - state.nav_split_fraction.clamp_or_lo(0.30, 0.85));
-        return pinned.clamp_or_lo(min_family_h, (avail - 116.0).max(min_family_h));
+pub(super) fn solve_nav_split_heights(inner_h: f32, splitter_h: f32, nav_split_fraction: f32) -> (f32, f32) {
+    let avail = (inner_h - splitter_h).max(1.0);
+    let frac = crate::workspace_prefs::clamp_nav_split_fraction(nav_split_fraction);
+    let min_total = MIN_NAVIGATOR_HEIGHT_PT + MIN_LINKED_SHEETS_HEIGHT_PT;
+    if avail <= min_total {
+        let nav_h = avail * (MIN_NAVIGATOR_HEIGHT_PT / min_total);
+        return (nav_h, (avail - nav_h).max(0.0));
     }
-
-    if family_node_count <= 1 {
-        return family_needed_h.clamp_or_lo(compact_min_h, max_family_h);
-    }
-    if nav_needed_h + family_needed_h <= avail {
-        return family_needed_h.clamp_or_lo(min_family_h, max_family_h);
-    }
-    if nav_needed_h < avail - (inner_h * 0.48) {
-        let nav_h = nav_needed_h.max(min_nav_h);
-        return family_needed_h.min(avail - nav_h).clamp_or_lo(min_family_h, max_family_h);
-    }
-    if family_needed_h <= inner_h * 0.42 {
-        return family_needed_h.clamp_or_lo(min_family_h, max_family_h);
-    }
-    let balanced = family_needed_h.min(inner_h * 0.48).max(inner_h * 0.42);
-    balanced.clamp_or_lo(min_family_h, max_family_h)
+    let max_nav_h = avail - MIN_LINKED_SHEETS_HEIGHT_PT;
+    let nav_h = (inner_h * frac).clamp_or_lo(MIN_NAVIGATOR_HEIGHT_PT, max_nav_h);
+    (nav_h, (avail - nav_h).max(0.0))
 }

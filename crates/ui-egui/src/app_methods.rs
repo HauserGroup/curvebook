@@ -23,8 +23,7 @@ use crate::shell_state::{
 };
 use crate::theme::{UiThemeMode, UiThemeSpec};
 use crate::workspace_prefs::{
-    DEFAULT_NAV_SPLIT_FRACTION, DEFAULT_UI_SCALE, RecentItemsPreferences, UI_SCALE_STEP, WorkspaceLayoutPreferences, WorkspacePreset,
-    clamp_ui_scale,
+    DEFAULT_NAV_SPLIT_FRACTION, DEFAULT_UI_SCALE, RecentItemsPreferences, UI_SCALE_STEP, WorkspaceLayoutPreferences, WorkspacePreset, clamp_ui_scale,
 };
 use crate::{control_io, egui_shell, i18n, interaction, os_integration, workspace_nav};
 
@@ -607,11 +606,10 @@ impl UiApp {
     }
 
     /// Apply one of the named [`WorkspacePreset`] configurations to pane visibility, rail state,
-    /// dock widths, and Navigator/Family split ratio (`R31.2`).
+    /// dock widths, and Navigator/Linked sheets split ratio (`R31.2`).
     pub fn apply_workspace_preset(&mut self, preset: WorkspacePreset) {
         self.apply_workspace_layout_preferences(preset.preferences());
         self.egui_views.leading_dock.nav_split_fraction = preset.nav_split_fraction();
-        self.egui_views.leading_dock.family_split_user_pinned = false;
         self.egui_views.leading_flyout_open = false;
         self.egui_views.trailing_flyout_open = false;
     }
