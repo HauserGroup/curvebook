@@ -312,9 +312,7 @@ pub fn compute_sensitivity_comparison(
             method_label: baseline_method_label.clone(),
             same_estimand: true,
             estimand_label: baseline_estimand_label.clone(),
-            estimand_note: format!(
-                "Same target estimand and model evaluated on all observations including the {excluded_count} excluded cell(s) (SP5.4)."
-            ),
+            estimand_note: format!("Same target estimand and model evaluated on all observations including the {excluded_count} excluded cell(s)."),
             status,
             headline,
         });
@@ -331,7 +329,7 @@ pub fn compute_sensitivity_comparison(
             same_estimand: false,
             estimand_label: pair.estimand_label.to_owned(),
             estimand_note: format!(
-                "Different target estimand: baseline estimates {baseline_estimand_label}; this branch estimates {} (SP5.4).",
+                "Different target estimand: baseline estimates {baseline_estimand_label}; this branch estimates {}.",
                 pair.estimand_label
             ),
             status,
@@ -359,7 +357,7 @@ pub fn compute_sensitivity_comparison(
             });
         }
         notes.push(String::from(
-            "AICc is intentionally withheld for fixed-weight Predicted-Y IRLS and Robust Cauchy fits because neither maximizes the unweighted/fixed Gaussian log-likelihood (SP6.6).",
+            "AICc is intentionally withheld for fixed-weight Predicted-Y IRLS and Robust Cauchy fits because neither maximizes the unweighted/fixed Gaussian log-likelihood.",
         ));
     }
 
@@ -374,7 +372,7 @@ pub fn compute_sensitivity_comparison(
     }
 
     notes.push(String::from(
-        "Read-only comparison: your data table and saved analysis sheet were not modified. Judge scientific importance from the estimates and confidence intervals (SP5.4, SP7.2).",
+        "Read-only comparison: your data table and saved analysis sheet were not modified. Judge scientific importance from the estimates and confidence intervals.",
     ));
 
     Ok(SensitivityComparisonReport {
