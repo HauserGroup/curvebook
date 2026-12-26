@@ -13,6 +13,7 @@ mod factorial_three_way;
 mod helpers;
 mod linear_regression;
 mod model_formula;
+mod mv_design;
 mod nested_row_t;
 mod stat_params;
 mod term_glossary;
@@ -575,6 +576,8 @@ pub struct StatsModalsEguiState {
     pub stat_more_post_hoc_open: bool,
     pub contingency_more_methods_open: bool,
     pub desc_more_metrics_open: bool,
+    pub cluster_advanced_open: bool,
+    pub pca_advanced_open: bool,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
     #[doc(hidden)]
     pub predicate_cache: StatsModalPredicateCache,
@@ -591,6 +594,8 @@ impl StatsModalsEguiState {
         self.stat_more_post_hoc_open = false;
         self.contingency_more_methods_open = false;
         self.desc_more_metrics_open = false;
+        self.cluster_advanced_open = false;
+        self.pca_advanced_open = false;
     }
 
     /// Reset transient per-open-session disclosure and validation state when the dialog closes.
@@ -603,7 +608,7 @@ impl StatsModalsEguiState {
 
     /// Initialize disclosure open states for `kind` on modal open so active specialist selections
     /// are immediately visible while default new analyses open collapsed (`I5.6`).
-    pub(super) fn init_disclosures_for_kind(&mut self, kind: &curvebook_doc::AnalysisKind) {
+    pub(super) fn init_disclosures_for_kind(&mut self, kind: &curvebook_doc::AnalysisKind, pcr_outcome_column: Option<usize>) {
         use curvebook_doc::{AnalysisKind, SurvivalAnalysisSpec};
 
         self.reset_disclosures();
@@ -628,6 +633,10 @@ impl StatsModalsEguiState {
             }
             AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
                 self.stat_more_post_hoc_open = stat_params::is_secondary_stat_post_hoc_method(multiplicity.method);
+            }
+            AnalysisKind::Multivariate(mv) => {
+                self.cluster_advanced_open = mv_design::count_clustering_advanced_modifications(mv) > 0;
+                self.pca_advanced_open = mv_design::count_pca_advanced_modifications(mv, pcr_outcome_column) > 0;
             }
             _ => {}
         }

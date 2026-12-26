@@ -1108,3 +1108,373 @@ fn saved_dunnett_default_moves_its_control_to_the_first_analyzed_column() {
     assert_eq!(an.multiplicity.threshold, 0.01, "the saved setting applies");
     assert_eq!(an.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 1 });
 }
+
+#[test]
+fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::mv_design::{count_clustering_advanced_modifications, count_pca_advanced_modifications};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{ClusterDirection, ClusterDistance, ClusterLinkage, KMeansAlgorithm, MultivariateSpec, PcaRetentionRule};
+
+    let default_cl = MultivariateSpec::Clustering {
+        k_means_k: Some(3),
+        distance: ClusterDistance::Euclidean,
+        linkage: ClusterLinkage::Ward,
+        k_sweep_max: None,
+        consensus_optimal_k: false,
+        kmeans_algorithm: KMeansAlgorithm::Lloyd,
+        cluster_direction: ClusterDirection::Rows,
+        cut_height: None,
+        emit_anova_tab: false,
+    };
+    assert_eq!(count_clustering_advanced_modifications(&default_cl), 0);
+
+    // Non-advanced changes must not bump the Advanced badge count.
+    let visible_only_cl = MultivariateSpec::Clustering {
+        k_means_k: None,
+        distance: ClusterDistance::Manhattan,
+        linkage: ClusterLinkage::Complete,
+        k_sweep_max: None,
+        consensus_optimal_k: false,
+        kmeans_algorithm: KMeansAlgorithm::Lloyd,
+        cluster_direction: ClusterDirection::Both,
+        cut_height: None,
+        emit_anova_tab: false,
+    };
+    assert_eq!(count_clustering_advanced_modifications(&visible_only_cl), 0);
+
+    let modified_cl = MultivariateSpec::Clustering {
+        k_means_k: Some(3),
+        distance: ClusterDistance::Euclidean,
+        linkage: ClusterLinkage::Ward,
+        cut_height: Some(2.5),
+        k_sweep_max: Some(8),
+        kmeans_algorithm: KMeansAlgorithm::HartiganWong,
+        consensus_optimal_k: true,
+        cluster_direction: ClusterDirection::Rows,
+        emit_anova_tab: false,
+    };
+    assert_eq!(count_clustering_advanced_modifications(&modified_cl), 4);
+
+    let default_pca = MultivariateSpec::Pca {
+        standardize: true,
+        parallel_analysis_seed: Some(7),
+        pcr_outcome_column: None,
+        retention_rule: PcaRetentionRule::KaiserOrParallel,
+        emit_extra_matrices: false,
+    };
+    assert_eq!(count_pca_advanced_modifications(&default_pca, None), 0);
+    assert_eq!(count_pca_advanced_modifications(&default_pca, Some(0)), 1);
+    let supervised_pca = MultivariateSpec::Pca {
+        standardize: true,
+        parallel_analysis_seed: Some(7),
+        pcr_outcome_column: Some(0),
+        retention_rule: PcaRetentionRule::KaiserOrParallel,
+        emit_extra_matrices: false,
+    };
+    assert_eq!(count_pca_advanced_modifications(&supervised_pca, None), 1);
+
+    // Render default Clustering & PCA modals and verify collapsed labels and hidden specialist controls.
+    let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3", "X4"]);
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+
+    let mut app_cl = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv.clone()));
+    let cl_spec = AnalysisSpec::new("res-cl-def", mv_id.clone(), AnalysisKind::Multivariate(default_cl)).unwrap();
+    app_cl.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-cl-def") };
+    app_cl.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(cl_spec), ..Default::default() };
+    let mut st_cl = StatsModalsEguiState::default();
+    let mut meta_cl = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta_cl = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, &tokens, &mut meta_cl, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    assert!(!st_cl.cluster_advanced_open, "Clustering Advanced must start collapsed on defaults");
+    assert_eq!(meta_cl.find_by_widget_id("edit.cluster.advanced_toggle").map(|n| n.label.as_str()), Some("Advanced"));
+    assert!(meta_cl.find_by_widget_id("edit.cluster.k_means_auto").is_none(), "duplicate k_means_auto checkbox must not render");
+    for visible in
+        ["edit.cluster.dist.euclidean", "edit.cluster.link.ward", "edit.cluster.dir.rows", "edit.cluster.k_means_k.dec", "edit.cluster.dendrogram"]
+    {
+        assert!(meta_cl.find_by_widget_id(visible).is_some(), "expected visible Clustering control `{visible}`");
+    }
+    for hidden in ["edit.cluster.cut_height", "edit.cluster.k_sweep_max.inc", "edit.cluster.kmeans_alg.lloyd", "edit.cluster.consensus_optimal_k"] {
+        assert!(meta_cl.find_by_widget_id(hidden).is_none(), "Clustering specialist control `{hidden}` must start hidden");
+    }
+
+    // With 2 specialist modifications collapsed, badge reads `(2 modified)`.
+    let mod2_cl = MultivariateSpec::Clustering {
+        k_means_k: Some(3),
+        distance: ClusterDistance::Euclidean,
+        linkage: ClusterLinkage::Ward,
+        k_sweep_max: Some(8),
+        consensus_optimal_k: true,
+        kmeans_algorithm: KMeansAlgorithm::Lloyd,
+        cluster_direction: ClusterDirection::Rows,
+        cut_height: None,
+        emit_anova_tab: false,
+    };
+    app_cl.canvas_dialogs.edit_params.draft = Some(AnalysisSpec::new("res-cl-def", mv_id.clone(), AnalysisKind::Multivariate(mod2_cl)).unwrap());
+    st_cl.cluster_advanced_open = false;
+    meta_cl = FrameInspectMeta::default();
+    let mut out = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, &tokens, &mut meta_cl, &mut PendingUiIntents::default());
+    });
+    out.textures_delta.clear();
+    let cl_lbl = meta_cl.find_by_widget_id("edit.cluster.advanced_toggle").expect("cluster advanced toggle").label.clone();
+    assert!(cl_lbl.contains("2 modified"), "expected 2 modified badge on collapsed Clustering Advanced, got `{cl_lbl}`");
+
+    // Render default PCA modal and verify collapsed PCR control + modified badge when set.
+    let mut app_pca = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv));
+    let pca_spec = AnalysisSpec::new("res-pca-def", mv_id.clone(), AnalysisKind::Multivariate(default_pca)).unwrap();
+    app_pca.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-pca-def") };
+    app_pca.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(pca_spec), ..Default::default() };
+    let mut st_pca = StatsModalsEguiState::default();
+    let mut meta_pca = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta_pca = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, &tokens, &mut meta_pca, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    assert!(!st_pca.pca_advanced_open, "PCA Advanced must start collapsed on defaults");
+    assert_eq!(meta_pca.find_by_widget_id("edit.pca.advanced_toggle").map(|n| n.label.as_str()), Some("Advanced"));
+    assert!(meta_pca.find_by_widget_id("edit.pcr.outcome.0").is_none(), "PCR outcome selector must start hidden under Advanced");
+    for visible in ["edit.pca.corr", "edit.pca.cov", "edit.pca.parallel", "edit.pca.parallel_seed", "edit.pca.biplot", "edit.pca.retention_rule"] {
+        assert!(meta_pca.find_by_widget_id(visible).is_some(), "expected visible PCA control `{visible}`");
+    }
+
+    app_pca.canvas_dialogs.edit_params.draft = Some(AnalysisSpec::new("res-pca-def", mv_id, AnalysisKind::Multivariate(supervised_pca)).unwrap());
+    st_pca.pca_advanced_open = false;
+    meta_pca = FrameInspectMeta::default();
+    let mut out = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, &tokens, &mut meta_pca, &mut PendingUiIntents::default());
+    });
+    out.textures_delta.clear();
+    let pca_lbl = meta_pca.find_by_widget_id("edit.pca.advanced_toggle").expect("pca advanced toggle").label.clone();
+    assert!(pca_lbl.contains("1 modified"), "expected 1 modified badge on collapsed PCA Advanced, got `{pca_lbl}`");
+}
+
+#[test]
+fn clustering_invalid_cut_height_forces_advanced_open_and_prevents_collapse() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::MultivariateSpec;
+
+    let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3"]);
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let run_frame = |app: &crate::UiApp, state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        (meta, intents)
+    };
+
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv));
+    let cl_spec = AnalysisSpec::new(
+        "res-cl-err",
+        mv_id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: Some(3),
+            distance: Default::default(),
+            linkage: Default::default(),
+            k_sweep_max: None,
+            consensus_optimal_k: false,
+            kmeans_algorithm: Default::default(),
+            cluster_direction: Default::default(),
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-cl-err") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(cl_spec), ..Default::default() };
+    let mut state = StatsModalsEguiState::default();
+    let _ = run_frame(&app, &mut state, Vec::new());
+    assert!(!state.cluster_advanced_open);
+
+    // 1. Parse error in `edit.cluster.cut_height` forces Advanced open even if collapsed.
+    state.numeric_field_errors.insert(String::from("edit.cluster.cut_height"), String::from("Invalid number"));
+    let (meta, _) = run_frame(&app, &mut state, Vec::new());
+    assert!(state.cluster_advanced_open, "cut_height parse error must force Clustering Advanced open");
+    assert!(meta.find_by_widget_id("edit.cluster.cut_height").is_some(), "cut_height input must be visible while errored");
+
+    // Clicking the disclosure toggle while errored must keep Advanced open.
+    let toggle_pos = meta.find_by_widget_id("edit.cluster.advanced_toggle").expect("toggle").clipped_rect.center();
+    let click =
+        |pressed| egui::Event::PointerButton { pos: toggle_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let _ = run_frame(&app, &mut state, vec![egui::Event::PointerMoved(toggle_pos), click(true)]);
+    let (_, intents) = run_frame(&app, &mut state, vec![click(false)]);
+    assert!(state.cluster_advanced_open, "clicking Advanced while cut_height is invalid must keep it open");
+    assert!(intents.is_empty(), "clicking Advanced toggle must emit zero draft mutations");
+
+    // 2. Negative cut_height also forces Advanced open and keeps it open until fixed.
+    state.numeric_field_errors.clear();
+    state.cluster_advanced_open = false;
+    app.canvas_dialogs.edit_params.draft = Some(
+        AnalysisSpec::new(
+            "res-cl-err",
+            mv_id.clone(),
+            AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+                k_means_k: Some(3),
+                distance: Default::default(),
+                linkage: Default::default(),
+                k_sweep_max: None,
+                consensus_optimal_k: false,
+                kmeans_algorithm: Default::default(),
+                cluster_direction: Default::default(),
+                cut_height: Some(-0.5),
+                emit_anova_tab: false,
+            }),
+        )
+        .unwrap(),
+    );
+    let (meta_neg, _) = run_frame(&app, &mut state, Vec::new());
+    assert!(state.cluster_advanced_open, "negative cut_height must force Clustering Advanced open");
+    assert!(state.numeric_field_errors.contains_key("edit.cluster.cut_height_neg"));
+    assert!(meta_neg.find_by_widget_id("edit.cluster.cut_height").is_some());
+
+    // 3. Once cut_height is fixed, clicking Advanced collapses it cleanly.
+    app.canvas_dialogs.edit_params.draft = Some(
+        AnalysisSpec::new(
+            "res-cl-err",
+            mv_id,
+            AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+                k_means_k: Some(3),
+                distance: Default::default(),
+                linkage: Default::default(),
+                k_sweep_max: None,
+                consensus_optimal_k: false,
+                kmeans_algorithm: Default::default(),
+                cluster_direction: Default::default(),
+                cut_height: Some(2.0),
+                emit_anova_tab: false,
+            }),
+        )
+        .unwrap(),
+    );
+    let (meta_ok, _) = run_frame(&app, &mut state, Vec::new());
+    assert!(!state.numeric_field_errors.contains_key("edit.cluster.cut_height_neg"));
+    let ok_toggle_pos = meta_ok.find_by_widget_id("edit.cluster.advanced_toggle").expect("toggle").clipped_rect.center();
+    let click_ok =
+        |pressed| egui::Event::PointerButton { pos: ok_toggle_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let _ = run_frame(&app, &mut state, vec![egui::Event::PointerMoved(ok_toggle_pos), click_ok(true)]);
+    let (_, collapse_intents) = run_frame(&app, &mut state, vec![click_ok(false)]);
+    assert!(!state.cluster_advanced_open, "once cut_height error is fixed, clicking Advanced must collapse it");
+    assert!(collapse_intents.is_empty(), "collapsing Advanced must emit zero draft mutations");
+}
+
+#[test]
+fn clustering_and_pca_disclosure_toggles_emit_zero_draft_edits() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::MultivariateSpec;
+
+    let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3"]);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::default();
+    let run_frame = |app: &crate::UiApp, state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        (meta, intents, out.platform_output.accesskit_update.take())
+    };
+    let assert_a11y_expanded = |meta: &FrameInspectMeta, ak: Option<egui::accesskit::TreeUpdate>, wid: &str, expected: bool| {
+        let id = meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`")).accesskit_id;
+        let update = ak.expect("AccessKit update");
+        let (_, node) = update.nodes.iter().find(|(nid, _)| *nid == id).unwrap_or_else(|| panic!("missing AccessKit node for `{wid}`"));
+        assert_eq!(node.role(), egui::accesskit::Role::DisclosureTriangle, "`{wid}` must expose DisclosureTriangle role");
+        assert_eq!(node.is_expanded(), Some(expected), "`{wid}` AccessKit expanded state mismatch");
+    };
+    let click_widget = |app: &crate::UiApp, state: &mut StatsModalsEguiState, wid: &str| {
+        let (meta, _, _) = run_frame(app, state, Vec::new());
+        let pos = meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`")).clipped_rect.center();
+        let btn = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let (_, i_down, _) = run_frame(app, state, vec![egui::Event::PointerMoved(pos), btn(true)]);
+        let (_, i_up, _) = run_frame(app, state, vec![btn(false)]);
+        assert!(i_down.is_empty() && i_up.is_empty(), "toggling `{wid}` must emit zero draft mutations: down={i_down:?} up={i_up:?}");
+    };
+
+    // 1. Clustering Advanced disclosure open -> close emits zero intents and updates AccessKit state.
+    let mut app_cl = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv.clone()));
+    let cl_spec = AnalysisSpec::new(
+        "res-cl-tog",
+        mv_id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: Some(3),
+            distance: Default::default(),
+            linkage: Default::default(),
+            k_sweep_max: None,
+            consensus_optimal_k: false,
+            kmeans_algorithm: Default::default(),
+            cluster_direction: Default::default(),
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+    )
+    .unwrap();
+    app_cl.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-cl-tog") };
+    app_cl.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(cl_spec), ..Default::default() };
+    let mut st_cl = StatsModalsEguiState::default();
+    let _ = run_frame(&app_cl, &mut st_cl, Vec::new());
+    let (meta_cl_closed, _, ak_cl_closed) = run_frame(&app_cl, &mut st_cl, Vec::new());
+    assert_a11y_expanded(&meta_cl_closed, ak_cl_closed, "edit.cluster.advanced_toggle", false);
+    click_widget(&app_cl, &mut st_cl, "edit.cluster.advanced_toggle");
+    assert!(st_cl.cluster_advanced_open);
+    let (meta_open, _, ak_cl_open) = run_frame(&app_cl, &mut st_cl, Vec::new());
+    assert_a11y_expanded(&meta_open, ak_cl_open, "edit.cluster.advanced_toggle", true);
+    assert!(meta_open.find_by_widget_id("edit.cluster.cut_height").is_some());
+    click_widget(&app_cl, &mut st_cl, "edit.cluster.advanced_toggle");
+    assert!(!st_cl.cluster_advanced_open);
+
+    // 2. PCA Advanced disclosure open -> close emits zero intents and updates AccessKit state.
+    let mut app_pca = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv));
+    let pca_spec = AnalysisSpec::new(
+        "res-pca-tog",
+        mv_id,
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            parallel_analysis_seed: Some(7),
+            pcr_outcome_column: None,
+            retention_rule: Default::default(),
+            emit_extra_matrices: false,
+        }),
+    )
+    .unwrap();
+    app_pca.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-pca-tog") };
+    app_pca.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(pca_spec), ..Default::default() };
+    let mut st_pca = StatsModalsEguiState::default();
+    let _ = run_frame(&app_pca, &mut st_pca, Vec::new());
+    let (meta_pca_closed, _, ak_pca_closed) = run_frame(&app_pca, &mut st_pca, Vec::new());
+    assert_a11y_expanded(&meta_pca_closed, ak_pca_closed, "edit.pca.advanced_toggle", false);
+    click_widget(&app_pca, &mut st_pca, "edit.pca.advanced_toggle");
+    assert!(st_pca.pca_advanced_open);
+    let (meta_pca_open, _, ak_pca_open) = run_frame(&app_pca, &mut st_pca, Vec::new());
+    assert_a11y_expanded(&meta_pca_open, ak_pca_open, "edit.pca.advanced_toggle", true);
+    assert!(meta_pca_open.find_by_widget_id("edit.pcr.outcome.0").is_some());
+    click_widget(&app_pca, &mut st_pca, "edit.pca.advanced_toggle");
+    assert!(!st_pca.pca_advanced_open);
+}

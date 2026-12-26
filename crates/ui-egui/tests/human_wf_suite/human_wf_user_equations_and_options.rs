@@ -349,6 +349,7 @@ fn wf_human_pca_retention_and_clustering_wired_options() -> TestRes {
     run.select_sheet(&cl_id)?;
     run.open_cmd_t()?;
     run.click("edit.cluster.dir.rows")?;
+    run.click("edit.cluster.advanced_toggle")?;
     run.replace_textbox("edit.cluster.cut_height", "2.5")?;
     run.click("edit.cluster.kmeans_alg.hartigan_wong")?;
     run.click("edit.cluster.consensus_optimal_k")?;

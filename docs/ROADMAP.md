@@ -141,6 +141,7 @@ Resolves the last remaining unconfirmed `.pzfx` asymmetric error-bar wire-order 
 
 ## Design Philosophy follow-ups (R36)
 
+<<<<<<< HEAD
 ### R36.13 Dialog method lists, active-choice disclosure headers, and redundant cycle-button cleanup
 Owner: method-lists · Status: in progress — claimed: method-lists, 2026-12-26, branch feature/R36.13-dialog-method-lists · Was: dialog hygiene follow-up 2026-12-26 · Depends on: none · Gate: post-Beta (non-blocking)
 
@@ -158,6 +159,16 @@ Shortens the default Descriptive Statistics output for brand-new analyses to the
 - [x] **Shorter new-analysis preset (`crates/doc`):** Added `DescriptiveMetricVisibility::default_for_new_analysis()` and `DescriptiveSpec::for_new_analysis()` while keeping `Default::default()` (`Self::all()`) unchanged for legacy `.curvebook` deserialization (`SP4.3`).
 - [x] **Unified entry points, preferences & methods report (`crates/ui-state`, `crates/engine`, `crates/ui-egui`, `crates/methods-report`):** Wired new-analysis entry points (`analysis_catalog.rs`, `analyze_dialog/mod.rs`, `descriptive.rs`, `spec_build.rs`) to `for_new_analysis()` while preserving archive import `Default` and partial JSON `visible_metrics` overrides; updated `workspace_prefs.rs` to preserve saved all-12 defaults; updated `methods-report` so the new default is not labelled a customized subset.
 - [x] **Modal staging & validation guard (`crates/ui-egui`, `crates/i18n`, `docs/reference/analyses/descriptive.md`):** Staged the 7 specialist metric groups, robust spread, trimmed mean, custom percentiles, quantile estimator, and bootstrap CI inside `edit.desc.more_metrics_toggle` (`More statistics`) with `(n modified)` badge, titled sub-groups (`I5.8`), forced auto-open on hidden validation errors, all-17-locale translations, and updated user documentation.
+
+### R36.15 Clustering and PCA dialog cleanup and staging
+Owner: cluster-pca · Status: in progress — claimed: cluster-pca, 2026-12-26, branch feature/R36.15-clustering-pca-staging · Was: Design Philosophy dialog staging follow-up 2026-12-26 (`I5.6`–`I5.9`, `U10`) · Depends on: none · Gate: post-Beta (non-blocking)
+
+Removes the redundant hierarchical-only checkbox in Clustering and stages specialist Clustering and PCA controls behind bounded `Advanced` disclosures with modified-count badges and hidden-error auto-expansion.
+
+- [x] **Clustering cleanup (`U10`):** Remove the duplicate `"Hierarchical only (no fixed K-means)"` checkbox (`edit.cluster.k_means_auto`) and its `dialog_actions.rs` handler so the `edit.cluster.k_means_k` stepper (`0 = hierarchical only`) is the single control.
+- [x] **Clustering `Advanced` staging (`I5.6`, `I5.8`):** Keep distance metric, linkage, direction, K-Means `k`, and dendrogram visible; move cut height, silhouette/elbow sweep max K, K-Means algorithm, and consensus optimal-K suite under `edit.cluster.advanced_toggle` in titled sub-groups with a `(n modified)` badge and hidden-error auto-expansion on invalid cut height.
+- [x] **PCA `Advanced` staging (`I5.6`, `I5.8`):** Keep matrix choice, component retention rule, Horn's parallel analysis (+ seed), and biplot visible; move the optional supervised PCR outcome variable selector under `edit.pca.advanced_toggle` with a `(n modified)` badge.
+- [x] **Verification & modularity:** Extract `mv_design.rs` to stay below the 1,200-LOC source ceiling, update affected workflow and shell tests, and add unit tests covering default/modified badges, invalid cut-height auto-expansion, and zero draft edits on disclosure toggle.
 
 ---
 
