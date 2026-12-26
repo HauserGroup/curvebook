@@ -200,24 +200,6 @@ pub(crate) fn capture_inline_edit_snapshot(app: &curvebook_ui_egui::UiApp) -> Op
     (primary.is_some() || secondary.is_some() || app_inline.is_some()).then_some(BackgroundInlineEditSnapshot { primary, secondary, app_inline })
 }
 
-/// Reopen the inline editor of `grid` with the draft the user typed: the one committed during the blocked frame, or the
-/// draft captured before that frame when the grid recorded no commit for the same cell.
-fn reopen_blocked_grid_edit(
-    grid: &mut curvebook_ui_egui::egui_shell::data_grid::ColumnGridEguiState,
-    before_frame: Option<curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer>,
-) -> bool {
-    let committed = grid.last_committed_edit.take();
-    let Some(mut edit) = before_frame.filter(|_| grid.inline_edit.is_none()) else {
-        return false;
-    };
-    if let Some(committed) = committed.filter(|c| c.target == edit.target) {
-        edit.draft = committed.draft;
-    }
-    edit.focused_once = false;
-    grid.inline_edit = Some(edit);
-    true
-}
-
 /// Background worker state owned by [`CurveBookNativeApp`].
 pub(crate) struct NativeBackgroundTaskState {
     pub(crate) enabled: bool,
@@ -343,8 +325,8 @@ impl CurveBookNativeApp {
             return false;
         };
         let views = &mut win.app_mut().egui_views;
-        let mut restored = reopen_blocked_grid_edit(&mut views.column_grid, snap.primary);
-        restored |= reopen_blocked_grid_edit(&mut views.center_stage.secondary_column_grid, snap.secondary);
+        let mut restored = views.column_grid.restore_blocked_edit(snap.primary);
+        restored |= views.center_stage.secondary_column_grid.restore_blocked_edit(snap.secondary);
         if let Some(app_edit) = snap.app_inline
             && !win.app().inline_editor.active
         {
@@ -354,7 +336,7 @@ impl CurveBookNativeApp {
         if restored {
             let mut filtered = PendingUiIntents::default();
             for intent in remaining_intents.intents().iter().cloned() {
-                if !matches!(intent, UiIntent::SelectGridCell { .. }) {
+                if !matches!(intent, UiIntent::SelectGridCell { .. } | UiIntent::SelectXCell { .. }) {
                     filtered.push(intent);
                 }
             }

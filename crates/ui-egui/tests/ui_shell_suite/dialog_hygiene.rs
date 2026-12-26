@@ -1284,3 +1284,34 @@ fn issue_647_manage_vars_typing_original_title_cancels_staged_title() -> TestRes
     assert_eq!(mv_after.variables[1].title, "Dose (uM)");
     Ok(())
 }
+
+#[test]
+fn manage_variables_ok_leaves_unusual_untouched_titles_alone() -> TestRes {
+    let titles = ["Dose (mg )", "Dose ()", " Dose  (mg)", "Dose (mg) "];
+    let mut mv = MultipleVariablesTable::new(titles.len(), 2).map_err(err_str)?;
+    for (var, title) in mv.variables.iter_mut().zip(titles) {
+        var.title = title.to_owned();
+    }
+    let mut doc = ProjectDocument::new("Untouched Titles").map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new("ds-mv", "MV", TableArchetype::MultipleVariables(mv)).map_err(err_str)?).map_err(err_str)?;
+    let mut driver = make_doc_driver(doc, 1280.0, 900.0);
+    let current = |driver: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<Vec<String>, String> {
+        let TableArchetype::MultipleVariables(mv) = &data_sheet(&driver.state().app, "ds-mv")?.archetype else {
+            return Err(String::from("expected a multiple variables table"));
+        };
+        Ok(mv.variables.iter().map(|v| v.title.clone()).collect())
+    };
+    let before = current(&driver)?;
+    let seq_before = driver.state().app.mutation_seq();
+    push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::new("ds-mv"), column: Some(0) })?;
+    click_seq(&mut driver, &["mv_formula.vars.col.1", "mv_formula.vars.col.2", "mv_formula.vars.col.3", "mv_formula.vars.col.0", "modal.ok"])?;
+    assert_eq!(current(&driver)?, before);
+    assert_eq!(driver.state().app.mutation_seq(), seq_before);
+
+    // A real change of the unit is still saved.
+    push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::new("ds-mv"), column: Some(1) })?;
+    set_textbox(&mut driver, "mv_formula.vars.unit_input", "ng")?;
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(current(&driver)?[1], "Dose (ng)");
+    Ok(())
+}

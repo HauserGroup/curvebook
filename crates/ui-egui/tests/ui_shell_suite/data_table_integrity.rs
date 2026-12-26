@@ -599,6 +599,7 @@ fn display_decimals_stay_per_column_and_inline_edit_flushes_before_commands_cb18
 
     // Active egui grid inline edit is flushed by `take_active_grid_inline_edit_intents` (`CB-1831`).
     driver.state_mut().app.egui_views.column_grid.inline_edit = Some(curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer {
+        sheet_id: SheetId::new("ds-b"),
         target: curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget::Cell(GridCellCoord::new(1, 0, 0)),
         draft: String::from("42.25"),
         focused_once: true,

@@ -231,6 +231,12 @@ impl CurveBookNativeApp {
         })
     }
 
+    /// Commit every edit still open in `window_id`: cell and title editors first, then the side panel.
+    pub(super) fn flush_open_edits(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) -> Result<(), String> {
+        self.flush_pending_grid_inline_edit(ctx, window_id)?;
+        self.flush_pending_studio_edit(window_id)
+    }
+
     pub(super) fn flush_pending_studio_edit(&mut self, window_id: DesktopWindowId) -> Result<(), String> {
         self.flush_studio_edits_at(window_id, None, false)
     }
@@ -614,7 +620,7 @@ impl CurveBookNativeApp {
         // Preferences do not touch the document. During a run, committing an open edit here would
         // change the document under the run and so discard its result; the edit stays open instead.
         let keep_edits_open = command_id == "app.preferences" && self.has_active_background_task_on(window_id);
-        if !keep_edits_open && (self.flush_pending_grid_inline_edit(ctx, window_id).is_err() || self.flush_pending_studio_edit(window_id).is_err()) {
+        if !keep_edits_open && self.flush_open_edits(ctx, window_id).is_err() {
             return false;
         }
         if command_id == "app.preferences" {
@@ -641,7 +647,7 @@ impl CurveBookNativeApp {
         }
         if matches!(command_id, "app.quit" | "file.quit") {
             for win_id in self.runtime.window_ids() {
-                if self.flush_pending_grid_inline_edit(ctx, win_id).is_err() || self.flush_pending_studio_edit(win_id).is_err() {
+                if self.flush_open_edits(ctx, win_id).is_err() {
                     return false;
                 }
             }
@@ -796,12 +802,19 @@ impl CurveBookNativeApp {
         pressed: bool,
         modifiers: egui::Modifiers,
     ) -> bool {
-        if !pressed || ctx.text_edit_focused() {
+        if !pressed {
             return false;
         }
         let Some(key_name) = egui_key_to_name(key) else {
             return false;
         };
+        // A focused text field keeps every key except the shortcuts for files and windows, which commit the
+        // open edit before they run. Ctrl+Alt is AltGr on many layouts and types a character.
+        let typing = ctx.text_edit_focused();
+        let primary_cmd = modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
+        if typing && (!primary_cmd || modifiers.alt) {
+            return false;
+        }
         let (dialog_inactive, inline_active, shortcut_cmd, should_fit_sheet_on_cmd_zero) =
             self.runtime.window(window_id).ok().map_or((false, false, None, false), |w| {
                 let app = w.app();
@@ -827,11 +840,18 @@ impl CurveBookNativeApp {
                 };
                 (true, app.inline_editor.active, cmd, fit_sheet)
             });
-        if !dialog_inactive || inline_active {
+        if !dialog_inactive {
             return false;
         }
+        if typing || inline_active {
+            let Some(cmd) = shortcut_cmd.or_else(|| fallback_file_shortcut(key, modifiers).map(String::from)).filter(|c| works_while_typing(c))
+            else {
+                return false;
+            };
+            self.execute_menu_command(Some(ctx), window_id, &cmd);
+            return true;
+        }
 
-        let primary_cmd = modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
         let is_cmd_zero_reset = primary_cmd && !modifiers.alt && !modifiers.shift && key == egui::Key::Num0;
 
         // 1. Consult customizable `app.shortcuts` BEFORE hardcoded fallbacks (supporting F-keys and Alt bindings too).
@@ -867,18 +887,45 @@ impl CurveBookNativeApp {
                 self.apply_ui_scale_adjustment(ctx, window_id, UiScaleAdjust::Reset);
                 return true;
             }
-            if key == egui::Key::O && !modifiers.shift {
-                self.execute_menu_command(Some(ctx), window_id, "project.open");
-                return true;
-            }
-            if key == egui::Key::S {
-                let cmd = if modifiers.shift { "project.saveAs" } else { "project.save" };
-                self.execute_menu_command(Some(ctx), window_id, cmd);
-                return true;
-            }
+        }
+        if let Some(cmd) = fallback_file_shortcut(key, modifiers) {
+            self.execute_menu_command(Some(ctx), window_id, cmd);
+            return true;
         }
         false
     }
+}
+
+/// File shortcut used when the customizable shortcuts do not claim the combination.
+fn fallback_file_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<&'static str> {
+    if !(modifiers.command || modifiers.mac_cmd || modifiers.ctrl) || modifiers.alt {
+        return None;
+    }
+    match key {
+        egui::Key::O if !modifiers.shift => Some("project.open"),
+        egui::Key::S if modifiers.shift => Some("project.saveAs"),
+        egui::Key::S => Some("project.save"),
+        _ => None,
+    }
+}
+
+/// Commands whose shortcut also works while a cell editor or another text field has the keyboard.
+fn works_while_typing(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "project.save"
+            | "project.saveAs"
+            | "project.open"
+            | "file.save"
+            | "file.save_as"
+            | "file.open"
+            | "window.new"
+            | "file.newWindow"
+            | "window.close"
+            | "file.close"
+            | "app.quit"
+            | "file.quit"
+    )
 }
 
 fn to_key_modifiers(modifiers: egui::Modifiers) -> KeyModifiers {

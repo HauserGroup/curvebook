@@ -187,18 +187,8 @@ fn resolve_engine_route_with_policy(app: &UiApp, command_id: &str, allow_palette
             }
             "graph.insertImage" => return eng(sheet_id_param(resolve_graph_sheet_id(doc))),
             "layout.insertImage" => return eng(sheet_id_param(resolve_layout_sheet_id(doc))),
-            "table.clearCells" => {
-                let params = match resolve_data_sheet_id(doc) {
-                    Some(id) => json!({ "sheet_id": id.as_str(), "all": true }),
-                    None => json!({}),
-                };
-                return eng(params);
-            }
-            "table.excludeCells" => {
-                if let Ok(params) = crate::control_io::host_routing::build_table_exclude_cells_params(app, doc) {
-                    return eng(params);
-                }
-                return None;
+            "table.clearCells" | "table.excludeCells" => {
+                return crate::control_io::host_routing::build_table_context_params(app, doc, command_id).ok().and_then(eng);
             }
             _ => {}
         }

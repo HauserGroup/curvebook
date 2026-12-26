@@ -72,8 +72,8 @@ pub(super) fn render_multi_archetype_grid(
     if aux.sheet_id.as_ref() != Some(&ds.id) || aux.reset_epoch != state.aux_reset_epoch {
         aux = MultiGridAuxState { sheet_id: Some(ds.id.clone()), reset_epoch: state.aux_reset_epoch, ..MultiGridAuxState::default() };
     }
+    state.sync_edit_to_shown_table(app, Some(&ds.id), intents);
     if prev_sheet.as_ref().is_some_and(|prev| prev != &ds.id) {
-        state.inline_edit = None;
         state.active_link_popover = None;
         state.context_menu = None;
     }

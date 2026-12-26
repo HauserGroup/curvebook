@@ -21,6 +21,22 @@ pub(super) fn resolve_split_orientation(work_rect: Rect, metrics: &LayoutMetrics
     }
 }
 
+/// Pane drawn when the window has room for only one: the one holding the active sheet, else the focused one.
+pub(super) fn compact_visible_slot(
+    doc: &ProjectDocument,
+    primary_id: Option<&SheetId>,
+    secondary_id: Option<&SheetId>,
+    focused: SplitPaneSlot,
+) -> SplitPaneSlot {
+    if doc.active_sheet_id.as_ref() == secondary_id && primary_id != secondary_id {
+        SplitPaneSlot::Secondary
+    } else if doc.active_sheet_id.as_ref() == primary_id {
+        SplitPaneSlot::Primary
+    } else {
+        focused
+    }
+}
+
 fn resolve_effective_split_ratio(app: &UiApp, state: &mut CenterStageEguiState, current_pair: Option<&(SheetId, SheetId)>) -> f32 {
     if state.last_seen_app_split_ratio != Some(app.split.ratio) {
         if state.last_seen_app_split_ratio.is_some() && state.auto_ratio_pending_pair.as_ref() != current_pair {
@@ -95,14 +111,8 @@ pub(super) fn render_compact_split_stage(
     let doc = rcx.app.document();
     let (primary_owned, secondary_owned) = rcx.app.split.resolve_pane_sheets(doc);
     let (primary_id, secondary_id) = (primary_owned.as_ref(), secondary_owned.as_ref());
-    let show_secondary = if doc.active_sheet_id.as_ref() == secondary_id && primary_id != secondary_id {
-        true
-    } else if doc.active_sheet_id.as_ref() == primary_id {
-        false
-    } else {
-        views.center_stage.focused_split_pane == SplitPaneSlot::Secondary
-    };
-    let visible_slot = if show_secondary { SplitPaneSlot::Secondary } else { SplitPaneSlot::Primary };
+    let visible_slot = compact_visible_slot(doc, primary_id, secondary_id, views.center_stage.focused_split_pane);
+    let show_secondary = visible_slot == SplitPaneSlot::Secondary;
     let visible_sheet = if show_secondary { secondary_id } else { primary_id };
     views.center_stage.focused_split_pane = visible_slot;
     report.primary_rect_pt = Some(work_rect);

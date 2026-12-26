@@ -90,9 +90,8 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         | "ui.result.inspectDiagnostics"
         | "ui.result.appendClusterColumn"
         | "ui.export.resultsCsv.open" => Some(SheetTargetKind::Result),
-        "ui.analyze.open" | "ui.grid.excludeWithReason" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => {
-            Some(SheetTargetKind::Data)
-        }
+        "ui.grid.excludeWithReason" => Some(SheetTargetKind::ActiveData),
+        "ui.analyze.open" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => Some(SheetTargetKind::Data),
         "ui.table.openFormulaBar" => Some(SheetTargetKind::MvOrData),
         "ui.clonePipeline.open" | "ui.print.open" => Some(SheetTargetKind::Any),
         "ui.canvas.preflight"
@@ -128,7 +127,7 @@ pub(crate) fn shared_engine_to_ui_route(doc: &ProjectDocument, base_cmd: &str, v
         }
         "graph.preflightCheck" => ui_sheet("ui.canvas.preflight", SheetTargetKind::Renderable),
         "layout.setSpec" | "layout.addPanel" => ui_sheet("ui.layout.composer.open", SheetTargetKind::Layout),
-        "table.excludeCellsWithReason" => ui_sheet("ui.grid.excludeWithReason", SheetTargetKind::Data),
+        "table.excludeCellsWithReason" => ui_sheet("ui.grid.excludeWithReason", SheetTargetKind::ActiveData),
         "table.randomizeGroups" => Some((String::from("ui.table.randomizeGroups"), json!({}))),
         "table.randomSampleRows" => {
             let params = resolve_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));
@@ -329,7 +328,8 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "layout.applyCanvasPreset" => build_canvas_preset_params(active_layout, None, "DoubleColumn180mm"),
         "layout.addPanel" | "layout.setSpec" => json!({ "sheet_id": layout_str }),
         "table.clearCells" | "table.excludeCells" => {
-            let sheet_sid = data_str.map(SheetId::new);
+            let sheet_sid = active_data_sheet_id(doc);
+            let data_str = sheet_sid.as_ref().map(SheetId::as_str);
             let active = sheet_sid.as_ref().and_then(|sid| app.grid.active_cell_for_sheet(sid));
             let selection = sheet_sid.as_ref().and_then(|sid| doc.data_sheet(sid)).and_then(|ds| resolve_grid_selection(app, ds));
             match selection {
@@ -343,7 +343,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
                 },
             }
         }
-        "ui.grid.excludeWithReason" => json!({ "sheet_id": active_sheet.or(data_str) }),
+        "ui.grid.excludeWithReason" => sheet_id_obj_or_empty(active_data_sheet_id(doc)),
         "table.pasteTranspose" => json!({ "sheet_id": active_data_sheet_id(doc).as_ref().map(SheetId::as_str).or(data_str) }),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
             build_sort_rows_params(app, command_id, None)

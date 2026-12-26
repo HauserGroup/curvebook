@@ -170,6 +170,7 @@ fn buffered_inline_edit_commits_once_on_enter_and_cancels_on_escape() {
     let tokens = Tokens::default();
     let grid_state = ColumnGridEguiState {
         inline_edit: Some(GridInlineEditBuffer {
+            sheet_id: SheetId::new("col-1"),
             target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
             draft: String::from("42.75"),
             focused_once: false,
@@ -1194,6 +1195,7 @@ fn scrolled_out_inline_edit_commits_and_closes_cleanly_cb1825() {
 
     // Open inline editor on row 0 with a modified draft, then scroll far below row 0.
     grid_state.inline_edit = Some(GridInlineEditBuffer {
+        sheet_id: SheetId::new("col-1"),
         target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
         draft: String::from("123.5"),
         focused_once: true,

@@ -413,7 +413,7 @@ impl CurveBookNativeApp {
         let mut processed_any = false;
         let mut iter = paths.into_iter();
         while let Some(path) = iter.next() {
-            if self.flush_pending_studio_edit(target_window_id).is_err() {
+            if self.flush_open_edits(ctx, target_window_id).is_err() {
                 // Keep the unconsumed paths in order so they open once the invalid side-panel edit
                 // is corrected or discarded (`CB-1971`). `flush_pending_studio_edit` already surfaced
                 // the studio edit error notice.
@@ -658,8 +658,11 @@ impl CurveBookNativeApp {
         self.frame.inspect_meta.set_recording(needs_inspect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), !needs_inspect));
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region"), true));
+        // A repeated layout pass keeps the snapshot of the discarded one, whose commits are still queued.
+        let carried_snapshot = self.frame.bg_inline_edit_snapshot.take().filter(|_| self.live.discarded_carry_passes > 0);
         self.frame.bg_inline_edit_snapshot = if self.has_active_background_task_on(input_window_id) {
-            self.runtime.window(input_window_id).ok().and_then(|win| background_task::capture_inline_edit_snapshot(win.app()))
+            carried_snapshot
+                .or_else(|| self.runtime.window(input_window_id).ok().and_then(|win| background_task::capture_inline_edit_snapshot(win.app())))
         } else {
             None
         };
@@ -858,7 +861,7 @@ impl CurveBookNativeApp {
             // and verify recovery across all windows before bypassing unsaved prompts (`CB-1368`).
             let all_window_ids = self.runtime.window_ids();
             for id in &all_window_ids {
-                if self.flush_pending_studio_edit(*id).is_err() {
+                if self.flush_open_edits(Some(ctx), *id).is_err() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     return;
                 }
@@ -878,7 +881,7 @@ impl CurveBookNativeApp {
             self.graphics.device_lost_recovered = false;
         }
         self.lifecycle.quit_in_progress = false;
-        if self.flush_pending_studio_edit(window_id).is_err() {
+        if self.flush_open_edits(Some(ctx), window_id).is_err() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }

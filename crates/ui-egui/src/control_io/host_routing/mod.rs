@@ -14,7 +14,7 @@ pub use classify::{
     is_read_only_control_method, is_read_only_ui_command, next_locale_code, next_preview_filter_name, next_supported_locale_code,
     next_theme_mode_name, normalize_control_request_params, split_variant_command,
 };
-pub(crate) use command_routes::build_table_exclude_cells_params;
+pub(crate) use command_routes::build_table_context_params;
 pub use command_routes::{HostCommandRoute, HostDialogOpener, match_routed_host_shortcut, open_host_dialog, resolve_host_command_route};
 pub(crate) use context_params::{
     build_brush_point_params, build_brush_point_params_for_doc, build_canvas_preset_params, build_shared_sheet_engine_params,
@@ -26,7 +26,7 @@ pub(crate) use sheet_targets::resolve_sheet_target;
 pub use sheet_targets::{
     active_data_sheet_id, first_data_sheet_id, is_renderable_sheet, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id,
     resolve_info_sheet_id, resolve_layout_sheet_id, resolve_mv_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id,
-    resolve_uninit_or_graph_sheet_id, resolve_xy_or_data_sheet_id, sheet_id_obj_or_empty,
+    resolve_uninit_or_graph_sheet_id, sheet_id_obj_or_empty,
 };
 
 #[cfg(test)]
