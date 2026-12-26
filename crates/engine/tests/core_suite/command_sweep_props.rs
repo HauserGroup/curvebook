@@ -250,6 +250,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
             ("analysis.exportJson", json!({ "sheet_id": "res-anova" })),
             ("analysis.exportCsv", json!({ "sheet_id": "res-anova" })),
             ("result.generateReport", json!({ "result_sheet_id": "res-anova", "format": "markdown" })),
+            ("analysis.sensitivityCompare", json!({ "result_sheet_id": "res-anova" })),
             ("graph.create", json!({ "sheet_id": "gr-1", "data_sheet_id": "xy-1", "kind": "xy" })),
             ("graph.create", json!({ "sheet_id": "gr-col", "data_sheet_id": "col-2", "initialized": false })),
             ("graph.initialize", json!({ "sheet_id": "gr-col", "kind": "column", "title": "Column Summary" })),
@@ -634,7 +635,7 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "gr-seed", "preset": "SingleColumn88mm", "resize_mode": "unknown_mode" }),
             json!({ "sheet_id": "missing-sheet", "preset": "SingleColumn88mm" }),
         ],
-        "graph.preflightCheck" | "graph.exportEmf" | "layout.exportEmf" | "result.generateReport" => {
+        "graph.preflightCheck" | "graph.exportEmf" | "layout.exportEmf" | "result.generateReport" | "analysis.sensitivityCompare" => {
             vec![json!({ "sheet_id": "missing-sheet", "format": "bad_fmt" }), json!({ "sheet_id": "xy-1" })]
         }
         "project.open" | "project.instantiateTemplate" => vec![

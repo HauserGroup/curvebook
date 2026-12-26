@@ -54,6 +54,7 @@ mod pseudo_locale_audit;
 mod randomization_seeds;
 mod rm_sphericity_and_reduction_ui;
 mod rv_ledger_third_pass_ui;
+mod sensitivity_comparison_ui;
 mod sheet_delete_confirm;
 mod shell_chrome;
 mod space_pan_and_undo_menu;

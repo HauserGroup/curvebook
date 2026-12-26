@@ -1375,6 +1375,7 @@ const TOP_LEVEL_COMMAND_ALIASES: &[CommandAliasEntry] = &[
     ),
     cmd_aliases(&["analysis.retargetData"], &[("id", "sheet_id"), ("source_sheet", "source_sheet_id"), ("data_sheet_id", "source_sheet_id")]),
     cmd_aliases(&["result.generateReport"], &[("sheet_id", "result_sheet_id"), ("id", "result_sheet_id")]),
+    cmd_aliases(&["analysis.sensitivityCompare"], &[("sheet_id", "result_sheet_id"), ("id", "result_sheet_id")]),
 ];
 
 fn lookup_top_level_command_alias(command_id: &str, key: &str) -> Option<&'static str> {

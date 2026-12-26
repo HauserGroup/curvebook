@@ -25,8 +25,9 @@ fn session_with_col_data() -> Session {
 
 #[test]
 fn registry_contains_all_analysis_commands() {
-    assert_eq!(specs().len(), 17);
+    assert_eq!(specs().len(), 18);
     assert!(specs().iter().any(|s| s.id == "stats.pvalueStack"));
+    assert!(specs().iter().any(|s| s.id == "analysis.sensitivityCompare"));
     assert!(specs().iter().any(|s| s.id == "fit.saveUserEquation"));
     assert!(specs().iter().any(|s| s.id == "fit.cloneBuiltinEquation"));
     for spec in specs() {

@@ -25,6 +25,12 @@ pub mod monte_carlo;
 pub mod path_policy;
 pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, SplitRootGuards, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};
 mod recovery;
+pub mod sensitivity;
+pub use sensitivity::{
+    SensitivityBaseline, SensitivityBranch, SensitivityBranchStatus, SensitivityCi, SensitivityCiBound, SensitivityComparisonReport,
+    SensitivityFitParam, SensitivityHeadlineSummary, SensitivityPerturbationKind, compute_sensitivity_comparison,
+    format_sensitivity_report_plain_text, is_sensitivity_supported,
+};
 pub mod services;
 pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};
 mod undo;

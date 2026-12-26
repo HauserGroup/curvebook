@@ -442,6 +442,7 @@ fn build_analyze_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.powerWizard.open", None);
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.results")));
     push_action(&mut nodes, app, "ui.result.inspectDiagnostics", None);
+    push_action(&mut nodes, app, "ui.result.sensitivityCompare", None);
     push_action(&mut nodes, app, "ui.result.copyMethodsReport", None);
     push_action(&mut nodes, app, "ui.result.appendClusterColumn", None);
     CuratedMenuSection { menu_key: "menu.analyze", title: app.tr("menu.analyze"), nodes }

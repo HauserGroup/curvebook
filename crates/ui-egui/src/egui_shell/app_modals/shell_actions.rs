@@ -23,6 +23,7 @@ use super::external_links::{
 };
 use super::help_modals::{render_help_links_body, render_user_manual_body};
 use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
+use super::sensitivity::{SensitivityComparisonModalState, render_sensitivity_comparison_body, render_sensitivity_comparison_footer};
 
 /// Active shell action dialog rendered through [`super::render_app_modal`].
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +63,7 @@ pub enum ShellActionModal {
     HelpLinks,
     AuthorizeExternalLinks(AuthorizeExternalLinksState),
     RelinkExternalSource(RelinkExternalSourceState),
+    SensitivityComparison(Box<SensitivityComparisonModalState>),
 }
 
 /// Target state for `Change › Decimal Format…`.
@@ -358,6 +360,7 @@ pub(crate) fn render_shell_action_modal(
             crate::i18n::tr_or_fallback(locale, "dialog.external_links.relink_title", "Relink External Source").to_owned(),
             520.0,
         ),
+        ShellActionModal::SensitivityComparison(_) => ("dialog.result.sensitivity", tr(locale, "dialog.sensitivity.title").to_owned(), 760.0),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -451,10 +454,20 @@ pub(crate) fn render_shell_action_modal(
                 }
                 ShellActionModal::AuthorizeExternalLinks(st) => render_authorize_external_links_body(ui, tokens, locale, st),
                 ShellActionModal::RelinkExternalSource(st) => render_relink_external_source_body(ui, app, tokens, meta, locale, st),
+                ShellActionModal::SensitivityComparison(st) => {
+                    render_sensitivity_comparison_body(ui, tokens, meta, locale, st);
+                    false
+                }
             };
         },
         |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
             if is_manual {
+                return;
+            }
+            if let ShellActionModal::SensitivityComparison(st) = &mut **dialog_ref {
+                if render_sensitivity_comparison_footer(ui, app, tokens, meta, locale, body_w, st) {
+                    **close_ref = true;
+                }
                 return;
             }
             ui.add_space(8.0);
@@ -494,9 +507,10 @@ pub(crate) fn render_shell_action_modal(
                         ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
                         ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
                         ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
-                        ShellActionModal::DecimalFormat(_) | ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {
-                            "Enter valid values before continuing"
-                        }
+                        ShellActionModal::DecimalFormat(_)
+                        | ShellActionModal::UserManual { .. }
+                        | ShellActionModal::HelpLinks
+                        | ShellActionModal::SensitivityComparison(_) => "Enter valid values before continuing",
                     });
                     if app_button(
                         ui,
@@ -1128,7 +1142,7 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, in
         }
         ShellActionModal::AuthorizeExternalLinks(st) => emit_authorize_external_links_commit(st, intents),
         ShellActionModal::RelinkExternalSource(st) => emit_relink_external_source_commit(st, intents),
-        ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}
+        ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks | ShellActionModal::SensitivityComparison(_) => {}
     }
 }
 

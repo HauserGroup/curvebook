@@ -17,6 +17,7 @@ mod describe_models;
 mod describe_regression;
 mod render;
 mod results;
+pub mod sensitivity;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +29,10 @@ use curvebook_doc::{
 use curvebook_math::{SafeClamp, format_exact_float};
 
 pub use describe::describe_power_analysis_spec;
+pub use sensitivity::{
+    ExclusionBranchEstimate, ExclusionSensitivityDelta, FitParamHeadline, HeadlineCi, SensitivityHeadline, compute_exclusion_sensitivity_delta,
+    extract_sensitivity_headline, format_ci_bound, format_estimate_with_ci, format_exclusion_sensitivity_sentence, unexclude_data_sheet,
+};
 
 use accounting::{
     build_manuscript_sample_size_paragraph, exclusion_audit_bullet, observation_accounting_bullet, paired_observations_bullet,
@@ -190,14 +195,33 @@ pub fn build_methods_report_blocks(
     scope: ReportScope,
     software: SoftwareAttribution<'_>,
 ) -> Result<Vec<ReportBlock>, MethodsReportError> {
+    build_methods_report_blocks_with_sensitivity(doc, result_sheet_id, scope, software, None)
+}
+
+/// Build the structured [`ReportBlock`] AST for `result_sheet_id` inside `doc`, reusing an optional
+/// precomputed [`ExclusionSensitivityDelta`] (`SP5.4`) or computing one on demand when excluded
+/// source observations are present.
+///
+/// # Errors
+/// Returns [`MethodsReportError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+pub fn build_methods_report_blocks_with_sensitivity(
+    doc: &ProjectDocument,
+    result_sheet_id: &SheetId,
+    scope: ReportScope,
+    software: SoftwareAttribution<'_>,
+    precomputed_exclusion: Option<&ExclusionSensitivityDelta>,
+) -> Result<Vec<ReportBlock>, MethodsReportError> {
     if result_sheet_id.as_str().trim().is_empty() {
         return Err(MethodsReportError::EmptyResultId);
     }
     let res = doc.result_sheet(result_sheet_id).ok_or_else(|| MethodsReportError::ResultSheetNotFound(result_sheet_id.clone()))?;
     let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| doc.resolve_source_data_sheet(sid));
+    let computed_exclusion =
+        if precomputed_exclusion.is_some() { None } else { source_ds.and_then(|ds| compute_exclusion_sensitivity_delta(doc, res, ds)) };
+    let exclusion_delta = precomputed_exclusion.or(computed_exclusion.as_ref());
     let blocks = match scope {
-        ReportScope::Methods => build_manuscript_methods_blocks(doc, res, source_ds, software),
-        ReportScope::FullReport => build_report_blocks(doc, res, source_ds, software),
+        ReportScope::Methods => build_manuscript_methods_blocks(doc, res, source_ds, software, exclusion_delta),
+        ReportScope::FullReport => build_report_blocks(doc, res, source_ds, software, exclusion_delta),
     };
     Ok(blocks)
 }
@@ -216,6 +240,22 @@ pub fn generate_methods_report_for_software(
     software: SoftwareAttribution<'_>,
 ) -> Result<String, MethodsReportError> {
     let blocks = build_methods_report_blocks(doc, result_sheet_id, scope, software)?;
+    Ok(render_blocks(&blocks, format))
+}
+
+/// Generate a methods report reusing an optional precomputed [`ExclusionSensitivityDelta`] (`SP5.4`).
+///
+/// # Errors
+/// Returns [`MethodsReportError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+pub fn generate_methods_report_with_sensitivity(
+    doc: &ProjectDocument,
+    result_sheet_id: &SheetId,
+    format: ReportFormat,
+    scope: ReportScope,
+    software: SoftwareAttribution<'_>,
+    precomputed_exclusion: Option<&ExclusionSensitivityDelta>,
+) -> Result<String, MethodsReportError> {
+    let blocks = build_methods_report_blocks_with_sensitivity(doc, result_sheet_id, scope, software, precomputed_exclusion)?;
     Ok(render_blocks(&blocks, format))
 }
 
@@ -348,6 +388,7 @@ fn build_manuscript_methods_blocks(
     res: &ResultSheet,
     source_ds: Option<&DataSheet>,
     software: SoftwareAttribution<'_>,
+    exclusion_delta: Option<&ExclusionSensitivityDelta>,
 ) -> Vec<ReportBlock> {
     let mut blocks = Vec::new();
     let spec = &res.analysis;
@@ -358,7 +399,7 @@ fn build_manuscript_methods_blocks(
         blocks.push(ReportBlock::Paragraph(vec![plain(format!(
             "Analysis failed in {software_tag} ({err_code}: {message}); {proc_title} did not produce computed results."
         ))]));
-        if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
+        if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds, None) {
             blocks.push(sample_block);
         }
         return blocks;
@@ -403,7 +444,7 @@ fn build_manuscript_methods_blocks(
     if let Some(norm_block) = build_upstream_normalisation_paragraph(doc, res) {
         blocks.push(norm_block);
     }
-    if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
+    if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds, exclusion_delta) {
         blocks.push(sample_block);
     }
     if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {
@@ -425,11 +466,12 @@ fn build_report_blocks(
     res: &ResultSheet,
     source_ds: Option<&DataSheet>,
     software: SoftwareAttribution<'_>,
+    exclusion_delta: Option<&ExclusionSensitivityDelta>,
 ) -> Vec<ReportBlock> {
     let mut blocks = Vec::new();
     blocks.push(ReportBlock::Title(vec![plain(format!("Statistical Methods and Results Report: {}", res.title()))]));
 
-    append_study_context_section(&mut blocks, doc, res, source_ds);
+    append_study_context_section(&mut blocks, doc, res, source_ds, exclusion_delta);
     append_methods_section(&mut blocks, doc, res, source_ds, software);
     append_results_section(&mut blocks, doc, res, source_ds);
     append_diagnostics_section(&mut blocks, res);
@@ -437,7 +479,13 @@ fn build_report_blocks(
     blocks
 }
 
-fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocument, res: &ResultSheet, source_ds: Option<&DataSheet>) {
+fn append_study_context_section(
+    blocks: &mut Vec<ReportBlock>,
+    doc: &ProjectDocument,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+    exclusion_delta: Option<&ExclusionSensitivityDelta>,
+) {
     blocks.push(ReportBlock::Section(vec![plain("Study Context and Data Provenance (ARRIVE / ICMJE)")]));
 
     let mut bullets = vec![
@@ -472,6 +520,11 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
 
         let (excluded_count, documented_count) = resolve_exclusion_counts(ds, res);
         bullets.push(exclusion_audit_bullet(ds, res, excluded_count, documented_count));
+        if excluded_count > 0
+            && let Some(delta) = exclusion_delta
+        {
+            bullets.push(bullet_kv("Exclusion sensitivity", [plain(format_exclusion_sensitivity_sentence(delta))]));
+        }
     } else if let Some(src_id) = &res.analysis.source_sheet_id {
         bullets.push(bullet_kv("Source table ID", [code(src_id.as_str())]));
     } else {

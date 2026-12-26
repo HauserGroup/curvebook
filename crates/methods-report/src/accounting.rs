@@ -6,9 +6,15 @@ use curvebook_doc::{
     SubcolumnMode, TableArchetype,
 };
 
+use super::sensitivity::{ExclusionSensitivityDelta, format_exclusion_sensitivity_sentence};
 use super::{ReportBlock, TextRun, bullet_kv, column_title_at, format_exact_float, plain};
 
-pub(super) fn build_manuscript_sample_size_paragraph(doc: &ProjectDocument, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Option<ReportBlock> {
+pub(super) fn build_manuscript_sample_size_paragraph(
+    doc: &ProjectDocument,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+    exclusion_delta: Option<&ExclusionSensitivityDelta>,
+) -> Option<ReportBlock> {
     let mut sentences = Vec::new();
     let paired_accounting = res.paired_observation_accounting();
     let obs_accounting = res.observation_accounting();
@@ -48,6 +54,9 @@ pub(super) fn build_manuscript_sample_size_paragraph(doc: &ProjectDocument, res:
                 sentences.push(format!("{excluded_count} observation(s) were manually excluded prior to analysis."));
             }
             sentences.push(format_exclusion_reasons_sentence(ds, res));
+            if let Some(delta) = exclusion_delta {
+                sentences.push(format_exclusion_sensitivity_sentence(delta));
+            }
         }
     }
 

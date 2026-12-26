@@ -314,6 +314,16 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         headless: HeadlessReach::Partial(&["result.generateReport"]),
     },
     UiCommandSpec {
+        id: "ui.result.sensitivityCompare",
+        label: "Sensitivity Check\u{2026}",
+        shortcut: "",
+        params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\"}",
+        summary: "Open a read-only side-by-side sensitivity comparison (exclusions, parametric vs. rank-based, nonlinear weighting/robustness) for the active result sheet.",
+        beginner: "Shows baseline and sensitivity branch estimates, intervals, and P values side-by-side without modifying your project, stating whether each branch keeps or changes the target estimand.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["analysis.sensitivityCompare"]),
+    },
+    UiCommandSpec {
         id: "ui.result.applyRemediation",
         label: "Diagnostic Remediation (Disabled)",
         shortcut: "",

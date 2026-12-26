@@ -87,6 +87,7 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" | "ui.layout.distribute" => Some(SheetTargetKind::Layout),
         "ui.editParams.open"
         | "ui.result.copyMethodsReport"
+        | "ui.result.sensitivityCompare"
         | "ui.result.inspectDiagnostics"
         | "ui.result.appendClusterColumn"
         | "ui.export.resultsCsv.open" => Some(SheetTargetKind::Result),
@@ -178,6 +179,25 @@ pub(crate) fn build_shared_sheet_engine_params(doc: &ProjectDocument, command_id
         "table.exportCsv" => (SheetTargetKind::DataOrResultActiveFirst, "sheet_id", "data or result"),
         "analysis.exportJson" | "analysis.exportCsv" => (SheetTargetKind::Result, "sheet_id", "result"),
         "result.generateReport" => (SheetTargetKind::Result, "result_sheet_id", "result"),
+        "analysis.sensitivityCompare" => {
+            let preferred = doc
+                .active_sheet_id
+                .as_ref()
+                .and_then(|id| doc.result_sheet(id))
+                .filter(|rs| curvebook_engine::is_sensitivity_supported(doc, rs))
+                .or_else(|| doc.result_sheets.iter().find(|rs| curvebook_engine::is_sensitivity_supported(doc, rs)))
+                .map(|rs| rs.id.clone())
+                .or_else(|| resolve_sheet_target(doc, SheetTargetKind::Result));
+            let mut obj = Map::new();
+            match preferred {
+                Some(id) => {
+                    obj.insert(String::from("result_sheet_id"), Value::String(id.as_str().to_owned()));
+                }
+                None if require_target => return Err(String::from("no result sheet available for `analysis.sensitivityCompare`")),
+                None => {}
+            }
+            return Ok(Some(Value::Object(obj)));
+        }
         _ => return Ok(None),
     };
     let mut obj = Map::new();
@@ -359,7 +379,29 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "ui.result.copyMethodsReport"
         | "ui.result.inspectDiagnostics"
         | "ui.result.appendClusterColumn" => json!({ "sheet_id": result_str }),
+        "ui.result.sensitivityCompare" => {
+            let sens_id = doc
+                .active_sheet_id
+                .as_ref()
+                .and_then(|id| doc.result_sheet(id))
+                .filter(|rs| curvebook_engine::is_sensitivity_supported(doc, rs))
+                .or_else(|| doc.result_sheets.iter().find(|rs| curvebook_engine::is_sensitivity_supported(doc, rs)))
+                .map(|rs| rs.id.as_str())
+                .or(result_str);
+            json!({ "result_sheet_id": sens_id })
+        }
         "result.generateReport" => json!({ "result_sheet_id": result_str }),
+        "analysis.sensitivityCompare" => {
+            let sens_id = doc
+                .active_sheet_id
+                .as_ref()
+                .and_then(|id| doc.result_sheet(id))
+                .filter(|rs| curvebook_engine::is_sensitivity_supported(doc, rs))
+                .or_else(|| doc.result_sheets.iter().find(|rs| curvebook_engine::is_sensitivity_supported(doc, rs)))
+                .map(|rs| rs.id.as_str())
+                .or(result_str);
+            json!({ "result_sheet_id": sens_id })
+        }
         "project.createCheckpoint" => json!({ "name": "Checkpoint" }),
         "ui.theme.set" | "ui.locale.set" | "ui.previewFilter.set" | "ui.workspace.preset" => {
             cycling_ui_command_params(app, command_id, None, true).unwrap_or_else(|| json!({}))

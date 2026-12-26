@@ -16,6 +16,7 @@ mod preferences;
 mod preferences_shortcuts;
 mod print;
 mod recovery_prompt;
+mod sensitivity;
 mod shell_actions;
 mod unsaved_find;
 
@@ -41,6 +42,7 @@ pub use external_links::{
 };
 pub(crate) use print::commit_print_dialog_ok_action;
 pub use recovery_prompt::{LeftBehindRecoveryItem, RecoveryPromptAction, RecoveryPromptState};
+pub use sensitivity::SensitivityComparisonModalState;
 pub use shell_actions::{
     DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
     build_rename_sheet_modal, build_reorder_sheets_modal,

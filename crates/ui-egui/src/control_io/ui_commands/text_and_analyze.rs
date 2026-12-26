@@ -50,6 +50,35 @@ pub(super) fn dispatch_ui_result_copy_methods_report(app: &mut UiApp, params: &V
     }))
 }
 
+pub(super) fn dispatch_ui_result_sensitivity_compare(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let explicit = opt_non_empty_str_param(params, &["result_sheet_id", "sheet_id", "id"])?;
+    let rs_id = if explicit.is_some() {
+        resolve_target_result_sheet_id(app.document(), params)?
+    } else {
+        let doc = app.document();
+        doc.active_sheet_id
+            .as_ref()
+            .and_then(|id| doc.result_sheet(id))
+            .filter(|rs| curvebook_engine::is_sensitivity_supported(doc, rs))
+            .or_else(|| doc.result_sheets.iter().find(|rs| curvebook_engine::is_sensitivity_supported(doc, rs)))
+            .map(|rs| rs.id.clone())
+            .map_or_else(|| resolve_target_result_sheet_id(doc, params), Ok)?
+    };
+    let report = curvebook_engine::compute_sensitivity_comparison(app.document(), &rs_id, None)?;
+    let branch_count = report.branches.len();
+    app.egui_views.app_modals.shell_action = Some(crate::egui_shell::app_modals::ShellActionModal::SensitivityComparison(Box::new(
+        crate::egui_shell::app_modals::SensitivityComparisonModalState { report: report.clone(), copied_summary: false },
+    )));
+    let payload = serde_json::to_value(&report).map_err(|err| ControlCallError::from(format!("failed to serialize sensitivity report: {err}")))?;
+    Ok(json!({
+        "dialog": "SensitivityComparison",
+        "open": true,
+        "sheet_id": rs_id.as_str(),
+        "branch_count": branch_count,
+        "report": payload,
+    }))
+}
+
 pub(super) fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
     let _ = opt_non_empty_str_param(params, &["result_sheet_id"])?;
     let _ = resolve_sheet_id_param(params)?;

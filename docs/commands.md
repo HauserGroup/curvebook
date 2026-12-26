@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 142
+Registered commands: 143
 
 ## Project & Files (`project`)
 
@@ -684,6 +684,14 @@ Registered commands: 142
 - **Summary:** Create and run a new analysis sheet, recalculate an existing result sheet by ID, or recalculate the project when empty.
 - **Beginner note:** Runs a new analysis when source and kind are provided, or refreshes an existing analysis sheet.
 - **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `deming_error_from_duplicates` (boolean|null), `df_method` (string|null), `diagnostic_ci_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `experimental_unit` (string|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `include_x_column` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `study_intent` (string|null), `summary_parameter` (string|null), `survival_method` (string|null), `target_estimand` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `working_hotelling_bands` (boolean|null), `x_range_filter` (any), `y_range_filter` (any)
+
+### `analysis.sensitivityCompare` — Sensitivity Check
+
+- **Effects:** `IDEMPOTENT`
+- **Menu:** `Analyze/Sensitivity Check...`
+- **Summary:** Evaluate narrow, read-only sensitivity comparisons (with/without exclusions, parametric vs. rank-based, nonlinear weighting/robustness) for a result sheet.
+- **Beginner note:** Shows baseline and sensitivity branch estimates, intervals, and P values side-by-side without modifying your project, stating whether each branch keeps or changes the target estimand.
+- **Parameters:** `result_sheet_id*` (string)
 
 ### `analysis.updateParams` — Change Analysis Parameters
 

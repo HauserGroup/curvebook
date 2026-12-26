@@ -25,8 +25,10 @@ use crate::dag;
 use crate::{CommandOutcome, EngineError};
 
 pub(super) use descriptive::{AnalysisRunSchema, StatsRunSchema};
-pub use descriptive::{ExportResultCsvParams, ExportResultJsonParams, GenerateReportParams, StatsPvalueStackParams};
-pub(crate) use descriptive::{exec_analysis_export_csv, exec_analysis_export_json, exec_result_generate_report, exec_stats_pvalue_stack};
+pub use descriptive::{ExportResultCsvParams, ExportResultJsonParams, GenerateReportParams, SensitivityCompareParams, StatsPvalueStackParams};
+pub(crate) use descriptive::{
+    exec_analysis_export_csv, exec_analysis_export_json, exec_analysis_sensitivity_compare, exec_result_generate_report, exec_stats_pvalue_stack,
+};
 pub(super) use regression_fit::{FitRunSchema, TransformRunSchema};
 pub use regression_fit::{UserEquationCloneBuiltinParams, UserEquationIdParams, UserEquationListParams, UserEquationSaveParams};
 pub(crate) use regression_fit::{

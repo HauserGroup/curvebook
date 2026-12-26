@@ -279,6 +279,14 @@ pub struct GenerateReportParams {
     pub return_bytes: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SensitivityCompareParams {
+    /// Result sheet ID to evaluate read-only sensitivity perturbations against.
+    #[schemars(length(min = 1))]
+    pub result_sheet_id: String,
+}
+
 pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStackParams) -> Result<CommandOutcome, EngineError> {
     let mut extra = parsed.extra;
     if extra.contains_key("kind") {
@@ -530,6 +538,20 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
         },
         payload,
     )
+}
+
+pub(crate) fn exec_analysis_sensitivity_compare(ctx: &mut Ctx<'_>, params: SensitivityCompareParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&params.result_sheet_id)?;
+    let report = crate::sensitivity::compute_sensitivity_comparison(ctx.session.document(), &id, Some(ctx.cancelled))?;
+    let payload = serde_json::to_value(&report)
+        .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed to serialize sensitivity report: {err}")))?;
+    Ok(CommandOutcome {
+        command_id: String::from("analysis.sensitivityCompare"),
+        mutated: false,
+        message: format!("computed {} sensitivity branch(es) for `{id}`", report.branches.len()),
+        payload,
+        warnings: Vec::new(),
+    })
 }
 
 pub(super) fn validate_xy_bland_altman_params(xy: &XyTable, ba: &BlandAltmanSpec) -> Result<(), EngineError> {

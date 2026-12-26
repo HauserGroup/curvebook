@@ -398,7 +398,15 @@ pub(super) fn render_result_links_and_tab_bar(
         state.brackets_picker_open_sheet = None;
     }
     let can_chain_analyze = rs.analyzable_data.is_some();
-    if bracket_targets.is_empty() && plot_ready_tab.is_none() && !can_chain_analyze && scoped_excluded == 0 {
+    let can_sensitivity = !rs.is_imported()
+        && !matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::ImportedSnapshot(_))
+        && rs.analysis.source_sheet_id.as_ref().and_then(|sid| doc.resolve_source_data_sheet(sid)).is_some()
+        && matches!(
+            curvebook_doc::analysis::descriptor_for_kind(&rs.analysis.kind).recompute_strategy,
+            curvebook_doc::analysis::AnalysisRecomputeStrategy::Stats | curvebook_doc::analysis::AnalysisRecomputeStrategy::Fit
+        )
+        && (scoped_excluded > 0 || curvebook_engine::sensitivity::has_intrinsic_sensitivity_branch(&rs.analysis));
+    if bracket_targets.is_empty() && plot_ready_tab.is_none() && !can_chain_analyze && scoped_excluded == 0 && !can_sensitivity {
         return;
     }
 
@@ -422,10 +430,12 @@ pub(super) fn render_result_links_and_tab_bar(
 
     let brackets_lbl = tr(locale, "results.add_brackets_to_graph");
     let brackets_tip = tr(locale, "results.add_brackets_to_graph.tooltip");
+    let sensitivity_lbl = tr(locale, "results.sensitivity_check");
+    let sensitivity_tip = tr(locale, "results.sensitivity_check.tooltip");
     let new_graph_lbl = tr_or_fallback(locale, "results.new_graph_from_tab", "New Graph from Tab");
     let analyze_derived_lbl = tr_or_fallback(locale, "menu.analyze.analyze", "Analyze\u{2026}");
 
-    let has_left = !bracket_targets.is_empty() || scoped_excluded > 0;
+    let has_left = !bracket_targets.is_empty() || scoped_excluded > 0 || can_sensitivity;
     let min_elided_slot = m.min_hit_target_pt + m.space_lg;
     let right_desired = if plot_ready_tab.is_some() {
         measure_ghost_w(ui.ctx(), new_graph_lbl)
@@ -461,6 +471,7 @@ pub(super) fn render_result_links_and_tab_bar(
 
         let rem_for_brackets = (left_rect.right() - cursor_x).max(0.0);
         if !bracket_targets.is_empty() && rem_for_brackets + 0.5 >= brackets_nat.min(min_elided_slot) {
+            let brackets_cap = if can_sensitivity { (buttons_budget * 0.55).max(min_elided_slot) } else { buttons_budget };
             let (rect_opt, clicked) = render_result_link_button(
                 ui,
                 rcx,
@@ -471,7 +482,7 @@ pub(super) fn render_result_links_and_tab_bar(
                     tooltip_override: Some(brackets_tip),
                     targets: &bracket_targets,
                     natural_w: brackets_nat,
-                    slot_cap_w: buttons_budget,
+                    slot_cap_w: brackets_cap,
                     cursor_x,
                     left_rect,
                     picker_open: brackets_open,
@@ -479,9 +490,38 @@ pub(super) fn render_result_links_and_tab_bar(
                     locale,
                 },
             );
+            if let Some(r) = rect_opt {
+                cursor_x = r.right() + gap;
+            }
             brackets_anchor = rect_opt;
             if clicked {
                 handle_result_brackets_click(doc, rs, &bracket_targets, brackets_open, state, rcx.intents);
+            }
+        }
+
+        let rem_for_sensitivity = (left_rect.right() - cursor_x).max(0.0);
+        let sensitivity_nat = if can_sensitivity { measure_ghost_w(ui.ctx(), sensitivity_lbl) } else { 0.0 };
+        if can_sensitivity && rem_for_sensitivity + 0.5 >= sensitivity_nat.min(min_elided_slot) {
+            let (_, clicked) = render_result_link_button(
+                ui,
+                rcx,
+                ResultLinkButtonSpec {
+                    widget_id: "result.sensitivity_check",
+                    label: sensitivity_lbl,
+                    command_id: Some("ui.result.sensitivityCompare"),
+                    tooltip_override: Some(sensitivity_tip),
+                    targets: &[],
+                    natural_w: sensitivity_nat,
+                    slot_cap_w: rem_for_sensitivity,
+                    cursor_x,
+                    left_rect,
+                    picker_open: false,
+                    enabled,
+                    locale,
+                },
+            );
+            if clicked {
+                rcx.intents.push_ui("ui.result.sensitivityCompare", json!({ "result_sheet_id": rs.id.as_str() }));
             }
         }
     }

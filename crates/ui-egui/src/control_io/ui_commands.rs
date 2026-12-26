@@ -35,6 +35,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.split.toggle" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_split_toggle(app, p))),
         "ui.brush.point" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_brush_point(app, p))),
         "ui.result.copyMethodsReport" => Some(text_and_analyze::dispatch_ui_result_copy_methods_report),
+        "ui.result.sensitivityCompare" => Some(text_and_analyze::dispatch_ui_result_sensitivity_compare),
         "ui.result.applyRemediation" => Some(|app, p| text_and_analyze::dispatch_ui_result_apply_remediation(app, p)),
         "ui.result.inspectDiagnostics" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_result_inspect_diagnostics(app, p, false))),
         "ui.canvas.applyPreset" => Some(table_and_graph::dispatch_ui_canvas_apply_preset),

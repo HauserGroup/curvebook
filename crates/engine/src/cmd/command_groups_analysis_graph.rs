@@ -181,6 +181,18 @@ macro_rules! with_analysis_graph_engine_commands {
                     effects: EXPORT_EFFECTS,
                     enabled: helpers::has_result_sheet,
                 },
+                AnalysisSensitivityCompare => {
+                    id: "analysis.sensitivityCompare",
+                    params: analysis::SensitivityCompareParams,
+                    exec: analysis::exec_analysis_sensitivity_compare,
+                    path_access: none,
+                    label: "Sensitivity Check",
+                    menu_path: "Analyze/Sensitivity Check...",
+                    summary: "Evaluate narrow, read-only sensitivity comparisons (with/without exclusions, parametric vs. rank-based, nonlinear weighting/robustness) for a result sheet.",
+                    beginner: "Shows baseline and sensitivity branch estimates, intervals, and P values side-by-side without modifying your project, stating whether each branch keeps or changes the target estimand.",
+                    effects: Effects::IDEMPOTENT,
+                    enabled: helpers::has_result_sheet,
+                },
                 StatsPvalueStack => {
                     id: "stats.pvalueStack",
                     params: analysis::StatsPvalueStackParams,

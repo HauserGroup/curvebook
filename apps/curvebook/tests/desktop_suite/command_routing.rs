@@ -66,6 +66,7 @@ fn build_populated_routing_app() -> Result<UiApp, Box<dyn std::error::Error>> {
     let cluster_intent = app.canvas_dialogs.analyze.build_create_new_intent().ok_or("clustering intent")?;
     let _ = app.execute_command(&cluster_intent.command_id, cluster_intent.params)?;
     app.canvas_dialogs.close_dialog();
+    let _ = app.execute_command("stats.run", json!({ "sheet_id": "res-welch", "source_sheet_id": "data-col", "kind": "welch_t" }))?;
 
     let result_id = app.document().result_sheets.first().map(|r| r.id.as_str().to_owned()).ok_or("expected result sheet")?;
     let tiny_png_b64 = encode_base64(&encode_png(&RasterImage { width_px: 2, height_px: 2, dpi: 96, rgba: vec![255u8; 16] })?);

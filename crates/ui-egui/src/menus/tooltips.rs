@@ -248,6 +248,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.analyze.open" => ("menu.analyze", "Analyze/Analyze"),
         "ui.editParams.open" => ("menu.analyze", "Analyze/Change Analysis Parameters"),
         "ui.result.copyMethodsReport" => ("menu.analyze", "Analyze/Copy Methods Report"),
+        "ui.result.sensitivityCompare" => ("menu.analyze", "Analyze/Sensitivity Check\u{2026}"),
         "ui.result.applyRemediation" => ("menu.analyze", "Analyze/Diagnostic Remediation (Disabled)"),
         "ui.result.inspectDiagnostics" => ("menu.analyze", "Analyze/Inspect Diagnostics"),
         "ui.result.appendClusterColumn" => ("menu.analyze", "Analyze/Append Cluster Column"),
@@ -379,6 +380,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.result.copyMethodsReport" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
             !doc.result_sheets.is_empty()
         }
+        "ui.result.sensitivityCompare" => doc.result_sheets.iter().any(|rs| curvebook_engine::is_sensitivity_supported(doc, rs)),
         "ui.result.appendClusterColumn" => doc
             .result_sheets
             .iter()
@@ -567,6 +569,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "analysis.retargetData"
         | "analysis.exportCsv"
         | "analysis.exportJson"
+        | "analysis.sensitivityCompare"
         | "result.generateReport"
         | "ui.result.copyMethodsReport"
         | "ui.result.applyRemediation"
@@ -576,6 +579,13 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_result")
             } else {
                 i18n::tr(loc, "tooltip.disabled.select_command_sheet")
+            }
+        }
+        "ui.result.sensitivityCompare" => {
+            if doc.result_sheets.is_empty() {
+                i18n::tr(loc, "tooltip.disabled.need_result")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_sensitivity_result")
             }
         }
         "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),

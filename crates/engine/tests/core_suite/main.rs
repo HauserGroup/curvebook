@@ -36,6 +36,7 @@ mod randomization_seeds;
 mod recovery_wal_regression;
 mod registry_and_errors;
 mod sci_qol_workflows;
+mod sensitivity_comparison;
 mod services_and_declarative_patches;
 mod session_invariant_fuzzer;
 mod stat_oracle_smoke;

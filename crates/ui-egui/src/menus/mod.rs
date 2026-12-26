@@ -61,6 +61,7 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "ui.export.pzfx.open"
             | "ui.export.archive.open"
             | "result.generateReport"
+            | "ui.result.sensitivityCompare"
             | "ui.print.open"
             | "ui.sheet.find"
             | "ui.grid.excludeWithReason"
