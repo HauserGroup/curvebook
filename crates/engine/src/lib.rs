@@ -28,8 +28,8 @@ mod recovery;
 pub mod sensitivity;
 pub use sensitivity::{
     SensitivityBaseline, SensitivityBranch, SensitivityBranchStatus, SensitivityCi, SensitivityCiBound, SensitivityComparisonReport,
-    SensitivityFitParam, SensitivityHeadlineSummary, SensitivityPerturbationKind, compute_sensitivity_comparison,
-    format_sensitivity_report_plain_text, is_sensitivity_supported,
+    SensitivityFailureKind, SensitivityFitParam, SensitivityHeadlineSummary, SensitivityPerturbationKind, classify_sensitivity_failure_reason,
+    compute_sensitivity_comparison, format_sensitivity_report_plain_text, humanize_sensitivity_failure_reason, is_sensitivity_supported,
 };
 pub mod services;
 pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};

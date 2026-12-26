@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use curvebook_doc::analysis::{AnalysisRecomputeStrategy, descriptor_for_kind};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, CiBound, DataSheet, HookSource, OneWayMethod, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab,
-    ResultTabKind, SheetId, TableArchetype, TwoGroupMethod, analysis_uses_xy_x, analyzed_column_indices, resolve_result_excluded_cell_count,
+    ResultTabKind, ResultTabSeContext, SheetId, TableArchetype, TwoGroupMethod, analysis_uses_xy_x, analyzed_column_indices,
+    resolve_result_excluded_cell_count, se_decimal_places,
 };
 use curvebook_math::format_exact_float;
 
@@ -38,6 +39,8 @@ pub struct FitParamHeadline {
 pub struct SensitivityHeadline {
     pub primary_estimate_label: Option<String>,
     pub primary_estimate: Option<f64>,
+    pub primary_se_decimals: Option<usize>,
+    pub output_significant_digits: Option<u8>,
     pub primary_ci: Option<HeadlineCi>,
     pub primary_ci_label: Option<String>,
     pub effect_size_label: Option<String>,
@@ -157,7 +160,11 @@ fn clear_data_set_exclusions(cols: &mut [curvebook_doc::DataSetColumn], analyzed
 /// Extract structured apples-to-apples headline metrics from a computed [`ResultSheet`].
 #[must_use]
 pub fn extract_sensitivity_headline(res: &ResultSheet) -> SensitivityHeadline {
-    let mut out = SensitivityHeadline { n_analyzed: extract_n_analyzed(res), ..SensitivityHeadline::default() };
+    let mut out = SensitivityHeadline {
+        n_analyzed: extract_n_analyzed(res),
+        output_significant_digits: res.analysis.kind.output_significant_digits(),
+        ..SensitivityHeadline::default()
+    };
     match &res.analysis.kind {
         AnalysisKind::TwoGroupComparison(tg) => extract_two_group_headline(res, tg.method, &mut out),
         AnalysisKind::OneWayAnova(spec) => extract_one_way_anova_headline(res, spec.method, &mut out),
@@ -185,8 +192,26 @@ fn extract_n_analyzed(res: &ResultSheet) -> Option<usize> {
     None
 }
 
+fn normalize_eponym_dashes(text: &str) -> String {
+    text.replace("Mann-Whitney", "Mann\u{2013}Whitney")
+        .replace("Hodges-Lehmann", "Hodges\u{2013}Lehmann")
+        .replace("Brunner-Munzel", "Brunner\u{2013}Munzel")
+        .replace("Kolmogorov-Smirnov", "Kolmogorov\u{2013}Smirnov")
+        .replace("Kruskal-Wallis", "Kruskal\u{2013}Wallis")
+        .replace("Greenhouse-Geisser", "Greenhouse\u{2013}Geisser")
+        .replace("Brown-Forsythe", "Brown\u{2013}Forsythe")
+}
+
+fn kv_row_matching_indexed(tab: &ResultTab, pred: impl Fn(&str) -> bool) -> Option<(usize, &str, &ResultCell)> {
+    tab.row_labels
+        .iter()
+        .zip(tab.rows.iter())
+        .enumerate()
+        .find_map(|(idx, (lbl, row))| if pred(lbl) { row.first().map(|cell| (idx, lbl.as_str(), cell)) } else { None })
+}
+
 fn kv_row_matching(tab: &ResultTab, pred: impl Fn(&str) -> bool) -> Option<(&str, &ResultCell)> {
-    tab.row_labels.iter().zip(tab.rows.iter()).find_map(|(lbl, row)| if pred(lbl) { row.first().map(|cell| (lbl.as_str(), cell)) } else { None })
+    kv_row_matching_indexed(tab, pred).map(|(_, lbl, cell)| (lbl, cell))
 }
 
 fn kv_first_cell_matching(tab: &ResultTab, pred: impl Fn(&str) -> bool) -> Option<&ResultCell> {
@@ -218,17 +243,22 @@ fn cell_finite_f64(cell: &ResultCell) -> Option<f64> {
 }
 
 fn set_kv_estimate_and_ci(out: &mut SensitivityHeadline, tab: &ResultTab, est_match: impl Fn(&str) -> bool, ci_match: impl Fn(&str) -> bool) {
-    if let Some((lbl, cell)) = kv_row_matching(tab, est_match)
+    let se_ctx = ResultTabSeContext::from_tab(tab);
+    if let Some((row_idx, lbl, cell)) = kv_row_matching_indexed(tab, est_match)
         && let Some(val) = cell_finite_f64(cell)
     {
-        out.primary_estimate_label = Some(lbl.to_owned());
+        out.primary_estimate_label = Some(normalize_eponym_dashes(lbl));
         out.primary_estimate = Some(val);
+        out.primary_se_decimals = se_ctx.decimals_for_cell(row_idx, 0);
     }
-    if let Some((lbl, cell)) = kv_row_matching(tab, ci_match)
+    if let Some((row_idx, lbl, cell)) = kv_row_matching_indexed(tab, ci_match)
         && let Some(ci) = cell_ci(cell)
     {
-        out.primary_ci_label = Some(lbl.to_owned());
+        out.primary_ci_label = Some(normalize_eponym_dashes(lbl));
         out.primary_ci = Some(ci);
+        if out.primary_se_decimals.is_none() {
+            out.primary_se_decimals = se_ctx.decimals_for_cell(row_idx, 0);
+        }
     }
 }
 
@@ -251,7 +281,7 @@ fn extract_two_group_headline(res: &ResultSheet, method: TwoGroupMethod, out: &m
         TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => {
             set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Difference between means"), |l| l.contains("CI of difference"));
             set_kv_stat(out, tab, "t statistic", "t");
-            set_kv_effect(out, tab, |l| l.starts_with("Hedges' g_s") || l.starts_with("Cohen's d_s"));
+            set_kv_effect_prefer(out, tab, |l| l.starts_with("Hedges' g_s"), |l| l.starts_with("Cohen's d_s"));
         }
         TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => {
             set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Geometric mean ratio"), |l| l.contains("CI of geometric ratio"));
@@ -259,32 +289,47 @@ fn extract_two_group_headline(res: &ResultSheet, method: TwoGroupMethod, out: &m
                 set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Difference of ln means"), |l| l.contains("CI of ln difference"));
             }
             set_kv_stat(out, tab, "t statistic", "t");
-            set_kv_effect(out, tab, |l| l.starts_with("Hedges' g_s") || l.starts_with("Cohen's d_s"));
+            set_kv_effect_prefer(out, tab, |l| l.starts_with("Hedges' g_s"), |l| l.starts_with("Cohen's d_s"));
         }
         TwoGroupMethod::PairedT => {
             set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Mean of differences"), |l| l.contains("CI of difference"));
             set_kv_stat(out, tab, "t statistic", "t");
-            set_kv_effect(out, tab, |l| l.starts_with("Hedges' g_z") || l.starts_with("Cohen's d_z"));
+            set_kv_effect_prefer(out, tab, |l| l.starts_with("Hedges' g_z"), |l| l.starts_with("Cohen's d_z"));
         }
         TwoGroupMethod::RatioPairedT => {
             set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Geometric mean of ratios"), |l| l.contains("CI of ratio"));
             set_kv_stat(out, tab, "t statistic", "t");
-            set_kv_effect(out, tab, |l| l.starts_with("Hedges' g_z") || l.starts_with("Cohen's d_z"));
+            set_kv_effect_prefer(out, tab, |l| l.starts_with("Hedges' g_z"), |l| l.starts_with("Cohen's d_z"));
         }
         TwoGroupMethod::MannWhitneyU => {
-            set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Hodges-Lehmann median diff"), |l| l.contains("CI of") && l.contains("median diff"));
-            set_kv_stat(out, tab, "Mann-Whitney U", "Mann-Whitney U");
+            set_kv_estimate_and_ci(
+                out,
+                tab,
+                |l| l.starts_with("Hodges-Lehmann median diff") || l.starts_with("Hodges\u{2013}Lehmann median diff"),
+                |l| l.contains("CI of") && l.contains("median diff"),
+            );
+            if let Some((_, cell)) = kv_row_matching(tab, |l| l.starts_with("Mann-Whitney U") || l.starts_with("Mann\u{2013}Whitney U"))
+                && let Some(val) = cell_finite_f64(cell)
+            {
+                out.test_statistic_label = Some(String::from("Mann\u{2013}Whitney U"));
+                out.test_statistic = Some(val);
+            }
             set_kv_effect(out, tab, |l| l.starts_with("Cliff's delta"));
         }
         TwoGroupMethod::BrunnerMunzel => {
             set_kv_estimate_and_ci(out, tab, |l| l.to_ascii_lowercase().contains("relative effect") || l.contains("p_hat"), |l| l.contains("CI"));
             if let Some(w) = res.lookup_scalar("BrunnerMunzelW", None).filter(|v| v.is_finite()) {
-                out.test_statistic_label = Some(String::from("Brunner-Munzel W"));
+                out.test_statistic_label = Some(String::from("Brunner\u{2013}Munzel W"));
                 out.test_statistic = Some(w);
             }
         }
         TwoGroupMethod::WilcoxonSignedRank => {
-            set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Hodges-Lehmann pseudomedian"), |l| l.contains("CI of") && l.contains("pseudomedian"));
+            set_kv_estimate_and_ci(
+                out,
+                tab,
+                |l| l.starts_with("Hodges-Lehmann pseudomedian") || l.starts_with("Hodges\u{2013}Lehmann pseudomedian"),
+                |l| l.contains("CI of") && l.contains("pseudomedian"),
+            );
             if out.primary_estimate.is_none() {
                 set_kv_estimate_and_ci(out, tab, |l| l.starts_with("Median of paired differences"), |_| false);
             }
@@ -332,6 +377,7 @@ fn extract_two_group_headline(res: &ResultSheet, method: TwoGroupMethod, out: &m
                 |l| {
                     l.starts_with("Discrepancy")
                         || l.starts_with("Hodges-Lehmann")
+                        || l.starts_with("Hodges\u{2013}Lehmann")
                         || l.starts_with("Geometric mean ratio")
                         || l.starts_with("Actual mean")
                         || l.starts_with("Actual median")
@@ -343,12 +389,17 @@ fn extract_two_group_headline(res: &ResultSheet, method: TwoGroupMethod, out: &m
             set_kv_stat(out, tab, "t statistic", "t");
         }
         TwoGroupMethod::KolmogorovSmirnov => {
-            set_kv_estimate_and_ci(out, tab, |l| l.contains("Kolmogorov-Smirnov D") || l.starts_with("KS D"), |_| false);
+            set_kv_estimate_and_ci(
+                out,
+                tab,
+                |l| l.contains("Kolmogorov-Smirnov D") || l.contains("Kolmogorov\u{2013}Smirnov D") || l.starts_with("KS D"),
+                |_| false,
+            );
             if let Some(d) = res.lookup_scalar("KSD", None).filter(|v| v.is_finite()) {
                 out.test_statistic_label = Some(String::from("KS D"));
                 out.test_statistic = Some(d);
                 if out.primary_estimate.is_none() {
-                    out.primary_estimate_label = Some(String::from("Kolmogorov-Smirnov D"));
+                    out.primary_estimate_label = Some(String::from("Kolmogorov\u{2013}Smirnov D"));
                     out.primary_estimate = Some(d);
                 }
             }
@@ -381,8 +432,15 @@ fn set_kv_effect(out: &mut SensitivityHeadline, tab: &ResultTab, pred: impl Fn(&
     if let Some((lbl, cell)) = kv_row_matching(tab, pred)
         && let Some(val) = cell_finite_f64(cell)
     {
-        out.effect_size_label = Some(lbl.to_owned());
+        out.effect_size_label = Some(normalize_eponym_dashes(lbl));
         out.effect_size = Some(val);
+    }
+}
+
+fn set_kv_effect_prefer(out: &mut SensitivityHeadline, tab: &ResultTab, primary: impl Fn(&str) -> bool, fallback: impl Fn(&str) -> bool) {
+    set_kv_effect(out, tab, primary);
+    if out.effect_size.is_none() {
+        set_kv_effect(out, tab, fallback);
     }
 }
 
@@ -447,7 +505,7 @@ fn extract_one_way_anova_headline(res: &ResultSheet, method: OneWayMethod, out: 
         }
         OneWayMethod::KruskalWallis => {
             if let Some(h) = res.lookup_scalar("Kruskal-Wallis H", None).filter(|v| v.is_finite()) {
-                out.test_statistic_label = Some(String::from("Kruskal-Wallis H"));
+                out.test_statistic_label = Some(String::from("Kruskal\u{2013}Wallis H"));
                 out.test_statistic = Some(h);
             }
             if let Some(eps) = res.lookup_scalar("Epsilon squared", None).filter(|v| v.is_finite()) {
@@ -516,17 +574,22 @@ fn extract_first_contrast_from_mc_tab(mc_tab: &ResultTab, out: &mut SensitivityH
         low.contains("mean diff") || low.contains("ratio") || low.contains("rank") && low.contains("diff") || low.contains("contrast")
     });
     let ci_col = mc_tab.column_headers.iter().position(|h| h.to_ascii_lowercase().contains("ci"));
+    let se_ctx = ResultTabSeContext::from_tab(mc_tab);
     if let (Some(est_idx), Some(row), Some(row_lbl)) = (est_col, mc_tab.rows.first(), mc_tab.row_labels.first())
         && let Some(val) = row.get(est_idx).and_then(cell_finite_f64)
     {
         let hdr = mc_tab.column_headers.get(est_idx).map(String::as_str).unwrap_or("Contrast");
         out.primary_estimate_label = Some(format!("{hdr} ({row_lbl})"));
         out.primary_estimate = Some(val);
+        out.primary_se_decimals = se_ctx.decimals_for_cell(0, est_idx);
         if let Some(ci_idx) = ci_col
             && let Some(ci) = row.get(ci_idx).and_then(cell_ci)
         {
             out.primary_ci = Some(ci);
             out.primary_ci_label = mc_tab.column_headers.get(ci_idx).cloned();
+            if out.primary_se_decimals.is_none() {
+                out.primary_se_decimals = se_ctx.decimals_for_cell(0, ci_idx);
+            }
         }
     }
 }
@@ -570,6 +633,7 @@ fn extract_nonlinear_headline(res: &ResultSheet, out: &mut SensitivityHeadline) 
     if let Some(p) = preferred.or_else(|| out.fit_parameters.iter().find(|p| p.estimate.is_some())) {
         out.primary_estimate_label = Some(p.name.clone());
         out.primary_estimate = p.estimate;
+        out.primary_se_decimals = p.se.and_then(se_decimal_places);
         out.primary_ci = p.ci;
         if p.ci.is_some() {
             out.primary_ci_label = Some(format!("CI ({})", p.name));

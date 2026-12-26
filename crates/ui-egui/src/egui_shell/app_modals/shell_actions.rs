@@ -462,7 +462,7 @@ pub(crate) fn render_shell_action_modal(
                 ShellActionModal::AuthorizeExternalLinks(st) => render_authorize_external_links_body(ui, tokens, locale, st),
                 ShellActionModal::RelinkExternalSource(st) => render_relink_external_source_body(ui, app, tokens, meta, locale, st),
                 ShellActionModal::SensitivityComparison(st) => {
-                    render_sensitivity_comparison_body(ui, tokens, meta, locale, st);
+                    render_sensitivity_comparison_body(ui, app, tokens, meta, locale, st);
                     false
                 }
             };

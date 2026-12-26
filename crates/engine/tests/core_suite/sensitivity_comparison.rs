@@ -10,7 +10,8 @@ use curvebook_doc::{
 };
 use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
 use curvebook_engine::{
-    SensitivityBranchStatus, SensitivityComparisonReport, SensitivityPerturbationKind, compute_sensitivity_comparison, is_sensitivity_supported,
+    SensitivityBranchStatus, SensitivityComparisonReport, SensitivityPerturbationKind, compute_sensitivity_comparison,
+    format_sensitivity_report_plain_text, is_sensitivity_supported,
 };
 use serde_json::json;
 
@@ -95,6 +96,15 @@ fn sensitivity_compare_exclusions_and_parametric_vs_rank_match_independent_oracl
     let excl_hl = excl_branch.headline.as_ref().unwrap();
     let base_hl = report.baseline.headline.as_ref().unwrap();
     assert!(
+        base_hl.effect_size_label.as_deref().is_some_and(|l| l.starts_with("Hedges' g_s")),
+        "SP1.3: two-group sensitivity must prefer Hedges' g_s ahead of Cohen's d_s, got {:?}",
+        base_hl.effect_size_label
+    );
+    assert!(
+        base_hl.primary_se_decimals.is_some(),
+        "SP1.6: SE-paired two-group estimate must populate primary_se_decimals to match ResultSheet precision"
+    );
+    assert!(
         (excl_hl.primary_estimate.unwrap() - base_hl.primary_estimate.unwrap()).abs() > 1.0,
         "including the 38.0 outlier should shift the mean difference noticeably"
     );
@@ -117,6 +127,12 @@ fn sensitivity_compare_exclusions_and_parametric_vs_rank_match_independent_oracl
         rank_branch.estimand_label
     );
     assert!(rank_branch.estimand_note.contains("Different target estimand"));
+    assert!(
+        rank_branch.label.contains("Mann\u{2013}Whitney") && rank_branch.estimand_label.contains("Hodges\u{2013}Lehmann"),
+        "I6.5: eponyms must use en dashes: label={}, estimand={}",
+        rank_branch.label,
+        rank_branch.estimand_label
+    );
     assert_eq!(rank_branch.status, SensitivityBranchStatus::Ok);
     let rank_hl = rank_branch.headline.as_ref().unwrap();
     assert!(rank_hl.p_value.is_some_and(|p| p > 0.0 && p < 0.05));
@@ -199,6 +215,12 @@ fn sensitivity_compare_nonlinear_weighting_and_robust_cauchy_preserve_aicc_polic
     sess.execute("analysis.run", json!({ "spec": spec })).unwrap();
 
     let rep = compute_sensitivity_comparison(sess.document(), &SheetId::new("res-4pl"), None).unwrap();
+    assert!(
+        !rep.baseline.method_label.contains("log_agonist_vs_response_4pl") && !rep.baseline.estimand_label.contains("log_agonist_vs_response_4pl"),
+        "I6.8: nonlinear baseline labels must resolve human equation display name, got method=`{}` estimand=`{}`",
+        rep.baseline.method_label,
+        rep.baseline.estimand_label
+    );
     assert_eq!(rep.excluded_count, 1);
     assert_eq!(rep.baseline.status, SensitivityBranchStatus::Ok);
     let base_hl = rep.baseline.headline.as_ref().unwrap();
@@ -258,6 +280,12 @@ fn sensitivity_compare_partial_failure_and_zero_variance_resilience() {
     );
     let rank = rep.branches.iter().find(|b| b.id == "rank_mann_whitney").unwrap();
     assert_eq!(rank.status, SensitivityBranchStatus::Ok, "sibling branch must remain intact despite exclusion-branch failure");
+
+    // Plain-text clipboard summary must use humanized prose with zero internal error codes or backticks (I6.8, I7.3).
+    let plain = format_sensitivity_report_plain_text(&rep);
+    assert!(!plain.contains("(bad_input)"), "clipboard summary must not leak internal error code:\n{plain}");
+    assert!(!plain.contains('`') && !plain.contains("lognormal_x"), "clipboard summary must not leak raw param names/backticks:\n{plain}");
+    assert!(plain.contains("Requires strictly positive observations"), "clipboard summary must humanize failure reason:\n{plain}");
 
     // Case 2: Zero-variance constant groups (`[5, 5, 5, 5]` vs `[5, 5, 5, 5]`):
     // Mann-Whitney baseline succeeds (`Ok`, P = 1.0) while the parametric Welch-t sensitivity

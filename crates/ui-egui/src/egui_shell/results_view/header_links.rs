@@ -9,13 +9,15 @@ use serde_json::json;
 
 use crate::dialogs_canvas::{build_auto_add_brackets_intent, resolve_bracket_target_graphs};
 use crate::egui_shell::ui_kit::{
-    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, StatusBadgeSpec, StatusBadgeTone, TooltipSpec, action_menu_popup,
-    paint_status_badge_in_rect, show_tooltip,
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ButtonBorder, ButtonRole, StatusBadgeSpec, StatusBadgeTone, TooltipSpec,
+    action_menu_popup, centered_singleline_text_y, elided_galley, paint_rect_snapped, paint_status_badge_in_rect, paint_vline_snapped, role_colors,
+    show_tooltip,
 };
 use crate::egui_shell::{ExcludedCellCountCache, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens};
 use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
+use curvebook_ui_kit::icons::{IconId, IconWeight, paint_icon_at};
 
 use super::ghost_action_button;
 use super::state::{HorizontalLineReadout, ResultsViewEguiState};
@@ -467,6 +469,19 @@ pub(super) fn render_result_links_and_tab_bar(
         let mut cursor_x = left_rect.left();
         if let Some(pill) = excluded_pill {
             cursor_x = pill.render(ui, tokens, left_rect, cursor_x, gap, rcx.meta);
+            if !bracket_targets.is_empty() || can_sensitivity {
+                let div_x = cursor_x + m.space_xs;
+                if div_x + m.space_md < left_rect.right() {
+                    paint_vline_snapped(
+                        ui.painter(),
+                        div_x,
+                        left_rect.top() + m.space_xs,
+                        left_rect.bottom() - m.space_xs,
+                        Stroke::new(m.stroke_thin_pt, tokens.divider),
+                    );
+                    cursor_x = div_x + m.space_md;
+                }
+            }
         }
 
         let rem_for_brackets = (left_rect.right() - cursor_x).max(0.0);
@@ -500,7 +515,15 @@ pub(super) fn render_result_links_and_tab_bar(
         }
 
         let rem_for_sensitivity = (left_rect.right() - cursor_x).max(0.0);
-        let sensitivity_nat = if can_sensitivity { measure_ghost_w(ui.ctx(), sensitivity_lbl) + m.space_xs } else { 0.0 };
+        let icon_pt = 14.0_f32;
+        let icon_gap = m.space_xs;
+        let pad_x = m.space_md;
+        let sensitivity_nat = if can_sensitivity {
+            let text_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(sensitivity_lbl.to_owned(), body_font.clone(), tokens.text_primary)).size().x;
+            (text_w + icon_pt + icon_gap + pad_x * 2.0 + m.space_xs).max(m.min_hit_target_pt)
+        } else {
+            0.0
+        };
         if can_sensitivity && rem_for_sensitivity + 0.5 >= sensitivity_nat.min(min_elided_slot) {
             let slot_w = sensitivity_nat.min(rem_for_sensitivity).max(m.min_hit_target_pt);
             let btn_h = (left_rect.height() - 4.0).clamp_or_lo(22.0, m.min_hit_target_pt);
@@ -508,16 +531,43 @@ pub(super) fn render_result_links_and_tab_bar(
             let mut clicked = false;
             ui.scope_builder(egui::UiBuilder::new().max_rect(slot_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 ui.set_clip_rect(left_rect);
-                let btn = crate::egui_shell::ui_kit::egui_button(
-                    ui,
-                    RichText::new(sensitivity_lbl).size(m.font_ui_body_pt),
-                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
-                    false,
-                );
-                let resp = ui.add_enabled_ui(enabled, |ui| ui.add_sized([slot_w, btn_h], btn)).inner;
+                let sense = if enabled { Sense::click() } else { Sense::hover() };
+                let (rect, mut resp) = ui.allocate_exact_size(vec2(slot_w, btn_h), sense);
+                if enabled {
+                    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+                let hovered = enabled && resp.hovered();
+                let pressed = enabled && resp.is_pointer_button_down_on();
+                let (bg, mut stroke) = role_colors(tokens, ButtonRole::Ghost, false, enabled, hovered, pressed, ButtonBorder::None);
+                if enabled && resp.has_focus() {
+                    stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
+                }
+                if bg != egui::Color32::TRANSPARENT || stroke != Stroke::NONE {
+                    paint_rect_snapped(ui.painter(), rect, CornerRadius::same(m.radius_md), bg, stroke, egui::StrokeKind::Inside);
+                }
+                let icon_fg = if !enabled {
+                    tokens.text_disabled
+                } else if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.icon
+                };
+                let text_fg = if !enabled {
+                    tokens.text_disabled
+                } else if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                };
+                let icon_center = pos2(rect.left() + pad_x + icon_pt * 0.5, rect.center().y);
+                paint_icon_at(ui.painter(), icon_center, icon_pt, IconId::Scales, IconWeight::Regular, icon_fg);
+                let text_left = rect.left() + pad_x + icon_pt + icon_gap;
+                let text_max_w = (rect.right() - pad_x - text_left).max(12.0);
+                let (galley, ellipsized) = elided_galley(ui.painter(), sensitivity_lbl, body_font.clone(), text_fg, text_max_w, false);
+                let text_y = centered_singleline_text_y(ui.painter(), rect, &galley);
+                ui.painter().galley(pos2(text_left, text_y), galley, text_fg);
                 let a11y_lbl = sensitivity_lbl.to_owned();
                 resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, a11y_lbl.clone()));
-                let ellipsized = slot_w + 0.5 < sensitivity_nat;
                 let _ = show_tooltip(
                     &resp,
                     tokens,

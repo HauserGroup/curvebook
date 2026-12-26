@@ -123,9 +123,15 @@ fn sensitivity_check_one_click_button_opens_modal_passes_accesskit_and_never_mut
         std::fs::write(shot_path, png)?;
     }
 
-    // 4. Copy Summary + Close modal cleanly via Close button.
+    // 4. Copy Summary + verify recorded live-status `Copied` badge (DP7, I9.2, I9.4) + Close modal.
     driver.click_widget_id("dialog.sensitivity.copy")?;
     driver.run_settled();
+    let copied_badge = driver
+        .frame_meta()
+        .find_by_widget_id("dialog.sensitivity.copied")
+        .ok_or("missing recorded `dialog.sensitivity.copied` status badge after Copy Summary")?;
+    assert_eq!(copied_badge.role, "status");
+    assert_eq!(copied_badge.value.as_ref().and_then(|v| v.get("live")).and_then(|v| v.as_str()), Some("polite"));
     driver.click_widget_id("modal.close")?;
     driver.run_settled();
     assert_eq!(driver.state().app.active_modal_kind(), None, "Close button must dismiss Sensitivity Check modal");

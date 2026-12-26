@@ -20,7 +20,7 @@ use curvebook_doc::{
     OneWayAnovaSpec, OneWayMethod, OutlierHandling, ProjectDocument, ResultSheet, ResultStatus, RmSphericityCorrection, SheetId, TwoGroupMethod,
     TwoGroupSpec, WeightingScheme, WeightingSource, resolve_result_excluded_cell_count,
 };
-use curvebook_fit::HookContext;
+use curvebook_fit::{HookContext, get_builtin_model};
 use curvebook_math::format_exact_float;
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +118,10 @@ impl From<FitParamHeadline> for SensitivityFitParam {
 pub struct SensitivityHeadlineSummary {
     pub primary_estimate_label: Option<String>,
     pub primary_estimate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_se_decimals: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_significant_digits: Option<u8>,
     pub primary_ci: Option<SensitivityCi>,
     pub primary_ci_label: Option<String>,
     pub effect_size_label: Option<String>,
@@ -140,6 +144,8 @@ impl From<SensitivityHeadline> for SensitivityHeadlineSummary {
         Self {
             primary_estimate_label: h.primary_estimate_label,
             primary_estimate: h.primary_estimate,
+            primary_se_decimals: h.primary_se_decimals,
+            output_significant_digits: h.output_significant_digits,
             primary_ci: h.primary_ci.map(Into::into),
             primary_ci_label: h.primary_ci_label,
             effect_size_label: h.effect_size_label,
@@ -483,8 +489,8 @@ fn parametric_rank_counterpart(base: &AnalysisSpec) -> Option<RankCounterpart> {
                 | TwoGroupMethod::LognormalWelchT
                 | TwoGroupMethod::YuenT => (
                     "rank_mann_whitney",
-                    "Mann-Whitney U (rank-based)",
-                    "rank-based shift (Hodges-Lehmann) / stochastic dominance (Mann-Whitney U)",
+                    "Mann\u{2013}Whitney U (rank-based)",
+                    "rank-based shift (Hodges\u{2013}Lehmann) / stochastic dominance (Mann\u{2013}Whitney U)",
                     TwoGroupMethod::MannWhitneyU,
                 ),
                 TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel => {
@@ -543,8 +549,8 @@ fn parametric_rank_counterpart(base: &AnalysisSpec) -> Option<RankCounterpart> {
                 | OneWayMethod::LognormalWelchBf
                 | OneWayMethod::TrimmedMeansAnova => (
                     "rank_kruskal_wallis",
-                    "Kruskal-Wallis (rank-based)",
-                    "stochastic dominance / mean-rank differences across groups (Kruskal-Wallis)",
+                    "Kruskal\u{2013}Wallis (rank-based)",
+                    "stochastic dominance / mean-rank differences across groups (Kruskal\u{2013}Wallis)",
                     OneWayMethod::KruskalWallis,
                     None,
                 ),
@@ -564,7 +570,7 @@ fn parametric_rank_counterpart(base: &AnalysisSpec) -> Option<RankCounterpart> {
                 ),
                 OneWayMethod::Friedman => (
                     "parametric_rm_anova",
-                    "Repeated-measures ANOVA (Greenhouse-Geisser)",
+                    "Repeated-measures ANOVA (Greenhouse\u{2013}Geisser)",
                     "within-subject mean differences across conditions (RM ANOVA)",
                     OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
                     Some(RmSphericityCorrection::GreenhouseGeisser),
@@ -675,6 +681,13 @@ fn nonlinear_sensitivity_variants(base: &AnalysisSpec, nl: &NonlinearFitSpec) ->
     variants
 }
 
+fn resolve_equation_display_name(equation_id: &str) -> String {
+    if let Some(model) = get_builtin_model(equation_id) {
+        return model.name().to_owned();
+    }
+    equation_id.replace('_', " ")
+}
+
 fn describe_method_label(kind: &AnalysisKind) -> String {
     match kind {
         AnalysisKind::TwoGroupComparison(tg) => match tg.method {
@@ -684,11 +697,11 @@ fn describe_method_label(kind: &AnalysisKind) -> String {
             TwoGroupMethod::RatioPairedT => String::from("Ratio paired t test"),
             TwoGroupMethod::LognormalUnpairedT => String::from("Lognormal unpaired t test"),
             TwoGroupMethod::LognormalWelchT => String::from("Lognormal Welch's t test"),
-            TwoGroupMethod::MannWhitneyU => String::from("Mann-Whitney U test"),
-            TwoGroupMethod::BrunnerMunzel => String::from("Brunner-Munzel test"),
+            TwoGroupMethod::MannWhitneyU => String::from("Mann\u{2013}Whitney U test"),
+            TwoGroupMethod::BrunnerMunzel => String::from("Brunner\u{2013}Munzel test"),
             TwoGroupMethod::WilcoxonSignedRank => String::from("Wilcoxon signed-rank test"),
             TwoGroupMethod::PairedSignTest => String::from("Paired sign test"),
-            TwoGroupMethod::KolmogorovSmirnov => String::from("Kolmogorov-Smirnov test"),
+            TwoGroupMethod::KolmogorovSmirnov => String::from("Kolmogorov\u{2013}Smirnov test"),
             TwoGroupMethod::OneSampleT { .. } => String::from("One-sample t test"),
             TwoGroupMethod::OneSampleRatioT { .. } => String::from("One-sample ratio t test"),
             TwoGroupMethod::OneSampleWilcoxon { .. } => String::from("One-sample Wilcoxon test"),
@@ -699,13 +712,13 @@ fn describe_method_label(kind: &AnalysisKind) -> String {
         AnalysisKind::OneWayAnova(spec) => match spec.method {
             OneWayMethod::WelchAnova => String::from("Welch's one-way ANOVA"),
             OneWayMethod::OrdinaryAnova => String::from("Ordinary one-way ANOVA"),
-            OneWayMethod::BrownForsytheAndWelch => String::from("Brown-Forsythe & Welch ANOVA"),
+            OneWayMethod::BrownForsytheAndWelch => String::from("Brown\u{2013}Forsythe & Welch ANOVA"),
             OneWayMethod::RepeatedMeasures { .. } => String::from("Repeated-measures one-way ANOVA"),
-            OneWayMethod::KruskalWallis => String::from("Kruskal-Wallis test"),
+            OneWayMethod::KruskalWallis => String::from("Kruskal\u{2013}Wallis test"),
             OneWayMethod::Friedman => String::from("Friedman test"),
             OneWayMethod::LognormalOrdinary => String::from("Lognormal ordinary one-way ANOVA"),
             OneWayMethod::LognormalWelch => String::from("Lognormal Welch's ANOVA"),
-            OneWayMethod::LognormalWelchBf => String::from("Lognormal Brown-Forsythe & Welch ANOVA"),
+            OneWayMethod::LognormalWelchBf => String::from("Lognormal Brown\u{2013}Forsythe & Welch ANOVA"),
             OneWayMethod::LognormalRepeatedMeasures { .. } => String::from("Lognormal repeated-measures ANOVA"),
             OneWayMethod::TrimmedMeansAnova => String::from("Trimmed-means one-way ANOVA"),
         },
@@ -727,7 +740,7 @@ fn describe_method_label(kind: &AnalysisKind) -> String {
                     (WeightingScheme::ObservedSd, _) => "1/SD^2 weighted",
                 },
             };
-            format!("Nonlinear fit: {} ({err_model})", nl.equation_id)
+            format!("Nonlinear fit: {} ({err_model})", resolve_equation_display_name(&nl.equation_id))
         }
         other => other.derive_auto_title(),
     }
@@ -742,7 +755,7 @@ fn describe_estimand_label(kind: &AnalysisKind) -> String {
             TwoGroupMethod::RatioPairedT => String::from("geometric mean of paired ratios (A / B)"),
             TwoGroupMethod::YuenT => String::from("trimmed mean difference (A - B)"),
             TwoGroupMethod::PairedYuenT => String::from("paired trimmed mean contrast"),
-            TwoGroupMethod::MannWhitneyU => String::from("rank-based shift (Hodges-Lehmann) / stochastic dominance (Mann-Whitney U)"),
+            TwoGroupMethod::MannWhitneyU => String::from("rank-based shift (Hodges\u{2013}Lehmann) / stochastic dominance (Mann\u{2013}Whitney U)"),
             TwoGroupMethod::BrunnerMunzel => String::from("stochastic relative effect P(A < B) + 0.5 P(A = B)"),
             TwoGroupMethod::WilcoxonSignedRank => String::from("pseudomedian of paired differences (Wilcoxon signed-rank)"),
             TwoGroupMethod::PairedSignTest => String::from("sign probability of paired differences"),
@@ -766,9 +779,51 @@ fn describe_estimand_label(kind: &AnalysisKind) -> String {
             OneWayMethod::Friedman => String::from("within-block rank-sum differences across conditions"),
             OneWayMethod::TrimmedMeansAnova => String::from("trimmed-mean differences across conditions"),
         },
-        AnalysisKind::NonlinearRegression(nl) => format!("model parameters ({})", nl.equation_id),
+        AnalysisKind::NonlinearRegression(nl) => format!("model parameters ({})", resolve_equation_display_name(&nl.equation_id)),
         AnalysisKind::LinearRegression(_) => String::from("linear regression slope and intercept"),
         other => other.derive_auto_title(),
+    }
+}
+
+/// Classified category for a sensitivity branch failure, shared across plain-text clipboard
+/// summaries and localized UI modals so neither exposes internal error codes or raw parameter
+/// names (`I6.8`, `I7.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensitivityFailureKind {
+    PositiveValuesRequired,
+    ZeroVariance,
+    Other,
+}
+
+/// Classify a low-level engine/stats failure message into a canonical scientist-facing category.
+#[must_use]
+pub fn classify_sensitivity_failure_reason(raw_reason: &str) -> SensitivityFailureKind {
+    let lower = raw_reason.to_ascii_lowercase();
+    if lower.contains("lognormal") || lower.contains("strictly positive") || (lower.contains("positive") && lower.contains("<= 0")) {
+        return SensitivityFailureKind::PositiveValuesRequired;
+    }
+    if lower.contains("variance is zero") || lower.contains("zero variance") {
+        return SensitivityFailureKind::ZeroVariance;
+    }
+    SensitivityFailureKind::Other
+}
+
+/// Rewrite a low-level engine/stats failure message into plain scientist-facing English prose
+/// without exposing internal parameter names, snake_case codes, or markdown backticks (`I6.8`, `I7.3`).
+#[must_use]
+pub fn humanize_sensitivity_failure_reason(raw_reason: &str) -> String {
+    match classify_sensitivity_failure_reason(raw_reason) {
+        SensitivityFailureKind::PositiveValuesRequired => {
+            String::from("Requires strictly positive observations (> 0); an included value is zero or negative.")
+        }
+        SensitivityFailureKind::ZeroVariance => {
+            String::from("Observations in at least one group have zero variance, so this test cannot be computed.")
+        }
+        SensitivityFailureKind::Other => {
+            let cleaned = raw_reason.replace('`', "");
+            let trimmed = cleaned.trim();
+            if let Some(rest) = trimmed.strip_prefix("invalid parameter ") { format!("Invalid input value: {rest}.") } else { trimmed.to_owned() }
+        }
     }
 }
 
@@ -797,8 +852,8 @@ pub fn format_sensitivity_report_plain_text(report: &SensitivityComparisonReport
 
 fn append_headline_lines(out: &mut String, indent: &str, status: &SensitivityBranchStatus, headline: Option<&SensitivityHeadlineSummary>, pct: &str) {
     match status {
-        SensitivityBranchStatus::Failed { code, reason } => {
-            let _ = writeln!(out, "{indent}Status: Failed ({code}): {reason}");
+        SensitivityBranchStatus::Failed { reason, .. } => {
+            let _ = writeln!(out, "{indent}Status: Failed \u{2014} {}", humanize_sensitivity_failure_reason(reason));
         }
         SensitivityBranchStatus::Ok => {
             let Some(hl) = headline else {
