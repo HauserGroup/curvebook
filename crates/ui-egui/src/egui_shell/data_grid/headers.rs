@@ -223,6 +223,9 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
         ui.ctx().accesskit_node_builder(rt_resp.id, |node| {
             node.set_row_index(0);
             node.set_column_index(1);
+            if is_nested {
+                node.set_description(crate::i18n::tr(mctx.locale, "grid.nested.tooltip_row_axis").to_owned());
+            }
         });
         record_meta_if_enabled(
             ui,
@@ -715,6 +718,9 @@ fn render_data_col_tier1_title(
         if span_subs > 1 {
             node.set_column_span(span_subs);
         }
+        if is_nested {
+            node.set_description(nested_group_tooltip(&col_title, span_subs, mctx.locale));
+        }
     });
     record_meta_with_unclipped_if_enabled(
         hdr_ui,
@@ -862,6 +868,10 @@ fn render_subcolumn_tier2_cells(
         hdr_ui.ctx().accesskit_node_builder(sresp.id, |node| {
             node.set_row_index(1);
             node.set_column_index(mctx.a11y.data_col_offset + geom.x_subcols + flat_data_col);
+            if is_nested {
+                let group_title = data_column_title(&ds.archetype, col);
+                node.set_description(nested_bio_unit_tooltip(&sub_lbl, &group_title, mctx.locale));
+            }
         });
         record_meta_with_unclipped_if_enabled(
             hdr_ui,

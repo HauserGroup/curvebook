@@ -110,7 +110,7 @@ fn nested_table_live_count_pill_tracks_active_units_exclusions_and_caches_by_rev
     // Steady initial frame: 4 active biological units (Mouse 1, 2, 4, 6), 12 active measurements, 3 excluded.
     let pill = driver.frame_meta().find_by_widget_id("grid.nested.unit_count_pill").ok_or("missing unit_count_pill")?.clone();
     assert_eq!(pill.role, "status");
-    assert_eq!(pill.label, "n = 4 biological units \u{00b7} 12 technical measurements");
+    assert_eq!(pill.label, "n = 4 biological units across 2 groups \u{00b7} 12 technical measurements");
     assert!(!pill.ellipsized, "count pill must not ellipsize at 1024 pt");
     assert_eq!(pill.value.as_ref().and_then(|v| v.get("biological_units")), Some(&json!(4)));
     assert_eq!(pill.value.as_ref().and_then(|v| v.get("total_biological_units")), Some(&json!(6)));
@@ -134,7 +134,7 @@ fn nested_table_live_count_pill_tracks_active_units_exclusions_and_caches_by_rev
     )?;
     driver.run_settled();
     let pill_after_add = driver.frame_meta().find_by_widget_id("grid.nested.unit_count_pill").ok_or("missing pill after add")?.clone();
-    assert_eq!(pill_after_add.label, "n = 5 biological units \u{00b7} 13 technical measurements");
+    assert_eq!(pill_after_add.label, "n = 5 biological units across 2 groups \u{00b7} 13 technical measurements");
     assert_eq!(driver.state().1.nested_counts_cache.recompute_count, 2);
 
     // Exclude that sole observation in Mouse 3 -> drops back to 4 biological units and 12 measurements (4 excluded).
@@ -145,7 +145,7 @@ fn nested_table_live_count_pill_tracks_active_units_exclusions_and_caches_by_rev
     )?;
     driver.run_settled();
     let pill_after_excl = driver.frame_meta().find_by_widget_id("grid.nested.unit_count_pill").ok_or("missing pill after excl")?.clone();
-    assert_eq!(pill_after_excl.label, "n = 4 biological units \u{00b7} 12 technical measurements");
+    assert_eq!(pill_after_excl.label, "n = 4 biological units across 2 groups \u{00b7} 12 technical measurements");
     assert_eq!(pill_after_excl.value.as_ref().and_then(|v| v.get("excluded_cells")), Some(&json!(4)));
     assert_eq!(driver.state().1.nested_counts_cache.recompute_count, 3);
     Ok(())
@@ -171,9 +171,9 @@ fn nested_table_two_tier_headers_and_pill_clean_in_en_de_and_narrow_viewports() 
             let row_axis = driver.frame_meta().find_by_widget_id("grid.row_titles.band").ok_or_else(|| format!("[{tag}] missing row_titles.band"))?;
 
             let expected_pill = if locale == "de" {
-                "n = 4 biologische Einheiten \u{00b7} 12 technische Messungen"
+                "n = 4 biologische Einheiten in 2 Gruppen \u{00b7} 12 technische Messungen"
             } else {
-                "n = 4 biological units \u{00b7} 12 technical measurements"
+                "n = 4 biological units across 2 groups \u{00b7} 12 technical measurements"
             };
             let expected_bio = if locale == "de" { "Biologische Einheit" } else { "Biological Unit" };
             let expected_tech = if locale == "de" { "Technische Replikate" } else { "Technical Replicates" };
@@ -245,6 +245,38 @@ fn nested_table_two_tier_headers_and_pill_clean_in_en_de_and_narrow_viewports() 
     Ok(())
 }
 
+fn assert_nested_accesskit_descriptions(meta: &FrameInspectMeta, ak_update: &egui::accesskit::TreeUpdate) -> Result<(), String> {
+    let pill_entry = meta.find_by_widget_id("grid.nested.unit_count_pill").ok_or("missing pill meta")?;
+    let (_, ak_pill) =
+        ak_update.nodes.iter().find(|(id, _)| *id == pill_entry.accesskit_id).ok_or("missing AccessKit node for grid.nested.unit_count_pill")?;
+    assert_eq!(ak_pill.role(), egui::accesskit::Role::Status);
+    assert_eq!(ak_pill.live(), Some(egui::accesskit::Live::Polite));
+    assert_eq!(ak_pill.label(), Some("n = 4 biological units across 2 groups \u{00b7} 12 technical measurements"));
+    assert!(
+        ak_pill.description().is_some_and(|d| d.contains("across 2 of 2 groups")),
+        "count pill AccessKit description must include group count: {:?}",
+        ak_pill.description()
+    );
+
+    // Verify all 4 Nested header tooltips are exposed to assistive technology via AccessKit descriptions (`I9.2`, `DP7`).
+    for (wid, expected_substr) in [
+        ("grid.row_titles.band", "technical replicates"),
+        ("grid.nested.tier2_label", "independent biological unit"),
+        ("grid.col_title.0", "Treatment group (Control) with 3 biological unit subcolumns"),
+        ("grid.subcol_title.0.0", "Biological unit subcolumn (Mouse 1) in group Control"),
+    ] {
+        let entry = meta.find_by_widget_id(wid).ok_or_else(|| format!("missing meta for `{wid}`"))?;
+        let (_, ak_node) =
+            ak_update.nodes.iter().find(|(id, _)| *id == entry.accesskit_id).ok_or_else(|| format!("missing AccessKit node for `{wid}`"))?;
+        assert!(
+            ak_node.description().is_some_and(|d| d.contains(expected_substr)),
+            "AccessKit description for `{wid}` missing `{expected_substr}`: {:?}",
+            ak_node.description()
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn nested_table_accesskit_and_ui_inspect_verify_hierarchy_and_status_pill() -> TestRes {
     for locale in ["en", "de"] {
@@ -271,9 +303,9 @@ fn nested_table_accesskit_and_ui_inspect_verify_hierarchy_and_status_pill() -> T
         let pill = find_node("grid.nested.unit_count_pill")?;
         assert_eq!(pill.get("role").and_then(Value::as_str), Some("status"), "[{locale}] pill must expose AccessKit status role");
         let expected_pill = if locale == "de" {
-            "n = 4 biologische Einheiten \u{00b7} 12 technische Messungen"
+            "n = 4 biologische Einheiten in 2 Gruppen \u{00b7} 12 technische Messungen"
         } else {
-            "n = 4 biological units \u{00b7} 12 technical measurements"
+            "n = 4 biological units across 2 groups \u{00b7} 12 technical measurements"
         };
         assert_eq!(pill.get("label").and_then(Value::as_str), Some(expected_pill));
         assert!(pill.get("bounds").is_some(), "[{locale}] pill missing bounds");
@@ -342,13 +374,8 @@ fn nested_table_accesskit_and_ui_inspect_verify_hierarchy_and_status_pill() -> T
         }));
     }
     let mut out = last_out.ok_or("missing settled frame output")?;
-    let pill_entry = meta.find_by_widget_id("grid.nested.unit_count_pill").ok_or("missing pill meta")?;
     let ak_update = out.platform_output.accesskit_update.as_ref().ok_or("missing AccessKit update")?;
-    let (_, ak_pill) =
-        ak_update.nodes.iter().find(|(id, _)| *id == pill_entry.accesskit_id).ok_or("missing AccessKit node for grid.nested.unit_count_pill")?;
-    assert_eq!(ak_pill.role(), egui::accesskit::Role::Status);
-    assert_eq!(ak_pill.live(), Some(egui::accesskit::Live::Polite));
-    assert_eq!(ak_pill.label(), Some("n = 4 biological units \u{00b7} 12 technical measurements"));
+    assert_nested_accesskit_descriptions(&meta, ak_update)?;
 
     let snap = build_ui_tree_snapshot_from_egui(
         &app,

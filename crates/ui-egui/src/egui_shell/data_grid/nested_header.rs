@@ -10,7 +10,9 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::theme::UiThemeMode;
 
-use super::super::ui_kit::{StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipSpec, paint_status_badge_in_rect, show_tooltip};
+use super::super::ui_kit::{
+    StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipSpec, centered_singleline_text_y, paint_status_badge_in_rect, show_tooltip,
+};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens, color32_to_rgba8, rgba8_to_color32};
 use super::shared::{
     CELL_PAD_X_PT, CellTextStyle, MultiGridCtx, MultiGridFrameState, record_meta_if_enabled, render_ellipsized_text, render_ellipsized_text_in_layout,
@@ -109,7 +111,8 @@ pub(super) fn nested_tier2_bg(tokens: &Tokens) -> Color32 {
     rgba8_to_color32(mixed)
 }
 
-/// Format the localized live biological-unit and technical-measurement count pill label.
+/// Format the localized live biological-unit and technical-measurement count pill label,
+/// including the active group count so totals are never misread as per-group (`DP5`, `SP3.6`).
 #[must_use]
 pub fn format_nested_count_pill(counts: NestedHierarchyCounts, locale: &str, compact: bool) -> String {
     let unit_label = match (compact, counts.active_biological_units == 1) {
@@ -118,25 +121,36 @@ pub fn format_nested_count_pill(counts: NestedHierarchyCounts, locale: &str, com
         (true, true) => tr(locale, "grid.nested.unit_short_singular"),
         (true, false) => tr(locale, "grid.nested.unit_short_plural"),
     };
+    let group_label = match (compact, counts.active_groups == 1) {
+        (false, true) => tr(locale, "grid.nested.group_singular"),
+        (false, false) => tr(locale, "grid.nested.group_plural"),
+        (true, true) => tr(locale, "grid.nested.group_short_singular"),
+        (true, false) => tr(locale, "grid.nested.group_short_plural"),
+    };
     let meas_label = match (compact, counts.active_technical_measurements == 1) {
         (false, true) => tr(locale, "grid.nested.meas_singular"),
         (false, false) => tr(locale, "grid.nested.meas_plural"),
         (true, true) => tr(locale, "grid.nested.meas_short_singular"),
         (true, false) => tr(locale, "grid.nested.meas_short_plural"),
     };
-    tr(locale, "grid.nested.count_pill")
+    let template = if compact { tr(locale, "grid.nested.count_pill_compact") } else { tr(locale, "grid.nested.count_pill") };
+    template
         .replace("{units}", &counts.active_biological_units.to_string())
         .replace("{unit_label}", unit_label)
+        .replace("{groups}", &counts.active_groups.to_string())
+        .replace("{group_label}", group_label)
         .replace("{measurements}", &counts.active_technical_measurements.to_string())
         .replace("{meas_label}", meas_label)
 }
 
-/// Format the localized hover tooltip explaining the live biological-unit / measurement counts.
+/// Format the localized hover tooltip explaining the live biological-unit, group, and measurement counts.
 #[must_use]
 pub fn format_nested_count_tooltip(counts: NestedHierarchyCounts, locale: &str) -> String {
     let mut tip = tr(locale, "grid.nested.count_pill_tooltip")
         .replace("{units}", &counts.active_biological_units.to_string())
         .replace("{total_units}", &counts.total_biological_units.to_string())
+        .replace("{groups}", &counts.active_groups.to_string())
+        .replace("{total_groups}", &counts.total_groups.to_string())
         .replace("{measurements}", &counts.active_technical_measurements.to_string());
     if counts.excluded_cells > 0 {
         let suffix = tr(locale, "grid.nested.count_excluded_suffix").replace("{excluded}", &counts.excluded_cells.to_string());
@@ -195,7 +209,7 @@ pub(super) fn render_nested_summary_strip(ui: &mut Ui, spec: NestedSummaryStripS
         let full_text_w = s_ui.fonts_mut(|f| f.layout_no_wrap(full_text.clone(), small_font.clone(), tokens.text_muted).size().x);
         let compact_text_w = s_ui.fonts_mut(|f| f.layout_no_wrap(compact_text.clone(), small_font.clone(), tokens.text_muted).size().x);
 
-        let pill_pad_x = m.space_sm;
+        let pill_pad_x = m.space_md;
         let avail_w = (strip_rect.width() - pad_x * 2.0).max(24.0);
         let full_pill_w = (full_text_w + pill_pad_x * 2.0 + m.space_xs).ceil();
         let compact_pill_w = (compact_text_w + pill_pad_x * 2.0 + m.space_xs).ceil();
@@ -309,7 +323,7 @@ pub(super) fn paint_nested_group_header_title(
     let title_galley = hdr_ui.fonts_mut(|f| f.layout_no_wrap(col_title.to_owned(), body_font.clone(), tokens.text_strong));
 
     let tag_pad_x = m.space_xs;
-    let tag_w = (tag_galley.size().x + tag_pad_x * 2.0 + 2.0).ceil();
+    let tag_w = (tag_galley.size().x + tag_pad_x * 2.0 + m.space_xxs).ceil();
     let gap = m.space_xs;
     let combined_w = tag_w + gap + title_galley.size().x;
     let avail_inner_w = clip_rect.width() - CELL_PAD_X_PT * 2.0;
@@ -320,14 +334,15 @@ pub(super) fn paint_nested_group_header_title(
         let tag_rect = Rect::from_min_size(pos2(start_x, clip_rect.center().y - tag_h * 0.5), vec2(tag_w, tag_h));
         let high_contrast = matches!(tokens.mode, UiThemeMode::HighContrast);
         let pill_fill = if high_contrast { tokens.surface_bg } else { tokens.surface_recessed };
-        let pill_stroke = if high_contrast { tokens.border } else { tokens.divider };
         let painter = hdr_ui.painter().with_clip_rect(clip_rect);
         painter.rect_filled(tag_rect, CornerRadius::same(m.radius_sm), pill_fill);
-        painter.rect_stroke(tag_rect, CornerRadius::same(m.radius_sm), Stroke::new(m.stroke_thin_pt, pill_stroke), StrokeKind::Inside);
-        let tag_pos = pos2(tag_rect.center().x - tag_galley.size().x * 0.5, tag_rect.center().y - tag_galley.size().y * 0.5);
+        if high_contrast {
+            painter.rect_stroke(tag_rect, CornerRadius::same(m.radius_sm), Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+        }
+        let tag_pos = pos2(tag_rect.center().x - tag_galley.size().x * 0.5, centered_singleline_text_y(&painter, tag_rect, &tag_galley));
         painter.galley(tag_pos, tag_galley, tokens.text_muted);
 
-        let title_pos = pos2(tag_rect.right() + gap, clip_rect.center().y - title_galley.size().y * 0.5);
+        let title_pos = pos2(tag_rect.right() + gap, centered_singleline_text_y(&painter, clip_rect, &title_galley));
         painter.galley(title_pos, title_galley, tokens.text_strong);
         return false;
     }
@@ -396,8 +411,8 @@ pub(super) fn render_nested_corner_tier2_label(ui: &mut Ui, mctx: &MultiGridCtx<
     if elided {
         fstate.state.ellipsized_headers += 1;
     }
+    let summary = tr(locale, "grid.nested.tooltip_tier2_corner");
     if resp.hovered() {
-        let summary = tr(locale, "grid.nested.tooltip_tier2_corner");
         let _ = show_tooltip(&resp, tokens, TooltipSpec::new(full_label).with_summary(summary));
     }
 
@@ -406,6 +421,7 @@ pub(super) fn render_nested_corner_tier2_label(ui: &mut Ui, mctx: &MultiGridCtx<
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_row_index(1);
         node.set_column_index(0);
+        node.set_description(summary.to_owned());
         if mctx.a11y.data_col_offset > 1 {
             node.set_column_span(mctx.a11y.data_col_offset);
         }
@@ -526,10 +542,12 @@ mod tests {
             active_groups: 2,
             total_groups: 2,
         };
-        assert_eq!(format_nested_count_pill(c4, "en", false), "n = 4 biological units \u{00b7} 12 technical measurements");
-        assert_eq!(format_nested_count_pill(c4, "de", false), "n = 4 biologische Einheiten \u{00b7} 12 technische Messungen");
-        assert_eq!(format_nested_count_pill(c4, "en", true), "n = 4 units \u{00b7} 12 meas.");
-        assert_eq!(format_nested_count_pill(c4, "de", true), "n = 4 Einh. \u{00b7} 12 Mess.");
+        assert_eq!(format_nested_count_pill(c4, "en", false), "n = 4 biological units across 2 groups \u{00b7} 12 technical measurements");
+        assert_eq!(format_nested_count_pill(c4, "de", false), "n = 4 biologische Einheiten in 2 Gruppen \u{00b7} 12 technische Messungen");
+        assert_eq!(format_nested_count_pill(c4, "en", true), "n = 4 units (2 grp) \u{00b7} 12 meas.");
+        assert_eq!(format_nested_count_pill(c4, "de", true), "n = 4 Einh. (2 Grp.) \u{00b7} 12 Mess.");
+        assert!(format_nested_count_tooltip(c4, "en").contains("across 2 of 2 groups"));
+        assert!(format_nested_count_tooltip(c4, "de").contains("in 2 von 2 Gruppen"));
 
         let c1 = NestedHierarchyCounts {
             active_biological_units: 1,
@@ -539,8 +557,8 @@ mod tests {
             active_groups: 1,
             total_groups: 1,
         };
-        assert_eq!(format_nested_count_pill(c1, "en", false), "n = 1 biological unit \u{00b7} 1 technical measurement");
-        assert_eq!(format_nested_count_pill(c1, "de", false), "n = 1 biologische Einheit \u{00b7} 1 technische Messung");
+        assert_eq!(format_nested_count_pill(c1, "en", false), "n = 1 biological unit across 1 group \u{00b7} 1 technical measurement");
+        assert_eq!(format_nested_count_pill(c1, "de", false), "n = 1 biologische Einheit in 1 Gruppe \u{00b7} 1 technische Messung");
     }
 
     #[test]

@@ -1258,9 +1258,14 @@ grid.ctx.paste_transpose	Paste Transpose	Transponiert einfügen	Pegar traspuesto
 grid.nested.bio_unit	Biological Unit	Biologische Einheit
 grid.nested.bio_unit_short	Bio. Unit	Bio. Einh.
 grid.nested.count_excluded_suffix	({excluded} excluded)	({excluded} ausgeschlossen)
-grid.nested.count_pill	n = {units} {unit_label} · {measurements} {meas_label}	n = {units} {unit_label} · {measurements} {meas_label}
-grid.nested.count_pill_tooltip	Active biological units with at least one finite observation ({units} of {total_units} subcolumns) and active technical measurements ({measurements}). Excluded cells are omitted.	Aktive biologische Einheiten mit mindestens einer endlichen Beobachtung ({units} von {total_units} Unterspalten) und aktive technische Messungen ({measurements}). Ausgeschlossene Zellen werden nicht gezählt.
+grid.nested.count_pill	n = {units} {unit_label} across {groups} {group_label} · {measurements} {meas_label}	n = {units} {unit_label} in {groups} {group_label} · {measurements} {meas_label}
+grid.nested.count_pill_compact	n = {units} {unit_label} ({groups} {group_label}) · {measurements} {meas_label}	n = {units} {unit_label} ({groups} {group_label}) · {measurements} {meas_label}
+grid.nested.count_pill_tooltip	Active biological units with at least one finite observation ({units} of {total_units} subcolumns across {groups} of {total_groups} groups) and active technical measurements ({measurements}). Excluded cells are omitted.	Aktive biologische Einheiten mit mindestens einer endlichen Beobachtung ({units} von {total_units} Unterspalten in {groups} von {total_groups} Gruppen) und aktive technische Messungen ({measurements}). Ausgeschlossene Zellen werden nicht gezählt.
 grid.nested.group	Group	Gruppe
+grid.nested.group_plural	groups	Gruppen
+grid.nested.group_short_plural	grp	Grp.
+grid.nested.group_short_singular	grp	Grp.
+grid.nested.group_singular	group	Gruppe
 grid.nested.hierarchy_cue	Group › Biological Unit › Technical Replicates	Gruppe › Biologische Einheit › Technische Replikate
 grid.nested.meas_plural	technical measurements	technische Messungen
 grid.nested.meas_short_plural	meas.	Mess.
