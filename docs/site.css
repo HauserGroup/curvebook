@@ -523,6 +523,19 @@ main {
   color: var(--paper);
   text-decoration: none;
 }
+.button-version {
+  display: inline-flex;
+  align-items: center;
+  padding: .08rem .42rem;
+  font-size: .78em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  letter-spacing: .01em;
+  background: rgba(255, 255, 255, .18);
+  border: 1px solid rgba(255, 255, 255, .34);
+  border-radius: 2px;
+}
 .button.secondary {
   background: var(--paper);
   border-color: var(--border-strong);
@@ -878,7 +891,10 @@ main {
 .home-canvas .badge-beta {
   border-radius: 2px;
   padding: .1rem .45rem;
-  font-size: .72rem;
+  font-size: .78rem;
+  letter-spacing: .01em;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
 }
 .home-canvas .beta-note {
   position: relative;
@@ -943,6 +959,133 @@ main {
 .capability-list a:hover {
   color: var(--link);
   text-decoration: underline;
+}
+
+/* Homepage latest-release card */
+.release-card {
+  padding: 1.35rem 1.5rem;
+  background: var(--paper);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--title);
+  border-radius: 2px;
+}
+.release-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1.25rem;
+  margin-bottom: .75rem;
+}
+.release-kicker {
+  margin: 0 0 .2rem;
+  font-size: .78rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.release-card-head h2 {
+  margin: 0;
+  font-size: clamp(1.2rem, 1.8vw, 1.45rem);
+}
+.release-card-head .button {
+  flex-shrink: 0;
+  min-height: 40px;
+  padding: .45rem 1rem;
+  font-size: .88rem;
+}
+.release-summary {
+  margin: 0 0 1rem;
+  max-width: 68ch;
+  font-size: .95rem;
+  color: var(--ink);
+}
+.release-highlights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem 1.75rem;
+  margin: 0;
+  padding: 0 0 0 1.15rem;
+}
+.release-highlights li {
+  margin: 0;
+  font-size: .9rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.release-highlights strong {
+  color: var(--ink);
+}
+
+/* Hairline-bordered homepage feature grid matching .platform-grid.is-instrument */
+.feature-instrument-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--border);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+}
+.feature-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+  margin: 0;
+  padding: 1.25rem 1.35rem;
+  background: var(--paper);
+  min-width: 0;
+}
+.feature-tile:hover {
+  background: var(--surface-subtle);
+}
+.feature-tile:focus-within {
+  outline: 2px solid var(--title);
+  outline-offset: -2px;
+}
+.feature-tile-head {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+}
+.feature-tile .feature-icon {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  margin-top: 0;
+}
+.feature-tile h3 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+}
+.feature-tile h3 a {
+  color: var(--title);
+  text-decoration: none;
+}
+.feature-tile h3 a:focus { outline: none; }
+.feature-tile h3 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.feature-tile:hover h3 a {
+  color: var(--link);
+  text-decoration: underline;
+}
+.feature-tile p {
+  margin: 0;
+  font-size: .9rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.feature-tile code {
+  background: var(--surface-subtle);
 }
 
 .spec-grid {
@@ -1248,6 +1391,7 @@ main {
 .release-status a { font-size: .875rem; }
 
 .switching-section:target,
+.release-section:target,
 .features-section:target,
 .downloads:target {
   outline: 2px solid var(--title);
@@ -1778,7 +1922,8 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .home-hero { grid-template-columns: 1fr; gap: 1.75rem; }
   .hero-shot { max-width: 36rem; }
   .switching-grid { grid-template-columns: 1fr; gap: 1.25rem; }
-  .spec-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .spec-grid,
+  .feature-instrument-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .site-search input[type="search"] { width: 8.5rem; }
 }
 
@@ -1846,14 +1991,19 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .overview .feature-grid,
   .platform-grid,
   .spec-grid,
+  .feature-instrument-grid,
+  .release-highlights,
   .capability-list,
   .download-content,
   .section-grid {
     grid-template-columns: 1fr;
     gap: 1rem;
   }
+  .release-highlights { gap: .6rem; }
+  .release-card { padding: 1.15rem 1.1rem; }
   .platform-grid.is-instrument,
-  .spec-grid { gap: 1px; }
+  .spec-grid,
+  .feature-instrument-grid { gap: 1px; }
   .compare-preview tbody th { white-space: normal; }
   .home-section { padding: 1.65rem 0 1.85rem; }
   .platform-grid { grid-column: auto; }
@@ -1899,9 +2049,13 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .compare-preview,
   .spec-grid,
   .spec-cell,
+  .release-card,
+  .feature-instrument-grid,
+  .feature-tile,
   .overview,
   .downloads,
   .button,
+  .button-version,
   .switching-panel,
   .cite-popover,
   .cite-copy-plain,
@@ -1939,6 +2093,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .sidebar-list a[aria-current="page"],
   .sidebar-list a.is-active { border-left: 3px solid Highlight; }
   .switching-section:target,
+  .release-section:target,
   .features-section:target,
   .downloads:target,
   .doc-body :target { outline-color: Highlight; }
@@ -1968,6 +2123,9 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .compare-preview,
   .spec-grid,
   .spec-cell,
+  .release-card,
+  .feature-instrument-grid,
+  .feature-tile,
   .overview,
   .downloads,
   .switching-panel,
