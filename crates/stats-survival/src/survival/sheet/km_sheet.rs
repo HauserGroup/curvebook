@@ -637,29 +637,18 @@ fn push_two_cohort_hr_rows(
     if let Some(v) = hr.peto_one_step_hr_opt() {
         push_scalar(out, prefix_label("Hazard ratio (Peto one-step)"), None, v);
     }
-    let med_a = opt_num_cell(km_a.median_survival);
-    let med_a_ci = median_ci_cell(km_a);
-    let med_b = opt_num_cell(km_b.median_survival);
-    let med_b_ci = median_ci_cell(km_b);
-    hr_tab.push_row(
-        prefix_label("Mantel-Haenszel"),
-        [
-            opt_num_cell(hr.mantel_haenszel_hr_opt()),
-            opt_ci_cell(hr.mantel_haenszel_ci),
-            med_a.clone(),
-            med_a_ci.clone(),
-            med_b.clone(),
-            med_b_ci.clone(),
-        ],
-    );
-    hr_tab.push_row(
-        prefix_label("Log-rank (O/E approximation)"),
-        [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci), med_a.clone(), med_a_ci.clone(), med_b.clone(), med_b_ci.clone()],
-    );
-    hr_tab.push_row(
-        prefix_label("Peto one-step (approximation)"),
-        [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci), med_a, med_a_ci, med_b, med_b_ci],
-    );
+    let dash = |cell: ResultCell| if matches!(cell, ResultCell::Empty) { ResultCell::Text(String::from("\u{2014}")) } else { cell };
+    let med = [opt_num_cell(km_a.median_survival), median_ci_cell(km_a), opt_num_cell(km_b.median_survival), median_ci_cell(km_b)];
+    for (lbl, val, ci) in [
+        ("Mantel-Haenszel", hr.mantel_haenszel_hr_opt(), hr.mantel_haenszel_ci),
+        ("Log-rank (O/E approx.)", hr.log_rank_hr_opt(), hr.log_rank_ci),
+        ("Peto one-step (approx.)", hr.peto_one_step_hr_opt(), hr.peto_one_step_ci),
+    ] {
+        hr_tab.push_row(
+            prefix_label(lbl),
+            [dash(opt_num_cell(val)), dash(opt_ci_cell(ci)), med[0].clone(), med[1].clone(), med[2].clone(), med[3].clone()],
+        );
+    }
     if let (Some(mh), Some(lr)) = (hr.mantel_haenszel_hr_opt(), hr.log_rank_hr_opt())
         && mh.is_finite()
         && mh > 0.0
@@ -698,9 +687,9 @@ pub(super) fn append_km_endpoint_comparisons(
     let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard ratio", ResultTabKind::ParametersAndConfidenceIntervals).headers([
         String::from("Hazard ratio"),
         format!("{}% CI", confidence.percent()),
-        String::from("Median survival (Group A)"),
+        String::from("Median survival (A)"),
         format!("{}% CI (Median A)", confidence.percent()),
-        String::from("Median survival (Group B)"),
+        String::from("Median survival (B)"),
         format!("{}% CI (Median B)", confidence.percent()),
     ]);
     let mut hr_rows = 0_usize;

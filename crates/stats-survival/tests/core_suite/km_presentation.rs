@@ -62,7 +62,11 @@ fn km_summary_surfaces_events_over_n_and_two_cohort_hr_leads_with_mantel_haensze
 
     // 2. Hazard ratio tab leads with Mantel-Haenszel and labels O/E and Peto as approximations.
     let hr_tab = tab_by_id(&res, "hazard-ratio");
-    assert_eq!(hr_tab.row_labels, vec!["Mantel-Haenszel", "Log-rank (O/E approximation)", "Peto one-step (approximation)"]);
+    assert_eq!(
+        hr_tab.column_headers,
+        vec!["Hazard ratio", "95% CI", "Median survival (A)", "95% CI (Median A)", "Median survival (B)", "95% CI (Median B)"]
+    );
+    assert_eq!(hr_tab.row_labels, vec!["Mantel-Haenszel", "Log-rank (O/E approx.)", "Peto one-step (approx.)"]);
     let mh = res.lookup_scalar("Hazard ratio (Mantel-Haenszel)", None).expect("MH scalar");
     let lr = res.lookup_scalar("Hazard ratio (log-rank)", None).expect("LR scalar");
     let peto = res.lookup_scalar("Hazard ratio (Peto one-step)", None).expect("Peto scalar");
@@ -110,11 +114,15 @@ fn two_cohort_hr_divergence_note_emits_only_when_mh_and_oe_exceed_one_point_five
     let hr_tab = tab_by_id(&res, "hazard-ratio");
     assert!(hr_tab.footnotes.iter().any(|f| f.contains("Pike 1972") && f.contains("Royston & Parmar 2013")));
 
-    // Zero-event arm (non-estimable MH/LR): must NOT emit divergence note or fail.
+    // Zero-event arm (non-estimable MH/LR): must NOT emit divergence note or fail, and unavailable
+    // Mantel-Haenszel HR/CI cells render em-dash rather than blank Empty cells.
     let zero_ev = survival_sheet(
         "km-zero-ev",
         &[("Events", &[(1.0, true), (2.0, true), (3.0, true)]), ("Censored", &[(4.0, false), (5.0, false), (6.0, false)])],
     );
     let res_zero = run_kind(&zero_ev, km_default_kind()).expect("zero-event arm runs cleanly");
     assert!(res_zero.checklist.iter().all(|c| !c.assumption.contains("Hazard ratio estimator divergence")));
+    let zero_hr = tab_by_id(&res_zero, "hazard-ratio");
+    assert_eq!(zero_hr.rows[0][0], ResultCell::Text(String::from("\u{2014}")));
+    assert_eq!(zero_hr.rows[0][1], ResultCell::Text(String::from("\u{2014}")));
 }

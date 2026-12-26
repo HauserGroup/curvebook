@@ -1022,7 +1022,7 @@ fn finite_ratio_cell(val: Option<f64>) -> ResultCell {
     match val {
         Some(v) if v.is_finite() => num_cell(v),
         Some(v) if v.is_infinite() && v.is_sign_positive() => text_cell("> 1e308"),
-        _ => ResultCell::Empty,
+        _ => text_cell("\u{2014}"),
     }
 }
 
@@ -1167,17 +1167,18 @@ fn build_normality_tab(summaries: &[DescriptiveSummary], batteries: &[NormalityB
     ];
     let mut tab = TabBuilder::new("normality", "Normality & Lognormality Tests", ResultTabKind::Diagnostics)
         .headers(summaries.iter().map(|s| s.label.as_str()));
+    let dash = || text_cell("\u{2014}");
     for &(stat_lbl, p_lbl, get) in TESTS {
-        tab.push_row(stat_lbl, batteries.iter().map(|b| get(b).map_or(ResultCell::Empty, |o| num_cell(o.statistic))))
-            .push_row(p_lbl, batteries.iter().map(|b| get(b).map_or(ResultCell::Empty, |o| p_cell_at_alpha(o.p_value, p_fmt, alpha))));
+        tab.push_row(stat_lbl, batteries.iter().map(|b| get(b).map_or_else(dash, |o| num_cell(o.statistic))))
+            .push_row(p_lbl, batteries.iter().map(|b| get(b).map_or_else(dash, |o| p_cell_at_alpha(o.p_value, p_fmt, alpha))));
     }
     tab.push_row("Number of impossible (<=0)", batteries.iter().map(|b| count_cell(b.n_impossible_nonpositive)))
-        .push_row("Normal vs. Lognormal log-LR", batteries.iter().map(|b| opt_num_cell(b.normal_vs_lognormal_log_lr)))
+        .push_row("Normal vs. Lognormal log-LR", batteries.iter().map(|b| b.normal_vs_lognormal_log_lr.map_or_else(dash, num_cell)))
         .push_row("Likelihood ratio (Normal/Lognormal)", batteries.iter().map(|b| finite_ratio_cell(b.normal_vs_lognormal_lr)))
         .push_row("Likelihood ratio (Lognormal/Normal)", batteries.iter().map(|b| finite_ratio_cell(b.lognormal_vs_normal_lr)))
-        .push_row("P(Normal)", batteries.iter().map(|b| opt_num_cell(b.prob_normal)))
-        .push_row("P(Lognormal)", batteries.iter().map(|b| opt_num_cell(b.prob_lognormal)))
-        .push_row("Preferred distribution", batteries.iter().map(|b| b.preferred_distribution.map_or(ResultCell::Empty, |p| text_cell(p.label()))))
+        .push_row("P(Normal)", batteries.iter().map(|b| b.prob_normal.map_or_else(dash, num_cell)))
+        .push_row("P(Lognormal)", batteries.iter().map(|b| b.prob_lognormal.map_or_else(dash, num_cell)))
+        .push_row("Preferred distribution", batteries.iter().map(|b| b.preferred_distribution.map_or_else(dash, |p| text_cell(p.label()))))
         .push_footnote(
             "Shapiro-Wilk W (Royston 1995; 3 <= n <= 5000) is presented as the primary headline normality test; Anderson-Darling A2*, D'Agostino-Pearson K2 (n >= 8), and Kolmogorov-Smirnov (Lilliefors) remain accessible as secondary tests.",
         );

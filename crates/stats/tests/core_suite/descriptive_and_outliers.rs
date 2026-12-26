@@ -901,4 +901,8 @@ fn descriptive_default_omits_normality_while_standalone_normality_leads_with_qq_
     assert!(small_chk.explanation.contains("does not confirm normality"));
     let small_tab = tab_by_id(&norm_small, "normality");
     assert!(small_tab.footnotes.iter().any(|f| f.contains("Low-power note (n < 8")));
+    // Unavailable normality cells on small n render explicit em-dash text rather than Empty
+    // (preventing all-Empty rows from being rendered as collapsible section headers).
+    assert_eq!(row_cell(small_tab, "Anderson-Darling A2*", 0), &ResultCell::Text(String::from("\u{2014}")));
+    assert_eq!(row_cell(small_tab, "D'Agostino-Pearson K2", 1), &ResultCell::Text(String::from("\u{2014}")));
 }

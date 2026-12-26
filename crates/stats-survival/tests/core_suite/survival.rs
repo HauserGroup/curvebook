@@ -581,9 +581,9 @@ fn two_arm_emits_hazard_ratio_tab_with_95ci() {
     assert_eq!(hr_tab.kind, ResultTabKind::ParametersAndConfidenceIntervals);
     assert_eq!(
         hr_tab.column_headers,
-        vec!["Hazard ratio", "95% CI", "Median survival (Group A)", "95% CI (Median A)", "Median survival (Group B)", "95% CI (Median B)"]
+        vec!["Hazard ratio", "95% CI", "Median survival (A)", "95% CI (Median A)", "Median survival (B)", "95% CI (Median B)"]
     );
-    assert_eq!(hr_tab.row_labels, vec!["Mantel-Haenszel", "Log-rank (O/E approximation)", "Peto one-step (approximation)"]);
+    assert_eq!(hr_tab.row_labels, vec!["Mantel-Haenszel", "Log-rank (O/E approx.)", "Peto one-step (approx.)"]);
     for (row_idx, (exp_hr, exp_ci)) in [
         (hr.mantel_haenszel_hr, hr.mantel_haenszel_ci.unwrap()),
         (hr.log_rank_hr, hr.log_rank_ci.unwrap()),
