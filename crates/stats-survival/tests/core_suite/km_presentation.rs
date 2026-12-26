@@ -111,11 +111,17 @@ fn two_cohort_hr_divergence_note_emits_only_when_mh_and_oe_exceed_one_point_five
     assert!(item.explanation.contains("Pike 1972"));
     assert!(item.explanation.contains("Mantel & Haenszel 1959"));
     assert!(item.explanation.contains("Royston & Parmar 2013"));
+    assert!(
+        !item.explanation.contains("Cox") && !item.explanation.contains("Pair with"),
+        "divergence note must stay factual and non-prescriptive (SP3.3/SP10.2): {}",
+        item.explanation
+    );
     let hr_tab = tab_by_id(&res, "hazard-ratio");
     assert!(hr_tab.footnotes.iter().any(|f| f.contains("Pike 1972") && f.contains("Royston & Parmar 2013")));
 
-    // Zero-event arm (non-estimable MH/LR): must NOT emit divergence note or fail, and unavailable
-    // Mantel-Haenszel HR/CI cells render em-dash rather than blank Empty cells.
+    // Zero-event arm (non-estimable MH/LR): must NOT emit divergence note or fail, unavailable
+    // Mantel-Haenszel HR/CI cells render em-dash rather than blank Empty cells, and hr_tab
+    // explains why Mantel-Haenszel was omitted (SP10.3).
     let zero_ev = survival_sheet(
         "km-zero-ev",
         &[("Events", &[(1.0, true), (2.0, true), (3.0, true)]), ("Censored", &[(4.0, false), (5.0, false), (6.0, false)])],
@@ -125,4 +131,9 @@ fn two_cohort_hr_divergence_note_emits_only_when_mh_and_oe_exceed_one_point_five
     let zero_hr = tab_by_id(&res_zero, "hazard-ratio");
     assert_eq!(zero_hr.rows[0][0], ResultCell::Text(String::from("\u{2014}")));
     assert_eq!(zero_hr.rows[0][1], ResultCell::Text(String::from("\u{2014}")));
+    assert!(
+        zero_hr.footnotes.iter().any(|f| f.contains("Mantel-Haenszel hazard ratio and confidence interval are omitted")),
+        "omitted MH HR must carry an explanatory footnote (SP10.3): {:?}",
+        zero_hr.footnotes
+    );
 }

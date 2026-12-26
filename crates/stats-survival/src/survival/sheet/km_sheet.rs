@@ -649,6 +649,13 @@ fn push_two_cohort_hr_rows(
             [dash(opt_num_cell(val)), dash(opt_ci_cell(ci)), med[0].clone(), med[1].clone(), med[2].clone(), med[3].clone()],
         );
     }
+    if hr.mantel_haenszel_hr_opt().is_none() {
+        hr_tab.push_footnote(prefix_label(
+            "Mantel-Haenszel hazard ratio and confidence interval are omitted because no overlapping at-risk event strata contributed finite risk-set weights across both cohorts.",
+        ));
+    } else if hr.mantel_haenszel_ci.is_none() {
+        hr_tab.push_footnote(prefix_label("Mantel-Haenszel confidence interval is omitted because the stratified variance was zero or non-finite."));
+    }
     if let (Some(mh), Some(lr)) = (hr.mantel_haenszel_hr_opt(), hr.log_rank_hr_opt())
         && mh.is_finite()
         && mh > 0.0
@@ -658,7 +665,7 @@ fn push_two_cohort_hr_rows(
         let ratio = if mh >= lr { mh / lr } else { lr / mh };
         if ratio > 1.5 {
             let ratio_txt = if ratio.is_finite() { format!("{ratio:.2}x") } else { String::from("> 1e308x") };
-            let msg = "Mantel-Haenszel and Pike observed/expected (O/E) log-rank hazard ratios differ by more than 1.5-fold. The Pike O/E approximation (Pike 1972) attenuates toward 1 for large hazard ratios or non-proportional hazards, whereas Mantel-Haenszel (Mantel & Haenszel 1959) weights event-time strata directly. Pair with Cox proportional hazards regression or an absolute time-scale summary such as median survival or RMST difference (Royston & Parmar 2013).";
+            let msg = "Mantel-Haenszel (Mantel & Haenszel 1959) and Pike observed/expected (O/E) log-rank (Pike 1972) hazard ratios differ by more than 1.5-fold because Pike O/E attenuates toward 1 under large hazard ratios or non-proportional hazards; the adjacent median survival columns provide an absolute time-scale summary (Royston & Parmar 2013).";
             out.checklist.push(checklist_item(
                 prefix_label("Hazard ratio estimator divergence"),
                 ChecklistStatus::Info,

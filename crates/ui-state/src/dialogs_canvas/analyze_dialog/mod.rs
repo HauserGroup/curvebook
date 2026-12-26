@@ -246,8 +246,6 @@ pub struct AnalyzeDialogState {
     pub km_trend_test: bool,
     #[serde(default)]
     pub km_multiplicity_method: MultiplicityMethod,
-    #[serde(skip)]
-    pub km_multiplicity_explicit: bool,
     #[serde(default)]
     pub custom_dsl: Option<String>,
     #[serde(default)]
@@ -414,7 +412,6 @@ impl Default for AnalyzeDialogState {
             km_gehan_breslow_wilcoxon: false,
             km_trend_test: false,
             km_multiplicity_method: MultiplicityMethod::None,
-            km_multiplicity_explicit: false,
             custom_dsl: None,
             fit_method: FitMethod::LeastSquares,
             fit_weighting: WeightingScheme::None,
