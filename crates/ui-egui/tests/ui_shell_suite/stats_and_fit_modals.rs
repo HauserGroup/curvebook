@@ -2019,6 +2019,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> BoxR
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Welch's ANOVA"));
     driver.click_widget_id("edit.assume_gaussian")?;
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Kruskal\u{2013}Wallis"));
+    driver.click_widget_id("edit.tab.multiple_comparisons")?;
     assert!(!widget_enabled(&driver, "edit.post_hoc.tukey")?);
     driver.hover_widget_id("edit.post_hoc.tukey")?;
     assert!(driver.visible_tooltip_texts().iter().any(|t| t.to_ascii_lowercase().contains("nonparametric") || t.contains("Dunn")));

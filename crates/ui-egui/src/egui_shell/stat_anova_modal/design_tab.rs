@@ -1,6 +1,6 @@
 //! Experimental Design and Repeated-Measures / Sphericity tabs for the One-Way ANOVA modal.
 
-use curvebook_doc::{MixedModelDfMethod, MultiplicityMethod, OneWayMethod, ResidualCovariance};
+use curvebook_doc::{MixedModelDfMethod, OneWayMethod, ResidualCovariance};
 use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
@@ -8,14 +8,14 @@ use serde_json::json;
 use crate::i18n::tr;
 use crate::modal_predicates::{
     ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed_for_selection, r1_sphericity_or_reml_control,
-    r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method,
-    r2_trimmed_or_robust_raw_allowed, source_table_shape,
+    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method, r2_trimmed_or_robust_raw_allowed,
+    source_table_shape,
 };
 
-use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
-use super::super::stats_modals::{AnovaTerm, TrimPercentFieldCtx, anova_term_definition, multiplicity_term_definition, render_trim_percent_input};
+use super::super::form_ctx::{CheckItem, FormCtx, SegmentItem, edit_analysis_draft};
+use super::super::stats_modals::{AnovaTerm, TrimPercentFieldCtx, anova_term_definition, render_trim_percent_input};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
-use super::helpers::{modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name, render_alpha_stepper, render_multiplicity_dropdown};
+use super::helpers::{modal_clipped_text, render_alpha_stepper, render_multiplicity_dropdown};
 use super::{AnovaModalEguiState, TabRenderCtx};
 
 pub(super) fn render_tab_experimental_design(
@@ -246,20 +246,7 @@ fn render_design_controls_left(
         "Choose which pairs of groups to compare and how to adjust p-values for multiple testing.",
     );
     render_multiplicity_dropdown(form, rc, reml_active, "anova_tab1_mult", intents);
-
-    if let Some((_, wid)) = form.radio_grid(
-        [(MultiplicityMethod::TukeyHsd, "edit.post_hoc.tukey"), (MultiplicityMethod::DunnRankSum, "edit.post_hoc.dunn")].into_iter().map(
-            |(method, wid)| {
-                RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
-                    .with_enablement(r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method))
-                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
-                    .with_definition(multiplicity_term_definition(rc.locale, method))
-            },
-        ),
-        |(method, _)| rc.anova.multiplicity.method == *method,
-    ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
-    }
+    form.ui.add_space(form.tokens.metrics.space_xs);
 
     render_alpha_stepper(form, rc, intents);
 }

@@ -37,6 +37,12 @@ pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
     if matches!(item.assumption.as_str(), "Uncheckable assumptions" | "Small-sample note (n <= 5)") {
         return false;
     }
+    // Routine non-rejecting assumption checks (SP7.3) use `ChecklistStatus::Info` with a low-power
+    // disclaimer so they never claim confirmation; per SP10.1 those universal caveats belong in the
+    // Interpret details drawer rather than popping a bottom banner on every clean result.
+    if item.explanation.trim_start().to_ascii_lowercase().starts_with("no violation detected") {
+        return false;
+    }
     let combined = format!("{} {}", item.assumption, item.explanation).to_ascii_lowercase();
     [
         "small",
@@ -803,6 +809,31 @@ mod tests {
         assert!(!is_flagged_checklist_item(&uncheckable));
         assert!(!is_inconclusive_info_item(&small_n));
         assert!(!is_flagged_checklist_item(&small_n));
+
+        // Non-rejecting SP7.3 Info items with a low-power disclaimer stay in the Interpret drawer
+        // rather than triggering a bottom result-sheet banner (SP10.1 / F8c).
+        let clean_sw = ChecklistItem {
+            assumption: String::from("Group normality (Shapiro-Wilk)"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("min Shapiro-Wilk W = 0.9612, p = 0.81")),
+            explanation: String::from("No violation detected by Shapiro-Wilk among the groups tested. Small samples can give this check low power."),
+            remediation: None,
+        };
+        let clean_bf = ChecklistItem {
+            assumption: String::from("Homogeneity of variances (Brown-Forsythe)"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("F = 0.120, P = 0.89")),
+            explanation: String::from("No violation detected by the Brown-Forsythe variance test. Small samples can give this check low power."),
+            remediation: None,
+        };
+        assert!(!is_inconclusive_info_item(&clean_sw));
+        assert!(!is_flagged_checklist_item(&clean_sw));
+        assert!(!is_inconclusive_info_item(&clean_bf));
+        assert!(!is_flagged_checklist_item(&clean_bf));
+
+        // Genuine assumption warnings/violations still raise a banner.
+        let warn_sw = ChecklistItem { status: ChecklistStatus::Warn, ..clean_sw };
+        assert!(is_flagged_checklist_item(&warn_sw));
     }
 
     #[test]

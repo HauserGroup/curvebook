@@ -484,6 +484,15 @@ fn one_way_anova_enforces_v7_4_segmented_caps_and_titled_more_methods() -> TestR
         driver.frame_meta().find_by_widget_id("edit.anova.why_welch_toggle").is_some(),
         "One-Way ANOVA Design tab must use unified modal_disclosure for Why Welch by default?"
     );
+    assert!(
+        driver.frame_meta().find_by_widget_id("edit.multiplicity_method").is_some(),
+        "One-Way ANOVA Design tab must keep the Multiple Comparisons dropdown"
+    );
+    assert!(
+        driver.frame_meta().find_by_widget_id("edit.post_hoc.tukey").is_none()
+            && driver.frame_meta().find_by_widget_id("edit.post_hoc.dunn").is_none(),
+        "U10: One-Way ANOVA Design tab must not duplicate Tukey HSD / Dunn radios beneath the Multiple Comparisons dropdown"
+    );
 
     // Multiple Comparisons tab: ALL primary post-hoc options use ONE consistent 2-column radio grid
     // (zero mixing of round radios with rectangular segmented pills), and modal auto-sizes cleanly.

@@ -663,7 +663,7 @@ fn run_single_grand_family_posthoc(
         out,
         &details,
         "multiple-comparisons-grand-family",
-        "Multiple comparisons: single grand family",
+        "Multiple Comparisons: Single Grand Family",
         p_fmt,
         confidence,
         Some(note),
@@ -729,9 +729,9 @@ fn run_factor_slice_families(
         let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
         let tab_id = format!("{tab_prefix}-{}", f_var + 1);
         let title = if per_slice {
-            format!("Multiple comparisons (per-slice families): {f_name}")
+            format!("Multiple Comparisons (Per-Slice Families): {f_name}")
         } else {
-            format!("Multiple comparisons: family varying {f_name}")
+            format!("Multiple Comparisons: Family Varying {f_name}")
         };
         if let Some(extra) = &eval.extra_note {
             note.push(' ');
@@ -868,7 +868,7 @@ fn run_one_factor_diff_posthoc(
         out,
         &details,
         "multiple-comparisons-one-factor-diff",
-        "Multiple comparisons: cells differing by one factor",
+        "Multiple Comparisons: Cells Differing by One Factor",
         p_fmt,
         confidence,
         Some(note),
@@ -1030,7 +1030,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
                 out,
                 &details,
                 "multiple-comparisons-preselected",
-                "Multiple comparisons: preselected pairs",
+                "Multiple Comparisons: Preselected Pairs",
                 p_fmt,
                 confidence,
                 Some(note),
@@ -1084,7 +1084,7 @@ fn run_factorial_multiplicity_standard(
             n => format!("multiple-comparisons-factor-{}", n + 1),
         };
         let f_name = obs.factor_names.get(f_idx).map_or("Factor", String::as_str);
-        let title = format!("Multiple comparisons: {f_name} (marginal means)");
+        let title = format!("Multiple Comparisons: {f_name} (Marginal Means)");
         let mut notes = Vec::new();
         if let Some(target) = family_target
             && obs.factor_levels.len() >= 2
@@ -1118,7 +1118,7 @@ fn run_factorial_multiplicity_standard(
         let name_a = obs.factor_names.first().map_or("Factor A", String::as_str);
         let name_b = obs.factor_names.get(1).map_or("Factor B", String::as_str);
         if family_target.is_none_or(|t| t.factor() == 0) {
-            let title_a_within_b = format!("Simple effects: {name_a} within {name_b}");
+            let title_a_within_b = format!("Simple Effects: {name_a} Within {name_b}");
             run_simple_effects_for_pair(
                 out,
                 obs,
@@ -1138,7 +1138,7 @@ fn run_factorial_multiplicity_standard(
             )?;
         }
         if family_target.is_none_or(|t| t.factor() == 1) {
-            let title_b_within_a = format!("Simple effects: {name_b} within {name_a}");
+            let title_b_within_a = format!("Simple Effects: {name_b} Within {name_a}");
             run_simple_effects_for_pair(
                 out,
                 obs,

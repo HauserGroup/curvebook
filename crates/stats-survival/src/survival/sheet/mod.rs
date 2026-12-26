@@ -330,7 +330,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             }
 
             // Median survival summary tab (prominent per-cohort Events / N first; SP1.1, SP8.3).
-            let mut m_tab = TabBuilder::new("km-summary", "Kaplan-Meier cohort summary", ResultTabKind::MainSummary).headers([
+            let mut m_tab = TabBuilder::new("km-summary", "Kaplan\u{2013}Meier Cohort Summary", ResultTabKind::MainSummary).headers([
                 String::from("Events / N"),
                 String::from("N total"),
                 String::from("Events"),
@@ -361,7 +361,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             out.tabs.push(m_tab.build());
 
             // Number at risk tab.
-            let mut nar_tab = TabBuilder::new("number-at-risk", "Survival schedule & number at risk", ResultTabKind::NumberAtRisk).headers([
+            let mut nar_tab = TabBuilder::new("number-at-risk", "Survival Schedule & Number at Risk", ResultTabKind::NumberAtRisk).headers([
                 String::from("Cohort"),
                 String::from("Time"),
                 String::from("At risk"),

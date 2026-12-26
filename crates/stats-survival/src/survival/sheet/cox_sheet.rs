@@ -74,7 +74,7 @@ pub(super) fn append_cox_ph_scalars_and_tabs(
     push_scalar(out, "AIC", None, aic);
     push_scalar(out, "AICc", None, aicc);
 
-    let mut cox_tab = TabBuilder::new("cox-ph", "Cox proportional hazards estimates", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+    let mut cox_tab = TabBuilder::new("cox-ph", "Cox Proportional Hazards Estimates", ResultTabKind::ParametersAndConfidenceIntervals).headers([
         String::from("beta"),
         String::from("SE"),
         String::from("Wald z"),
@@ -119,7 +119,7 @@ pub(super) fn append_cox_ph_scalars_and_tabs(
     let pct = confidence.percent();
     let ci_lbl = if used_profile_ci { "Profile likelihood" } else { "Wald" };
     let mut beta_ci_tab =
-        TabBuilder::new("cox-beta-cis", "Cox parameter CIs, delta-method SE(HR), and covariate VIF", ResultTabKind::ParametersAndConfidenceIntervals)
+        TabBuilder::new("cox-beta-cis", "Cox Parameter CIs, Delta-Method SE(HR), and Covariate VIF", ResultTabKind::ParametersAndConfidenceIntervals)
             .headers([
                 String::from("beta"),
                 String::from("SE (beta)"),
@@ -150,7 +150,7 @@ pub(super) fn append_cox_ph_scalars_and_tabs(
 
     append_cox_baseline_tabs(out, &cox.baseline_survival);
 
-    let mut corr_tab = TabBuilder::new("cox-covariance", "Cox parameter correlation matrix", ResultTabKind::CovarianceMatrix).headers(labels.clone());
+    let mut corr_tab = TabBuilder::new("cox-covariance", "Cox Parameter Correlation Matrix", ResultTabKind::CovarianceMatrix).headers(labels.clone());
     for (lbl, row) in labels.into_iter().zip(cox.correlation_matrix.iter()) {
         corr_tab.push_row(lbl, row.iter().map(|&v| num_cell(v)));
     }
@@ -194,7 +194,7 @@ pub(super) fn append_cox_profile_curves(
     }
 
     let mut tab =
-        TabBuilder::new("cox-profile-survival", "Cox covariate-profile predicted survival curves", ResultTabKind::BaselineSurvival).headers(headers);
+        TabBuilder::new("cox-profile-survival", "Cox Covariate-Profile Predicted Survival Curves", ResultTabKind::BaselineSurvival).headers(headers);
     if cox.baseline_survival.first().is_some_and(|p| p.time > 0.0) {
         let mut row0 = vec![num_cell(0.0)];
         for _ in &schedules {
@@ -267,7 +267,7 @@ pub(super) fn append_cox_nested_comparison(
     push_scalar(out, "Cox nested LRT P", None, p_val);
     push_scalar(out, "Cox Delta AICc (full - reduced)", None, delta_aicc);
 
-    let mut kv = KvTabBuilder::new("cox-nested-comparison", "Nested Cox PH likelihood-ratio test", ResultTabKind::ModelComparison, "Value")
+    let mut kv = KvTabBuilder::new("cox-nested-comparison", "Nested Cox PH Likelihood-Ratio Test", ResultTabKind::ModelComparison, "Value")
         .num("Full model log-likelihood", full.log_lik_model)
         .num("Reduced model log-likelihood", red.log_lik_model)
         .count("Full model parameters", full.covariates.len())
@@ -300,15 +300,16 @@ pub(super) fn append_cox_snell_and_covariate_tabs(
     cox: &CoxPhResult,
 ) -> Result<(), StatsError> {
     let cs_rows = compute_cox_snell_rows(subjects, beta_hat, &cox.martingale_residuals, &cox.deviance_residuals)?;
-    let mut cs_tab = TabBuilder::new("cox-snell-residuals", "Cox-Snell, Martingale, and Deviance residuals", ResultTabKind::Residuals).headers([
-        "Time",
-        "Event",
-        "Linear predictor",
-        "Cox-Snell residual",
-        "Martingale residual",
-        "Deviance residual",
-        "KM Cumulative Hazard H(r_CS)",
-    ]);
+    let mut cs_tab = TabBuilder::new("cox-snell-residuals", "Cox\u{2013}Snell, Martingale, and Deviance Residuals", ResultTabKind::Residuals)
+        .headers([
+            "Time",
+            "Event",
+            "Linear predictor",
+            "Cox-Snell residual",
+            "Martingale residual",
+            "Deviance residual",
+            "KM Cumulative Hazard H(r_CS)",
+        ]);
     for (lbl, row) in row_labels.iter().zip(cs_rows.iter()) {
         cs_tab.push_row(
             lbl.clone(),
@@ -328,7 +329,7 @@ pub(super) fn append_cox_snell_and_covariate_tabs(
     let mut cov_headers = vec![String::from("Time"), String::from("Event"), String::from("Martingale residual")];
     cov_headers.extend(pred_names.iter().cloned());
     let mut cov_tab =
-        TabBuilder::new("cox-covariate-residuals", "Cox Martingale residuals vs covariates", ResultTabKind::Residuals).headers(cov_headers);
+        TabBuilder::new("cox-covariate-residuals", "Cox Martingale Residuals vs. Covariates", ResultTabKind::Residuals).headers(cov_headers);
     for (i, (lbl, subj)) in row_labels.iter().zip(subjects.iter()).enumerate() {
         let mut row = vec![num_cell(subj.time), num_cell(if subj.event { 1.0 } else { 0.0 }), num_cell(cox.martingale_residuals[i])];
         for &xv in &subj.x {
@@ -394,7 +395,7 @@ pub(super) fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult
 }
 
 pub(super) fn append_cox_baseline_tabs(out: &mut ResultSheet, baseline: &[CoxBaselinePoint]) {
-    let mut base_tab = TabBuilder::new("cox-baseline-survival", "Cox baseline survival curve (at mean covariates)", ResultTabKind::BaselineSurvival)
+    let mut base_tab = TabBuilder::new("cox-baseline-survival", "Cox Baseline Survival Curve (At Mean Covariates)", ResultTabKind::BaselineSurvival)
         .headers(["Time", "Cumulative Hazard H0(t)", "Baseline Survival S0(t)"])
         .footnote("Evaluated at sample covariate means using the fitted cumulative hazard step function.");
     if baseline.first().is_some_and(|p| p.time > 0.0) {
@@ -405,7 +406,7 @@ pub(super) fn append_cox_baseline_tabs(out: &mut ResultSheet, baseline: &[CoxBas
     }
     out.tabs.push(base_tab.build());
 
-    let mut lml_tab = TabBuilder::new("cox-log-minus-log", "Cox log-minus-log survival coordinates", ResultTabKind::LogMinusLog).headers([
+    let mut lml_tab = TabBuilder::new("cox-log-minus-log", "Cox Log-Minus-Log Survival Coordinates", ResultTabKind::LogMinusLog).headers([
         "Time",
         "ln(Time)",
         "Baseline Survival S0(t)",

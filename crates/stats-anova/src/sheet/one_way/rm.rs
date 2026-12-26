@@ -53,7 +53,7 @@ fn maybe_push_condition_geometric_means(out: &mut ResultSheet, col_tab: &curvebo
         }
     }
     if !cond_inputs.is_empty() {
-        out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &cond_inputs));
+        out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition Geometric Means", &cond_inputs));
     }
 }
 
@@ -202,7 +202,7 @@ pub(crate) fn run_rm_one_way_reml(
                 push_scalar(out, "Linear trend F", None, f_tr);
                 push_scalar(out, "Linear trend P", None, p_tr);
                 out.tabs.push(
-                    TabBuilder::new("linear-trend", "Test for linear trend", ResultTabKind::MultipleComparisons)
+                    TabBuilder::new("linear-trend", "Test for Linear Trend", ResultTabKind::MultipleComparisons)
                         .headers(["Contrast", "SE", "F", "P value"])
                         .row("Linear trend", [num_cell(est.diff), num_cell(est.se), num_cell(f_tr), p_cell_at_alpha(p_tr, p_fmt, confidence.alpha())])
                         .build(),
@@ -240,7 +240,7 @@ pub(crate) fn run_rm_one_way_reml(
                     n_slices: 1,
                     pairs,
                 })?;
-                push_pairwise_outputs_with_footnote(out, &details, "multiple-comparisons", "Multiple comparisons", p_fmt, confidence, fam_note);
+                push_pairwise_outputs_with_footnote(out, &details, "multiple-comparisons", "Multiple Comparisons", p_fmt, confidence, fam_note);
                 if is_lognormal {
                     augment_pairwise_tabs_with_lognormal_ratios(out, confidence);
                 }
@@ -382,7 +382,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             push_scalar(out, "Huynh-Feldt epsilon", None, rm.sphericity.huynh_feldt_eps);
             push_scalar(out, "Partial eta squared", None, rm.partial_eta_squared);
 
-            let rm_title = if is_lognormal { "Lognormal RM one-way ANOVA" } else { "RM one-way ANOVA" };
+            let rm_title = if is_lognormal { "Lognormal RM One-Way ANOVA" } else { "RM One-Way ANOVA" };
             let mut rm_tab = TabBuilder::new("rm-one-way-anova", rm_title, ResultTabKind::AnovaTable)
                 .headers(["SS", "df", "MS", "F", "P value", "G-G P", "H-F P"])
                 .row(
@@ -455,7 +455,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                 });
             }
             if is_lognormal {
-                out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &inputs));
+                out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition Geometric Means", &inputs));
             }
             if anova_spec.multiplicity.method == MultiplicityMethod::None {
                 // CB-1422: `None` computes no pairwise contrasts, matching the REML, Welch and
@@ -528,7 +528,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             push_scalar(out, "P value", None, fr.p_value);
             push_scalar(out, "Kendall's W", None, fr.kendalls_w);
             out.tabs.push(
-                TabBuilder::new("friedman", "Friedman test", ResultTabKind::AnovaTable)
+                TabBuilder::new("friedman", "Friedman Test", ResultTabKind::AnovaTable)
                     .headers(["Friedman statistic Q", "df", "P value", "Kendall's W", "Blocks"])
                     .row(
                         "Friedman",
@@ -651,7 +651,7 @@ fn run_grouped_run_blocked_anova_sheet(
     push_scalar(out, "Technical replicates summarized", None, rb.technical_replicates_total as f64);
     push_scalar(out, "Partial eta squared", None, rb.anova.partial_eta_squared);
 
-    let mut rm_tab = TabBuilder::new("rm-one-way-anova", "Run-blocked one-way ANOVA", ResultTabKind::AnovaTable)
+    let mut rm_tab = TabBuilder::new("rm-one-way-anova", "Run-Blocked One-Way ANOVA", ResultTabKind::AnovaTable)
         .headers(["SS", "df", "MS", "F", "P value", "G-G P", "H-F P"])
         .row(
             "Condition (within runs)",
@@ -788,7 +788,7 @@ fn run_grouped_run_blocked_anova_sheet(
     for run_lbl in &rb.contributing_runs {
         contrast_headers.push(format!("{run_lbl} diff"));
     }
-    let mut contrast_tab = TabBuilder::new("run-blocked-contrasts", "Within-run contrasts (pooled and per-run)", ResultTabKind::MultipleComparisons)
+    let mut contrast_tab = TabBuilder::new("run-blocked-contrasts", "Within-Run Contrasts (Pooled and Per-Run)", ResultTabKind::MultipleComparisons)
         .headers(contrast_headers);
     for (i, c) in rb.contrasts.iter().enumerate() {
         let adj = adj_details.as_ref().and_then(|ds| ds.get(i));
@@ -938,13 +938,13 @@ fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::r
     }
     let (rm_title, resid_lbl) = if is_non_reml_fallback {
         let t = if is_lognormal {
-            "Lognormal RM one-way ANOVA (Shrinkage fallback; REML not fitted)"
+            "Lognormal RM One-Way ANOVA (Shrinkage Fallback; REML Not Fitted)"
         } else {
-            "RM one-way ANOVA (Shrinkage fallback; REML not fitted)"
+            "RM One-Way ANOVA (Shrinkage Fallback; REML Not Fitted)"
         };
         (t, "Residual (shrinkage fallback)")
     } else {
-        let t = if is_lognormal { "Lognormal RM one-way ANOVA (Mixed-effects REML)" } else { "RM one-way ANOVA (Mixed-effects REML)" };
+        let t = if is_lognormal { "Lognormal RM One-Way ANOVA (Mixed-Effects REML)" } else { "RM One-Way ANOVA (Mixed-Effects REML)" };
         (t, "Residual (REML)")
     };
     let mut rm_tab = TabBuilder::new("rm-one-way-anova", rm_title, ResultTabKind::AnovaTable)

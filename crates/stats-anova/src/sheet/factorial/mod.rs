@@ -54,7 +54,7 @@ fn build_factorial_main_tab(
 ) -> ResultTab {
     let alpha = confidence.alpha();
     let pct = confidence.percent();
-    let tab_title = if fac_spec.three_way { "Three-way ANOVA" } else { "Factorial ANOVA" };
+    let tab_title = if fac_spec.three_way { "Three-Way ANOVA" } else { "Factorial ANOVA" };
     let mut main_tab = if is_reml_table {
         let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(["Num df", "Den df", "F", "P value"]);
         for t in &result.terms {

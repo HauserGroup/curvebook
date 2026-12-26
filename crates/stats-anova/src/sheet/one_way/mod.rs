@@ -137,7 +137,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 "Omnibus P value was computed from the tie-corrected asymptotic chi-square(k - 1) approximation (sample size or permutation splits exceeded the exact enumeration budget)."
             };
             let ns: Vec<usize> = raw_slices_owned.iter().map(Vec::len).collect();
-            let mut kw_tab = TabBuilder::new("kruskal-wallis", "Kruskal-Wallis test", ResultTabKind::AnovaTable)
+            let mut kw_tab = TabBuilder::new("kruskal-wallis", "Kruskal\u{2013}Wallis Test", ResultTabKind::AnovaTable)
                 .headers(["Statistic H", "df", "P value", "Tie correction", "Epsilon squared (descriptive)", "Exact P used"])
                 .row(
                     "Kruskal-Wallis",
@@ -186,36 +186,36 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 | MultiplicityProcedure::Scheffe
                 | MultiplicityProcedure::GamesHowell
                 | MultiplicityProcedure::DunnettT3 => (
-                    "Dunn's multiple comparisons (Bonferroni fallback)",
+                    "Dunn's Multiple Comparisons (Bonferroni Fallback)",
                     Some("Parametric FWER post-hoc method mapped to Dunn's rank-sum comparisons with Bonferroni adjustment for Kruskal-Wallis."),
                 ),
                 MultiplicityProcedure::TamhaneT2 => (
-                    "Dunn's multiple comparisons (Sidak fallback)",
+                    "Dunn's Multiple Comparisons (\u{0160}\u{00ed}d\u{00e1}k Fallback)",
                     Some("Tamhane's T2 mapped to Dunn's rank-sum comparisons with Sidak adjustment for Kruskal-Wallis."),
                 ),
                 MultiplicityProcedure::Dunnett { .. } => (
-                    "Dunn's vs-control comparisons (Bonferroni fallback)",
+                    "Dunn's Comparisons vs. Control (Bonferroni Fallback)",
                     Some(
                         "Dunnett vs-control selection mapped to Dunn's rank-sum comparisons vs control with Bonferroni adjustment over k - 1 pairs.",
                     ),
                 ),
                 MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd if has_ctrl => (
-                    "Dunn's vs-control comparisons (uncorrected)",
+                    "Dunn's Comparisons vs. Control (Uncorrected)",
                     Some("Unadjusted Dunn's rank-sum comparisons vs control over k - 1 pairs (no multiplicity correction applied)."),
                 ),
                 MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd if has_selected => (
-                    "Dunn's selected-pairs comparisons (uncorrected)",
+                    "Dunn's Selected-Pairs Comparisons (Uncorrected)",
                     Some("Unadjusted Dunn's rank-sum comparisons across the chosen pairs (no multiplicity correction applied)."),
                 ),
                 MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd => (
-                    "Dunn's multiple comparisons (uncorrected)",
+                    "Dunn's Multiple Comparisons (Uncorrected)",
                     Some("Unadjusted Dunn's rank-sum pairwise z tests (no multiplicity correction applied)."),
                 ),
                 _ if has_ctrl => {
-                    ("Dunn's vs-control comparisons", Some("Dunn's rank-sum comparisons against the designated control group over k - 1 pairs."))
+                    ("Dunn's Comparisons vs. Control", Some("Dunn's rank-sum comparisons against the designated control group over k - 1 pairs."))
                 }
-                _ if has_selected => ("Dunn's selected-pairs comparisons", Some("Dunn's rank-sum comparisons adjusted across the chosen pairs.")),
-                _ => ("Dunn's multiple comparisons", None),
+                _ if has_selected => ("Dunn's Selected-Pairs Comparisons", Some("Dunn's rank-sum comparisons adjusted across the chosen pairs.")),
+                _ => ("Dunn's Multiple Comparisons", None),
             };
             push_pairwise_outputs(&mut out, &details, dunn_title, p_fmt, confidence);
             if let Some(note) = dunn_footnote
@@ -244,12 +244,12 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             push_scalar(&mut out, "Omega squared", None, res.effect_sizes.omega_squared);
 
             let mut main_tab = build_one_way_tab(&res, anova_spec.compute_effect_sizes, confidence, p_fmt);
-            main_tab.title = String::from("Lognormal one-way ANOVA summary");
+            main_tab.title = String::from("Lognormal One-Way ANOVA Summary");
             main_tab.footnotes.push(String::from(
                 "Ordinary one-way ANOVA evaluated on natural-log-transformed strictly positive observations ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
             ));
             out.tabs.push(main_tab);
-            out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group geometric means", &group_inputs));
+            out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group Geometric Means", &group_inputs));
             append_one_way_multiplicity(
                 &mut out,
                 &group_inputs,
@@ -309,7 +309,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 .collect::<Vec<_>>()
                 .join("; ");
 
-            let omnibus_tab = TabBuilder::new("trimmed-means-anova", "Trimmed-means one-way ANOVA", ResultTabKind::AnovaTable)
+            let omnibus_tab = TabBuilder::new("trimmed-means-anova", "Trimmed-Means One-Way ANOVA", ResultTabKind::AnovaTable)
                 .headers(["F_t statistic", "DFn", "DFd", "P value", "Trimming proportion"])
                 .row(
                     "Heteroscedastic trimmed-means ANOVA",
@@ -446,7 +446,7 @@ fn emit_unequal_var_one_way(ctx: UnequalVarOneWayCtx<'_>, is_lognormal: bool, in
         (false, false) => {
             ("welch-anova", "Welch's ANOVA", Some("Welch's heteroscedastic one-way ANOVA (Welch 1951) does not assume equal group variances."))
         }
-        (false, true) => ("unequal-var-anova", "Brown-Forsythe and Welch ANOVA", None),
+        (false, true) => ("unequal-var-anova", "Brown\u{2013}Forsythe and Welch ANOVA", None),
         (true, false) => (
             "welch-anova",
             "Lognormal Welch's ANOVA",
@@ -456,7 +456,7 @@ fn emit_unequal_var_one_way(ctx: UnequalVarOneWayCtx<'_>, is_lognormal: bool, in
         ),
         (true, true) => (
             "unequal-var-anova",
-            "Lognormal Brown-Forsythe and Welch ANOVA",
+            "Lognormal Brown\u{2013}Forsythe and Welch ANOVA",
             Some(
                 "Brown-Forsythe and Welch unequal-variance one-way ANOVA evaluated on ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
             ),
@@ -525,7 +525,7 @@ fn emit_unequal_var_one_way(ctx: UnequalVarOneWayCtx<'_>, is_lognormal: bool, in
     out.tabs.push(uv_tab.build());
 
     if is_lognormal {
-        out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group geometric means", group_inputs));
+        out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group Geometric Means", group_inputs));
     }
     append_welch_multiplicity(out, group_inputs, &base, &anova_spec.multiplicity, p_fmt, confidence)?;
     if is_lognormal {

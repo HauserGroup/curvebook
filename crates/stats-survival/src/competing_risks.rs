@@ -983,7 +983,7 @@ fn append_gray_results(out: &mut ResultSheet, gp: &GrayTestResult, gc: &GrayTest
         push_scalar(out, "Gray test df (competing)", None, gc.df);
         push_scalar(out, "Gray test P (competing)", None, gc.p_value);
     }
-    let mut gray_tab = TabBuilder::new("cr-gray-test", "Gray's K-sample test", ResultTabKind::MainSummary).headers([
+    let mut gray_tab = TabBuilder::new("cr-gray-test", "Gray's K-Sample Test", ResultTabKind::MainSummary).headers([
         "Weight rho",
         "Chi-square",
         "df",
@@ -1088,7 +1088,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
 
     // Tab 1: Cohort CIF summary.
     let ci_pct = confidence.percent();
-    let mut summary_tab = TabBuilder::new("cr-summary", "Competing-risks CIF summary", ResultTabKind::MainSummary).headers([
+    let mut summary_tab = TabBuilder::new("cr-summary", "Competing-Risks CIF Summary", ResultTabKind::MainSummary).headers([
         String::from("N"),
         String::from("Primary events"),
         String::from("Competing events"),
@@ -1142,7 +1142,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
 
     // Per-cohort CIF curve tabs + FittedCurveOverlay for primary CIF.
     for (idx, (g, c)) in extraction.groups.iter().zip(cohorts.iter()).enumerate() {
-        let mut tab = TabBuilder::new(format!("cr-cif-{idx}"), format!("CIF schedule: {}", c.label), ResultTabKind::CurveCoordinates).headers([
+        let mut tab = TabBuilder::new(format!("cr-cif-{idx}"), format!("CIF Schedule: {}", c.label), ResultTabKind::CurveCoordinates).headers([
             String::from("Time"),
             String::from("At Risk"),
             String::from("Primary Events"),
