@@ -251,7 +251,7 @@ pub fn render_one_way_anova_modal(
     let title_full = localized_modal_title(locale);
     let prefix = tr(locale, "anova.resolved_prefix");
     let full_banner = format!("{prefix}: {banner}");
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
 
     let mut shell_spec = ModalShellSpec::new(Id::unique("anova_modal.dialog"), "modal.dialog", &title_full);
     shell_spec.scroll_id_salt = Some(Id::unique("anova_modal.body_scroll"));
@@ -326,7 +326,7 @@ pub fn render_one_way_anova_modal(
     }
     let mut report = out.capture;
     report.resolved_test_banner = banner;
-    handle_modal_keyboard(ctx, ep, state, intents, !wants_kb_before && ok_enablement.enabled);
+    handle_modal_keyboard(ctx, ep, state, intents, enter_guard, ok_enablement.enabled);
     report
 }
 
@@ -395,7 +395,8 @@ fn handle_modal_keyboard(
     ep: &EditAnalysisParametersState,
     state: &mut AnovaModalEguiState,
     intents: &mut PendingUiIntents,
-    enter_allowed: bool,
+    enter_guard: super::ui_kit::ModalEnterGuard,
+    ok_enabled: bool,
 ) {
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
@@ -408,7 +409,7 @@ fn handle_modal_keyboard(
         return;
     }
 
-    if enter_allowed && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
+    if enter_guard.consume_submit_enter(ctx, ok_enabled) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         return;
     }

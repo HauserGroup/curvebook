@@ -205,7 +205,7 @@ pub(super) fn render_csv_export_options_modal(
 
     let opts = app.canvas_dialogs.csv_export.clone();
     let changed = false;
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
     let mut enter_export_opts: Option<crate::dialogs_canvas::CsvExportOptionsState> = None;
     let capture = show_scrolled_modal(
@@ -383,10 +383,7 @@ pub(super) fn render_csv_export_options_modal(
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseAllModals);
-    } else if target_valid
-        && !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    } else if enter_guard.consume_submit_enter(ctx, target_valid)
         && let Some(final_opts) = enter_export_opts.as_ref()
     {
         emit_csv_export_intent(target, final_opts, intents);

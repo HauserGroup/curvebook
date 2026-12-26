@@ -723,7 +723,7 @@ pub fn render_stat_params_modal(
     let is_create_mode = ep.pending_create || doc.result_sheet(result_sheet_id).is_none();
     let base_ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let base_apply_en = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| base_ok_en.clone());
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
     let compact_footer = (ctx.content_rect().width() - 48.0).min(756.0) < 640.0;
 
@@ -840,11 +840,7 @@ pub fn render_stat_params_modal(
             let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
-    } else if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && enter_ok_enabled
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
-    {
+    } else if enter_guard.consume_submit_enter(ctx, enter_ok_enabled) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)

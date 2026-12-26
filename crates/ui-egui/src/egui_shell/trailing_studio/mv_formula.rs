@@ -643,9 +643,15 @@ pub(super) fn render_mv_formula_studio(
             tooltip: None,
         },
     ];
-    if let Some(next_sub) =
-        crate::egui_shell::ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, state.mv.sub_tab, crate::inspect::ZLayer::Workspace)
-    {
+    if let Some(next_sub) = crate::egui_shell::ui_kit::underline_tab_bar_with_enabled(
+        ui,
+        tokens,
+        meta,
+        &tab_specs,
+        state.mv.sub_tab,
+        ctx_in.enabled,
+        crate::inspect::ZLayer::Workspace,
+    ) {
         state.mv.sub_tab = next_sub;
     }
     ui.add_space(tokens.metrics.space_xxs);

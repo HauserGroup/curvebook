@@ -78,7 +78,7 @@ fn render_office_export_modal(
     }
 
     let can_export = spec.can_export;
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
     let mut edited_params: Option<Value> = None;
     let mut export_requested = false;
 
@@ -151,11 +151,7 @@ fn render_office_export_modal(
         },
     );
 
-    if can_export
-        && !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-    {
+    if enter_guard.consume_submit_enter(ctx, can_export) {
         export_requested = true;
     }
 

@@ -78,6 +78,22 @@ pub(super) fn render_multi_archetype_grid(
         state.active_link_popover = None;
         state.context_menu = None;
     }
+    let sheet_just_entered = prev_sheet.as_ref() != Some(&ds.id);
+    if sheet_just_entered
+        && !render_ctx.modal_blocked
+        && render_ctx.pane_focused
+        && app.focus_widget_id.as_deref().is_some_and(|w| w.starts_with("grid."))
+        && (app.grid.active_x_cell_for_sheet(&ds.id).is_some() || app.grid.active_cell_for_sheet(&ds.id).is_some())
+    {
+        set_grid_focus_active(ui, true);
+        if !super::super::ui_kit::is_text_edit_focused(ui.ctx()) {
+            ui.ctx().memory_mut(|m| {
+                if let Some(fid) = m.focused() {
+                    m.surrender_focus(fid);
+                }
+            });
+        }
+    }
     let cur_app_y_sel = app.grid.selection_belongs_to(&ds.id).then_some((
         app.grid.active_cell_for_sheet(&ds.id),
         app.grid.anchor_cell_for_sheet(&ds.id),

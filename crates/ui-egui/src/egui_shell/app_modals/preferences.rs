@@ -65,7 +65,7 @@ pub(super) fn render_preferences_modal(
         }
     }
 
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
     // Typing into a text field (shortcut search, combination box) is text, not a key to bind.
     if state.preferences.shortcut_capture_armed && ctx.text_edit_focused() {
@@ -183,12 +183,7 @@ pub(super) fn render_preferences_modal(
         },
     );
 
-    if !wants_kb_before
-        && !captured_this_frame
-        && !state.preferences.shortcut_capture_armed
-        && !ctx.egui_wants_keyboard_input()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-    {
+    if !captured_this_frame && !state.preferences.shortcut_capture_armed && enter_guard.consume_submit_enter(ctx, true) {
         state.preferences.shortcut_capture_armed = false;
         intents.push(UiIntent::UpdatePreferencesDraft(Box::new(state.preferences.clone())));
         intents.push(UiIntent::ClosePreferences { save: true });

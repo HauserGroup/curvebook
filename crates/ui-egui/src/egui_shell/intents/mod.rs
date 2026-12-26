@@ -809,7 +809,9 @@ impl PendingUiIntents {
         let pending = std::mem::take(&mut self.queue);
         let prev_seq = app.mutation_seq();
         let prev_active = app.session.document().active_sheet_id.clone();
+        let prev_notice_id = app.canvas_dialogs.active_notice().map(|n| n.event_id);
         let mut needs_sync = false;
+        let mut ran_command = false;
         let mut results = Vec::with_capacity(pending.len());
         let mut had_error = false;
         for intent in pending {
@@ -817,6 +819,16 @@ impl PendingUiIntents {
             // (e.g. `ExportFigure` / `CsvExportOptions` queuing `[EngineCommand, CloseAllModals]`; `AUD-10-22`).
             if had_error && matches!(intent, UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals) {
                 continue;
+            }
+            if matches!(
+                intent,
+                UiIntent::Exec(_)
+                    | UiIntent::EngineCommand { .. }
+                    | UiIntent::EngineCommandGroup { .. }
+                    | UiIntent::UiCommand { .. }
+                    | UiIntent::DialogButtonAction { .. }
+            ) {
+                ran_command = true;
             }
             if intent.needs_view_sync() {
                 needs_sync = true;
@@ -830,6 +842,10 @@ impl PendingUiIntents {
         let batch = UiIntentBatchResult { results };
         if let Some(summary) = batch.first_error_summary(&app.locale) {
             app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, summary.message, summary.remediation, None);
+        } else if (ran_command || app.mutation_seq() != prev_seq || app.session.document().active_sheet_id != prev_active)
+            && app.canvas_dialogs.active_notice().map(|n| n.event_id) == prev_notice_id
+        {
+            app.canvas_dialogs.clear_stale_error_notice();
         }
         if needs_sync || app.mutation_seq() != prev_seq || app.session.document().active_sheet_id != prev_active {
             app.sync_views();

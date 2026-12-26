@@ -38,7 +38,7 @@ pub(super) fn render_print_modal(
     }
 
     let close_lbl = tr(locale, "btn.close");
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
     let (capture, close_clicked) = show_scrolled_modal_with_close(
         ModalFrameCtx { ctx, tokens, meta },
         ScrolledModalCfg {
@@ -257,10 +257,7 @@ pub(super) fn render_print_modal(
 
     if close_clicked {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-    {
+    } else if enter_guard.consume_submit_enter(ctx, true) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 

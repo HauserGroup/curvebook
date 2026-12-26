@@ -406,7 +406,7 @@ pub fn render_fit_modal(
     let viewport = ctx.content_rect();
     let modal_max_h = (viewport.height() - 32.0).clamp_or_lo(240.0, 640.0);
     let compact_footer = (viewport.width() - 56.0).min(788.0) < 360.0;
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
@@ -585,11 +585,7 @@ pub fn render_fit_modal(
             let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
-    } else if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && blocking_error.is_none()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
-    {
+    } else if enter_guard.consume_submit_enter(ctx, blocking_error.is_none()) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)

@@ -408,9 +408,15 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_studio_tabs(
         },
     ];
     let cur_tab_idx = tab_kinds.iter().position(|&k| k == state.graph_tab).unwrap_or(0);
-    if let Some(clicked_idx) =
-        crate::egui_shell::ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, cur_tab_idx, crate::inspect::ZLayer::Workspace)
-        && enabled
+    if let Some(clicked_idx) = crate::egui_shell::ui_kit::underline_tab_bar_with_enabled(
+        ui,
+        tokens,
+        meta,
+        &tab_specs,
+        cur_tab_idx,
+        enabled,
+        crate::inspect::ZLayer::Workspace,
+    ) && enabled
     {
         if state.graph_tab != tab_kinds[clicked_idx] {
             state.graph_inspector.active_popup = None;

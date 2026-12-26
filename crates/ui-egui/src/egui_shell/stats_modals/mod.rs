@@ -3,6 +3,7 @@
 //! (`R15.4`, `gui-layout-spec.md` §8.7–§8.8).
 
 mod analyze_picker;
+mod analyze_retarget;
 mod contingency;
 mod curve_ops;
 mod data_generation;
@@ -27,7 +28,9 @@ use curvebook_doc::AnalysisSpec;
 
 use super::inspect_bridge::ModalCaptureReport;
 
-pub use analyze_picker::{render_analyze_sheet_modal, render_change_data_analyzed_modal, render_duplicate_analysis_modal};
+pub use analyze_picker::render_analyze_sheet_modal;
+pub(crate) use analyze_picker::search_alias_entry_ids;
+pub use analyze_retarget::{render_change_data_analyzed_modal, render_duplicate_analysis_modal};
 pub use data_generation::render_dialogs_r9_modal;
 pub(super) use helpers::{
     AnalysisModalHost, ModalActionButtonSpec, XScaleWarningBannerSpec, dispatch_analysis_param_footer, render_dataset_checklist_with_title,

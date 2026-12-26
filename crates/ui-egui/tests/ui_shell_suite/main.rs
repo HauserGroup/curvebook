@@ -42,6 +42,7 @@ mod import_separators;
 mod in_situ_definitions;
 mod inspector_alignment;
 mod interaction_hidpi_qol;
+mod keyboard_route_and_modal_enter;
 mod layout_invariants;
 mod linked_sheets_parity;
 mod makie_inspector_wiring;

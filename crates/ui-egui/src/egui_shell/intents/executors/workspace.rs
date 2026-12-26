@@ -161,6 +161,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::SetLauncherOpen { open } => {
             app.egui_views.launcher_open = open;
             app.nav.welcome.open = open;
+            if open {
+                app.egui_views.welcome_hub.focus_requested = true;
+            }
         }
         UiIntent::SyncLeadingWidth { width_pt } => {
             let clamped = pane_spec(SidePaneId::Navigator).clamp_width(width_pt);
