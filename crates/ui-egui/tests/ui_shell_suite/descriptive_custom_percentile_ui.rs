@@ -8,6 +8,29 @@ use crate::prelude::*;
 
 use curvebook_ui_egui::dialogs_canvas::AnalyzeDialogState;
 
+fn scroll_modal_to_widget(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) {
+    let is_vis = |drv: &EguiHumanPathDriver<'_, ShellTestState>| {
+        drv.frame_meta().find_by_widget_id(wid).is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.height() >= 8.0)
+    };
+    if is_vis(driver) {
+        return;
+    }
+    let anchor = driver
+        .frame_meta()
+        .find_by_widget_id("edit.desc.normality_only")
+        .or_else(|| driver.frame_meta().find_by_widget_id("edit.desc.more_metrics_toggle"))
+        .map_or(egui::pos2(640.0, 380.0), |n| n.clipped_rect.center());
+    for dy in [-200.0_f32, 200.0_f32] {
+        for _ in 0..14 {
+            let _ = driver.wheel_at(anchor, egui::vec2(0.0, dy));
+            driver.run_settled();
+            if is_vis(driver) {
+                return;
+            }
+        }
+    }
+}
+
 #[test]
 fn descriptive_modal_custom_upper_percentile_round_trip() {
     let (doc, _) = seed_column_doc(
@@ -30,11 +53,13 @@ fn descriptive_modal_custom_upper_percentile_round_trip() {
     let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
 
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct_toggle");
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct_toggle").is_some());
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_none());
 
     driver.click_widget_id("edit.desc.custom_pct_toggle").unwrap();
     driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct");
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_some());
 
     for invalid in ["40", "100"] {
@@ -66,7 +91,9 @@ fn descriptive_modal_custom_upper_percentile_round_trip() {
     let doc2 = driver.state().app.document().clone();
     assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc2, &res_id));
     driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct");
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_some());
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct_toggle");
     driver.click_widget_id("edit.desc.custom_pct_toggle").unwrap();
     driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_none());
@@ -532,4 +559,143 @@ fn gui_mv_km_cohort_switch_updates_pending_default_and_preserves_explicit_or_sav
     driver.click_widget_id("edit.km.group.3").unwrap();
     driver.run_settled();
     assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None, "saved KM analysis must not shift multiplicity on Cohort edit (SP4.3)");
+}
+
+#[test]
+fn descriptive_gui_and_headless_produce_identical_shorter_default_table() {
+    let (doc, sid) = seed_column_doc(
+        "Descriptive Parity",
+        "col-par",
+        "Assay",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Control", &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0])],
+    )
+    .unwrap();
+
+    // 1. Headless CLI/MCP path (`Session::execute` with `kind: "descriptive"`).
+    let mut headless = Session::from_document(doc.clone());
+    let out = headless.execute("stats.run", json!({ "source_sheet_id": "col-par", "kind": "descriptive" })).unwrap();
+    let headless_id = SheetId::try_new(out.payload["sheet_id"].as_str().unwrap()).unwrap();
+    let headless_tab = headless.document().result_sheet(&headless_id).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap().clone();
+
+    // 2. GUI path via `AnalyzeDialogState` -> `analysis.run`.
+    let mut dlg = AnalyzeDialogState::default();
+    dlg.open_for_data_sheet(doc.data_sheet(&sid).unwrap());
+    dlg.select_catalog_entry("stats.descriptive");
+    let intent = dlg.build_create_new_intent().expect("gui analysis.run intent");
+    let mut gui_sess = Session::from_document(doc);
+    let gui_out = gui_sess.execute(&intent.command_id, intent.params).unwrap();
+    let gui_id = SheetId::try_new(gui_out.payload["sheet_id"].as_str().unwrap()).unwrap();
+    let gui_tab = gui_sess.document().result_sheet(&gui_id).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap().clone();
+
+    assert_eq!(gui_tab.row_labels, headless_tab.row_labels);
+    assert_eq!(gui_tab.rows, headless_tab.rows);
+    for expected in ["Minimum", "Median", "Mean", "Coefficient of variation (%)"] {
+        assert!(gui_tab.row_labels.iter().any(|l| l == expected), "missing `{expected}`");
+    }
+    for hidden in ["Geometric mean", "Harmonic mean", "Quadratic mean (RMS)", "Skewness", "Sum"] {
+        assert!(!gui_tab.row_labels.iter().any(|l| l == hidden), "unexpected specialist row `{hidden}`");
+    }
+}
+
+#[test]
+fn descriptive_more_statistics_disclosure_staging_badge_and_hidden_error_guard() {
+    let (doc, _) = seed_column_doc(
+        "Descriptive Staging",
+        "col-stg",
+        "Staging Data",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Assay", &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0])],
+    )
+    .unwrap();
+    let mut session = Session::from_document(doc);
+    let _ = session.execute("stats.run", json!({ "sheet_id": "res-stg", "source_sheet_id": "col-stg", "kind": "descriptive" })).unwrap();
+    let res_id = SheetId::try_new("res-stg").unwrap();
+
+    let mut app = UiApp::from_session(session);
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
+
+    // 1. Fresh new analysis opens with the 5 core metrics visible and `More statistics` collapsed.
+    for core_wid in [
+        "edit.desc.metric.min_max_range",
+        "edit.desc.metric.quartiles",
+        "edit.desc.metric.mean_sd_sem",
+        "edit.desc.metric.ci_of_mean",
+        "edit.desc.metric.cv_percent",
+    ] {
+        assert!(driver.frame_meta().find_by_widget_id(core_wid).is_some(), "missing core widget `{core_wid}`");
+    }
+    assert!(driver.frame_meta().find_by_widget_id("edit.desc.more_metrics_toggle").is_some());
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open);
+    assert!(driver.frame_meta().find_by_widget_id("edit.desc.metric.harmonic_mean").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct_toggle").is_none());
+
+    // 2. Toggling `More statistics` open and closed never mutates the analysis draft (Pitfall 36).
+    let draft_before = driver.state().app.canvas_dialogs.edit_params.draft.clone();
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open);
+    assert_eq!(driver.state().app.canvas_dialogs.edit_params.draft, draft_before);
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open);
+    assert_eq!(driver.state().app.canvas_dialogs.edit_params.draft, draft_before);
+
+    // 3. Enabling a specialist metric and collapsing shows `(1 modified)` badge.
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.metric.sum");
+    driver.click_widget_id("edit.desc.metric.sum").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open);
+    let badge_lbl = driver.frame_meta().find_by_widget_id("edit.desc.more_metrics_toggle").unwrap().label.clone();
+    assert!(badge_lbl.contains("(1 modified)"), "expected modified badge, got `{badge_lbl}`");
+
+    // 4. Hidden-error guard: invalid trim % forces `More statistics` open and blocks collapsing until fixed.
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.metric.trimmed_mean");
+    driver.click_widget_id("edit.desc.metric.trimmed_mean").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.trim_percent");
+    set_textbox(&mut driver, "edit.desc.trim_percent", "75").unwrap();
+    assert!(driver.state().views.stats_modals.numeric_field_errors.contains_key("edit.desc.trim_percent"));
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open, "invalid trim % must keep More statistics open");
+    // Even if forced closed programmatically, next frame re-opens it immediately.
+    driver.state_mut().views.stats_modals.desc_more_metrics_open = false;
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open, "hidden trim % error must force More statistics open");
+
+    // Fixing trim % allows collapsing again.
+    scroll_modal_to_widget(&mut driver, "edit.desc.trim_percent");
+    set_textbox(&mut driver, "edit.desc.trim_percent", "10").unwrap();
+    assert!(!driver.state().views.stats_modals.numeric_field_errors.contains_key("edit.desc.trim_percent"));
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open, "fixed error should allow collapsing");
+
+    // 5. Same hidden-error guard for custom upper percentile.
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct_toggle");
+    driver.click_widget_id("edit.desc.custom_pct_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct");
+    set_textbox(&mut driver, "edit.desc.custom_pct", "100").unwrap();
+    assert!(driver.state().views.stats_modals.numeric_field_errors.contains_key("edit.desc.custom_pct"));
+    driver.state_mut().views.stats_modals.desc_more_metrics_open = false;
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open, "hidden custom percentile error must force More statistics open");
 }

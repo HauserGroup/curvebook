@@ -349,9 +349,15 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     } else {
         String::new()
     };
+    let std_visibility = curvebook_doc::DescriptiveMetricVisibility { robust_spread: false, trimmed_mean: false, ..s.visible_metrics };
+    let is_all_preset = std_visibility == curvebook_doc::DescriptiveMetricVisibility::all();
+    let is_new_default_preset = std_visibility == curvebook_doc::DescriptiveMetricVisibility::default_for_new_analysis();
     let hidden_count = s.visible_metrics.hidden_count();
-    let vis_note =
-        if hidden_count > 0 { format!(" A customized metric subset was displayed ({hidden_count} metric group(s) hidden).") } else { String::new() };
+    let vis_note = if !is_all_preset && !is_new_default_preset && hidden_count > 0 {
+        format!(" A customized metric subset was displayed ({hidden_count} metric group(s) hidden).")
+    } else {
+        String::new()
+    };
     let hypo = if has_one_sample && let Some(v) = s.hypothetical_value {
         format!(" One-sample t and Wilcoxon tests evaluated departures from hypothetical reference {}.", format_exact_float(v))
     } else {
@@ -405,8 +411,17 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     } else {
         String::new()
     };
+    let core_metrics_summary = if is_all_preset {
+        "mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals"
+    } else if is_new_default_preset {
+        "mean, SD, SEM, %CV, median, IQR, range, and confidence interval of the mean"
+    } else if s.visible_metrics.geometric_mean {
+        "mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals"
+    } else {
+        "mean, SD, SEM, median, IQR, range, and confidence intervals"
+    };
     plain_para(format!(
-        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{xy_x_note}{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
+        "Descriptive statistics ({core_metrics_summary}) summarized {agg}.{xy_x_note}{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 

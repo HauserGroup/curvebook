@@ -511,7 +511,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         "transform.curve_calculus" => Some(AnalysisKind::CurveCalculus(CurveCalculusSpec::default())),
         "transform.row_statistics" => Some(AnalysisKind::RowStatistics(RowStatisticsSpec::default())),
         "transform.fraction_of_total" => Some(AnalysisKind::FractionOfTotal(FractionOfTotalSpec::default())),
-        "stats.descriptive" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())),
+        "stats.descriptive" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec::for_new_analysis())),
         "stats.normality" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec {
             run_normality_battery: true,
             normality_only: true,

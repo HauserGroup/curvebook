@@ -574,6 +574,7 @@ pub struct StatsModalsEguiState {
     pub two_group_why_welch_open: bool,
     pub stat_more_post_hoc_open: bool,
     pub contingency_more_methods_open: bool,
+    pub desc_more_metrics_open: bool,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
     #[doc(hidden)]
     pub predicate_cache: StatsModalPredicateCache,
@@ -589,6 +590,7 @@ impl StatsModalsEguiState {
         self.two_group_advanced_open = false;
         self.stat_more_post_hoc_open = false;
         self.contingency_more_methods_open = false;
+        self.desc_more_metrics_open = false;
     }
 
     /// Reset transient per-open-session disclosure and validation state when the dialog closes.
@@ -597,6 +599,38 @@ impl StatsModalsEguiState {
         self.method_reference_focus = None;
         self.numeric_field_errors.clear();
         self.reset_disclosures();
+    }
+
+    /// Initialize disclosure open states for `kind` on modal open so active specialist selections
+    /// are immediately visible while default new analyses open collapsed (`I5.6`).
+    pub(super) fn init_disclosures_for_kind(&mut self, kind: &curvebook_doc::AnalysisKind) {
+        use curvebook_doc::{AnalysisKind, SurvivalAnalysisSpec};
+
+        self.reset_disclosures();
+        match kind {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                self.two_group_more_methods_open = two_group::is_specialist_two_group_method(tg.method);
+                self.two_group_advanced_open = two_group::count_two_group_advanced_modifications(tg) > 0;
+                self.stat_more_post_hoc_open =
+                    tg.method.is_one_sample() && two_group_robust::is_secondary_one_sample_multiplicity_method(tg.multiplicity.method);
+            }
+            AnalysisKind::Contingency(cg) => {
+                self.contingency_more_methods_open = contingency::is_specialist_contingency_method(cg.method);
+            }
+            AnalysisKind::DescriptiveStats(d) => {
+                self.desc_more_metrics_open = !d.normality_only && descriptive_outlier::count_descriptive_more_metrics_modifications(d) > 0;
+            }
+            AnalysisKind::Ancova(a) => self.stat_more_post_hoc_open = stat_params::is_secondary_stat_post_hoc_method(a.multiplicity.method),
+            AnalysisKind::FactorialAnova(f) => self.stat_more_post_hoc_open = stat_params::is_secondary_stat_post_hoc_method(f.multiplicity.method),
+            AnalysisKind::NestedComparison(n) => self.stat_more_post_hoc_open = stat_params::is_secondary_stat_post_hoc_method(n.multiplicity.method),
+            AnalysisKind::MultipleRowTTests(m) => {
+                self.stat_more_post_hoc_open = stat_params::is_secondary_stat_post_hoc_method(m.multiplicity.method)
+            }
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+                self.stat_more_post_hoc_open = stat_params::is_secondary_stat_post_hoc_method(multiplicity.method);
+            }
+            _ => {}
+        }
     }
 }
 

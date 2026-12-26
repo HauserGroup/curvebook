@@ -150,6 +150,15 @@ Tightens dialog scannability (`I5.6`–`I5.8`, `U10`) by removing redundant Cycl
 - [x] **Active-choice disclosure headers (`form_ctx/choices.rs`, `catalog.tsv`):** Add `FormCtx::modal_method_disclosure_with_tooltip` displaying localized `form.disclosure.active_label` (`"{label}: {choice}"`) when collapsed with a specialist choice active across all 5 single-select method lists (Two-Group, Statistics post-hoc, One-Way ANOVA post-hoc, Contingency, Transform Y) while keeping `"(n modified)"` on multi-option settings sections (`Advanced`).
 - [x] **Stage specialist Contingency & Transform Y choices (`stats_modals/`, `transform_modals/`):** Consolidate `stat_params.rs` disclosure resets via `reset_disclosures`, collapse specialist Contingency methods (`Other tests` and `Agreement`) under `edit.cont.more_methods_toggle`, collapse specialist Transform Y presets under `edit.transform.y_more_toggle`, auto-open on reopen of saved specialist specs, and verify zero draft mutations on toggle plus German (`de`) fit at `640×420`.
 
+### R36.14 Shorter new-analysis default for Descriptive Statistics and `More statistics` staging
+Owner: descriptive-stats · Status: in progress — claimed: descriptive-stats, 2026-12-26, branch feature/R36.14-descriptive-default-staging · Depends on: none · Gate: post-Beta (non-blocking)
+
+Shortens the default Descriptive Statistics output for brand-new analyses to the five core everyday groups (Min/Max/Range, Quartiles/Median/IQR, Mean/SD/SEM, CI of Mean, and %CV) while preserving all 12 groups for legacy saved `.curvebook` files (`SP4.3`), archive imports, and partial JSON scripts, and stages specialist metrics and options under a bounded `More statistics` disclosure (`I5.6`–`I5.9`).
+
+- [x] **Shorter new-analysis preset (`crates/doc`):** Added `DescriptiveMetricVisibility::default_for_new_analysis()` and `DescriptiveSpec::for_new_analysis()` while keeping `Default::default()` (`Self::all()`) unchanged for legacy `.curvebook` deserialization (`SP4.3`).
+- [x] **Unified entry points, preferences & methods report (`crates/ui-state`, `crates/engine`, `crates/ui-egui`, `crates/methods-report`):** Wired new-analysis entry points (`analysis_catalog.rs`, `analyze_dialog/mod.rs`, `descriptive.rs`, `spec_build.rs`) to `for_new_analysis()` while preserving archive import `Default` and partial JSON `visible_metrics` overrides; updated `workspace_prefs.rs` to preserve saved all-12 defaults; updated `methods-report` so the new default is not labelled a customized subset.
+- [x] **Modal staging & validation guard (`crates/ui-egui`, `crates/i18n`, `docs/reference/analyses/descriptive.md`):** Staged the 7 specialist metric groups, robust spread, trimmed mean, custom percentiles, quantile estimator, and bootstrap CI inside `edit.desc.more_metrics_toggle` (`More statistics`) with `(n modified)` badge, titled sub-groups (`I5.8`), forced auto-open on hidden validation errors, all-17-locale translations, and updated user documentation.
+
 ---
 
 ## Engine ergonomics & compiler-grade patterns (R37)

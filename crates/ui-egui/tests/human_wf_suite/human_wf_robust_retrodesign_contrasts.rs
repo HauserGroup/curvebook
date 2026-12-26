@@ -91,6 +91,8 @@ fn wf_human_descriptive_trimmed_mean_robust_spread_and_harrell_davis() -> TestRe
     run.open_cmd_t()?;
 
     let anchor_pt = run.widget_center("edit.desc.normality_only")?;
+    run.wheel_until_visible(anchor_pt, egui::vec2(0.0, -200.0), "edit.desc.more_metrics_toggle", 12)?;
+    run.click("edit.desc.more_metrics_toggle")?;
     run.wheel_until_visible(anchor_pt, egui::vec2(0.0, -200.0), "edit.desc.metric.robust_spread", 12)?;
     run.click("edit.desc.metric.robust_spread")?;
     run.wheel_until_visible(anchor_pt, egui::vec2(0.0, -200.0), "edit.desc.metric.trimmed_mean", 12)?;
@@ -119,12 +121,12 @@ fn wf_human_descriptive_trimmed_mean_robust_spread_and_harrell_davis() -> TestRe
     }
 
     // Stage 4 (Verify): Compare GUI scalars against headless Session oracle.
-    let vm = DescriptiveMetricVisibility { robust_spread: true, trimmed_mean: true, ..DescriptiveMetricVisibility::default() };
+    let vm = DescriptiveMetricVisibility { robust_spread: true, trimmed_mean: true, ..DescriptiveMetricVisibility::default_for_new_analysis() };
     let ref_desc = DescriptiveSpec {
         visible_metrics: vm,
         trim_proportion: 0.10,
         quantile_estimator: QuantileEstimator::HarrellDavis,
-        ..DescriptiveSpec::default()
+        ..DescriptiveSpec::for_new_analysis()
     };
     let rows_data: Vec<Vec<f64>> = col_a.iter().zip(col_b.iter()).map(|(&a, &b)| vec![a, b]).collect();
     run.verify_reference(

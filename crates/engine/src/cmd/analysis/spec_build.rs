@@ -735,7 +735,7 @@ fn infer_default_kind(
             TableKind::Survival => Ok(AnalysisKind::Survival(survival_multivariate::default_km_survival())),
             TableKind::MultipleVariables => Ok(AnalysisKind::Multivariate(survival_multivariate::default_pca())),
             TableKind::Nested => Ok(AnalysisKind::NestedComparison(NestedAnalysisSpec::default())),
-            TableKind::PartsOfWhole => Ok(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())),
+            TableKind::PartsOfWhole => Ok(AnalysisKind::DescriptiveStats(DescriptiveSpec::for_new_analysis())),
         },
     }
 }

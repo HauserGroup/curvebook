@@ -641,3 +641,74 @@ fn anova_kind_multiplicity_threshold_honored_on_run_and_update_params() {
         .expect_err("conflicting explicit alpha + confidence_percent must error");
     assert_eq!(err.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn descriptive_new_analysis_default_legacy_compat_and_partial_visibility() {
+    use curvebook_doc::{AnalysisSpec, DescriptiveMetricVisibility, DescriptiveSpec};
+
+    let mut session = session_with_col_data();
+
+    // 1. Shorthand new-analysis runs (`descriptive`, `descriptive_stats`, `column_stats`) use the
+    //    shorter 5-group default.
+    for (sheet_id, kind_slug) in [("desc_short_1", "descriptive"), ("desc_short_2", "descriptive_stats"), ("desc_short_3", "column_stats")] {
+        session.execute("stats.run", json!({ "source_sheet_id": "col1", "sheet_id": sheet_id, "kind": kind_slug })).expect("run descriptive");
+        let rs = session.document().result_sheet(&SheetId::new(sheet_id)).expect("result sheet");
+        let AnalysisKind::DescriptiveStats(desc) = &rs.analysis.kind else {
+            panic!("expected DescriptiveStats");
+        };
+        assert_eq!(desc.visible_metrics, DescriptiveMetricVisibility::default_for_new_analysis());
+        let tab = rs.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary");
+        for expected in ["Minimum", "Median", "Mean", "Coefficient of variation (%)"] {
+            assert!(tab.row_labels.iter().any(|l| l == expected), "missing default row `{expected}` in {:?}", tab.row_labels);
+        }
+        assert!(tab.row_labels.iter().any(|l| l.contains("CI of Mean")), "missing CI of Mean row");
+        for hidden in ["Geometric mean", "Harmonic mean", "Quadratic mean (RMS)", "Skewness", "Sum"] {
+            assert!(!tab.row_labels.iter().any(|l| l == hidden), "specialist row `{hidden}` should be off by default");
+        }
+        assert!(!tab.row_labels.iter().any(|l| l.contains("CI of SD") || l.contains("CI of Median")));
+    }
+
+    // 2. Old serialized spec omitting `visible_metrics` deserializes and runs with all 12 groups.
+    let legacy_spec = AnalysisSpec::new("desc_legacy", "col1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("legacy spec");
+    let legacy_spec_json = serde_json::to_value(&legacy_spec).expect("serialize legacy spec");
+    assert!(
+        legacy_spec_json.pointer("/kind/DescriptiveStats/visible_metrics").is_none(),
+        "legacy default spec omits visible_metrics on disk: {legacy_spec_json}"
+    );
+    session.execute("analysis.run", json!({ "spec": legacy_spec_json })).expect("run legacy spec");
+    let legacy_rs = session.document().result_sheet(&SheetId::new("desc_legacy")).expect("desc_legacy");
+    assert!(matches!(&legacy_rs.analysis.kind, AnalysisKind::DescriptiveStats(d) if d.visible_metrics == DescriptiveMetricVisibility::all()));
+    let legacy_tab = legacy_rs.tabs.iter().find(|t| t.id == "desc-summary").expect("legacy desc-summary");
+    for expected in
+        ["Minimum", "Median", "Mean", "Coefficient of variation (%)", "Geometric mean", "Harmonic mean", "Quadratic mean (RMS)", "Skewness", "Sum"]
+    {
+        assert!(legacy_tab.row_labels.iter().any(|l| l == expected), "legacy project missing `{expected}`");
+    }
+
+    // 4. Partial JSON `visible_metrics: {"sum": false}` keeps its script meaning: all standard groups except `sum`.
+    session
+        .execute(
+            "stats.run",
+            json!({ "source_sheet_id": "col1", "sheet_id": "desc_partial", "kind": "descriptive", "visible_metrics": { "sum": false } }),
+        )
+        .expect("run partial visible_metrics");
+    let partial_rs = session.document().result_sheet(&SheetId::new("desc_partial")).expect("desc_partial");
+    let AnalysisKind::DescriptiveStats(partial_desc) = &partial_rs.analysis.kind else {
+        panic!("expected DescriptiveStats");
+    };
+    assert_eq!(partial_desc.visible_metrics, DescriptiveMetricVisibility { sum: false, ..DescriptiveMetricVisibility::all() });
+    let partial_tab = partial_rs.tabs.iter().find(|t| t.id == "desc-summary").expect("partial desc-summary");
+    assert!(!partial_tab.row_labels.iter().any(|l| l == "Sum"));
+    assert!(partial_tab.row_labels.iter().any(|l| l == "Geometric mean"));
+    assert!(partial_tab.row_labels.iter().any(|l| l == "Harmonic mean"));
+
+    // 5. Explicit `DescriptiveSpec::for_new_analysis()` matches shorthand execution identically.
+    let mut direct_spec =
+        AnalysisSpec::new("desc_direct", "col1", AnalysisKind::DescriptiveStats(DescriptiveSpec::for_new_analysis())).expect("spec");
+    direct_spec.auto_title = String::from("Descriptive Statistics");
+    session.execute("analysis.run", json!({ "spec": serde_json::to_value(&direct_spec).expect("val") })).expect("run direct");
+    let tab_short = session.document().result_sheet(&SheetId::new("desc_short_1")).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap();
+    let tab_direct = session.document().result_sheet(&SheetId::new("desc_direct")).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap();
+    assert_eq!(tab_short.row_labels, tab_direct.row_labels);
+    assert_eq!(tab_short.rows, tab_direct.rows);
+}
