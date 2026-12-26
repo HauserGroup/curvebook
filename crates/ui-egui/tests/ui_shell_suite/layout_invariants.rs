@@ -287,3 +287,52 @@ fn short_inspector_and_navigator_panels_scroll_to_last_control() -> TestRes {
 
     Ok(())
 }
+
+#[test]
+fn toolbar_interpret_preserves_active_result_tab_and_narrow_strip_scrolls_active_tab() -> TestRes {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.execute_command("sheet.select", json!({ "sheet_id": "rs-fit" })).map_err(|e| e.to_string())?;
+    app.nav.inspector_open = false;
+    app.egui_views.trailing_collapsed_rail = true;
+    app.sync_views();
+
+    let rs_tabs: Vec<String> =
+        app.document().result_sheet(&SheetId::new("rs-fit")).ok_or("missing rs-fit")?.tabs.iter().map(|t| t.id.clone()).collect();
+    assert!(rs_tabs.len() >= 3, "expected multi-tab fit result, got {rs_tabs:?}");
+
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    assert_eq!(driver.state().app.canvas_dialogs.result_view.active_tab_index, 0);
+
+    // Clicking toolbar Interpret must open/focus Interpret WITHOUT switching active Result tab to Residuals.
+    driver.click_widget_id("toolbar.interpret")?;
+    assert!(driver.state().app.nav.inspector_open && !driver.state().views.trailing_collapsed_rail, "Interpret panel must open");
+    assert_eq!(driver.state().app.canvas_dialogs.result_view.active_tab_index, 0, "toolbar.interpret must preserve the active Result tab");
+
+    // Explicit diagnostic jump with `tab_id` (used by Inspect Details links) must still switch tabs.
+    let target_idx = rs_tabs.len() - 1;
+    let target_tab_id = rs_tabs[target_idx].clone();
+    curvebook_ui_egui::dispatch_ui_command(
+        &mut driver.state_mut().app,
+        "ui.result.inspectDiagnostics",
+        &json!({ "result_sheet_id": "rs-fit", "tab_id": target_tab_id }),
+    )?;
+    driver.run_settled();
+    assert_eq!(driver.state().app.canvas_dialogs.result_view.active_tab_index, target_idx);
+
+    // Active tab must auto-scroll into view when viewport narrows to 1280x800 and 640x420.
+    let active_tab_wid = format!("result.tab.{target_tab_id}");
+    for &(w, h) in &[(1280.0_f64, 800.0_f64), (640.0, 420.0)] {
+        driver.set_viewport(ViewportMetrics::new(w, h, 1.0));
+        driver.run_settled();
+        let tab_entry = driver
+            .frame_meta()
+            .find_by_widget_id(&active_tab_wid)
+            .ok_or_else(|| format!("{w}x{h}: active Result tab `{active_tab_wid}` vanished into overflow instead of auto-scrolling into view"))?;
+        assert!(
+            tab_entry.clipped_rect.width() >= 24.0 && tab_entry.clipped_rect.height() >= 20.0,
+            "{w}x{h}: active Result tab `{active_tab_wid}` clipped: {:?}",
+            tab_entry.clipped_rect
+        );
+    }
+    Ok(())
+}

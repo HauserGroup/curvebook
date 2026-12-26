@@ -147,9 +147,9 @@ pub struct ResultsViewEguiState {
     pub collapsed_sections_rev: u64,
     pub tab_strip_scroll_x: f32,
     pub tab_overflow_open: bool,
-    /// Last `(sheet_id, active_tab_index)` scrolled into view in the horizontal tab strip.
+    /// Last `(sheet_id, active_tab_index, quantized_view_width)` scrolled into view in the horizontal tab strip.
     #[doc(hidden)]
-    pub last_scrolled_tab: Option<(SheetId, usize)>,
+    pub last_scrolled_tab: Option<(SheetId, usize, u32)>,
     pub active_find_matches: Option<Arc<ResultsFindHighlight>>,
     pub pending_scroll_to_match: Option<(SheetId, usize, ResultFindMatchKind, usize, usize)>,
     /// Per-sheet active tab index so split-pane secondary `ResultSheet` views switch tabs independently.

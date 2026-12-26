@@ -188,11 +188,14 @@ fn render_results_tab_strip(
     let mut scroll_content_w = all_sum;
     let mut scroll_viewport_w = scroll_strip_rect.width();
 
-    let desired_scroll_x = if state.last_scrolled_tab.as_ref().is_none_or(|(sid, tidx)| sid != &rs.id || *tidx != *active_idx) {
-        state.last_scrolled_tab = Some((rs.id.clone(), *active_idx));
-        let active_x: f32 = natural_widths.iter().take(*active_idx).sum::<f32>() + gap * (*active_idx as f32);
-        let active_w = natural_widths.get(*active_idx).copied().unwrap_or(0.0);
-        let active_right = active_x + active_w;
+    let view_w_q = view_w.round().max(0.0) as u32;
+    let active_x: f32 = natural_widths.iter().take(*active_idx).sum::<f32>() + gap * (*active_idx as f32);
+    let active_w = natural_widths.get(*active_idx).copied().unwrap_or(0.0);
+    let active_right = active_x + active_w;
+    let needs_auto_scroll =
+        state.last_scrolled_tab.as_ref().is_none_or(|(sid, tidx, prev_w)| sid != &rs.id || *tidx != *active_idx || prev_w.abs_diff(view_w_q) > 1);
+    let desired_scroll_x = if needs_auto_scroll {
+        state.last_scrolled_tab = Some((rs.id.clone(), *active_idx, view_w_q));
         let cur_x = state.tab_strip_scroll_x;
         let max_scroll = (all_sum - view_w).max(0.0);
         if active_x < cur_x || active_w >= view_w {
@@ -264,6 +267,13 @@ fn render_results_tab_strip(
         scroll_viewport_w = scroll_out.inner_rect.width();
     });
     state.tab_strip_scroll_x = scroll_offset_x;
+    if let Some(target_x) = desired_scroll_x
+        && (scroll_offset_x - target_x).abs() > 1.0
+        && scroll_content_w > scroll_viewport_w + 1.0
+    {
+        state.last_scrolled_tab = None;
+        ui.ctx().request_repaint();
+    }
 
     if needs_overflow {
         let fade_painter = ui.painter().with_clip_rect(scroll_strip_rect.intersect(hdr_rect));

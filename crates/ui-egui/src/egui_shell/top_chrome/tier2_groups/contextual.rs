@@ -156,13 +156,18 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let freeze_cmd = if ctx.active_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
     let freeze_lbl = if ctx.active_frozen { tr(locale, "toolbar.unfreeze") } else { tr(locale, "toolbar.freeze") };
     let can_freeze = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
+    let freeze_reason = (!can_freeze).then_some(match ctx.context {
+        Tier2SheetContext::GraphSheet | Tier2SheetContext::LayoutSheet => "Graph and layout sheets cannot be frozen",
+        Tier2SheetContext::InfoSheet => "Info sheets cannot be frozen",
+        _ => "Select a data or result sheet to freeze",
+    });
     let freeze_btn = b
         .eng_act(
             "toolbar.sheet_freeze",
             IconId::Snowflake,
             freeze_lbl,
             freeze_cmd,
-            EngActOpts::new(can_freeze, json!({ "sheet_id": ctx.active_id_str })),
+            EngActOpts::new(can_freeze, json!({ "sheet_id": ctx.active_id_str })).reason(freeze_reason),
         )
         .with_active_fill(ctx.active_frozen);
     let del_btn = b.eng_act(
@@ -414,7 +419,7 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
         )
     };
     let normalize_sim_btn = b
-        .ui_act("toolbar.normalize_simulate", IconId::Sliders, tr(locale, "toolbar.transform"), "", !ctx.active_id_str.is_empty(), false)
+        .ui_act("toolbar.normalize_simulate", IconId::TransformArrow, tr(locale, "toolbar.transform"), "", !ctx.active_id_str.is_empty(), false)
         .with_dropdown(vec![
             b.cmd_opt(
                 "toolbar.normalize_simulate.normalize",
@@ -777,8 +782,14 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let rs_id = resolve_result_sheet_for_shortcut(app, true);
     let on_result_sheet = rs_id.is_some();
 
-    let interpret_btn =
-        b.ui_act("toolbar.interpret", IconId::ListChecks, tr(locale, "results.interpret"), "ui.result.inspectDiagnostics", true, false);
+    let mut interpret_btn = b.ui_act_with(
+        "toolbar.interpret",
+        IconId::ListChecks,
+        tr(locale, "results.interpret"),
+        "ui.result.inspectDiagnostics",
+        UiActOpts::enabled(true).params(json!({ "preserve_tab": true })),
+    );
+    interpret_btn.action.tooltip = String::from("Open the Interpret panel for assumption checks and methods report");
     let copy_report_btn = b.ui_act(
         "toolbar.copy_methods_report",
         IconId::FileText,
@@ -807,30 +818,25 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         .as_ref()
         .and_then(|id| doc.result_sheet(id))
         .is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. })));
-    let cluster_reason = (!(ctx.modal_enabled && is_clustering)).then_some(if ctx.modal_enabled {
-        tr(locale, "tooltip.disabled.need_clustering")
+    let change_rows = if is_clustering {
+        let append_cluster = BandItemSpec::flat(make_ui_action(
+            app,
+            Tier2ActionInput::new(
+                "toolbar.append_cluster",
+                IconId::CirclesThreePlus,
+                tr(locale, "cmd.ui.result.appendClusterColumn"),
+                "ui.result.appendClusterColumn",
+                ctx.modal_enabled,
+            )
+            .disabled_reason((!ctx.modal_enabled).then_some("modal dialog is active")),
+        ));
+        let find_btn = b.ui_act("toolbar.sheet_find", IconId::MagnifyingGlass, tr(locale, "menu.edit.find"), "ui.sheet.find", true, false);
+        [vec![tab_btn, decimal_btn], vec![find_btn, append_cluster]]
     } else {
-        "modal dialog is active"
-    });
-    let append_cluster = BandItemSpec::flat(make_ui_action(
-        app,
-        Tier2ActionInput::new(
-            "toolbar.append_cluster",
-            IconId::CirclesThreePlus,
-            tr(locale, "cmd.ui.result.appendClusterColumn"),
-            "ui.result.appendClusterColumn",
-            ctx.modal_enabled && is_clustering,
-        )
-        .disabled_reason(cluster_reason),
-    ));
-    let find_btn = b.ui_act("toolbar.sheet_find", IconId::MagnifyingGlass, tr(locale, "menu.edit.find"), "ui.sheet.find", true, false);
-    let change_group = CaptionedGroupDef::grid(
-        CaptionedGroupId::Change,
-        "toolbar.group.change",
-        tr(locale, "menu.change").to_owned(),
-        IconId::Table,
-        [vec![tab_btn, decimal_btn], vec![find_btn, append_cluster]],
-    );
+        [vec![tab_btn], vec![decimal_btn]]
+    };
+    let change_group =
+        CaptionedGroupDef::grid(CaptionedGroupId::Change, "toolbar.group.change", tr(locale, "menu.change").to_owned(), IconId::Table, change_rows);
     vec![sheet_group(ctx), analysis_group(ctx, false), interpret_group, change_group]
 }
 
@@ -855,7 +861,7 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let apply_style_btn =
         b.ui_act("toolbar.apply_style_from", IconId::PaintRoller, tr(locale, "btn.apply_style_from"), "ui.applyStyleFrom.open", true, false);
     let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, tr(locale, "toolbar.points"), "ui.formatPoints.open", true, false);
-    let format_graph_btn = b.ui_act("toolbar.format", IconId::Sliders, tr(locale, "toolbar.format"), "ui.inspector.open", true, false);
+    let format_graph_btn = b.ui_act("toolbar.format", IconId::LineStyle, tr(locale, "toolbar.format"), "ui.inspector.open", true, false);
 
     let change_group = CaptionedGroupDef::grid(
         CaptionedGroupId::Change,

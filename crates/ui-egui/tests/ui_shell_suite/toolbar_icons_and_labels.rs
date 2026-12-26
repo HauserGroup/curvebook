@@ -645,3 +645,79 @@ fn split_button_halves_have_distinct_names_results_omits_dead_sort_and_split_pre
     }
     Ok(())
 }
+
+#[test]
+fn toolbar_distinct_icons_freeze_reason_cluster_scoping_and_hc_disabled_alpha() -> TestRes {
+    use curvebook_ui_egui::egui_shell::icons::{IconPalette, toolbar_disabled_alpha};
+
+    let base = ShellFixture::rich_workspace_app();
+    let cell_icon = |driver: &EguiHumanPathDriver<'_, ShellTestState>, wid: &str| -> Option<IconId> {
+        driver.frame_meta().toolbar_grid.iter().find_map(|m| match m {
+            ToolbarGridMark::Cell { widget_id, glyph: Some((icon_id, _)), .. } if widget_id == wid => Some(*icon_id),
+            _ => None,
+        })
+    };
+
+    // 1. Distinct icons replace IconId::Sliders reuse across Data Transform, Result Edit Parameters, and Graph Format.
+    let data_drv = ShellFixture::driver_for_locale(app_for_context(&base, Some("ds-xy"), false)?, "en", 1.0, 1440.0, 900.0);
+    let res_drv = ShellFixture::driver_for_locale(app_for_context(&base, Some("rs-fit"), false)?, "en", 1.0, 1440.0, 900.0);
+    let graph_drv = ShellFixture::driver_for_locale(app_for_context(&base, Some("gs-xy"), false)?, "en", 1.0, 1440.0, 900.0);
+    let layout_drv = ShellFixture::driver_for_locale(app_for_context(&base, Some("ls-fig"), false)?, "en", 1.0, 1440.0, 900.0);
+
+    let transform_icon = cell_icon(&data_drv, "toolbar.normalize_simulate").ok_or("missing toolbar.normalize_simulate icon")?;
+    let edit_params_icon = cell_icon(&res_drv, "toolbar.edit_params").ok_or("missing toolbar.edit_params icon")?;
+    let format_graph_icon = cell_icon(&graph_drv, "toolbar.format").ok_or("missing toolbar.format icon")?;
+    assert_ne!(transform_icon, edit_params_icon, "Data Transform and Result Edit Parameters must not share an icon");
+    assert_ne!(transform_icon, format_graph_icon, "Data Transform and Graph Format must not share an icon");
+    assert_ne!(edit_params_icon, format_graph_icon, "Result Edit Parameters and Graph Format must not share an icon");
+
+    // 2. Specific structural disabled_reason on toolbar.sheet_freeze for Graph and Layout sheets (I5.9).
+    for (tag, drv) in [("GraphSheet", &graph_drv), ("LayoutSheet", &layout_drv)] {
+        let freeze = drv.frame_meta().find_by_widget_id("toolbar.sheet_freeze").ok_or("missing toolbar.sheet_freeze")?;
+        assert!(!freeze.enabled, "{tag}: toolbar.sheet_freeze must be disabled");
+        assert_eq!(
+            freeze.disabled_reason.as_deref(),
+            Some("Graph and layout sheets cannot be frozen"),
+            "{tag}: toolbar.sheet_freeze must expose specific structural disabled_reason"
+        );
+    }
+
+    // 3. Non-clustering ResultSheet omits toolbar.append_cluster; clustering ResultSheet surfaces and enables it.
+    assert!(
+        res_drv.frame_meta().find_by_widget_id("toolbar.append_cluster").is_none(),
+        "non-clustering ResultSheet must omit permanently disabled toolbar.append_cluster"
+    );
+    let mut clust_app = app_for_context(&base, Some("ds-mv"), false)?;
+    for (r, (a, b)) in [(1.0, 2.0), (1.2, 2.1), (8.0, 9.0), (8.4, 9.2)].iter().enumerate() {
+        exec(&mut clust_app, "table.setCell", json!({ "sheet_id": "ds-mv", "row": r, "col": 0, "value": a }))?;
+        exec(&mut clust_app, "table.setCell", json!({ "sheet_id": "ds-mv", "row": r, "col": 1, "value": b }))?;
+    }
+    exec(
+        &mut clust_app,
+        "analysis.run",
+        json!({
+            "sheet_id": "rs-cluster-f6",
+            "source_sheet_id": "ds-mv",
+            "kind": { "Multivariate": { "Clustering": { "k_means_k": 2 } } },
+        }),
+    )?;
+    exec(&mut clust_app, "sheet.select", json!({ "sheet_id": "rs-cluster-f6" }))?;
+    clust_app.sync_views();
+    let clust_drv = ShellFixture::driver_for_locale(clust_app, "en", 1.0, 1440.0, 900.0);
+    let clust_btn =
+        clust_drv.frame_meta().find_by_widget_id("toolbar.append_cluster").ok_or("clustering ResultSheet must expose toolbar.append_cluster")?;
+    assert!(clust_btn.enabled, "toolbar.append_cluster must be enabled on clustering ResultSheet");
+
+    // 4. HighContrast disabled icon distinction matches V8.2 (65% vs 100%, clear luminance separation on black).
+    let hc_tokens = Tokens::for_mode(UiThemeMode::HighContrast);
+    let hc_on = IconPalette::toolbar_solid(&hc_tokens, ToolbarIconInk::Neutral, true, false);
+    let hc_off = IconPalette::toolbar_solid(&hc_tokens, ToolbarIconInk::Neutral, false, false);
+    assert!((toolbar_disabled_alpha(UiThemeMode::HighContrast) - 0.65).abs() < 1e-4);
+    assert!(
+        hc_on.primary[0].saturating_sub(hc_off.primary[0]) >= 60,
+        "HighContrast disabled icon must be clearly dimmer than enabled neighbor: on={:?}, off={:?}",
+        hc_on.primary,
+        hc_off.primary
+    );
+    Ok(())
+}

@@ -309,6 +309,10 @@ pub struct WelcomeHubEguiState {
     pub import_source: WelcomeImportSource,
     /// Whether the **Additional table types** disclosure (containing **Parts of Whole**) is expanded (`R10.37`).
     pub additional_table_types_open: bool,
+    /// Whether the **More X formats** disclosure (Dates, Elapsed, Sequence) is expanded (`F4`).
+    pub more_x_formats_open: bool,
+    /// Whether the **Summary error formats** disclosure (6 pre-aggregated Y formats) is expanded (`F4`).
+    pub summary_y_formats_open: bool,
     /// Remembers whether **Reuse an Analysis** last showed **Clone Pipeline** (`true`) or **New from Template** (`false`).
     pub reuse_prefers_clone: bool,
     /// Whether the **Clone Options** submodal is currently open over the Welcome Hub (`R34.3`).
