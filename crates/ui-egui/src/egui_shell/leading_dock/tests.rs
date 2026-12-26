@@ -76,7 +76,8 @@ fn r20_21_navigator_family_multi_source_tooltips_and_actionable_disabled_reasons
     doc.active_sheet_id = Some(gs.id.clone());
 
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    app.execute_command("sheet.select", json!({ "sheet_id": "g-multi" })).expect("select");
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-alpha", "mode": "navigator" })).expect("scope ds-alpha");
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-multi", "mode": "family" })).expect("select g-multi");
     app.family_open = true;
     app.sync_views();
     let tokens = Tokens::default();
@@ -390,7 +391,7 @@ fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
 }
 
 #[test]
-fn solve_family_pane_height_handles_standalone_auto_overflow_pinned_and_focus_modes() {
+fn solve_family_pane_height_handles_standalone_auto_overflow_and_pinned_modes() {
     let mut state = LeadingDockEguiState::default();
     let inner_h = 732.0;
     let splitter_h = 4.0;
@@ -416,11 +417,6 @@ fn solve_family_pane_height_handles_standalone_auto_overflow_pinned_and_focus_mo
     state.nav_split_fraction = 0.40;
     let pinned = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
     assert!((pinned - inner_h * 0.60).abs() <= 0.5, "pinned={pinned}");
-
-    // 6. Focus-expanded mode allocates ~70% height.
-    state.family_focused_expanded = true;
-    let focused = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
-    assert!((focused - inner_h * 0.70).abs() <= 0.5, "focused={focused}");
 }
 
 #[test]
@@ -480,7 +476,8 @@ fn cb_1327_family_row_skips_tooltip_popup_when_unhovered_and_builds_hover_summar
     assert!(summary.contains("Sources (2): Alpha, Beta"), "expected graph hover summary: {summary}");
 
     let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-multi" }));
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "ds-1", "mode": "navigator" }));
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-multi", "mode": "family" }));
     app.family_open = true;
     app.sync_views();
     let ctx = egui::Context::default();

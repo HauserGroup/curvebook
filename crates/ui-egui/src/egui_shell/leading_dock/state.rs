@@ -118,7 +118,6 @@ pub(super) enum DragDropOutcome {
 
 #[derive(Debug, Default)]
 pub(super) struct NavFrameSignals {
-    pub(super) any_row_hovered_family: Option<SheetId>,
     pub(super) drop_commit: Option<DropCommitAction>,
 }
 
@@ -233,13 +232,6 @@ pub(super) struct InlineRenameRowSpec<'a> {
     pub(super) entry: &'a NavigatorEntry,
     pub(super) rect: Rect,
     pub(super) enabled: bool,
-}
-
-pub(super) struct FamilyHoverPreviewInput<'a> {
-    pub(super) hovered_family: Option<SheetId>,
-    pub(super) tokens: &'a Tokens,
-    pub(super) dock_rect: Rect,
-    pub(super) rtl_mirrored: bool,
 }
 
 pub(super) fn is_sheet_frozen(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
@@ -631,10 +623,10 @@ pub(super) fn estimate_navigator_needed_height(app: &UiApp, state: &LeadingDockE
 
 /// Solve the vertical height allocated to the expanded `Family` sub-pane.
 ///
-/// Honors explicit `family_focused_expanded` (~70% height) and user-dragged `family_split_user_pinned`
-/// ratios; otherwise applies a content-aware auto-split that stays comfortable (`~72 pt`) on standalone
-/// single-sheet projects, fits both panes cleanly when their natural heights fit within `inner_h`, and
-/// settles to a balanced `~55 / 45` split (`42%..=48%` for `Family`) when both panes overflow.
+/// Honors user-dragged `family_split_user_pinned` ratios; otherwise applies a content-aware
+/// auto-split that stays comfortable (`~72 pt`) on standalone single-sheet projects, fits both
+/// panes cleanly when their natural heights fit within `inner_h`, and settles to a balanced
+/// `~55 / 45` split (`42%..=48%` for `Family`) when both panes overflow.
 #[must_use]
 pub(super) fn solve_family_pane_height(
     inner_h: f32,
@@ -650,10 +642,6 @@ pub(super) fn solve_family_pane_height(
     let min_family_h = if family_node_count <= 1 { compact_min_h } else { 104.0_f32 };
     let max_family_h = (avail - min_nav_h).max(min_family_h);
 
-    if state.family_focused_expanded {
-        let target = inner_h * 0.70;
-        return target.clamp_or_lo(min_family_h, max_family_h);
-    }
     if state.family_split_user_pinned {
         let pinned = inner_h * (1.0 - state.nav_split_fraction.clamp_or_lo(0.30, 0.85));
         return pinned.clamp_or_lo(min_family_h, (avail - 116.0).max(min_family_h));

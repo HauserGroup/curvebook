@@ -607,7 +607,6 @@ impl UiApp {
         self.apply_workspace_layout_preferences(preset.preferences());
         self.egui_views.leading_dock.nav_split_fraction = preset.nav_split_fraction();
         self.egui_views.leading_dock.family_split_user_pinned = false;
-        self.egui_views.leading_dock.family_focused_expanded = false;
         self.egui_views.leading_flyout_open = false;
         self.egui_views.trailing_flyout_open = false;
     }

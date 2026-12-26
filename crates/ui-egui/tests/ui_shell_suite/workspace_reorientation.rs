@@ -232,21 +232,28 @@ fn reopened_project_shows_dismissible_stale_rollup_situated_info_cue_and_privacy
         ensure(driver.frame_meta().find_by_widget_id("project.reopen_banner.jump").is_some(), "missing Jump to Stale button")?;
         ensure(driver.frame_meta().find_by_widget_id("project.reopen_banner.dismiss").is_some(), "missing Dismiss button")?;
 
-        // Situated Info cue in Leading Dock Family pane.
-        let info_cue = driver.frame_meta().find_by_widget_id("family.info_cue").ok_or("missing situated family.info_cue")?;
+        // Integrated Info row in Leading Dock Linked sheets pane (no separate `family.info_cue` top card).
+        ensure(driver.frame_meta().find_by_widget_id("family.info_cue").is_none(), "legacy family.info_cue card must be removed")?;
+        let info_sheet_id =
+            driver.state().app.document().info_sheets.first().map(|i| i.id.clone()).ok_or("missing paired InfoSheet in reopened doc")?;
+        let info_row_wid = format!("family.node.{}", info_sheet_id.as_str());
+        let info_row = driver.frame_meta().find_by_widget_id(&info_row_wid).ok_or("missing integrated Info row in Linked sheets")?;
         ensure(
-            info_cue.label.contains("Assay Protocol") || info_cue.label.contains("Plate 4B"),
-            format!("expected Info snippet in family.info_cue label, got `{}`", info_cue.label),
+            info_row.label.contains("Assay Protocol") || info_row.label.contains("Plate 4B"),
+            format!("expected Info snippet in integrated Info row accessible name, got `{}`", info_row.label),
         )?;
+        ensure(info_row.clipped_rect.height() >= 35.0, format!("expected 36 pt Info row with snippet, got {:.1}", info_row.clipped_rect.height()))?;
 
         if locale == "en" && theme == UiThemeMode::Light {
-            // Clicking situated Info cue navigates to the paired InfoSheet and hides redundant self-cue.
-            driver.click_widget_id("family.info_cue")?;
+            // Clicking integrated Info row opens the paired InfoSheet while keeping scope stable.
+            let prev_scope = driver.state().app.document().family_anchor_sheet_id.clone();
+            driver.click_widget_id(&info_row_wid)?;
             commit_shell_intents(&mut driver)?;
             driver.step_single_frame();
-            let active_id = driver.state().app.document().active_sheet_id.clone().ok_or("missing active sheet after info cue click")?;
-            ensure(driver.state().app.document().info_sheet(&active_id).is_some(), "expected clicking family.info_cue to select InfoSheet")?;
-            ensure(driver.frame_meta().find_by_widget_id("family.info_cue").is_none(), "InfoSheet should not show redundant self-cue")?;
+            let active_id = driver.state().app.document().active_sheet_id.clone().ok_or("missing active sheet after info row click")?;
+            ensure(driver.state().app.document().info_sheet(&active_id).is_some(), "expected clicking Info row to select InfoSheet")?;
+            ensure(driver.state().app.document().family_anchor_sheet_id == prev_scope, "clicking Info row must keep scope stable")?;
+            ensure(driver.frame_meta().find_by_widget_id("family.info_cue").is_none(), "InfoSheet must never show legacy family.info_cue")?;
 
             // Clicking Jump to Stale navigates to the stale ResultSheet.
             driver.click_widget_id("project.reopen_banner.jump")?;

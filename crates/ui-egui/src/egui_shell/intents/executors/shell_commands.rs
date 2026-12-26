@@ -321,6 +321,7 @@ pub(crate) fn execute_family_select_in_navigator(app: &mut UiApp, explicit_sheet
         push_unique(target_id.clone());
         let anchor = doc.family_anchor_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some()).unwrap_or(&target_id);
         if anchor == &target_id || app.nav.family_nodes.iter().any(|node| node.sheet_id == target_id) {
+            push_unique(anchor.clone());
             for node in &app.nav.family_nodes {
                 push_unique(node.sheet_id.clone());
             }
@@ -361,9 +362,8 @@ pub(crate) fn execute_family_go_to_source(app: &mut UiApp, explicit_sheet: Optio
         }
         return Ok(FamilyGoToSourceOutcome::NoSource { sheet_id });
     };
-    let mode = if doc.data_sheet(&source_id).is_some() { "navigator" } else { "family" };
     let prev_active = doc.active_sheet_id.clone();
-    app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": source_id.as_str(), "mode": mode })).map_err(|err| err.to_string())?;
+    app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": source_id.as_str(), "mode": "family" })).map_err(|err| err.to_string())?;
     app.sync_split_after_sheet_select(prev_active.as_ref());
     app.sync_views();
     Ok(FamilyGoToSourceOutcome::Navigated { from_sheet_id: sheet_id, source_sheet_id: source_id })

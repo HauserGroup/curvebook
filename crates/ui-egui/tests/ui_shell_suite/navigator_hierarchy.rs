@@ -130,11 +130,95 @@ fn assert_family_header_aligned_with_nav_section(meta: &FrameInspectMeta, mode: 
         nav_data_hdr.clipped_rect.left()
     );
     assert!(
-        (fam_hdr.clipped_rect.height() - nav_data_hdr.clipped_rect.height()).abs() <= 0.5,
-        "{mode:?}: Family header height ({:.1}) must match Navigator section header ({:.1})",
-        fam_hdr.clipped_rect.height(),
-        nav_data_hdr.clipped_rect.height()
+        (fam_hdr.clipped_rect.height() - 28.0).abs() <= 0.5,
+        "{mode:?}: Family header height must be 28 pt, got {:.1}",
+        fam_hdr.clipped_rect.height()
     );
+    Ok(())
+}
+
+fn assert_family_sub_pane_for_theme(app: &mut UiApp, mode: UiThemeMode) -> BoxRes {
+    let (shapes, meta, tokens) = render_settled_shapes(app, mode, vec2(1440.0, 900.0));
+
+    // #2.1: Family header matches Navigator section-header visual weight, height, and vertical rail
+    // while staying a distinct docked sub-pane without heavy `surface_recessed` pill or phantom dead slot.
+    assert_family_header_aligned_with_nav_section(&meta, mode)?;
+    let fam_hdr = meta.find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
+    assert!(
+        !has_filled_rect_in(&shapes, fam_hdr.clipped_rect, tokens.surface_recessed, 0.7),
+        "{mode:?}: Family header must not paint a heavy folder-style surface_recessed pill"
+    );
+    let count_right =
+        fam_hdr.value.as_ref().and_then(|v| v.get("count_right_pt")).and_then(serde_json::Value::as_f64).ok_or("missing family count_right_pt")?
+            as f32;
+    assert!(
+        (fam_hdr.clipped_rect.right() - count_right) <= tokens.metrics.space_md + 1.0,
+        "{mode:?}: Family count must align flush right without a 26 pt phantom action slot (gap={})",
+        fam_hdr.clipped_rect.right() - count_right
+    );
+
+    // #2.2 & V2.7: Only the main Navigator row (`nav.sheet.layout-1`) claims primary `active_bg` + leading accent bar;
+    // `family.node.layout-1` marks the open sheet with `selection_unemphasized_bg` + leading dot + semibold text
+    // without duplicating primary `active_bg` or the leading accent bar.
+    let nav_lay = meta.find_by_widget_id("nav.sheet.layout-1").ok_or("missing nav.sheet.layout-1")?;
+    let fam_lay = meta.find_by_widget_id("family.node.layout-1").ok_or("missing family.node.layout-1")?;
+    assert!(has_filled_rect_in(&shapes, nav_lay.clipped_rect, tokens.active_bg, 0.7), "{mode:?}: primary Navigator active row must paint active_bg");
+    assert!(
+        has_selection_bar_in(&shapes, nav_lay.clipped_rect, tokens.accent),
+        "{mode:?}: primary Navigator active row must paint leading accent bar"
+    );
+    assert!(
+        has_filled_rect_in(&shapes, fam_lay.clipped_rect, tokens.selection_unemphasized_bg, 0.7),
+        "{mode:?}: Family open-sheet row must paint selection_unemphasized_bg (V2.7)"
+    );
+    assert!(
+        !has_filled_rect_in(&shapes, fam_lay.clipped_rect, tokens.active_bg, 0.5),
+        "{mode:?}: Family active row must NOT duplicate primary active_bg fill"
+    );
+    assert!(!has_selection_bar_in(&shapes, fam_lay.clipped_rect, tokens.accent), "{mode:?}: Family active row must NOT duplicate leading accent bar");
+    assert!(has_circle_in(&shapes, fam_lay.clipped_rect, tokens.accent), "{mode:?}: Family active row must paint quiet leading current-focus dot");
+    assert_eq!(fam_lay.value.as_ref().and_then(|v| v.get("is_current")).and_then(serde_json::Value::as_bool), Some(true));
+    assert_eq!(fam_lay.value.as_ref().and_then(|v| v.get("primary_selected")).and_then(serde_json::Value::as_bool), Some(false));
+
+    // Scoped sheet (`data-2`) is shown in the fixed 26 pt scope line (`family.scope.target`), NEVER as an Anchor row in the list.
+    assert!(meta.find_by_widget_id("family.node.data-2").is_none(), "{mode:?}: scoped sheet data-2 must be excluded from list");
+    let scope_target = meta.find_by_widget_id("family.scope.target").ok_or("missing family.scope.target")?;
+    assert_eq!(scope_target.role, "button", "{mode:?}: scope target must be a button when active != scoped");
+    assert!((scope_target.clipped_rect.height() - 26.0).abs() <= 0.5, "{mode:?}: scope line must be 26 pt");
+    assert!(meta.find_by_widget_id("family.scope.use_current").is_some(), "{mode:?}: Use current sheet button must appear when active != scoped");
+
+    // #2.3: Honest multi-source DAG — zero fake L-connector segments, flat aligned rows,
+    // and accurate unique upstream sheet counts (`2→` on graph-2 and layout-1, never miscounted as 3).
+    let fam_graph2 = meta.find_by_widget_id("family.node.graph-2").ok_or("missing family.node.graph-2")?;
+    assert!(
+        (fam_graph2.clipped_rect.left() - fam_lay.clipped_rect.left()).abs() <= 0.5,
+        "{mode:?}: Family DAG rows must share one flat leading edge without staircase L-indent"
+    );
+    let fam_body_rect = Rect::from_min_max(
+        Pos2::new(fam_hdr.clipped_rect.left(), fam_hdr.clipped_rect.bottom()),
+        Pos2::new(fam_hdr.clipped_rect.right().max(fam_lay.clipped_rect.right()) + tokens.metrics.space_md, fam_lay.clipped_rect.bottom() + 4.0),
+    );
+    assert_eq!(count_connector_segments_in(&shapes, fam_body_rect), 0, "{mode:?}: Family must not draw misleading linear L-connector tree lines");
+    assert_eq!(fam_graph2.value.as_ref().and_then(|v| v.get("source_count")).and_then(serde_json::Value::as_u64), Some(2));
+    assert_eq!(fam_lay.value.as_ref().and_then(|v| v.get("source_count")).and_then(serde_json::Value::as_u64), Some(2));
+    assert_eq!(fam_graph2.value.as_ref().and_then(|v| v.get("relation")).and_then(serde_json::Value::as_str), Some("downstream"));
+    let fam_texts = collect_texts_in(&shapes, fam_body_rect);
+    assert!(!fam_texts.iter().any(|t| t == "Anchor"), "{mode:?}: standalone `Anchor` subheader must be omitted in {fam_texts:?}");
+    assert!(fam_texts.iter().any(|t| t == "Used by"), "{mode:?}: missing `Used by` group heading in {fam_texts:?}");
+    assert!(fam_texts.iter().any(|t| t == "2\u{2192}"), "{mode:?}: missing compact `2→` multi-source badge in {fam_texts:?}");
+    assert!(!fam_texts.iter().any(|t| t == "3\u{2192}"), "{mode:?}: must not miscount 3 series from 1 table as `3→` in {fam_texts:?}");
+    assert!(
+        !fam_texts.iter().any(|t| t == "2 sources" || t == "Current"),
+        "{mode:?}: wide inline `2 sources`/`Current` pill bloat must not appear in {fam_texts:?}"
+    );
+    let lay_title_w = fam_lay.value.as_ref().and_then(|v| v.get("title_max_w_pt")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    assert!(lay_title_w >= 160.0, "{mode:?}: multi-source Family row title width too narrow: {lay_title_w:.1} pt");
+
+    // #2.5: Family retains mixed-type icons on every row.
+    for wid in ["family.node.graph-2", "family.node.layout-1"] {
+        let r = meta.find_by_widget_id(wid).ok_or_else(|| format!("missing {wid}"))?.clipped_rect;
+        assert!(has_mesh_in(&shapes, r), "{mode:?}: Family mixed-type row `{wid}` must retain its sheet-type icon");
+    }
     Ok(())
 }
 
@@ -151,108 +235,30 @@ fn navigator_family_sub_pane_distinct_single_primary_selection_and_honest_multi_
     app.sync_views();
 
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
-        let (shapes, meta, tokens) = render_settled_shapes(&mut app, mode, vec2(1440.0, 900.0));
-
-        // #2.1: Family header matches Navigator section-header visual weight, height, and vertical rail
-        // while staying a distinct docked sub-pane without heavy `surface_recessed` pill or phantom dead slot.
-        assert_family_header_aligned_with_nav_section(&meta, mode)?;
-        let fam_hdr = meta.find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
-        assert!(
-            !has_filled_rect_in(&shapes, fam_hdr.clipped_rect, tokens.surface_recessed, 0.7),
-            "{mode:?}: Family header must not paint a heavy folder-style surface_recessed pill"
-        );
-        let count_right =
-            fam_hdr.value.as_ref().and_then(|v| v.get("count_right_pt")).and_then(serde_json::Value::as_f64).ok_or("missing family count_right_pt")?
-                as f32;
-        assert!(
-            (fam_hdr.clipped_rect.right() - count_right) <= tokens.metrics.space_md + 1.0,
-            "{mode:?}: Family count must align flush right without a 26 pt phantom action slot (gap={})",
-            fam_hdr.clipped_rect.right() - count_right
-        );
-
-        // #2.2: Only the main Navigator row (`nav.sheet.layout-1`) claims primary `active_bg` + leading accent bar;
-        // `family.node.layout-1` uses a quiet current-focus dot + semibold text without duplicate primary fill/bar.
-        let nav_lay = meta.find_by_widget_id("nav.sheet.layout-1").ok_or("missing nav.sheet.layout-1")?;
-        let fam_lay = meta.find_by_widget_id("family.node.layout-1").ok_or("missing family.node.layout-1")?;
-        assert!(
-            has_filled_rect_in(&shapes, nav_lay.clipped_rect, tokens.active_bg, 0.7),
-            "{mode:?}: primary Navigator active row must paint active_bg"
-        );
-        assert!(
-            has_selection_bar_in(&shapes, nav_lay.clipped_rect, tokens.accent),
-            "{mode:?}: primary Navigator active row must paint leading accent bar"
-        );
-        assert!(
-            !has_filled_rect_in(&shapes, fam_lay.clipped_rect, tokens.active_bg, 0.5),
-            "{mode:?}: Family active row must NOT duplicate primary active_bg fill"
-        );
-        assert!(
-            !has_selection_bar_in(&shapes, fam_lay.clipped_rect, tokens.accent),
-            "{mode:?}: Family active row must NOT duplicate leading accent bar"
-        );
-        assert!(
-            has_circle_in(&shapes, fam_lay.clipped_rect, tokens.accent),
-            "{mode:?}: Family active row must paint quiet leading current-focus dot"
-        );
-        assert_eq!(fam_lay.value.as_ref().and_then(|v| v.get("is_current")).and_then(serde_json::Value::as_bool), Some(true));
-        assert_eq!(fam_lay.value.as_ref().and_then(|v| v.get("primary_selected")).and_then(serde_json::Value::as_bool), Some(false));
-
-        // #2.3: Honest multi-source DAG — zero fake L-connector segments, flat aligned rows,
-        // and accurate unique upstream sheet counts (`2 sources` on graph-2 and layout-1, never miscounted as 3).
-        let fam_data2 = meta.find_by_widget_id("family.node.data-2").ok_or("missing family.node.data-2")?;
-        let fam_graph2 = meta.find_by_widget_id("family.node.graph-2").ok_or("missing family.node.graph-2")?;
-        assert!(
-            (fam_data2.clipped_rect.left() - fam_graph2.clipped_rect.left()).abs() <= 0.5
-                && (fam_graph2.clipped_rect.left() - fam_lay.clipped_rect.left()).abs() <= 0.5,
-            "{mode:?}: Family DAG rows must share one flat leading edge without staircase L-indent"
-        );
-        let fam_body_rect = Rect::from_min_max(
-            Pos2::new(fam_hdr.clipped_rect.left(), fam_hdr.clipped_rect.bottom()),
-            Pos2::new(fam_hdr.clipped_rect.right().max(fam_lay.clipped_rect.right()) + tokens.metrics.space_md, fam_lay.clipped_rect.bottom() + 4.0),
-        );
-        assert_eq!(count_connector_segments_in(&shapes, fam_body_rect), 0, "{mode:?}: Family must not draw misleading linear L-connector tree lines");
-        assert_eq!(fam_graph2.value.as_ref().and_then(|v| v.get("source_count")).and_then(serde_json::Value::as_u64), Some(2));
-        assert_eq!(fam_lay.value.as_ref().and_then(|v| v.get("source_count")).and_then(serde_json::Value::as_u64), Some(2));
-        assert_eq!(fam_data2.value.as_ref().and_then(|v| v.get("relation")).and_then(serde_json::Value::as_str), Some("anchor"));
-        assert_eq!(fam_graph2.value.as_ref().and_then(|v| v.get("relation")).and_then(serde_json::Value::as_str), Some("downstream"));
-        let fam_texts = collect_texts_in(&shapes, fam_body_rect);
-        assert!(!fam_texts.iter().any(|t| t == "Anchor"), "{mode:?}: standalone `Anchor` subheader must be omitted in {fam_texts:?}");
-        assert!(fam_texts.iter().any(|t| t.starts_with("Downstream")), "{mode:?}: missing Downstream DAG group label in {fam_texts:?}");
-        assert!(fam_texts.iter().any(|t| t == "2\u{2192}"), "{mode:?}: missing compact `2→` multi-source badge in {fam_texts:?}");
-        assert!(!fam_texts.iter().any(|t| t == "3\u{2192}"), "{mode:?}: must not miscount 3 series from 1 table as `3→` in {fam_texts:?}");
-        assert!(
-            !fam_texts.iter().any(|t| t == "2 sources" || t == "Current"),
-            "{mode:?}: wide inline `2 sources`/`Current` pill bloat must not appear in {fam_texts:?}"
-        );
-        let lay_title_w = fam_lay.value.as_ref().and_then(|v| v.get("title_max_w_pt")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-        let data2_title_w = fam_data2.value.as_ref().and_then(|v| v.get("title_max_w_pt")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-        assert!(lay_title_w >= 160.0, "{mode:?}: multi-source Family row title width too narrow: {lay_title_w:.1} pt");
-        assert!(data2_title_w >= 180.0, "{mode:?}: single-source Family row title width too narrow: {data2_title_w:.1} pt");
-
-        // #2.5: Family retains mixed-type icons on every row.
-        for wid in ["family.node.data-2", "family.node.graph-2", "family.node.layout-1"] {
-            let r = meta.find_by_widget_id(wid).ok_or_else(|| format!("missing {wid}"))?.clipped_rect;
-            assert!(has_mesh_in(&shapes, r), "{mode:?}: Family mixed-type row `{wid}` must retain its sheet-type icon");
-        }
+        assert_family_sub_pane_for_theme(&mut app, mode)?;
     }
 
-    // Re-anchor directly on `layout-1`: Anchor appears FIRST above `Upstream (7)` so current sheet stays visible.
+    // Re-scope directly on `layout-1`: scope line shows `layout-1` as a label, `layout-1` is excluded
+    // from the list, header count is 7 (linked sheets only), and `Sources` heading appears.
     app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "navigator" }))?;
     app.sync_views();
     let (shapes, meta, _) = render_settled_shapes(&mut app, UiThemeMode::Light, vec2(1440.0, 900.0));
-    let fam_lay = meta.find_by_widget_id("family.node.layout-1").ok_or("missing anchored family.node.layout-1")?;
+    assert!(meta.find_by_widget_id("family.node.layout-1").is_none(), "scoped layout-1 must not appear in list");
+    let scope_lbl = meta.find_by_widget_id("family.scope.target").ok_or("missing family.scope.target label")?;
+    assert_eq!(scope_lbl.role, "label");
+    assert!(meta.find_by_widget_id("family.scope.use_current").is_none());
     let fam_d1 = meta.find_by_widget_id("family.node.data-1").ok_or("missing upstream family.node.data-1")?;
-    assert!(
-        fam_lay.clipped_rect.top() < fam_d1.clipped_rect.top(),
-        "Anchored Family sheet must appear above Upstream group so it stays visible without scrolling"
-    );
+    assert!(scope_lbl.clipped_rect.bottom() <= fam_d1.clipped_rect.top(), "Scope line must sit above Sources list");
     let fam_hdr = meta.find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
+    assert_eq!(fam_hdr.value.as_ref().and_then(|v| v.get("count")).and_then(serde_json::Value::as_u64), Some(7));
+    assert!(fam_hdr.value.as_ref().and_then(|v| v.get("focused_expanded")).is_none(), "focused_expanded must be removed");
     let fam_region = Rect::from_min_max(
         Pos2::new(fam_hdr.clipped_rect.left(), fam_hdr.clipped_rect.bottom()),
-        Pos2::new(fam_hdr.clipped_rect.right().max(fam_lay.clipped_rect.right()), 900.0),
+        Pos2::new(fam_hdr.clipped_rect.right().max(fam_d1.clipped_rect.right()), 900.0),
     );
     let texts = collect_texts_in(&shapes, fam_region);
-    assert!(texts.iter().any(|t| t == "Upstream (7)"), "expected `Upstream (7)` group header, got {texts:?}");
+    assert!(texts.iter().any(|t| t == "Sources"), "expected `Sources` group heading, got {texts:?}");
+    assert!(!texts.iter().any(|t| t == "Used by"), "empty `Used by` heading must be hidden, got {texts:?}");
 
     Ok(())
 }
@@ -419,6 +425,17 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
 
         let accent_dot_on_backdrop = color32_to_rgba8(t.accent).contrast_ratio(color32_to_rgba8(t.surface_backdrop));
         assert!(accent_dot_on_backdrop >= 3.0, "{mode:?}: Family current-focus dot (accent on surface_backdrop) {accent_dot_on_backdrop:.2} < 3.0");
+
+        let strong_on_unemph = color32_to_rgba8(t.text_strong).contrast_ratio(color32_to_rgba8(t.selection_unemphasized_bg));
+        assert!(
+            strong_on_unemph >= min_text,
+            "{mode:?}: Family open-sheet title (text_strong on selection_unemphasized_bg) {strong_on_unemph:.2} < {min_text}"
+        );
+        let muted_on_unemph = color32_to_rgba8(t.text_muted).contrast_ratio(color32_to_rgba8(t.selection_unemphasized_bg));
+        assert!(
+            muted_on_unemph >= min_text,
+            "{mode:?}: Family open-sheet subtitle (text_muted on selection_unemphasized_bg) {muted_on_unemph:.2} < {min_text}"
+        );
     }
 
     // AccessKit §9.1 + `ui_inspect` + collapsed-rail / kind-filter parity across all 3 themes.
@@ -439,12 +456,13 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
         let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
         assert_clean_parity(&driver, &format!("navigator+family {mode:?}"))?;
 
+        assert!(driver.frame_meta().find_by_widget_id("family.header.expand").is_none(), "{mode:?}: family.header.expand must be removed");
         let ak = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
         for (wid, expected_role, expected_expanded) in [
             ("nav.section.data", egui::accesskit::Role::TreeItem, Some(true)),
             ("nav.section.graphs", egui::accesskit::Role::TreeItem, Some(true)),
             ("family.header.toggle", egui::accesskit::Role::Button, Some(true)),
-            ("family.header.expand", egui::accesskit::Role::Button, None),
+            ("family.scope.target", egui::accesskit::Role::Label, None),
             ("nav.kind_filter", egui::accesskit::Role::ComboBox, Some(false)),
             ("nav.view_mode.toggle", egui::accesskit::Role::Button, None),
             ("nav.collapse_rail", egui::accesskit::Role::Button, None),
@@ -458,14 +476,30 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
                 assert_eq!(node.is_expanded(), Some(exp), "{mode:?}: wrong AccessKit is_expanded on `{wid}`");
             }
         }
-        let fam_lay_entry = driver.frame_meta().find_by_widget_id("family.node.layout-1").ok_or("missing family.node.layout-1")?;
-        let (_, fam_lay_ak) =
-            ak.nodes.iter().find(|(id, _)| *id == fam_lay_entry.accesskit_id).ok_or("missing AccessKit node for family.node.layout-1")?;
-        let fam_lay_name = accesskit_accessible_name(fam_lay_ak).unwrap_or("");
+        // Click `family.node.graph-2` (2 upstream sources) while scoped on `layout-1` -> becomes open sheet in Linked sheets.
+        driver.click_widget_id("family.node.graph-2")?;
+        let ak_after = driver.accesskit_tree().ok_or("missing AccessKit tree after family click")?;
+        let fam_g2_entry = driver.frame_meta().find_by_widget_id("family.node.graph-2").ok_or("missing family.node.graph-2")?;
+        let (_, fam_g2_ak) =
+            ak_after.nodes.iter().find(|(id, _)| *id == fam_g2_entry.accesskit_id).ok_or("missing AccessKit node for family.node.graph-2")?;
+        let fam_g2_name = accesskit_accessible_name(fam_g2_ak).unwrap_or("");
         assert!(
-            fam_lay_name.contains("current") && fam_lay_name.contains("2 upstream sources"),
-            "{mode:?}: Family anchor AccessKit name must expose current + 2 upstream sources, got `{fam_lay_name}`"
+            fam_g2_name.contains("current") && fam_g2_name.contains("2 upstream sources"),
+            "{mode:?}: Family open-sheet AccessKit name must expose current + 2 upstream sources, got `{fam_g2_name}`"
         );
+        // Scope target is now a Button (`Return to ...`) and `family.scope.use_current` is a Button.
+        for (wid, expected_role) in
+            [("family.scope.target", egui::accesskit::Role::Button), ("family.scope.use_current", egui::accesskit::Role::Button)]
+        {
+            let entry = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("{mode:?}: missing `{wid}`"))?;
+            let (_, node) = ak_after
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == entry.accesskit_id)
+                .ok_or_else(|| format!("{mode:?}: missing AccessKit node for `{wid}`"))?;
+            assert_eq!(node.role(), expected_role, "{mode:?}: wrong AccessKit role on `{wid}`");
+            assert!(accesskit_accessible_name(node).is_some_and(|n| !n.trim().is_empty()), "{mode:?}: missing AccessKit name on `{wid}`");
+        }
 
         // Open kind filter popup and verify all chips + parity.
         driver.click_widget_id("nav.kind_filter")?;
@@ -503,7 +537,7 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
             let _ = render_egui_shell_frame(ui, &modal_app, &mut modal_app.egui_views.clone(), &mut meta, &mut intents);
         });
     out.textures_delta.clear();
-    for wid in ["nav.section.data", "family.header.toggle", "family.header.expand", "family.node.layout-1"] {
+    for wid in ["nav.section.data", "family.header.toggle", "family.scope.target", "family.node.graph-2"] {
         let entry = meta.find_by_widget_id(wid).ok_or_else(|| format!("missing disabled `{wid}`"))?;
         assert!(!entry.enabled, "`{wid}` must report enabled=false while a modal is open");
         assert!(
@@ -531,20 +565,20 @@ fn family_default_open_auto_split_all_8_rows_and_narrow_height_floor() -> BoxRes
 
     let app = build_publication_figure_app()?;
     assert!(app.family_open, "loaded projects must default to family_open = true (R31.9)");
-    assert_eq!(app.nav.family_nodes.len(), 8, "PublicationFigureLayout should have 8 connected family nodes");
+    assert_eq!(app.nav.family_nodes.len(), 7, "PublicationFigureLayout should have 7 linked sheets excluding scoped layout-1");
 
     let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
-    assert_clean_parity(&driver, "8-sheet example default auto-split")?;
+    assert_clean_parity(&driver, "7-linked-sheet example default auto-split")?;
 
-    // 2. All 8 Family rows fit cleanly inside `family_pane_rect` with ZERO clipping and ZERO scrollbar at 1440x900.
+    // 2. All 7 linked rows fit cleanly inside `family_pane_rect` with ZERO clipping and ZERO scrollbar at 1440x900.
     let fam_rect = family_pane_rect(&driver)?;
     let expected_family_ids: Vec<String> =
         driver.state().app.nav.family_nodes.iter().map(|n| format!("family.node.{}", n.sheet_id.as_str())).collect();
-    assert_eq!(expected_family_ids.len(), 8);
+    assert_eq!(expected_family_ids.len(), 7);
     let mut max_row_bottom = f32::NEG_INFINITY;
     for wid in &expected_family_ids {
         let entry = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("clipped or missing Family row `{wid}`"))?;
-        assert!(entry.clipped_rect.height() >= 23.0, "`{wid}` clipped vertically to {:.1} pt", entry.clipped_rect.height());
+        assert!(entry.clipped_rect.height() >= 25.0, "`{wid}` clipped vertically to {:.1} pt", entry.clipped_rect.height());
         assert!(fam_rect.expand(1.0).contains_rect(entry.clipped_rect), "`{wid}` ({:?}) escaped family_rect ({:?})", entry.clipped_rect, fam_rect);
         max_row_bottom = max_row_bottom.max(entry.clipped_rect.bottom());
     }
@@ -563,31 +597,30 @@ fn family_default_open_auto_split_all_8_rows_and_narrow_height_floor() -> BoxRes
                 fam_rect.intersects(r)
             })
     });
-    assert!(!fam_has_scrollbar, "8-sheet Family pane must fit at 1440x900 without spawning a vertical scrollbar");
+    assert!(!fam_has_scrollbar, "7-linked-sheet Family pane must fit at 1440x900 without spawning a vertical scrollbar");
     assert!(driver.frame_meta().find_by_widget_id("nav.section.data").is_some(), "upper Navigator top must remain visible");
     assert!(driver.frame_meta().find_by_widget_id("nav.sheet.layout-1").is_some(), "upper Navigator bottom sheet must remain visible");
 
     // Collapse via `family.header.toggle` and re-expand cleanly.
     driver.click_widget_id("family.header.toggle")?;
     assert!(!driver.state().app.family_open);
-    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_none());
     driver.click_widget_id("family.header.toggle")?;
     assert!(driver.state().app.family_open);
-    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_some());
 
     // Narrow viewport height (< 420 pt floor) collapses Family body cleanly while keeping user preference intact.
     driver.set_viewport(ViewportMetrics::new(1440.0, 380.0, 1.0));
     assert!(driver.state().app.family_open, "narrow-height collapse must not overwrite user's family_open preference");
-    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_none(), "Family body must collapse below 420 pt height floor");
+    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_none(), "Family body must collapse below 420 pt height floor");
     driver.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.0));
-    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_some(), "Family body must restore above 420 pt height floor");
+    assert!(driver.frame_meta().find_by_widget_id("family.node.graph-2").is_some(), "Family body must restore above 420 pt height floor");
     Ok(())
 }
 
 #[test]
-fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes {
+fn family_splitter_pin_reset_and_compact_small_families() -> BoxRes {
     let mut driver = ShellFixture::driver_at(build_publication_figure_app()?, 1440.0, 900.0);
-    let dock_rect = driver.state().leading_rect_pt.ok_or("missing leading_rect_pt")?;
     let auto_fam_h = family_pane_rect(&driver)?.height();
 
     // Dragging `nav.splitter` pins manual ratio; double-clicking resets to content-aware auto-split.
@@ -603,42 +636,27 @@ fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes
     let reset_fam_h = family_pane_rect(&driver)?.height();
     assert!((reset_fam_h - auto_fam_h).abs() <= 2.0, "double-click reset should return to auto height ({reset_fam_h:.1} vs {auto_fam_h:.1})");
 
-    // Clicking `family.header.expand` toggles ~70% focus-expanded height and restores cleanly.
-    driver.click_widget_id("family.header.expand")?;
-    assert!(driver.state().views.leading_dock.family_focused_expanded);
-    let expanded_fam_h = family_pane_rect(&driver)?.height();
-    assert!(
-        expanded_fam_h >= dock_rect.height() * 0.65 && expanded_fam_h <= dock_rect.height() * 0.76,
-        "focus-expanded Family must reach ~70% of dock height ({expanded_fam_h:.1} / {:.1})",
-        dock_rect.height()
-    );
-    assert_clean_parity(&driver, "family focus-expanded 70%")?;
-    driver.click_widget_id("family.header.expand")?;
-    assert!(!driver.state().views.leading_dock.family_focused_expanded);
-    let restored_fam_h = family_pane_rect(&driver)?.height();
-    assert!((restored_fam_h - auto_fam_h).abs() <= 2.0, "restoring focus-expand must return to auto height ({restored_fam_h:.1} vs {auto_fam_h:.1})");
+    // 70% expand button (`family.header.expand`) and `focused_expanded` metadata are removed.
+    assert!(driver.frame_meta().find_by_widget_id("family.header.expand").is_none());
+    let splitter_meta = driver.frame_meta().find_by_widget_id("nav.splitter").ok_or("missing nav.splitter")?;
+    assert!(splitter_meta.value.as_ref().and_then(|v| v.get("focused_expanded")).is_none());
 
-    // Standalone single-sheet project stays comfortable (~70–80 pt) and expands cleanly once a linked sheet exists;
-    // a 2-sheet family shrinks compactly rather than claiming 35% dead empty height.
+    // Standalone single-sheet project shows the 26 pt scope line + `No linked sheets`, omits 0 from header,
+    // and grows cleanly once a linked sheet exists.
     let mut small_app = UiApp::new();
     small_app.execute_command(
         "sheet.createData",
         json!({ "sheet_id": "solo-1", "title": "Solo Dose Table", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false, "auto_info": false }),
     )?;
     small_app.sync_views();
-    assert_eq!(small_app.nav.family_nodes.len(), 1);
+    assert_eq!(small_app.nav.family_nodes.len(), 0);
     let mut small_driver = ShellFixture::driver_at(small_app, 1440.0, 900.0);
-    assert_clean_parity(&small_driver, "standalone 1-sheet compact family")?;
-    let solo_fam_rect = family_pane_rect(&small_driver)?;
-    let solo_fam_h = solo_fam_rect.height();
-    assert!((68.0..=82.0).contains(&solo_fam_h), "standalone 1-sheet Family must stay comfortable (~72 pt), got {solo_fam_h:.1}");
-    let solo_row = small_driver.frame_meta().find_by_widget_id("family.node.solo-1").ok_or("missing family.node.solo-1")?.clipped_rect;
-    assert!(
-        solo_fam_rect.bottom() - solo_row.bottom() >= 8.0,
-        "standalone Family row needs >= 8 pt bottom breathing padding, got {:.1} pt",
-        solo_fam_rect.bottom() - solo_row.bottom()
-    );
-    assert!(small_driver.frame_meta().find_by_widget_id("family.header.expand").is_none(), "standalone Family hides focus-expand button");
+    assert_clean_parity(&small_driver, "standalone 0-linked compact family")?;
+    let solo_hdr = small_driver.frame_meta().find_by_widget_id("family.header.toggle").ok_or("missing solo header")?;
+    assert!(!solo_hdr.label.contains("(0)"), "0 count must be omitted from header, got `{}`", solo_hdr.label);
+    assert!(small_driver.frame_meta().find_by_widget_id("family.scope.target").is_some(), "scope line must stay visible even with 0 linked sheets");
+    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-1").is_none());
+    assert!(small_driver.frame_meta().find_by_widget_id("family.header.expand").is_none());
 
     small_driver
         .state_mut()
@@ -646,18 +664,18 @@ fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes
         .execute_command("graph.create", json!({ "sheet_id": "solo-g1", "data_sheet_id": "solo-1", "title": "Dose-Response 4PL Inhibition" }))?;
     small_driver.state_mut().app.sync_views();
     small_driver.run_settled();
-    assert_clean_parity(&small_driver, "2-sheet compact family")?;
+    assert_clean_parity(&small_driver, "1-linked-sheet compact family")?;
     let pair_fam_rect = family_pane_rect(&small_driver)?;
     let pair_fam_h = pair_fam_rect.height();
     let pair_dock_h = small_driver.state().leading_rect_pt.ok_or("missing 2-sheet dock_rect")?.height();
     assert!(
-        pair_fam_h > solo_fam_h + 24.0 && pair_fam_h <= 150.0 && pair_fam_h < pair_dock_h * 0.24,
-        "2-sheet Family must grow cleanly for 2 rows while staying compact (got {pair_fam_h:.1} pt on {pair_dock_h:.1} pt dock)"
+        pair_fam_h <= 160.0 && pair_fam_h < pair_dock_h * 0.25,
+        "1-linked-sheet Family must stay compact (got {pair_fam_h:.1} pt on {pair_dock_h:.1} pt dock)"
     );
-    let r1 = small_driver.frame_meta().find_by_widget_id("family.node.solo-1").ok_or("missing family.node.solo-1")?.clipped_rect;
-    let r2 = small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").ok_or("missing family.node.solo-g1")?.clipped_rect;
-    let pair_bottom_gap = pair_fam_rect.bottom() - r1.bottom().max(r2.bottom());
-    assert!(pair_bottom_gap >= 8.0, "2-sheet Family last row needs >= 8 pt bottom breathing padding, got {pair_bottom_gap:.1} pt");
+    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-1").is_none());
+    let r_g1 = small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").ok_or("missing family.node.solo-g1")?.clipped_rect;
+    let pair_bottom_gap = pair_fam_rect.bottom() - r_g1.bottom();
+    assert!(pair_bottom_gap >= 8.0, "1-linked-sheet Family last row needs >= 8 pt bottom breathing padding, got {pair_bottom_gap:.1} pt");
     Ok(())
 }
 
@@ -970,5 +988,352 @@ fn navigator_open_and_collapsed_toggle_buttons_keep_identical_size_and_icon_boun
     );
     assert_eq!(closed_tb.unclipped_rect.size(), open_tb.unclipped_rect.size(), "toolbar.pane_navigator rect size must not change open vs closed");
     assert_eq!(closed_tb_icon.size(), open_tb_icon.size(), "toolbar.pane_navigator icon rect size must not change open vs closed");
+    Ok(())
+}
+
+#[test]
+fn linked_sheets_pr1_checks_1_2_scope_stability_double_click_go_to_source_and_scope_line() -> BoxRes {
+    let mut app = build_publication_figure_app()?;
+    // Scope on `layout-1` via Navigator.
+    app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "navigator" }))?;
+    app.sync_views();
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+
+    // Scope line when active == scoped: 26 pt height, target is a label, Use current sheet is hidden.
+    let target_before = driver.frame_meta().find_by_widget_id("family.scope.target").ok_or("missing scope target")?;
+    let first_row_before_top = driver.frame_meta().find_by_widget_id("family.node.data-1").ok_or("missing family.node.data-1")?.clipped_rect.top();
+    assert_eq!(target_before.role, "label");
+    assert!((target_before.clipped_rect.height() - 26.0).abs() <= 0.5);
+    assert!(driver.frame_meta().find_by_widget_id("family.scope.use_current").is_none());
+
+    // Check 1: Clicking a `Data` row in Linked sheets opens it with `mode: "family"` (keeps scope on `layout-1`).
+    driver.click_widget_id("family.node.data-1")?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::from("data-1")));
+    assert_eq!(driver.state().app.document().family_anchor_sheet_id, Some(SheetId::from("layout-1")));
+
+    // Check 2: Scope line stays fixed at 26 pt (zero vertical jump of rows below), target becomes Return button,
+    // and Use current sheet appears (condensing to icon button at 240 pt dock width where < 80 pt remains for title).
+    let target_after = driver.frame_meta().find_by_widget_id("family.scope.target").ok_or("missing scope target button")?;
+    let first_row_after_top =
+        driver.frame_meta().find_by_widget_id("family.node.data-1").ok_or("missing family.node.data-1 after click")?.clipped_rect.top();
+    assert_eq!(target_after.role, "button");
+    assert!(target_after.label.starts_with("Return to "), "expected Return to <Title>, got `{}`", target_after.label);
+    assert!((target_after.clipped_rect.height() - 26.0).abs() <= 0.5);
+    assert!(
+        (first_row_after_top - first_row_before_top).abs() <= 0.5,
+        "scope line transition must not vertically shift rows below ({first_row_after_top:.1} vs {first_row_before_top:.1})",
+    );
+    let use_cur_240 = driver.frame_meta().find_by_widget_id("family.scope.use_current").ok_or("missing use_current")?;
+    assert_eq!(use_cur_240.label, "Use current sheet");
+    assert_eq!(
+        use_cur_240.value.as_ref().and_then(|v| v.get("icon_only")).and_then(serde_json::Value::as_bool),
+        Some(true),
+        "at 240 pt dock width (< 80 pt remaining), Use current sheet must fall back to an icon button"
+    );
+    assert_clean_parity(&driver, "linked sheets 240pt en icon fallback")?;
+
+    // Same < 80 pt icon fallback in German (`de`) at 240 pt dock width.
+    driver.state_mut().app.locale = String::from("de");
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    let use_cur_de = driver.frame_meta().find_by_widget_id("family.scope.use_current").ok_or("missing de use_current")?;
+    assert_eq!(use_cur_de.value.as_ref().and_then(|v| v.get("icon_only")).and_then(serde_json::Value::as_bool), Some(true));
+    assert_eq!(use_cur_de.label, "Aktuelles Blatt verwenden");
+    driver.state_mut().app.locale = String::from("en");
+
+    // Wide dock (360 pt) has >= 80 pt for title -> Use current sheet renders as full text button.
+    driver.state_mut().views.leading_width_pt = Some(360.0);
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    let use_cur_wide = driver.frame_meta().find_by_widget_id("family.scope.use_current").ok_or("missing wide use_current")?;
+    assert_eq!(use_cur_wide.value.as_ref().and_then(|v| v.get("icon_only")).and_then(serde_json::Value::as_bool), Some(false));
+    assert_eq!(use_cur_wide.label, "Use current sheet");
+    assert_clean_parity(&driver, "linked sheets 360pt en text button")?;
+
+    // Check 1: Double-clicking a row in Linked sheets does NOTHING special (no re-scope).
+    let g2_pt = widget_center(&driver, "family.node.graph-2")?;
+    dclick_at(&mut driver, g2_pt)?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::from("graph-2")));
+    assert_eq!(
+        driver.state().app.document().family_anchor_sheet_id,
+        Some(SheetId::from("layout-1")),
+        "double-clicking a row in Linked sheets must not re-scope"
+    );
+
+    // Check 1: `ui.family.goToSource` on `graph-2` opens Data source with `mode: "family"` (keeps scope on `layout-1`).
+    let mut go_intents = PendingUiIntents::new();
+    go_intents.push_ui("ui.family.goToSource", json!({}));
+    go_intents.commit_if_settled(&mut driver.state_mut().app, false)?;
+    driver.run_settled();
+    let active_after_go = driver.state().app.document().active_sheet_id.clone().ok_or("missing active after goToSource")?;
+    assert!(driver.state().app.document().data_sheet(&active_after_go).is_some(), "goToSource should navigate to source DataSheet");
+    assert_eq!(
+        driver.state().app.document().family_anchor_sheet_id,
+        Some(SheetId::from("layout-1")),
+        "Go to Source Data must use mode: family and keep scope stable"
+    );
+
+    // Check 2: Clicking `family.scope.target` (`Return to <Title>`) opens `layout-1` without changing scope.
+    driver.click_widget_id("family.scope.target")?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::from("layout-1")));
+    assert_eq!(driver.state().app.document().family_anchor_sheet_id, Some(SheetId::from("layout-1")));
+    assert!(driver.frame_meta().find_by_widget_id("family.scope.use_current").is_none());
+
+    // Open `data-1`, then click `family.scope.use_current` -> re-scopes to `data-1`.
+    driver.click_widget_id("family.node.data-1")?;
+    driver.click_widget_id("family.scope.use_current")?;
+    assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::from("data-1")));
+    assert_eq!(driver.state().app.document().family_anchor_sheet_id, Some(SheetId::from("data-1")));
+    assert!(driver.frame_meta().find_by_widget_id("family.scope.use_current").is_none());
+    Ok(())
+}
+
+#[test]
+fn linked_sheets_pr1_checks_3_4_ordering_navigator_tiebreak_and_symmetric_info_rows() -> BoxRes {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ConstantValue, DataSheet, DescriptiveSpec, GraphSheet, InfoConstant, InfoSheet, LayoutItem, LayoutSheet,
+        LayoutSpec, ProjectDocument, RectPt, ResultSheet, SubcolumnMode, TableArchetype, TransformAnalysisSpec, XyTable,
+    };
+
+    let mut doc = ProjectDocument::new("OrderAndInfo")?;
+    // Two data sheets in deliberately non-alphabetical Navigator order ("Zebra" before "Alpha").
+    let ds_z = DataSheet::new(SheetId::new("data-z"), "Zebra Data", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4)?))?;
+    let ds_a = DataSheet::new(SheetId::new("data-a"), "Alpha Data", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4)?))?;
+
+    // Info sheet linked ONLY via `info.linked_data_sheets` (NOT via `ds_z.info_sheet_id`) with note snippet,
+    // plus an empty Info sheet linked to `data-a` to test 26 pt empty Info height.
+    let mut info_note = InfoSheet::new_preseeded(SheetId::new("info-note"), "Protocol Notes")?;
+    info_note.constants.clear();
+    info_note.linked_data_sheets.push(SheetId::new("data-z"));
+    info_note.notes_markdown = String::from("# Plate 4B\nIncubated 24h at 37 C");
+    info_note.constants.push(InfoConstant { name: String::from("Buffer"), value: ConstantValue::Text(String::from("PBS pH 7.4")), units: None });
+    let mut info_empty = InfoSheet::new_preseeded(SheetId::new("info-empty"), "Blank Info")?;
+    info_empty.constants.clear();
+    info_empty.notes_markdown.clear();
+    info_empty.linked_data_sheets.push(SheetId::new("data-a"));
+
+    // Chained results: `res-t` (Transform on data-z, hop 1) -> `res-a` (Descriptive on res-t, hop 2),
+    // plus two equal-hop results on `data-z` in non-alphabetical Navigator order ("Zebra Res" before "Alpha Res").
+    let mut res_t = ResultSheet::new(AnalysisSpec::new(
+        "res-t",
+        "data-z",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: None,
+            error_propagation: Default::default(),
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: Default::default(),
+        }),
+    )?)?;
+    res_t.analysis.custom_title = Some(String::from("Transform Step"));
+    let mut res_a = ResultSheet::new(AnalysisSpec::new("res-a", "res-t", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+    res_a.analysis.custom_title = Some(String::from("Summary After Transform"));
+    let mut res_z = ResultSheet::new(AnalysisSpec::new("res-z", "data-z", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+    res_z.analysis.custom_title = Some(String::from("Zebra Stats"));
+    let mut res_b = ResultSheet::new(AnalysisSpec::new("res-b", "data-z", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+    res_b.analysis.custom_title = Some(String::from("Alpha Stats"));
+
+    // Graph plotting `data-z`, `data-a`, and `res-a` (no Graph->Graph edge); Layout embedding `graph-1` (nothing downstream of Layout).
+    let mut g1 = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &ds_z)?;
+    g1.title = String::from("Combined Plot");
+    let mut s_a = g1.spec.series[0].clone();
+    s_a.source_sheet_id = SheetId::new("data-a");
+    let mut s_ra = g1.spec.series[0].clone();
+    s_ra.source_sheet_id = SheetId::new("res-a");
+    g1.spec.series.push(s_a);
+    g1.spec.series.push(s_ra);
+
+    let mut l1 = LayoutSheet::new(SheetId::new("layout-1"), "Composite Figure", LayoutSpec::default())?;
+    l1.spec.items.push(LayoutItem::LiveGraph {
+        id: String::from("p1"),
+        graph_sheet_id: SheetId::new("graph-1"),
+        bounds_pt: RectPt::new(10.0, 10.0, 100.0, 80.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+
+    doc.data_sheets.extend([ds_z, ds_a]);
+    doc.info_sheets.extend([info_note, info_empty]);
+    doc.result_sheets.extend([res_t, res_a, res_z, res_b]);
+    doc.graph_sheets.push(g1);
+    doc.layout_sheets.push(l1);
+    doc.active_sheet_id = Some(SheetId::new("layout-1"));
+    doc.family_anchor_sheet_id = Some(SheetId::new("layout-1"));
+
+    // Check 4: `ProjectDocument::upstream_dependencies` MUST NOT be altered by `info.linked_data_sheets`.
+    assert!(
+        !doc.upstream_dependencies(&SheetId::new("data-z")).contains(&SheetId::new("info-note")),
+        "ProjectDocument::upstream_dependencies must not include local info.linked_data_sheets edges"
+    );
+
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.nav.navigator_open = true;
+    app.nav.inspector_open = false;
+    app.family_open = true;
+    app.sync_views();
+
+    // Check 3 & 4 when scoped on `layout-1`:
+    // Sources order: Data (`data-z`, `data-a` — Navigator order "Zebra" before "Alpha") -> Info (`info-note`, `info-empty`)
+    // -> Results (`res-t` furthest hop 3 before `res-a` hop 2) -> Graphs (`graph-1`).
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    assert!(driver.frame_meta().find_by_widget_id("family.info_cue").is_none(), "family.info_cue card must not exist");
+    let ordered_sources = [
+        "family.node.data-z",
+        "family.node.data-a",
+        "family.node.info-note",
+        "family.node.info-empty",
+        "family.node.res-t",
+        "family.node.res-a",
+        "family.node.graph-1",
+    ];
+    let mut prev_top = f32::NEG_INFINITY;
+    for wid in ordered_sources {
+        let e = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` on layout-1"))?;
+        assert!(e.clipped_rect.top() > prev_top, "`{wid}` (y={:.1}) out of Sources order after {:.1}", e.clipped_rect.top(), prev_top);
+        prev_top = e.clipped_rect.top();
+    }
+    let info_note_row = driver.frame_meta().find_by_widget_id("family.node.info-note").ok_or("missing info-note")?;
+    let info_empty_row = driver.frame_meta().find_by_widget_id("family.node.info-empty").ok_or("missing info-empty")?;
+    assert!(
+        (info_note_row.clipped_rect.height() - 36.0).abs() <= 0.5,
+        "Info with snippet must be 36 pt, got {:.1}",
+        info_note_row.clipped_rect.height()
+    );
+    assert!(info_note_row.label.contains("Plate 4B"), "Info accessible name must include snippet: `{}`", info_note_row.label);
+    assert!((info_empty_row.clipped_rect.height() - 26.0).abs() <= 0.5, "Empty Info must be 26 pt, got {:.1}", info_empty_row.clipped_rect.height());
+    let hdr = driver.frame_meta().find_by_widget_id("family.header.toggle").ok_or("missing header")?;
+    assert_eq!(hdr.value.as_ref().and_then(|v| v.get("count")).and_then(serde_json::Value::as_u64), Some(7));
+
+    // Check 3 when scoped on `data-z`: Sources has `info-note`; Used by has Results (`res-t`, `res-z`, `res-b` at hop 1 in
+    // Navigator order before `res-a` at hop 2) -> Graphs (`graph-1`) -> Layouts (`layout-1`).
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "data-z", "mode": "navigator" }))?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    let used_by_order = [
+        "family.node.info-note",
+        "family.node.res-t",
+        "family.node.res-z",
+        "family.node.res-b",
+        "family.node.res-a",
+        "family.node.graph-1",
+        "family.node.layout-1",
+    ];
+    let mut prev_y = f32::NEG_INFINITY;
+    for wid in used_by_order {
+        let e = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` on data-z"))?;
+        assert!(e.clipped_rect.top() > prev_y, "`{wid}` (y={:.1}) out of data-z order after {:.1}", e.clipped_rect.top(), prev_y);
+        prev_y = e.clipped_rect.top();
+    }
+
+    // Check 4 symmetric inclusion: scope on `info-note` -> `data-z`, `res-t`, `res-a`, `graph-1`, `layout-1` appear under `Used by`.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "info-note", "mode": "navigator" }))?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    for wid in ["family.node.data-z", "family.node.res-t", "family.node.res-a", "family.node.graph-1", "family.node.layout-1"] {
+        let e = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` when scoped on info-note"))?;
+        assert_eq!(e.value.as_ref().and_then(|v| v.get("relation")).and_then(serde_json::Value::as_str), Some("downstream"));
+    }
+    Ok(())
+}
+
+#[test]
+fn linked_sheets_pr1_checks_7_8_delete_undo_dangling_and_missing_scope_first_click() -> BoxRes {
+    // Check 7a: Deleting scoped sheet while another sheet is open falls back to surviving `active_sheet_id`;
+    // undoing `sheet.delete` restores a valid scope.
+    let mut app = build_publication_figure_app()?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "navigator" }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "data-1", "mode": "family" }))?;
+    assert_eq!(app.document().family_anchor_sheet_id, Some(SheetId::from("layout-1")));
+    assert_eq!(app.document().active_sheet_id, Some(SheetId::from("data-1")));
+
+    app.execute_command("sheet.delete", json!({ "sheet_id": "layout-1", "cascade": false }))?;
+    assert_eq!(
+        app.document().family_anchor_sheet_id,
+        Some(SheetId::from("data-1")),
+        "deleting scoped sheet while active survives must fall back scope to active_sheet_id"
+    );
+    app.execute_command("edit.undo", json!({}))?;
+    assert!(
+        app.document().family_anchor_sheet_id.as_ref().is_some_and(|id| app.document().sheet_section(id).is_some()),
+        "undo of sheet.delete must leave a valid scope"
+    );
+
+    // Check 7b: Deleting when both scoped and active are deleted leaves both `None`.
+    app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "navigator" }))?;
+    app.execute_command("sheet.delete", json!({ "sheet_id": "layout-1", "cascade": false }))?;
+    assert_eq!(app.document().active_sheet_id, None);
+    assert_eq!(app.document().family_anchor_sheet_id, None);
+    app.execute_command("edit.undo", json!({}))?;
+    assert_eq!(app.document().family_anchor_sheet_id, Some(SheetId::from("layout-1")));
+
+    // Check 7c: `clear_dangling_selection_ids` falls back dangling `family_anchor_sheet_id` to valid `active_sheet_id` with warning.
+    let mut doc = app.document().clone();
+    doc.active_sheet_id = Some(SheetId::from("data-1"));
+    doc.family_anchor_sheet_id = Some(SheetId::from("ghost-scope"));
+    let warnings = doc.clear_dangling_selection_ids();
+    assert_eq!(warnings.len(), 1, "expected 1 dangling warning, got {warnings:?}");
+    assert!(warnings[0].contains("family_anchor_sheet_id") && warnings[0].contains("ghost-scope"));
+    assert_eq!(doc.family_anchor_sheet_id, Some(SheetId::from("data-1")));
+
+    // Check 8: Missing scope (`family_anchor_sheet_id == None`) with valid `active_sheet_id`:
+    // pane shows links for the open sheet, and the FIRST row click stores that scope (`navigator`) before opening (`family`).
+    let mut missing_scope_doc = app.document().clone();
+    missing_scope_doc.active_sheet_id = Some(SheetId::from("data-1"));
+    missing_scope_doc.family_anchor_sheet_id = None;
+    let mut ms_app = UiApp::from_session(curvebook_engine::Session::from_document(missing_scope_doc));
+    ms_app.nav.welcome.open = false;
+    ms_app.egui_views.launcher_open = false;
+    ms_app.nav.navigator_open = true;
+    ms_app.nav.inspector_open = false;
+    ms_app.family_open = true;
+    ms_app.sync_views();
+    assert!(!ms_app.nav.family_nodes.is_empty(), "missing scope with valid active_sheet_id must display links for open sheet");
+
+    let mut ms_driver = ShellFixture::driver_at(ms_app, 1440.0, 900.0);
+    assert!(ms_driver.frame_meta().find_by_widget_id("family.scope.target").is_some());
+    assert!(ms_driver.frame_meta().find_by_widget_id("family.node.graph-1").is_some());
+    ms_driver.click_widget_id("family.node.graph-1")?;
+    assert_eq!(ms_driver.state().app.document().active_sheet_id, Some(SheetId::from("graph-1")));
+    assert_eq!(
+        ms_driver.state().app.document().family_anchor_sheet_id,
+        Some(SheetId::from("data-1")),
+        "first row click with None scope must store open sheet as scope before opening clicked row"
+    );
+    assert!(ms_driver.frame_meta().find_by_widget_id("family.scope.use_current").is_some());
+
+    // Optional visual verification screenshot capture for PR 1 review.
+    if let Ok(dir) = std::env::var("CURVEBOOK_CAPTURE_LINKED_SHEETS_DIR") {
+        let out_dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&out_dir)?;
+        let spec = RenderTargetSpec { width_px: 1440, height_px: 900, dpi: 96 };
+
+        for (mode, slug) in [(UiThemeMode::Light, "light"), (UiThemeMode::Dark, "dark"), (UiThemeMode::HighContrast, "high-contrast")] {
+            let mut shot_app = build_publication_figure_app()?;
+            shot_app.set_theme_mode(mode);
+            shot_app.egui_views.leading_width_pt = Some(240.0);
+            shot_app.execute_command("sheet.select", json!({ "sheet_id": "data-2", "mode": "navigator" }))?;
+            shot_app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "family" }))?;
+            shot_app.family_open = true;
+            shot_app.sync_views();
+            let (png, _, _) = shot_app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
+            std::fs::write(out_dir.join(format!("linked-sheets-240pt-en-{slug}.png")), png)?;
+        }
+
+        // German (`de`) at 240 pt dock width showing scope line + icon fallback + Sources / Used by + Info row.
+        let mut de_app = build_publication_figure_app()?;
+        de_app.locale = String::from("de");
+        de_app.set_theme_mode(UiThemeMode::Light);
+        de_app.egui_views.leading_width_pt = Some(240.0);
+        de_app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "navigator" }))?;
+        de_app.execute_command("sheet.select", json!({ "sheet_id": "graph-2", "mode": "family" }))?;
+        de_app.family_open = true;
+        de_app.sync_views();
+        let (png_de, _, _) = de_app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
+        std::fs::write(out_dir.join("linked-sheets-240pt-de-light.png"), png_de)?;
+    }
     Ok(())
 }
