@@ -240,8 +240,8 @@ fn check_control_normalised_one_sample(doc: &ProjectDocument, res: &ResultSheet,
     }
 
     let evidence = match upstream {
-        Some(up) => format!("ControlNormalisedOneSample via upstream sheet `{}` ({})", up.id.as_str(), up.title()),
-        None => checklist_hit.and_then(|c| c.diagnostic_metric.clone()).unwrap_or_else(|| String::from("ControlNormalisedOneSample")),
+        Some(up) => format!("upstream control-column normalisation via sheet `{}` ({})", up.id.as_str(), up.title()),
+        None => String::from("one-sample test on control-normalised values"),
     };
     push_result_finding(findings, "AUDIT-02", AuditSeverity::Warn, res, SUMMARY, evidence);
 }
@@ -369,7 +369,7 @@ pub(super) fn check_document_repeated_pairwise_tests(doc: &ProjectDocument, find
             continue;
         }
         let (kind_noun, group_noun) =
-            if acc.is_survival { ("2-group Kaplan-Meier survival analyses", "cohort") } else { ("two-group t tests", "group") };
+            if acc.is_survival { ("2-group Kaplan\u{2013}Meier survival analyses", "cohort") } else { ("two-group t tests", "group") };
         let pairs_list: Vec<&str> = acc.pair_labels.iter().map(String::as_str).collect();
         let evidence = format!(
             "{} distinct {group_noun} pairs ({}) tested separately across {} {kind_noun} ({}) on {}-{group_noun} sheet `{source_id}`",
@@ -505,8 +505,8 @@ fn check_rm_anova_assuming_sphericity(res: &ResultSheet, source_ds: Option<&Data
     }
 
     let evidence = match sph_item.and_then(|c| c.diagnostic_metric.as_deref()) {
-        Some(metric) if !metric.trim().is_empty() => format!("sphericity_correction = None ({metric})"),
-        _ => format!("sphericity_correction = None across {levels} within-subject levels"),
+        Some(metric) if !metric.trim().is_empty() => format!("Sphericity assumed (no degrees-of-freedom correction; {metric})"),
+        _ => format!("Sphericity assumed (no degrees-of-freedom correction across {levels} within-subject levels)"),
     };
     push_result_finding(
         findings,
@@ -517,9 +517,6 @@ fn check_rm_anova_assuming_sphericity(res: &ResultSheet, source_ds: Option<&Data
         evidence,
     );
 }
-
-// Helper avoided: let's compute column count directly without any unreachable path.
-// (Replaced inline in FactorialAnova match below — we'll write clean Option handling!)
 
 // ---------------------------------------------------------------------------
 // AUDIT-07: Contingency percentages-as-counts
@@ -721,7 +718,7 @@ fn check_xy_replicates_fitted_individually(res: &ResultSheet, source_ds: Option<
     let Some((multi_rows, subcols)) = count_rows_with_multiple_replicates(ds, &analyzed) else {
         return;
     };
-    let evidence = format!("replicate_fit_mode = IndividualReplicates ({multi_rows} row(s) with multiple replicates across {subcols} subcolumns)");
+    let evidence = format!("Individual replicates mode ({multi_rows} row(s) with multiple replicates across {subcols} subcolumns)");
     push_result_finding(
         findings,
         "AUDIT-10",
@@ -782,7 +779,7 @@ pub(super) fn check_undocumented_exclusions(ds: &DataSheet, findings: &mut Vec<A
         summary: String::from(
             "Excluded cells lack recorded exclusion notes; downstream methods reports cannot state why those observations were omitted.",
         ),
-        evidence: format!("{undocumented} of {total_excluded} excluded cell(s) have no CellExclusionNote reason"),
+        evidence: format!("{undocumented} of {total_excluded} excluded cell(s) have no recorded exclusion reason"),
     });
 }
 
@@ -998,11 +995,12 @@ fn check_fixed_zero_hundred_plateaus(doc: &ProjectDocument, res: &ResultSheet, s
         return;
     }
 
+    let eq_name = curvebook_fit::get_builtin_model(equation_id).map_or_else(|| equation_id.clone(), |model| model.name().to_owned());
     let evidence = match (builtin_norm, upstream_norm) {
-        (true, Some(up)) => format!("equation = {equation_id} (fixed 0-100% plateaus) on normalised sheet `{}`", up.id.as_str()),
-        (true, None) => format!("equation = {equation_id} (fixed Bottom = 0, Top = 100)"),
-        (false, Some(up)) => format!("fixed Bottom = 0, Top = 100 on normalised sheet `{}` ({})", up.id.as_str(), up.title()),
-        (false, None) => format!("fixed Bottom = 0, Top = 100 on 0-100% scaled Y data (equation = {equation_id})"),
+        (true, Some(up)) => format!("{eq_name} (fixed 0\u{2013}100% plateaus) on normalised sheet `{}` ({})", up.id.as_str(), up.title()),
+        (true, None) => format!("{eq_name} (fixed Bottom = 0, Top = 100)"),
+        (false, Some(up)) => format!("Fixed Bottom = 0 and Top = 100 on normalised sheet `{}` ({}) ({eq_name})", up.id.as_str(), up.title()),
+        (false, None) => format!("Fixed Bottom = 0 and Top = 100 on 0\u{2013}100% scaled Y data ({eq_name})"),
     };
     push_result_finding(
         findings,

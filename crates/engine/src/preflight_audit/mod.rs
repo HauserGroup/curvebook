@@ -3,7 +3,8 @@
 //! Inspects a [`ProjectDocument`] without host I/O or statistical recomputation, reusing
 //! stored [`curvebook_doc::ResultSheet`] diagnostic checklists, provenance metadata,
 //! analysis specifications, DAG transform ancestry, and [`curvebook_doc::DataSheet`]
-//! exclusion records to surface structured pre-flight findings (`AUDIT-01`..`AUDIT-15`).
+//! exclusion records to surface structured pre-flight findings across 14 rules
+//! (`AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`).
 //!
 //! All finding summaries state plain factual consequences (`docs/statistical-philosophy.md`
 //! `SP3.3`, `SP10.3`) without prescribing replacement tests or claiming that zero findings
@@ -14,7 +15,7 @@ mod rules;
 
 pub use format::{render_audit_report_markdown, render_audit_report_text};
 
-use curvebook_doc::{ProjectDocument, ResultProvenance, ResultSheet};
+use curvebook_doc::{ProjectDocument, ResultProvenance, ResultSheet, ResultStatus};
 use serde::{Deserialize, Serialize};
 
 /// Stable ordered list of pre-flight audit rule identifiers evaluated by [`audit_project`].
@@ -47,7 +48,7 @@ impl AuditSeverity {
 /// One structured pre-flight finding emitted by [`audit_project`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditFinding {
-    /// Stable rule identifier (`AUDIT-01`..`AUDIT-15`).
+    /// Stable rule identifier (one of the 14 rules: `AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`).
     pub rule_id: String,
     /// Severity level (`warn` or `info`).
     pub severity: AuditSeverity,
@@ -61,17 +62,18 @@ pub struct AuditFinding {
     pub evidence: String,
 }
 
-/// Imported result snapshot that was not live-recomputed in CurveBook and therefore cannot be
-/// audited as clean.
+/// Result sheet with incomplete audit coverage (imported snapshot not live-recomputed,
+/// pending recalculation, frozen-stale snapshot, or failed computation) that cannot be
+/// counted as clean.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartialAuditSheet {
-    /// Sheet identifier of the imported result snapshot.
+    /// Sheet identifier of the partially covered result sheet.
     pub sheet_id: String,
-    /// Display title of the imported result snapshot.
+    /// Display title of the partially covered result sheet.
     pub sheet_title: String,
-    /// Always `"partial"` to signal incomplete audit coverage for uncomputed imported snapshots.
+    /// Always `"partial"` to signal incomplete audit coverage.
     pub status: String,
-    /// Lowercase source format label when recorded on [`ResultProvenance::Imported`] (e.g. `"pzfx"` or `"external_archive"`).
+    /// Lowercase source format label when recorded on [`ResultProvenance::Imported`] (e.g. `".pzfx"` or `".prism"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_format: Option<String>,
     /// Plain-language explanation of why audit coverage is partial for this sheet.
@@ -85,10 +87,11 @@ pub struct ProjectAuditReport {
     pub project_title: String,
     /// Document schema version.
     pub schema_version: u32,
-    /// Number of natively computed (non-imported) result sheets inspected.
+    /// Number of up-to-date, natively computed result sheets inspected.
     pub audited_result_sheets: usize,
-    /// Imported result snapshots (`.pzfx`/`.prism`) not live-recomputed in CurveBook, recorded
-    /// with `"status": "partial"` and never counted as clean.
+    /// Result sheets with partial audit coverage (uncomputed `.pzfx`/`.prism` snapshots,
+    /// pending `Dirty` sheets, `FrozenStale` sheets, or `Failed` sheets), recorded with
+    /// `"status": "partial"` and never counted as clean.
     pub partial_sheets: Vec<PartialAuditSheet>,
     /// Ordered pre-flight findings detected across data tables, result sheets, and the document DAG.
     pub findings: Vec<AuditFinding>,
@@ -118,14 +121,59 @@ pub fn audit_project(doc: &ProjectDocument) -> ProjectAuditReport {
         rules::check_undocumented_exclusions(ds, &mut findings);
     }
 
-    // 2. Per-result-sheet checks and imported-snapshot accounting.
+    // 2. Per-result-sheet checks and partial-coverage accounting (imported snapshots, pending
+    //    recalculations, frozen-stale snapshots, and failed results are never counted as clean).
     for res in &doc.result_sheets {
         if res.is_imported() {
-            partial_sheets.push(build_partial_sheet(res));
+            partial_sheets.push(build_imported_partial_sheet(res));
             continue;
         }
-        audited_result_sheets = audited_result_sheets.saturating_add(1);
-        rules::audit_computed_result_sheet(doc, res, &mut findings);
+        match &res.status {
+            ResultStatus::UpToDate => {
+                audited_result_sheets = audited_result_sheets.saturating_add(1);
+                rules::audit_computed_result_sheet(doc, res, &mut findings);
+            }
+            ResultStatus::Dirty => {
+                partial_sheets.push(PartialAuditSheet {
+                    sheet_id: res.id.as_str().to_owned(),
+                    sheet_title: res.title().to_owned(),
+                    status: String::from("partial"),
+                    source_format: None,
+                    reason: String::from(
+                        "Result sheet has pending recalculation and is not up to date; diagnostic checklists and computed outputs were not verified.",
+                    ),
+                });
+            }
+            ResultStatus::FrozenStale => {
+                partial_sheets.push(PartialAuditSheet {
+                    sheet_id: res.id.as_str().to_owned(),
+                    sheet_title: res.title().to_owned(),
+                    status: String::from("partial"),
+                    source_format: None,
+                    reason: String::from(
+                        "Result sheet is frozen and out of date relative to upstream edits; cached outputs and checklists were not verified against current data.",
+                    ),
+                });
+            }
+            ResultStatus::Failed { message, .. } => {
+                let trimmed = message.trim();
+                let reason = if trimmed.is_empty() {
+                    String::from("Result sheet failed to compute; no live diagnostic checklist is available for audit.")
+                } else {
+                    format!("Result sheet failed to compute ({trimmed}); no live diagnostic checklist is available for audit.")
+                };
+                partial_sheets.push(PartialAuditSheet {
+                    sheet_id: res.id.as_str().to_owned(),
+                    sheet_title: res.title().to_owned(),
+                    status: String::from("partial"),
+                    source_format: None,
+                    reason,
+                });
+            }
+            ResultStatus::Imported | ResultStatus::ImportedStale => {
+                partial_sheets.push(build_imported_partial_sheet(res));
+            }
+        }
     }
 
     // 3. Document-level cross-sheet check (`AUDIT-04`): separate two-group t-tests or 2-group KM
@@ -153,20 +201,30 @@ pub fn audit_project(doc: &ProjectDocument) -> ProjectAuditReport {
     }
 }
 
-fn build_partial_sheet(res: &ResultSheet) -> PartialAuditSheet {
+fn normalize_imported_format_tag(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pzfx" | ".pzfx" => String::from(".pzfx"),
+        "external_archive" | ".prism" => String::from(".prism"),
+        other => other.to_owned(),
+    }
+}
+
+fn build_imported_partial_sheet(res: &ResultSheet) -> PartialAuditSheet {
     let (source_format, detail) = match &res.provenance {
         ResultProvenance::Imported { source_format, original_kind_label, reason } => {
+            let fmt_tag = normalize_imported_format_tag(source_format);
+            let fmt_phrase = if fmt_tag.starts_with('.') { format!("{fmt_tag} file") } else { fmt_tag.clone() };
             let trimmed_reason = reason.trim();
             let detail = if trimmed_reason.is_empty() {
                 format!(
-                    "Imported `{source_format}` snapshot ({original_kind_label}) was not live-recomputed in CurveBook; stored outputs were not audited against live diagnostic checks."
+                    "Imported {fmt_phrase} snapshot ({original_kind_label}) was not live-recomputed in CurveBook; stored outputs were not audited against live diagnostic checks."
                 )
             } else {
                 format!(
-                    "Imported `{source_format}` snapshot ({original_kind_label}) was not live-recomputed in CurveBook ({trimmed_reason}); stored outputs were not audited against live diagnostic checks."
+                    "Imported {fmt_phrase} snapshot ({original_kind_label}) was not live-recomputed in CurveBook ({trimmed_reason}); stored outputs were not audited against live diagnostic checks."
                 )
             };
-            (Some(source_format.clone()), detail)
+            (Some(fmt_tag), detail)
         }
         ResultProvenance::Computed => (
             None,
@@ -189,15 +247,15 @@ fn build_report_summary(audited_result_sheets: usize, partial_count: usize, warn
     let partial_clause = if partial_count == 0 {
         String::new()
     } else {
-        format!(" {partial_count} imported snapshot sheet(s) had partial coverage only and were not verified.")
+        format!(" {partial_count} sheet(s) had partial coverage only (imported snapshot, stale, pending, or failed) and were not fully verified.")
     };
     if total_findings == 0 {
         format!(
-            "Checked {rule_count} pre-flight audit rules across {audited_result_sheets} computed result sheet(s) with 0 findings.{partial_clause} Zero findings means none of the checked automated patterns fired; it does not establish that an analysis or study design is free of methodological error."
+            "Checked {rule_count} pre-flight audit rules across {audited_result_sheets} up-to-date computed result sheet(s) with 0 findings.{partial_clause} Zero findings means none of the checked automated patterns fired; it does not establish that an analysis or study design is free of methodological error."
         )
     } else {
         format!(
-            "Checked {rule_count} pre-flight audit rules across {audited_result_sheets} computed result sheet(s): {warning_count} warning(s) and {info_count} informational note(s).{partial_clause}"
+            "Checked {rule_count} pre-flight audit rules across {audited_result_sheets} up-to-date computed result sheet(s): {warning_count} warning(s) and {info_count} informational note(s).{partial_clause}"
         )
     }
 }

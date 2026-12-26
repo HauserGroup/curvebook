@@ -140,6 +140,7 @@ fn audit_02_and_03_flag_control_normalised_one_sample_and_multi_group_via_dag() 
     let a02 = report.findings.iter().find(|f| f.rule_id == "AUDIT-02" && f.sheet_id == "os-norm").expect("expected AUDIT-02");
     assert_eq!(a02.severity, AuditSeverity::Warn);
     assert!(a02.evidence.contains("norm-ctrl"));
+    assert!(!a02.evidence.contains("ControlNormalisedOneSample"), "must not leak internal diagnostic token: {}", a02.evidence);
 
     let a03 = report.findings.iter().find(|f| f.rule_id == "AUDIT-03" && f.sheet_id == "anova-norm").expect("expected AUDIT-03");
     assert_eq!(a03.severity, AuditSeverity::Warn);
@@ -219,6 +220,7 @@ fn audit_04_triggers_on_distinct_pairs_and_not_on_two_methods_for_same_pair() {
     let km_f = km_report.findings.iter().find(|f| f.rule_id == "AUDIT-04").expect("expected AUDIT-04 on distinct KM cohort pairs");
     assert_eq!(km_f.sheet_id, "surv3");
     assert!(km_f.evidence.contains("2 distinct cohort pairs"));
+    assert!(km_f.evidence.contains("Kaplan\u{2013}Meier"), "eponym must use en dash: {}", km_f.evidence);
 }
 
 #[test]
@@ -268,6 +270,7 @@ fn audit_05_and_06_flag_unadjusted_pairwise_and_spherical_rm_anova() {
 
     let a06 = report.findings.iter().find(|f| f.rule_id == "AUDIT-06" && f.sheet_id == "rm-spherical").expect("expected AUDIT-06");
     assert_eq!(a06.severity, AuditSeverity::Info);
+    assert!(!a06.evidence.contains("sphericity_correction"), "must not leak internal field name: {}", a06.evidence);
     assert!(!report.findings.iter().any(|f| f.rule_id == "AUDIT-06" && f.sheet_id == "rm-gg"), "GG-corrected RM must not trigger AUDIT-06");
 }
 
@@ -343,8 +346,14 @@ fn audit_10_11_12_flag_xy_replicates_and_exclusions() {
     let report = audit_project(s.document());
     let a10 = report.findings.iter().find(|f| f.rule_id == "AUDIT-10" && f.sheet_id == "lin-indiv").expect("expected AUDIT-10");
     assert_eq!(a10.severity, AuditSeverity::Info);
+    assert!(
+        !a10.evidence.contains("replicate_fit_mode") && !a10.evidence.contains("IndividualReplicates"),
+        "must not leak internal field/variant: {}",
+        a10.evidence
+    );
     let a11 = report.findings.iter().find(|f| f.rule_id == "AUDIT-11" && f.sheet_id == "xy-rep").expect("expected AUDIT-11");
     assert_eq!(a11.severity, AuditSeverity::Warn);
+    assert!(!a11.evidence.contains("CellExclusionNote"), "must not leak internal Rust type: {}", a11.evidence);
     let a12 = report.findings.iter().find(|f| f.rule_id == "AUDIT-12" && f.sheet_id == "lin-indiv").expect("expected AUDIT-12");
     assert_eq!(a12.severity, AuditSeverity::Info);
 
@@ -427,6 +436,7 @@ fn audit_13_14_15_flag_ambiguous_extrapolated_and_fixed_normalized_curve_fits() 
     let a15 = report.findings.iter().find(|f| f.rule_id == "AUDIT-15" && f.sheet_id == "fit-norm-fixed").expect("expected AUDIT-15");
     assert_eq!(a15.severity, AuditSeverity::Warn);
     assert!(a15.evidence.contains("xy-norm"));
+    assert!(!a15.evidence.contains("log_agonist_vs_response_normalized"), "must display human equation name, not snake_case ID: {}", a15.evidence);
 }
 
 #[test]
@@ -443,6 +453,45 @@ fn imported_snapshot_is_reported_partial_and_never_counted_as_clean() {
     let ps = &report.partial_sheets[0];
     assert_eq!(ps.sheet_id, "imp-1");
     assert_eq!(ps.status, "partial");
-    assert_eq!(ps.source_format.as_deref(), Some("external_archive"));
+    assert_eq!(ps.source_format.as_deref(), Some(".prism"));
+    assert!(ps.reason.contains(".prism file") && !ps.reason.contains("external_archive"), "unexpected partial reason: {}", ps.reason);
     assert!(report.summary.contains("partial coverage"), "summary must disclose partial coverage: {}", report.summary);
+}
+
+#[test]
+fn dirty_frozen_stale_and_failed_sheets_are_reported_partial_and_never_counted_as_clean() {
+    let mut doc = ProjectDocument::new("Non-Current Results Study").expect("new doc");
+    let ds =
+        DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 3).expect("col"))).expect("ds");
+    doc.add_data_sheet(ds).expect("add ds");
+
+    let dirty = ResultSheet::new(AnalysisSpec::new("res-dirty", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec"))
+        .expect("dirty result");
+
+    let mut frozen_stale =
+        ResultSheet::new(AnalysisSpec::new("res-frozen-stale", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec"))
+            .expect("frozen result");
+    frozen_stale.frozen = true;
+    frozen_stale.status = ResultStatus::FrozenStale;
+
+    let mut failed =
+        ResultSheet::new(AnalysisSpec::new("res-failed", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec"))
+            .expect("failed result");
+    failed.status = ResultStatus::Failed { code: ErrorCode::InsufficientData, message: String::from("not enough active observations") };
+
+    doc.add_result_sheet(dirty).expect("add dirty");
+    doc.add_result_sheet(frozen_stale).expect("add frozen stale");
+    doc.add_result_sheet(failed).expect("add failed");
+
+    let report = audit_project(&doc);
+    assert_eq!(report.audited_result_sheets, 0, "non-UpToDate sheets must never be counted as audited");
+    assert_eq!(report.partial_sheets.len(), 3);
+    for (id, expected_substr) in
+        [("res-dirty", "pending recalculation"), ("res-frozen-stale", "frozen and out of date"), ("res-failed", "failed to compute")]
+    {
+        let entry = report.partial_sheets.iter().find(|p| p.sheet_id == id).unwrap_or_else(|| panic!("missing partial entry for {id}"));
+        assert_eq!(entry.status, "partial");
+        assert!(entry.reason.contains(expected_substr), "unexpected reason for {id}: {}", entry.reason);
+    }
+    assert!(report.summary.contains("3 sheet(s) had partial coverage"), "summary must disclose all 3 partial sheets: {}", report.summary);
 }

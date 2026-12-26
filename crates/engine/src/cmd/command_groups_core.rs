@@ -165,7 +165,7 @@ macro_rules! with_core_engine_commands {
                     label: "Audit Project",
                     menu_path: "",
                     summary: "Run read-only pre-flight statistical and data-hygiene audit checks across the project.",
-                    beginner: "Reports structured pre-flight findings (`AUDIT-01`..`AUDIT-15`), partial coverage for uncomputed imported snapshots, and checked rule IDs without modifying the document.",
+                    beginner: "Reports structured pre-flight findings across 14 rules (`AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`), partial coverage for uncomputed, stale, failed, or imported sheets, and checked rule IDs without modifying the document.",
                     effects: Effects::IDEMPOTENT,
                     input_schema: crate::cmd::params::empty_object_schema,
                     enabled: helpers::always_enabled,

@@ -17,7 +17,7 @@ Registered commands: 143
 
 - **Effects:** `IDEMPOTENT`
 - **Summary:** Run read-only pre-flight statistical and data-hygiene audit checks across the project.
-- **Beginner note:** Reports structured pre-flight findings (`AUDIT-01`..`AUDIT-15`), partial coverage for uncomputed imported snapshots, and checked rule IDs without modifying the document.
+- **Beginner note:** Reports structured pre-flight findings across 14 rules (`AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`), partial coverage for uncomputed, stale, failed, or imported sheets, and checked rule IDs without modifying the document.
 - **Parameters:** (none)
 
 ### `project.createCheckpoint` — Create Checkpoint

@@ -14,7 +14,7 @@ pub fn render_audit_report_text(report: &ProjectAuditReport, file_label: Option<
     let _ = writeln!(out, "Project: {} (schema v{})", report.project_title, report.schema_version);
     let _ = writeln!(
         out,
-        "Coverage: {} computed result sheet(s) audited, {} partial imported snapshot(s)",
+        "Coverage: {} up-to-date computed result sheet(s) audited, {} partial-coverage sheet(s)",
         report.audited_result_sheets,
         report.partial_sheets.len()
     );
@@ -23,7 +23,7 @@ pub fn render_audit_report_text(report: &ProjectAuditReport, file_label: Option<
     let _ = writeln!(out, "Summary: {}", report.summary);
 
     if !report.partial_sheets.is_empty() {
-        let _ = writeln!(out, "\nPartial (imported snapshot) sheets:");
+        let _ = writeln!(out, "\nPartial-coverage sheets:");
         for sheet in &report.partial_sheets {
             let fmt_tag = sheet.source_format.as_deref().map_or_else(String::new, |f| format!(" [{f}]"));
             let _ = writeln!(out, "  - [{}] {} (`{}`){}: {}", sheet.status, sheet.sheet_title, sheet.sheet_id, fmt_tag, sheet.reason);
@@ -59,7 +59,7 @@ pub fn render_audit_report_markdown(report: &ProjectAuditReport, file_label: Opt
     let _ = writeln!(out, "- **Project:** {} (schema v{})", escape_md_inline(&report.project_title), report.schema_version);
     let _ = writeln!(
         out,
-        "- **Coverage:** {} computed result sheet(s) audited, {} partial imported snapshot(s)",
+        "- **Coverage:** {} up-to-date computed result sheet(s) audited, {} partial-coverage sheet(s)",
         report.audited_result_sheets,
         report.partial_sheets.len()
     );
@@ -68,7 +68,7 @@ pub fn render_audit_report_markdown(report: &ProjectAuditReport, file_label: Opt
     let _ = writeln!(out, "{}\n", report.summary);
 
     if !report.partial_sheets.is_empty() {
-        let _ = writeln!(out, "## Partial Coverage (Imported Snapshots)\n");
+        let _ = writeln!(out, "## Partial Coverage (Uncomputed, Stale, Failed, or Imported Sheets)\n");
         let _ = writeln!(out, "| Sheet | Status | Format | Reason |");
         let _ = writeln!(out, "| :--- | :--- | :--- | :--- |");
         for sheet in &report.partial_sheets {

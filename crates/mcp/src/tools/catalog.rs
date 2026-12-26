@@ -115,7 +115,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("audit_project"),
             title: Some(String::from("Pre-Flight Project Audit")),
             description: String::from(concat!(
-                "Run read-only pre-flight statistical and data-hygiene audit checks (`AUDIT-01`..`AUDIT-15`) across the active project; never mutates project or dirty state. Reuses stored diagnostic checklists, DAG transform ancestry, analysis specs, and cell exclusion records, records uncomputed imported snapshots as `partial` in `partial_sheets`, and returns `{ project_title, schema_version, audited_result_sheets, partial_sheets, findings, warning_count, info_count, rules_checked, summary }`. Docs: https://curvebook.org/manual/v",
+                "Run read-only pre-flight statistical and data-hygiene audit checks across 14 rules (`AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`) on the active project; never mutates project or dirty state. Reuses stored diagnostic checklists, DAG transform ancestry, analysis specs, and cell exclusion records, records uncomputed, stale, failed, or imported sheets as `partial` in `partial_sheets`, and returns `{ project_title, schema_version, audited_result_sheets, partial_sheets, findings, warning_count, info_count, rules_checked, summary }`. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
