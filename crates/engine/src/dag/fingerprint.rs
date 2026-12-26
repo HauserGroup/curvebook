@@ -494,9 +494,10 @@ pub(crate) fn compute_result_input_fingerprint(
         }
     }
 
-    let (traced_norm, origin_raw) = trace_control_normalisation_origin(doc, source_id);
-    hasher.write_bool(traced_norm);
-    match origin_raw {
+    let lineage = trace_control_normalisation_origin(doc, source_id);
+    hasher.write_bool(lineage.any_control_baseline);
+    hasher.write_bool(lineage.removes_control_variation);
+    match lineage.origin_data {
         Some((raw_id, raw_title)) => {
             hasher.write_tag(1);
             hasher.write_str(raw_id.as_str());
@@ -508,14 +509,28 @@ pub(crate) fn compute_result_input_fingerprint(
     Some(hasher.finish())
 }
 
+/// Summary of upstream control-baseline transforms reachable from an analysis source sheet.
+pub(super) struct ControlNormLineage {
+    /// Any upstream control-column baseline/normalization (including row-wise or paired ratios),
+    /// used for the quiet one-sample `ControlNormalisedOneSample` note.
+    pub(super) any_control_baseline: bool,
+    /// Upstream grand-mean / single-summary control baseline (`NormalizeAnchor::ControlColumnMean`
+    /// or `BaselineKind::ColumnsMean`) that collapses the control into a single scalar summary and
+    /// removes control variation from downstream group comparisons (`#2.1`).
+    pub(super) removes_control_variation: bool,
+    /// Originating unnormalized raw [`DataSheet`] `(id, title)` if reachable.
+    pub(super) origin_data: Option<(SheetId, String)>,
+}
+
 /// Trace whether `source_id` passes through an upstream control-normalisation transform and, when
-/// so, return the originating unnormalised raw [`DataSheet`] `(id, title)` if reachable.
-pub(super) fn trace_control_normalisation_origin(doc: &ProjectDocument, source_id: &SheetId) -> (bool, Option<(SheetId, String)>) {
+/// so, return whether it removes control variation and the originating raw [`DataSheet`] `(id, title)`.
+pub(super) fn trace_control_normalisation_origin(doc: &ProjectDocument, source_id: &SheetId) -> ControlNormLineage {
     use curvebook_doc::{AnalysisKind, BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec};
 
     let mut visited: std::collections::HashSet<&SheetId> = std::collections::HashSet::new();
     let mut cursor = Some(source_id);
-    let mut saw_control_norm = false;
+    let mut any_control_baseline = false;
+    let mut removes_control_variation = false;
     let mut origin_data: Option<(SheetId, String)> = None;
     while let Some(sid) = cursor {
         if !visited.insert(sid) {
@@ -533,33 +548,46 @@ pub(super) fn trace_control_normalisation_origin(doc: &ProjectDocument, source_i
                 if matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
                     || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. }) =>
             {
-                saw_control_norm = true;
+                any_control_baseline = true;
+                removes_control_variation = true;
             }
             AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
                 baseline_columns,
                 operation: BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange,
                 baseline_kind,
                 ..
-            }) => {
-                let uses_control_col = match baseline_kind {
-                    None => !baseline_columns.is_empty(),
-                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
-                    Some(
-                        BaselineKind::Constant(_)
-                        | BaselineKind::RowRangeMean { .. }
-                        | BaselineKind::FirstAndLastLinear { .. }
-                        | BaselineKind::OlsLinearWithX { .. },
-                    ) => false,
-                };
-                if uses_control_col {
-                    saw_control_norm = true;
+            }) => match baseline_kind {
+                // Grand-mean baseline collapses the control column to a single summary scalar.
+                Some(BaselineKind::ColumnsMean(cols)) if !cols.is_empty() => {
+                    any_control_baseline = true;
+                    removes_control_variation = true;
                 }
-            }
+                // Row-wise and paired baselines divide each row by its own row's control, so
+                // control variation remains in the resulting ratios/differences.
+                None if !baseline_columns.is_empty() => {
+                    any_control_baseline = true;
+                }
+                Some(BaselineKind::ColumnsRowWise(cols)) if !cols.is_empty() => {
+                    any_control_baseline = true;
+                }
+                Some(BaselineKind::PairedEveryOtherColumn) => {
+                    any_control_baseline = true;
+                }
+                None
+                | Some(
+                    BaselineKind::ColumnsMean(_)
+                    | BaselineKind::ColumnsRowWise(_)
+                    | BaselineKind::Constant(_)
+                    | BaselineKind::RowRangeMean { .. }
+                    | BaselineKind::FirstAndLastLinear { .. }
+                    | BaselineKind::OlsLinearWithX { .. },
+                ) => {}
+            },
             _ => {}
         }
         cursor = up.analysis.source_sheet_id.as_ref();
     }
-    (saw_control_norm, if saw_control_norm { origin_data } else { None })
+    ControlNormLineage { any_control_baseline, removes_control_variation, origin_data: if any_control_baseline { origin_data } else { None } }
 }
 
 /// Append or enrich non-blocking control-normalisation lineage checklist notes on downstream
@@ -573,8 +601,8 @@ pub(super) fn maybe_append_control_normalisation_notes(
 ) {
     use curvebook_doc::{AnalysisKind, ChecklistItem, ChecklistStatus, TwoGroupMethod};
 
-    let (traced, origin_data) = trace_control_normalisation_origin(doc, source_id);
-    if !traced {
+    let lineage = trace_control_normalisation_origin(doc, source_id);
+    if !lineage.any_control_baseline {
         return;
     }
 
@@ -597,13 +625,17 @@ pub(super) fn maybe_append_control_normalisation_notes(
         return;
     }
 
+    if !lineage.removes_control_variation {
+        return;
+    }
+
     let is_group_comparison =
         matches!(&spec.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_) | AnalysisKind::FactorialAnova(_));
     if !is_group_comparison {
         return;
     }
 
-    let raw_ref = match origin_data {
+    let raw_ref = match lineage.origin_data {
         Some((_, raw_title)) if !raw_title.trim().is_empty() => format!("the unnormalized raw source sheet \"{raw_title}\""),
         _ => String::from("the unnormalized raw source sheet"),
     };

@@ -930,3 +930,49 @@ fn per_slice_families_reports_global_fwer_upper_bound_while_two_factor_and_fdr_d
         "FDR PerSliceFamilies must not emit FWER upper bound"
     );
 }
+
+#[test]
+fn welch_anova_effect_size_footnote_gates_ci_claim_on_executed_intervals() {
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+
+    let sheet =
+        col_sheet("ow-welch-ci-note", &[("A", &[10.0, 11.0, 12.0, 10.5]), ("B", &[15.0, 16.0, 14.5, 15.5]), ("C", &[22.0, 21.0, 23.0, 22.5])]);
+    let extract_omission_footnote = |method: MultiplicityMethod, report_ci: bool| -> String {
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::WelchAnova);
+        spec.multiplicity = MultiplicitySpec { method, report_confidence_intervals: report_ci, ..MultiplicitySpec::default() };
+        let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(spec)).unwrap();
+        tab_by_id(&rs, "welch-anova")
+            .footnotes
+            .iter()
+            .find(|f| f.contains("equal-variance noncentral-F"))
+            .cloned()
+            .expect("expected Welch omnibus effect-size omission footnote")
+    };
+
+    // 1. Welch + Games-Howell with report_confidence_intervals: true -> CI claim present.
+    let gh_ci = extract_omission_footnote(MultiplicityMethod::GamesHowell, true);
+    assert!(
+        gh_ci.contains("pairwise Games-Howell mean differences with confidence intervals carry effect-size inference."),
+        "Games-Howell with CIs enabled must note confidence intervals: {gh_ci}"
+    );
+
+    // 2. Welch + Games-Howell with report_confidence_intervals: false -> NO pairwise CI claim.
+    let gh_no_ci = extract_omission_footnote(MultiplicityMethod::GamesHowell, false);
+    assert!(
+        gh_no_ci.contains("pairwise Games-Howell mean differences carry effect-size inference.") && !gh_no_ci.contains("with confidence intervals"),
+        "Games-Howell with report_confidence_intervals=false must not claim CIs: {gh_no_ci}"
+    );
+
+    // 3. Welch + Holm-Bonferroni (omits CIs even when report_confidence_intervals: true) -> NO pairwise CI claim.
+    let holm_note = extract_omission_footnote(MultiplicityMethod::HolmBonferroni, true);
+    assert!(
+        holm_note.contains("pairwise Holm-Welch mean differences carry effect-size inference.") && !holm_note.contains("with confidence intervals"),
+        "Holm-Bonferroni omits CIs and must not claim CIs: {holm_note}"
+    );
+
+    // 4. Welch + Holm-Sidak, BH-FDR, and None -> NO pairwise CI claim.
+    for method in [MultiplicityMethod::HolmSidak, MultiplicityMethod::BenjaminiHochbergFdr, MultiplicityMethod::None] {
+        let note = extract_omission_footnote(method, true);
+        assert!(!note.contains("with confidence intervals"), "{method:?} must not falsely claim pairwise CIs: {note}");
+    }
+}

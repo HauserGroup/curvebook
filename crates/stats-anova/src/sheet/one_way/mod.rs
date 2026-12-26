@@ -493,20 +493,23 @@ fn emit_unequal_var_one_way(ctx: UnequalVarOneWayCtx<'_>, is_lognormal: bool, in
         // one-way output; classical noncentral-F intervals assume equal variances and do not apply
         // under Welch. Name only the pairwise follow-up procedure that actually ran.
         let executed_posthoc = crate::posthoc::executed_one_way_multiplicity_method(anova_spec);
+        let has_pairwise_cis = executed_posthoc != curvebook_doc::MultiplicityMethod::None
+            && executed_posthoc.interval_coverage() != curvebook_doc::IntervalCoverage::Omitted
+            && anova_spec.multiplicity.report_confidence_intervals;
         let contrast_unit = if is_lognormal { "geometric mean ratios" } else { "mean differences" };
+        let ci_suffix = if has_pairwise_cis { " with confidence intervals" } else { "" };
         let pairwise_clause = match executed_posthoc {
             curvebook_doc::MultiplicityMethod::GamesHowell => {
-                format!("pairwise Games-Howell {contrast_unit} with confidence intervals carry effect-size inference.")
+                format!("pairwise Games-Howell {contrast_unit}{ci_suffix} carry effect-size inference.")
             }
             curvebook_doc::MultiplicityMethod::HolmBonferroni | curvebook_doc::MultiplicityMethod::HolmSidak => {
-                format!("pairwise Holm-Welch {contrast_unit} with confidence intervals carry effect-size inference.")
+                format!("pairwise Holm-Welch {contrast_unit}{ci_suffix} carry effect-size inference.")
             }
+            curvebook_doc::MultiplicityMethod::LinearTrend => String::from("the Welch linear-trend contrast carries effect-size inference."),
             curvebook_doc::MultiplicityMethod::None => {
-                format!(
-                    "pairwise unequal-variance {contrast_unit} with confidence intervals carry effect-size inference when follow-up comparisons are enabled."
-                )
+                format!("pairwise unequal-variance {contrast_unit} carry effect-size inference when follow-up comparisons are enabled.")
             }
-            _ => format!("pairwise unequal-variance {contrast_unit} with confidence intervals carry effect-size inference."),
+            _ => format!("pairwise unequal-variance {contrast_unit}{ci_suffix} carry effect-size inference."),
         };
         let es_omission_note = if is_lognormal {
             format!(

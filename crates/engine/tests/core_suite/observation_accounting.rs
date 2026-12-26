@@ -997,8 +997,19 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
         }
     }
     let raw_grp = DataSheet::new("grp-raw-assay", "Raw Grouped Assay", TableArchetype::Grouped(gt)).unwrap();
+    // 4-column paired table for PairedEveryOtherColumn negative check (Ctrl1/Drug1, Ctrl2/Drug2).
+    let raw_paired = col_sheet(
+        "col-raw-paired",
+        "Raw Paired Assay",
+        &[
+            ("CtrlA", &[10.0, 11.2, 9.4, 10.6]),
+            ("DrugA", &[15.0, 17.5, 14.2, 16.4]),
+            ("CtrlB", &[10.2, 9.8, 10.9, 10.1]),
+            ("DrugB", &[21.0, 20.5, 22.8, 21.4]),
+        ],
+    );
 
-    let mut session = session_with("Control Norm DAG", vec![raw_col, raw_grp]);
+    let mut session = session_with("Control Norm DAG", vec![raw_col, raw_grp, raw_paired]);
 
     let norm_col = AnalysisSpec::new(
         "res-norm-col",
@@ -1011,8 +1022,21 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
         }),
     )
     .unwrap();
-    let ratio_grp = AnalysisSpec::new(
-        "res-ratio-grp",
+    // Grand-mean baseline (ColumnsMean) collapses control variation -> MUST emit warning.
+    let ratio_grp_mean = AnalysisSpec::new(
+        "res-ratio-grp-mean",
+        "grp-raw-assay",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::ColumnsMean(vec![0])),
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+    // Row-wise and paired baselines preserve row-level control variation -> MUST NOT emit warning.
+    let ratio_grp_rowwise = AnalysisSpec::new(
+        "res-ratio-grp-rowwise",
         "grp-raw-assay",
         AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
             baseline_columns: vec![0],
@@ -1022,6 +1046,40 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
         }),
     )
     .unwrap();
+    let ratio_col_rowwise = AnalysisSpec::new(
+        "res-ratio-col-rowwise",
+        "col-raw-assay",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::ColumnsRowWise(vec![0])),
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+    let ratio_col_default_rowwise = AnalysisSpec::new(
+        "res-ratio-col-default",
+        "col-raw-assay",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: None,
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+    let ratio_paired = AnalysisSpec::new(
+        "res-ratio-paired",
+        "col-raw-paired",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: Vec::new(),
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::PairedEveryOtherColumn),
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+
     let mut tg_norm = AnalysisSpec::new(
         "res-tg-norm",
         "res-norm-col",
@@ -1032,7 +1090,30 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
     let ow_norm =
         AnalysisSpec::new("res-ow-norm", "res-norm-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)))
             .unwrap();
-    let fac_norm = AnalysisSpec::new("res-fac-norm", "res-ratio-grp", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+    let fac_norm_mean = AnalysisSpec::new("res-fac-norm", "res-ratio-grp-mean", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+    let fac_rowwise =
+        AnalysisSpec::new("res-fac-rowwise", "res-ratio-grp-rowwise", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+    let mut tg_rowwise = AnalysisSpec::new(
+        "res-tg-rowwise",
+        "res-ratio-col-rowwise",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    tg_rowwise.selected_data_sets = vec![0, 1];
+    let mut tg_default_rowwise = AnalysisSpec::new(
+        "res-tg-default-rowwise",
+        "res-ratio-col-default",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    tg_default_rowwise.selected_data_sets = vec![0, 1];
+    let mut tg_paired = AnalysisSpec::new(
+        "res-tg-paired",
+        "res-ratio-paired",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    tg_paired.selected_data_sets = vec![0, 1];
 
     // Negative controls: same tests directly on unnormalised raw sheets.
     let mut tg_raw = AnalysisSpec::new(
@@ -1046,7 +1127,23 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
         AnalysisSpec::new("res-ow-raw", "col-raw-assay", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)))
             .unwrap();
 
-    for spec in [norm_col, ratio_grp, tg_norm, ow_norm, fac_norm, tg_raw, ow_raw] {
+    for spec in [
+        norm_col,
+        ratio_grp_mean,
+        ratio_grp_rowwise,
+        ratio_col_rowwise,
+        ratio_col_default_rowwise,
+        ratio_paired,
+        tg_norm,
+        ow_norm,
+        fac_norm_mean,
+        fac_rowwise,
+        tg_rowwise,
+        tg_default_rowwise,
+        tg_paired,
+        tg_raw,
+        ow_raw,
+    ] {
         ok_cmd(&mut session, "analysis.run", json!({ "spec": spec }));
     }
 
@@ -1080,12 +1177,17 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
         );
     }
 
-    // Negative controls on raw data emit no control-normalization warning.
-    for id in ["res-tg-raw", "res-ow-raw"] {
+    // Negative controls: raw data, ColumnsRowWise (explicit or default None), and PairedEveryOtherColumn
+    // preserve row-level control variation and must NOT emit the control-variation-removed warning.
+    for id in ["res-tg-raw", "res-ow-raw", "res-fac-rowwise", "res-tg-rowwise", "res-tg-default-rowwise", "res-tg-paired"] {
         let sheet = rs(&session, id);
         assert!(
-            sheet.checklist.iter().all(|c| !c.explanation.contains("upstream control normalization")),
-            "{id}: raw analysis must not emit control-normalization warning"
+            sheet
+                .checklist
+                .iter()
+                .all(|c| !c.explanation.contains("upstream control normalization") && c.assumption != "Control-normalized source data"),
+            "{id}: must not emit control-variation-removed warning; checklist={:?}",
+            sheet.checklist
         );
     }
 
