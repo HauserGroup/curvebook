@@ -37,7 +37,9 @@ impl AnalyzeDialogState {
             AnalysisKind::DescriptiveStats(desc) => {
                 desc.aggregation = self.descriptive_aggregation;
                 desc.custom_upper_percentile = self.descriptive_custom_upper_percentile;
-                desc.run_normality_battery = self.descriptive_run_normality_battery;
+                if !desc.normality_only {
+                    desc.run_normality_battery = self.descriptive_run_normality_battery;
+                }
                 desc.visible_metrics = self.descriptive_visible_metrics;
                 desc.significant_digits = self.descriptive_significant_digits;
                 // Never persist `save_as_default = true` onto a newly created analysis spec (`N10-7`).

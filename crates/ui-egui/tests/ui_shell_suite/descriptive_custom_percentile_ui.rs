@@ -328,3 +328,116 @@ fn standalone_normality_lognormality_and_dual_qq_ui_round_trip() {
     driver.run_settled();
     assert_eq!(driver.state().app.document().graph_sheet(&gid).unwrap().spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::LognormalQqPlot));
 }
+
+#[test]
+fn gui_descriptive_default_omits_normality_and_km_defaults_holm_for_three_cohorts() {
+    use curvebook_doc::{Cell, DataSheet, MultiplicityMethod, ResultStatus, SurvivalAnalysisSpec, SurvivalTable, TableArchetype};
+
+    // 1. GUI Descriptive Statistics defaults run_normality_battery = false (no normality tab).
+    let (doc, col_id) = seed_column_doc(
+        "GUI Descriptive Default",
+        "col-def",
+        "Assay",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Ctrl", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Drug", &[2.0, 3.0, 4.0, 5.0, 6.0])],
+    )
+    .unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, &col_id));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
+    driver.click_widget_id("analyze.entry.stats.descriptive").unwrap();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    let rs_desc = driver.state().app.document().result_sheets.last().expect("created descriptive result");
+    assert_eq!(rs_desc.status, ResultStatus::UpToDate);
+    assert!(matches!(&rs_desc.analysis.kind, AnalysisKind::DescriptiveStats(d) if !d.run_normality_battery));
+    assert!(rs_desc.tabs.iter().all(|t| t.id != "normality" && t.id != "normal-qq"));
+
+    // 2. GUI Kaplan-Meier: 3-cohort Survival table defaults to HolmBonferroni; unchecking 1 cohort drops to None.
+    let mut s3 = SurvivalTable::new(3, 9).unwrap();
+    s3.cohorts[0].title = String::from("Ctrl");
+    s3.cohorts[1].title = String::from("Low");
+    s3.cohorts[2].title = String::from("High");
+    for (r, (t, c, ev)) in
+        [(2.0, 0, 1.0), (5.0, 0, 1.0), (8.0, 0, 0.0), (3.0, 1, 1.0), (6.0, 1, 1.0), (9.0, 1, 0.0), (4.0, 2, 1.0), (8.0, 2, 1.0), (12.0, 2, 0.0)]
+            .into_iter()
+            .enumerate()
+    {
+        s3.times[r] = Cell::number(t);
+        s3.cohorts[c].cells[r][0] = Cell::number(ev);
+    }
+    let mut s2 = SurvivalTable::new(2, 6).unwrap();
+    s2.cohorts[0].title = String::from("Ctrl");
+    s2.cohorts[1].title = String::from("Drug");
+    for (r, (t, c, ev)) in [(2.0, 0, 1.0), (5.0, 0, 1.0), (8.0, 0, 0.0), (3.0, 1, 1.0), (7.0, 1, 1.0), (10.0, 1, 0.0)].into_iter().enumerate() {
+        s2.times[r] = Cell::number(t);
+        s2.cohorts[c].cells[r][0] = Cell::number(ev);
+    }
+    let mut surv_doc = curvebook_doc::ProjectDocument::default();
+    let s3_id = SheetId::new("surv-3");
+    let s2_id = SheetId::new("surv-2");
+    surv_doc.add_data_sheet(DataSheet::new(s3_id.clone(), "Surv3", TableArchetype::Survival(s3)).unwrap()).unwrap();
+    surv_doc.add_data_sheet(DataSheet::new(s2_id.clone(), "Surv2", TableArchetype::Survival(s2)).unwrap()).unwrap();
+
+    // 3-cohort KM -> HolmBonferroni by default.
+    let mut surv_app = UiApp::from_session(Session::from_document(surv_doc));
+    surv_app.sync_views();
+    let snap3 = surv_app.document().clone();
+    assert!(surv_app.canvas_dialogs.open_analyze_dialog(&snap3, &s3_id));
+    let tokens2 = Tokens::from_theme_spec(&surv_app.theme, &surv_app.locale);
+    let mut km_driver =
+        make_shell_driver_with_state(ShellTestState::new(surv_app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens2);
+    km_driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    let rs_km3 = km_driver.state().app.document().result_sheets.last().expect("km3 result");
+    assert!(matches!(
+        &rs_km3.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::HolmBonferroni
+    ));
+
+    // 3-cohort KM with 1 cohort unchecked in Analyze dialog -> drops default to None.
+    let snap3b = km_driver.state().app.document().clone();
+    assert!(km_driver.state_mut().app.canvas_dialogs.open_analyze_dialog(&snap3b, &s3_id));
+    km_driver.run_settled();
+    km_driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    km_driver.click_widget_id("analyze.dataset.2").unwrap();
+    km_driver.run_settled();
+    assert_eq!(km_driver.state().app.canvas_dialogs.analyze.km_multiplicity_method, MultiplicityMethod::None);
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    // Duplicate prompt -> Create new
+    if matches!(km_driver.state().app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::DuplicateAnalysisPrompt { .. }) {
+        km_driver.click_widget_id("modal.ok").unwrap();
+        km_driver.run_settled();
+    }
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    let rs_km3_sub = km_driver.state().app.document().result_sheets.last().expect("km3 sub2 result");
+    assert!(matches!(
+        &rs_km3_sub.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::None
+    ));
+
+    // 2-cohort KM -> None by default.
+    let snap2 = km_driver.state().app.document().clone();
+    assert!(km_driver.state_mut().app.canvas_dialogs.open_analyze_dialog(&snap2, &s2_id));
+    km_driver.run_settled();
+    km_driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    let rs_km2 = km_driver.state().app.document().result_sheets.last().expect("km2 result");
+    assert!(matches!(
+        &rs_km2.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::None
+    ));
+}

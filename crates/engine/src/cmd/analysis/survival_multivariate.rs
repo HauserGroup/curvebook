@@ -218,6 +218,16 @@ pub(super) fn persist_mv_km_defaults(mv: &MultipleVariablesTable, selected: &[us
     }
 }
 
+/// Apply the `SP8.4` Holm–Bonferroni pairwise multiplicity default to a newly created
+/// Kaplan–Meier analysis with `>= 3` cohorts when the caller omitted `multiplicity`
+/// (leaving 1- and 2-cohort analyses unadjusted as `MultiplicityMethod::None`).
+pub(super) fn apply_default_km_multiplicity_for_sheet(source_ds: &curvebook_doc::DataSheet, selected_data_sets: &[usize], kind: &mut AnalysisKind) {
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = kind {
+        multiplicity.method =
+            SurvivalAnalysisSpec::default_km_multiplicity_method(source_ds, selected_data_sets, *mv_group_column, mv_group_columns, false);
+    }
+}
+
 pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key: &str, compat: bool) -> bool {
     match kind {
         AnalysisKind::Multivariate(mv) => is_key_allowed_for_multivariate(mv, key, compat),

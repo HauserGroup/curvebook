@@ -116,8 +116,8 @@ pub(super) fn build_analysis_spec(
     combined: &Value,
     domain: AnalysisDomain,
 ) -> Result<AnalysisSpec, EngineError> {
-    let mut spec = if let Some(spec) = try_raw_analysis_spec(doc, parsed, domain)? {
-        spec
+    let (mut spec, apply_km_mult_default) = if let Some(spec) = try_raw_analysis_spec(doc, parsed, domain)? {
+        (spec, false)
     } else {
         let raw_source = parsed.source_sheet_id.as_deref().ok_or_else(|| {
             bad_input("missing required parameter `source_sheet_id`")
@@ -132,6 +132,8 @@ pub(super) fn build_analysis_spec(
             None => next_unique_sheet_id(doc, domain_prefix(domain))?,
         };
 
+        let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
+        let explicit_multiplicity = has_explicit_multiplicity_param(combined);
         let kind = parse_analysis_kind(parsed.kind.as_ref(), combined, &parsed.extra, domain, source_ds, path_policy)?;
         validate_domain_and_compat(&kind, domain, table_kind)?;
 
@@ -152,7 +154,7 @@ pub(super) fn build_analysis_spec(
         let explicit_conf = parsed.confidence_percent.is_some();
         let explicit_alpha = has_explicit_alpha_param(combined) || (!explicit_conf && kind_object_has_multiplicity_threshold(combined));
         sync_multiplicity_and_confidence(&mut spec, explicit_conf, explicit_alpha)?;
-        spec
+        (spec, !kind_is_explicit_object && !explicit_multiplicity)
     };
 
     if let Some(source_ds) = spec.source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
@@ -160,7 +162,7 @@ pub(super) fn build_analysis_spec(
         assign_columns_from_selection(source_ds, &mut spec, NamedColumns::new(combined, None))?;
     }
     let explicit_empty_selection = parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
-    finalize_built_analysis_spec(doc, &mut spec, explicit_empty_selection)?;
+    finalize_built_analysis_spec(doc, &mut spec, explicit_empty_selection, apply_km_mult_default)?;
     Ok(spec)
 }
 
@@ -169,9 +171,21 @@ pub(crate) fn validate_and_resolve_spec_for_sheet(
     spec: &mut AnalysisSpec,
     persist_mv_defaults: Option<bool>,
 ) -> Result<(), EngineError> {
+    validate_and_resolve_spec_for_sheet_with_km_default(source_ds, spec, persist_mv_defaults, false)
+}
+
+pub(super) fn validate_and_resolve_spec_for_sheet_with_km_default(
+    source_ds: &DataSheet,
+    spec: &mut AnalysisSpec,
+    persist_mv_defaults: Option<bool>,
+    apply_km_mult_default: bool,
+) -> Result<(), EngineError> {
     validate_selected_data_sets_for_sheet(source_ds, spec)?;
     if let Some(explicit_empty_selection) = persist_mv_defaults {
         persist_default_mv_columns(source_ds, spec, explicit_empty_selection);
+    }
+    if apply_km_mult_default {
+        survival_multivariate::apply_default_km_multiplicity_for_sheet(source_ds, &spec.selected_data_sets, &mut spec.kind);
     }
     compare_groups::validate_two_group_selected_columns(source_ds, spec)?;
     regression_fit::validate_and_canonicalize_select_roles(source_ds, spec)?;
@@ -186,11 +200,16 @@ pub(super) fn finalize_built_analysis_spec(
     doc: &ProjectDocument,
     spec: &mut AnalysisSpec,
     explicit_empty_selection: bool,
+    apply_km_mult_default: bool,
 ) -> Result<(), EngineError> {
     validate_confidence_percent(spec.confidence_level.percent())?;
     let spec_src = spec.source_sheet_id.as_ref().ok_or_else(|| bad_input("`source_sheet_id` is required when creating a computed analysis"))?;
     let source_ds = require_analyzable_data_sheet(doc, spec_src)?;
-    validate_and_resolve_spec_for_sheet(source_ds, spec, Some(explicit_empty_selection))
+    validate_and_resolve_spec_for_sheet_with_km_default(source_ds, spec, Some(explicit_empty_selection), apply_km_mult_default)
+}
+
+pub(super) fn has_explicit_multiplicity_param(val: &Value) -> bool {
+    val.get("multiplicity").is_some_and(|v| !v.is_null())
 }
 
 pub(super) fn has_explicit_alpha_param(val: &Value) -> bool {

@@ -298,9 +298,19 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                     mv_group_columns.len().max(usize::from(mv_group_column.is_some()))
                 )));
             }
+            let has_explicit_multiplicity =
+                multiplicity.method != MultiplicityMethod::None || multiplicity.selected_pairs.is_some() || multiplicity.control_column.is_some();
             if res.is_computed_readable() && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
-                runs.push(plain(" Fewer than three active cohorts were analyzed, so pairwise log-rank post-hoc comparisons were not computed."));
-            } else {
+                if has_explicit_multiplicity {
+                    runs.push(plain(" Fewer than three active cohorts were analyzed, so pairwise log-rank post-hoc comparisons were not computed."));
+                }
+            } else if res.is_computed_readable()
+                || has_explicit_multiplicity
+                || source_ds.is_none_or(|ds| {
+                    SurvivalAnalysisSpec::km_effective_cohort_count(ds, &res.analysis.selected_data_sets, *mv_group_column, mv_group_columns, false)
+                        >= 3
+                })
+            {
                 runs.extend(describe_survival_pairwise_runs(multiplicity, source_ds, res.analysis.level_numbering.first()));
             }
             para(runs)

@@ -220,6 +220,10 @@ pub struct DescriptiveSpec {
     /// Optional upper percentile `p_hi` in `[50.0, 100.0)` (percentage scale, e.g. `Some(90.0)` for the 10th and 90th Hyndman–Fan Type-6 percentiles matching standard quartiles); `None` reports standard quartiles/extrema only.
     pub custom_upper_percentile: Option<f64>,
     /// When `true`, runs Shapiro–Wilk (`3 <= n <= 5000`; Royston 1995), D'Agostino–Pearson omnibus `K^2` (`n >= 8`), Anderson–Darling `A^2*`, and Lilliefors KS normality & lognormality tests.
+    ///
+    /// Defaults to `false` for new Descriptive Statistics analyses (`SP3.4`, `SP10`); legacy
+    /// `.curvebook` files omitting this field still deserialize as `true` (`SP4.3`).
+    #[serde(default = "default_true")]
     pub run_normality_battery: bool,
     /// Optional null location `mu_0` in data units triggering one-sample Student *t* and Wilcoxon signed-rank tests alongside descriptive moments; `None` omits one-sample hypothesis tests.
     pub hypothetical_value: Option<f64>,
@@ -258,7 +262,7 @@ impl Default for DescriptiveSpec {
         Self {
             aggregation: SubcolumnAggregation::RowMeans,
             custom_upper_percentile: None,
-            run_normality_battery: true,
+            run_normality_battery: false,
             hypothetical_value: None,
             normality_only: false,
             emit_qq_tabs: false,

@@ -246,6 +246,8 @@ pub struct AnalyzeDialogState {
     pub km_trend_test: bool,
     #[serde(default)]
     pub km_multiplicity_method: MultiplicityMethod,
+    #[serde(skip)]
+    pub km_multiplicity_explicit: bool,
     #[serde(default)]
     pub custom_dsl: Option<String>,
     #[serde(default)]
@@ -272,7 +274,7 @@ pub struct AnalyzeDialogState {
     pub descriptive_aggregation: SubcolumnAggregation,
     #[serde(default)]
     pub descriptive_custom_upper_percentile: Option<f64>,
-    #[serde(default = "default_true_flag")]
+    #[serde(default)]
     pub descriptive_run_normality_battery: bool,
     #[serde(default)]
     pub descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility,
@@ -412,6 +414,7 @@ impl Default for AnalyzeDialogState {
             km_gehan_breslow_wilcoxon: false,
             km_trend_test: false,
             km_multiplicity_method: MultiplicityMethod::None,
+            km_multiplicity_explicit: false,
             custom_dsl: None,
             fit_method: FitMethod::LeastSquares,
             fit_weighting: WeightingScheme::None,
@@ -425,7 +428,7 @@ impl Default for AnalyzeDialogState {
             sample_proportional: true,
             descriptive_aggregation: SubcolumnAggregation::RowMeans,
             descriptive_custom_upper_percentile: None,
-            descriptive_run_normality_battery: true,
+            descriptive_run_normality_battery: false,
             descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility::default(),
             descriptive_significant_digits: None,
             descriptive_save_as_default: false,

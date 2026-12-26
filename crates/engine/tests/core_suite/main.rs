@@ -30,6 +30,7 @@ mod metamorphic_coherence;
 mod methods_report;
 mod methods_report_session;
 mod monte_carlo_user_equations_and_diagnostics;
+mod normality_and_survival_defaults;
 mod observation_accounting;
 mod parity_wave3_workflows;
 mod path_policy_regression;

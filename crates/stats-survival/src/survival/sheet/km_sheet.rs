@@ -611,6 +611,15 @@ fn median_ci_cell(km: &KaplanMeierCohortResult) -> ResultCell {
     }
 }
 
+/// Populate the two-cohort `Hazard ratio` tab with Mantel–Haenszel leading alongside median
+/// survival + CI (`SP1.7`) and Pike O/E log-rank and Peto one-step labelled as secondary
+/// approximations, while preserving all three canonical scalar keys.
+///
+/// References:
+/// - Mantel, N., & Haenszel, W. (1959). *JNCI*, 22(4), 719–748.
+/// - Pike, M. C. (1972). Contribution to discussion of Peto & Peto (1972). *JRSS-A*, 135(2), 201–203.
+/// - Peto, R., & Peto, J. (1972). *JRSS-A*, 135(2), 185–207. `doi:10.2307/2344317`.
+/// - Royston, P., & Parmar, M. K. B. (2013). *BMC Medical Research Methodology*, 13, 152.
 fn push_two_cohort_hr_rows(
     out: &mut ResultSheet,
     hr_tab: &mut TabBuilder,
@@ -633,10 +642,6 @@ fn push_two_cohort_hr_rows(
     let med_b = opt_num_cell(km_b.median_survival);
     let med_b_ci = median_ci_cell(km_b);
     hr_tab.push_row(
-        prefix_label("Log-rank"),
-        [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci), med_a.clone(), med_a_ci.clone(), med_b.clone(), med_b_ci.clone()],
-    );
-    hr_tab.push_row(
         prefix_label("Mantel-Haenszel"),
         [
             opt_num_cell(hr.mantel_haenszel_hr_opt()),
@@ -648,9 +653,32 @@ fn push_two_cohort_hr_rows(
         ],
     );
     hr_tab.push_row(
-        prefix_label("Peto one-step"),
+        prefix_label("Log-rank (O/E approximation)"),
+        [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci), med_a.clone(), med_a_ci.clone(), med_b.clone(), med_b_ci.clone()],
+    );
+    hr_tab.push_row(
+        prefix_label("Peto one-step (approximation)"),
         [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci), med_a, med_a_ci, med_b, med_b_ci],
     );
+    if let (Some(mh), Some(lr)) = (hr.mantel_haenszel_hr_opt(), hr.log_rank_hr_opt())
+        && mh.is_finite()
+        && mh > 0.0
+        && lr.is_finite()
+        && lr > 0.0
+    {
+        let ratio = if mh >= lr { mh / lr } else { lr / mh };
+        if ratio > 1.5 {
+            let ratio_txt = if ratio.is_finite() { format!("{ratio:.2}x") } else { String::from("> 1e308x") };
+            let msg = "Mantel-Haenszel and Pike observed/expected (O/E) log-rank hazard ratios differ by more than 1.5-fold. The Pike O/E approximation (Pike 1972) attenuates toward 1 for large hazard ratios or non-proportional hazards, whereas Mantel-Haenszel (Mantel & Haenszel 1959) weights event-time strata directly. Pair with Cox proportional hazards regression or an absolute time-scale summary such as median survival or RMST difference (Royston & Parmar 2013).";
+            out.checklist.push(checklist_item(
+                prefix_label("Hazard ratio estimator divergence"),
+                ChecklistStatus::Info,
+                Some(format!("Mantel-Haenszel HR = {mh:.3}, Log-rank O/E HR = {lr:.3} (ratio = {ratio_txt})")),
+                msg,
+            ));
+            hr_tab.push_footnote(prefix_label(msg));
+        }
+    }
 }
 
 pub(super) fn append_km_endpoint_comparisons(
@@ -853,7 +881,7 @@ pub(super) fn append_km_endpoint_comparisons(
     }
     if hr_rows > 0 {
         hr_tab.push_footnote(
-            "Median survival and Brookmeyer-Crowley confidence intervals for each cohort are paired beside the hazard ratio as an absolute time-scale summary (Royston & Parmar 2013).",
+            "Mantel-Haenszel (Mantel & Haenszel 1959) leads as the primary two-cohort hazard ratio alongside median survival and Brookmeyer-Crowley confidence intervals (Royston & Parmar 2013); Log-rank O/E (Pike 1972) and Peto one-step (Peto & Peto 1972) are secondary approximations.",
         );
         out.tabs.push(hr_tab.build());
     }

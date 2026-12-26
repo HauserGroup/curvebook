@@ -45,8 +45,9 @@ use spec_build::{
 };
 use spec_build::{
     apply_kind_patch_and_overrides, apply_metadata_updates, build_analysis_spec, extract_clean_patch_map, has_explicit_alpha_param,
-    kind_multiplicity_threshold, kind_object_has_multiplicity_threshold, reject_extra_keys_without_creation, resolve_kind_shorthand,
-    sync_multiplicity_and_confidence, validate_confidence_percent, validate_map_keys_for_kind,
+    has_explicit_multiplicity_param, kind_multiplicity_threshold, kind_object_has_multiplicity_threshold, reject_extra_keys_without_creation,
+    resolve_kind_shorthand, sync_multiplicity_and_confidence, validate_and_resolve_spec_for_sheet_with_km_default, validate_confidence_percent,
+    validate_map_keys_for_kind,
 };
 #[cfg(test)]
 use spec_build::{domain_prefix, validate_domain_and_compat};
@@ -849,7 +850,16 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         )
         .with_remediation("Choose an analysis kind compatible with the source table archetype."));
     }
-    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, (kind_replaced || explicit_sel).then_some(explicit_empty_selection))?;
+    let apply_km_mult_default = kind_replaced
+        && !kind_is_explicit_object
+        && !has_explicit_multiplicity_param(&combined)
+        && !cleaned_patch_val.as_ref().is_some_and(has_explicit_multiplicity_param);
+    validate_and_resolve_spec_for_sheet_with_km_default(
+        source_ds_initial,
+        &mut updated,
+        (kind_replaced || explicit_sel).then_some(explicit_empty_selection),
+        apply_km_mult_default,
+    )?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;

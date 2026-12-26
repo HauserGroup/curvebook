@@ -964,3 +964,74 @@ fn ratio_paired_row_tests_are_never_explained_as_welch_tests() {
     assert!(!explains_welch(MultipleRowTestsSpec { paired: true, ..base.clone() }));
     assert!(!explains_welch(MultipleRowTestsSpec { lognormal_mode: LognormalRowTestMode::RatioPaired, ..base }));
 }
+
+#[test]
+fn descriptive_spec_default_disables_normality_battery_while_legacy_json_deserializes_true() {
+    use curvebook_doc::DescriptiveSpec;
+
+    let def = DescriptiveSpec::default();
+    assert!(!def.run_normality_battery, "new DescriptiveSpec default must have run_normality_battery = false");
+    assert!(!def.normality_only);
+    assert!(!def.emit_qq_tabs);
+
+    // Explicit false must serialize and round-trip back as false.
+    let ser = serde_json::to_value(&def).expect("serialize DescriptiveSpec::default()");
+    assert_eq!(ser.get("run_normality_battery"), Some(&serde_json::Value::Bool(false)));
+    let roundtrip: DescriptiveSpec = serde_json::from_value(ser).expect("deserialize serialized default");
+    assert!(!roundtrip.run_normality_battery);
+
+    // Legacy JSON omitting `run_normality_battery` must deserialize as `true` (SP4.3).
+    let legacy_empty: DescriptiveSpec = serde_json::from_str("{}").expect("legacy empty DescriptiveSpec JSON");
+    assert!(legacy_empty.run_normality_battery, "legacy JSON omitting run_normality_battery must default to true");
+    let legacy_partial: DescriptiveSpec =
+        serde_json::from_str(r#"{"aggregation":"PooledGrandSample","custom_upper_percentile":90.0}"#).expect("legacy partial DescriptiveSpec JSON");
+    assert!(legacy_partial.run_normality_battery);
+    assert_eq!(legacy_partial.custom_upper_percentile, Some(90.0));
+}
+
+#[test]
+fn survival_km_default_multiplicity_switches_to_holm_at_three_cohorts() {
+    use curvebook_doc::{
+        Cell, DataSheet, MultipleVariablesTable, MultiplicityMethod, SurvivalAnalysisSpec, SurvivalTable, TableArchetype, VariableRole,
+    };
+
+    // 1. SurvivalTable with 3 populated cohorts -> HolmBonferroni; subset of 2 -> None; blank 3rd cohort -> None.
+    let mut surv3 = SurvivalTable::new(3, 4).expect("surv3");
+    for r in 0..4 {
+        surv3.times[r] = Cell::number((r + 1) as f64 * 2.0);
+        surv3.cohorts[0].cells[r][0] = Cell::number(1.0);
+        surv3.cohorts[1].cells[r][0] = Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 });
+        surv3.cohorts[2].cells[r][0] = Cell::number(if r < 2 { 1.0 } else { 0.0 });
+    }
+    let ds3 = DataSheet::new("surv-3", "Surv3", TableArchetype::Survival(surv3.clone())).expect("ds3");
+    assert_eq!(SurvivalAnalysisSpec::km_effective_cohort_count(&ds3, &[], None, &[], false), 3);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds3, &[], None, &[], false), MultiplicityMethod::HolmBonferroni);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds3, &[0, 1], None, &[], false), MultiplicityMethod::None);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds3, &[0], None, &[], false), MultiplicityMethod::None);
+
+    // Excluding every cell in cohort 2 reduces active cohorts to 2 -> None.
+    let mut surv3_blank = surv3;
+    for r in 0..4 {
+        surv3_blank.cohorts[2].cells[r][0] = Cell::empty();
+    }
+    let ds3_blank = DataSheet::new("surv-3-blank", "Surv3Blank", TableArchetype::Survival(surv3_blank)).expect("ds3_blank");
+    assert_eq!(SurvivalAnalysisSpec::km_effective_cohort_count(&ds3_blank, &[], None, &[], false), 2);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds3_blank, &[], None, &[], false), MultiplicityMethod::None);
+
+    // 2. MultipleVariables table: 2-level group -> None; 3-level group -> HolmBonferroni; ungrouped -> None.
+    let mut mv = MultipleVariablesTable::new(4, 6).expect("mv");
+    mv.variables[2].lock_role(VariableRole::Categorical);
+    mv.variables[3].lock_role(VariableRole::Categorical);
+    let grp2 = ["A", "A", "A", "B", "B", "B"];
+    let grp3 = ["Ctrl", "Ctrl", "Low", "Low", "High", "High"];
+    for r in 0..6 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv.variables[1].cells[r] = Cell::number(1.0);
+        mv.variables[2].cells[r] = Cell::text(grp2[r]);
+        mv.variables[3].cells[r] = Cell::text(grp3[r]);
+    }
+    let ds_mv = DataSheet::new("mv-surv", "MV Surv", TableArchetype::MultipleVariables(mv)).expect("ds_mv");
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds_mv, &[], Some(2), &[], false), MultiplicityMethod::None);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds_mv, &[], Some(3), &[], false), MultiplicityMethod::HolmBonferroni);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds_mv, &[], None, &[], false), MultiplicityMethod::None);
+}

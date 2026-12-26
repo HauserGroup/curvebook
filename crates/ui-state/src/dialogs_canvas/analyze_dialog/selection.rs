@@ -7,6 +7,7 @@ use curvebook_tools::ToolCommandIntent;
 
 use super::super::analysis_catalog::{
     ANALYSIS_CATALOG, AnalysisCatalogItem, catalog_item_by_id, curated_entry_ids_for_table_kind, default_analysis_kind_for_id,
+    default_km_multiplicity_for_sheet,
 };
 use super::super::edit_params::toggle_sorted_col;
 use super::candidates::{collect_result_tab_candidates, collect_variable_candidates};
@@ -81,8 +82,20 @@ impl AnalyzeDialogState {
         self.dose_response_x_scale =
             if curvebook_fit::is_log_x_equation_id(&self.equation_id) { DoseResponseXScale::LogTransformed } else { DoseResponseXScale::Raw };
         self.dose_response_x_scale_explicit = false;
+        self.km_multiplicity_explicit = false;
+        self.sync_km_default_multiplicity(sheet);
         self.selected_entry_id =
             self.curated_entries().first().copied().or_else(|| self.compatible_entries().first().copied()).map(|item| item.id.to_owned());
+    }
+
+    /// Recompute the default Kaplan–Meier pairwise multiplicity method (`HolmBonferroni` for
+    /// `>= 3` cohorts, `None` for 1–2 cohorts; `SP8.4`) from `sheet` and the current selection,
+    /// unless the user explicitly overrode `km_multiplicity_method`.
+    pub fn sync_km_default_multiplicity(&mut self, sheet: &DataSheet) {
+        if !self.km_multiplicity_explicit {
+            self.km_multiplicity_method =
+                default_km_multiplicity_for_sheet(sheet, &self.selected_data_sets, self.mv_group_column, &self.mv_group_columns);
+        }
     }
 
     /// Populate defaults and column candidates from a non-analyzable [`ResultTab`] for chained GUI `Analyze` (`docs/gui-workflows.md` §3.3).

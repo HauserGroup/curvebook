@@ -46,7 +46,14 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         AnalyzePickerIntent::SetMvRoleFilter { filter } => {
             app.canvas_dialogs.analyze.role_filter = filter;
         }
-        AnalyzePickerIntent::ToggleMvVar { col } => app.canvas_dialogs.analyze.toggle_variable(col),
+        AnalyzePickerIntent::ToggleMvVar { col } => {
+            app.canvas_dialogs.analyze.toggle_variable(col);
+            if let Some(src_id) = app.canvas_dialogs.analyze.source_sheet_id.clone()
+                && let Some(ds) = app.session.document().resolve_source_data_sheet(&src_id).cloned()
+            {
+                app.canvas_dialogs.analyze.sync_km_default_multiplicity(&ds);
+            }
+        }
         AnalyzePickerIntent::SetOutlierMethod { method } => app.canvas_dialogs.analyze.outlier_method = method,
         AnalyzePickerIntent::StepOutlierParam { delta } => {
             let an = &mut app.canvas_dialogs.analyze;
