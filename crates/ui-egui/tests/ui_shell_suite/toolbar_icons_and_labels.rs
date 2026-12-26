@@ -707,6 +707,17 @@ fn toolbar_distinct_icons_freeze_reason_cluster_scoping_and_hc_disabled_alpha() 
     let clust_btn =
         clust_drv.frame_meta().find_by_widget_id("toolbar.append_cluster").ok_or("clustering ResultSheet must expose toolbar.append_cluster")?;
     assert!(clust_btn.enabled, "toolbar.append_cluster must be enabled on clustering ResultSheet");
+    for wid in ["toolbar.table_from_tab", "toolbar.decimal_format"] {
+        let r_non = res_drv.frame_meta().find_by_widget_id(wid).ok_or("missing non-clustering Change btn")?.clipped_rect;
+        let r_clu = clust_drv.frame_meta().find_by_widget_id(wid).ok_or("missing clustering Change btn")?.clipped_rect;
+        assert!(
+            near_pt(r_non.left(), r_clu.left())
+                && near_pt(r_non.top(), r_clu.top())
+                && near_pt(r_non.right(), r_clu.right())
+                && near_pt(r_non.bottom(), r_clu.bottom()),
+            "DP2.2: `{wid}` must keep identical coordinates across non-clustering ({r_non:?}) and clustering ({r_clu:?}) ResultSheets"
+        );
+    }
 
     // 4. HighContrast disabled icon distinction matches V8.2 (65% vs 100%, clear luminance separation on black).
     let hc_tokens = Tokens::for_mode(UiThemeMode::HighContrast);

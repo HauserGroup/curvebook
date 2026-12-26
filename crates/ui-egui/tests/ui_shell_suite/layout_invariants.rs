@@ -319,11 +319,20 @@ fn toolbar_interpret_preserves_active_result_tab_and_narrow_strip_scrolls_active
     driver.run_settled();
     assert_eq!(driver.state().app.canvas_dialogs.result_view.active_tab_index, target_idx);
 
-    // Active tab must auto-scroll into view when viewport narrows to 1280x800 and 640x420.
+    // Active tab must auto-scroll into view when viewport narrows to 1280x800 and 640x420,
+    // and settle without continuous repaint retries (V9.4).
     let active_tab_wid = format!("result.tab.{target_tab_id}");
     for &(w, h) in &[(1280.0_f64, 800.0_f64), (640.0, 420.0)] {
         driver.set_viewport(ViewportMetrics::new(w, h, 1.0));
         driver.run_settled();
+        assert_eq!(
+            driver.state().views.results_view.tab_strip_scroll_retries,
+            0,
+            "{w}x{h}: Result tab strip must converge without lingering repaint retries (V9.4)"
+        );
+        // Run additional idle frames to confirm the active tab remains rendered and retries stay 0.
+        driver.run_settled();
+        assert_eq!(driver.state().views.results_view.tab_strip_scroll_retries, 0);
         let tab_entry = driver
             .frame_meta()
             .find_by_widget_id(&active_tab_wid)

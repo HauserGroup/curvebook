@@ -773,7 +773,9 @@ fn build_info_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     vec![sheet_group(ctx), change_group]
 }
 
-/// Results middle groups: `Sheet` (`3×2`), `Analysis` (`3×2`), `Interpret` (`1×2`), `Change` (`2×2`).
+/// Results middle groups: `Sheet` (`3×2`), `Analysis` (`3×2`), `Interpret` (`1×2`), `Change` (`1×2`),
+/// plus a trailing `Data` (`1×2`) group on clustering results so `Change` keeps pixel-identical
+/// coordinates across every Result sheet (`DP2.2`).
 fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let b = &ctx.b;
     let app = ctx.app;
@@ -818,7 +820,15 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         .as_ref()
         .and_then(|id| doc.result_sheet(id))
         .is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. })));
-    let change_rows = if is_clustering {
+    let change_group = CaptionedGroupDef::grid(
+        CaptionedGroupId::Change,
+        "toolbar.group.change",
+        tr(locale, "menu.change").to_owned(),
+        IconId::Table,
+        [vec![tab_btn], vec![decimal_btn]],
+    );
+    let mut groups = vec![sheet_group(ctx), analysis_group(ctx, false), interpret_group, change_group];
+    if is_clustering {
         let append_cluster = BandItemSpec::flat(make_ui_action(
             app,
             Tier2ActionInput::new(
@@ -831,13 +841,15 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
             .disabled_reason((!ctx.modal_enabled).then_some("modal dialog is active")),
         ));
         let find_btn = b.ui_act("toolbar.sheet_find", IconId::MagnifyingGlass, tr(locale, "menu.edit.find"), "ui.sheet.find", true, false);
-        [vec![tab_btn, decimal_btn], vec![find_btn, append_cluster]]
-    } else {
-        [vec![tab_btn], vec![decimal_btn]]
-    };
-    let change_group =
-        CaptionedGroupDef::grid(CaptionedGroupId::Change, "toolbar.group.change", tr(locale, "menu.change").to_owned(), IconId::Table, change_rows);
-    vec![sheet_group(ctx), analysis_group(ctx, false), interpret_group, change_group]
+        groups.push(CaptionedGroupDef::grid(
+            CaptionedGroupId::Data,
+            "toolbar.group.data",
+            tr(locale, "menu.data").to_owned(),
+            IconId::CirclesThreePlus,
+            [vec![append_cluster], vec![find_btn]],
+        ));
+    }
+    groups
 }
 
 /// Graph middle groups: `Sheet` (`3×2`), `Analysis` (`1×2`), `Change` (`3×2`), `Draw` (`1×2`), `Insert` (`2×2`), `Text` (`3×2`).

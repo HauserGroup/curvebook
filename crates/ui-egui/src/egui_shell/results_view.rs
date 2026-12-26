@@ -184,6 +184,7 @@ fn render_results_tab_strip(
 
     let tab_h = hdr_rect.height();
     let mut overflow_tabs: Vec<(usize, String, String)> = Vec::new();
+    let mut active_tab_rendered = false;
     let mut scroll_offset_x = 0.0_f32;
     let mut scroll_content_w = all_sum;
     let mut scroll_viewport_w = scroll_strip_rect.width();
@@ -192,10 +193,13 @@ fn render_results_tab_strip(
     let active_x: f32 = natural_widths.iter().take(*active_idx).sum::<f32>() + gap * (*active_idx as f32);
     let active_w = natural_widths.get(*active_idx).copied().unwrap_or(0.0);
     let active_right = active_x + active_w;
-    let needs_auto_scroll =
+    let target_changed =
         state.last_scrolled_tab.as_ref().is_none_or(|(sid, tidx, prev_w)| sid != &rs.id || *tidx != *active_idx || prev_w.abs_diff(view_w_q) > 1);
+    if target_changed {
+        state.tab_strip_scroll_retries = 0;
+    }
+    let needs_auto_scroll = target_changed || (1..=2).contains(&state.tab_strip_scroll_retries);
     let desired_scroll_x = if needs_auto_scroll {
-        state.last_scrolled_tab = Some((rs.id.clone(), *active_idx, view_w_q));
         let cur_x = state.tab_strip_scroll_x;
         let max_scroll = (all_sum - view_w).max(0.0);
         if active_x < cur_x || active_w >= view_w {
@@ -211,9 +215,14 @@ fn render_results_tab_strip(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_strip_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(scroll_strip_rect.intersect(hdr_rect));
+        // Disable kinetic rubber-banding on the single-row tab strip so programmatic
+        // horizontal_scroll_offset updates on viewport resize are not pulled back by
+        // the previous frame's max_offset bounds.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let mut scroll_area = egui::ScrollArea::horizontal()
             .id_salt(("egui_shell.results.tab_strip", rs.id.as_str()))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .animated(false)
             .auto_shrink([false, true]);
         if let Some(target_x) = desired_scroll_x {
             scroll_area = scroll_area.horizontal_scroll_offset(target_x);
@@ -228,7 +237,12 @@ fn render_results_tab_strip(
                     let w = natural_widths[idx];
                     let tab_right = x_cursor + w;
                     let fully_in_viewport = x_cursor >= viewport.min.x - 1.0 && tab_right <= viewport.max.x + 1.0;
-                    if fully_in_viewport || (!painted_any && x_cursor >= viewport.min.x - 1.0 && x_cursor < viewport.max.x - 1.0) {
+                    // Allow minor ScrollArea right-edge clamping (~2-4 pt) or left-aligned narrow tabs
+                    // to keep the selected tab rendered instead of dropping it into overflow.
+                    let selected_edge_fit =
+                        selected && x_cursor >= viewport.min.x - 1.0 && (tab_right <= viewport.max.x + 8.0 || x_cursor <= viewport.min.x + 4.0);
+                    let first_tab_fallback = !painted_any && x_cursor >= viewport.min.x - 1.0 && x_cursor < viewport.max.x - 1.0;
+                    if fully_in_viewport || selected_edge_fit || first_tab_fallback {
                         let render_w = if fully_in_viewport { w } else { (viewport.max.x - x_cursor).max(min_tab_w).min(w) };
                         let wid = format!("result.tab.{}", tab.id);
                         let (_, clicked) = underline_tab_button(
@@ -253,6 +267,9 @@ fn render_results_tab_strip(
                             *active_idx = idx;
                             select_result_tab_for_sheet(state, &rs.id, idx, is_primary_sheet, rcx.intents);
                         }
+                        if selected {
+                            active_tab_rendered = true;
+                        }
                         painted_any = true;
                     } else {
                         ui.allocate_space(vec2(w, tab_h));
@@ -267,12 +284,21 @@ fn render_results_tab_strip(
         scroll_viewport_w = scroll_out.inner_rect.width();
     });
     state.tab_strip_scroll_x = scroll_offset_x;
-    if let Some(target_x) = desired_scroll_x
-        && (scroll_offset_x - target_x).abs() > 1.0
-        && scroll_content_w > scroll_viewport_w + 1.0
-    {
-        state.last_scrolled_tab = None;
-        ui.ctx().request_repaint();
+    state.last_scrolled_tab = Some((rs.id.clone(), *active_idx, view_w_q));
+    if needs_auto_scroll {
+        // Verify both that the active tab rendered this frame and that ScrollArea's persisted
+        // post-step offset keeps it in view (on the first frame of a viewport resize, ScrollArea
+        // clamps against the prior frame's max_offset and needs one follow-up frame once updated).
+        let active_in_final_offset =
+            active_x >= scroll_offset_x - 1.0 && (active_right <= scroll_offset_x + scroll_viewport_w + 8.0 || active_x <= scroll_offset_x + 4.0);
+        if active_tab_rendered && active_in_final_offset {
+            state.tab_strip_scroll_retries = 0;
+        } else if state.tab_strip_scroll_retries < 2 {
+            state.tab_strip_scroll_retries = state.tab_strip_scroll_retries.saturating_add(1);
+            ui.ctx().request_repaint();
+        } else {
+            state.tab_strip_scroll_retries = 3;
+        }
     }
 
     if needs_overflow {
