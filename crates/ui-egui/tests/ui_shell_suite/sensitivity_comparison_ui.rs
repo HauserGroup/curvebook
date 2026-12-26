@@ -66,6 +66,16 @@ fn sensitivity_check_one_click_button_opens_modal_passes_accesskit_and_never_mut
     assert!(btn.enabled, "Sensitivity Check button must be enabled");
     assert_eq!(btn.command_id.as_deref(), Some("ui.result.sensitivityCompare"));
 
+    if let Ok(shot_path) = std::env::var("CB_CAPTURE_SENSITIVITY_HEADER_SHOT")
+        && !shot_path.trim().is_empty()
+    {
+        let (png, _, _) = driver
+            .state_mut()
+            .app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1280, height_px: 860, dpi: 96 }, ScreenshotRegionTarget::FullWindow)?;
+        std::fs::write(shot_path, png)?;
+    }
+
     // 2. Click the button directly via rendered mouse interaction.
     driver.click_widget_id("result.sensitivity_check")?;
     driver.run_settled();
@@ -100,7 +110,7 @@ fn sensitivity_check_one_click_button_opens_modal_passes_accesskit_and_never_mut
     // Ensure ui_inspect exposes the modal widgets with clean roles and zero missing labels.
     assert!(snap.find_widget("dialog.sensitivity.branch.include_excluded.estimand").is_some());
     assert!(snap.find_widget("dialog.sensitivity.branch.rank_mann_whitney.estimand").is_some());
-    assert!(snap.find_widget("modal.close").is_some());
+    assert!(snap.find_widget("modal.close").is_some(), "missing modal.close in snap.dialog: {:?}", snap.dialog);
 
     // Optional full-window PNG screenshot dump when `CB_CAPTURE_SENSITIVITY_SHOT` is set.
     if let Ok(shot_path) = std::env::var("CB_CAPTURE_SENSITIVITY_SHOT")
@@ -150,5 +160,98 @@ fn sensitivity_check_nonlinear_curve_fit_opens_weighting_and_robust_branches() -
     assert!(driver.frame_meta().find_by_widget_id("dialog.sensitivity.branch.fit_irls_1_over_y2.estimand").is_some());
     assert!(driver.frame_meta().find_by_widget_id("dialog.sensitivity.branch.fit_robust_cauchy.estimand").is_some());
     assert_accesskit_clean(&driver.state().app, 1280.0, 820.0)?;
+    Ok(())
+}
+
+#[test]
+fn sensitivity_check_partial_failure_lognormal_humanizes_error_and_passes_accesskit() -> BoxRes {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6)?;
+    col.data_sets[0].title = String::from("Control");
+    col.data_sets[1].title = String::from("Treated");
+    let ctrl = [12.0, 14.5, 11.2, 13.8, 12.6, 0.0];
+    let trt = [24.0, 27.5, 22.8, 25.1, 26.4, 23.9];
+    for (r, &v) in ctrl.iter().enumerate() {
+        col.data_sets[0].cells[r][0] = if r == 5 { Cell::excluded_number(v) } else { Cell::number(v) };
+    }
+    for (r, &v) in trt.iter().enumerate() {
+        col.data_sets[1].cells[r][0] = Cell::number(v);
+    }
+    let mut doc = ProjectDocument::new("Lognormal Partial Failure")?;
+    doc.add_data_sheet(DataSheet::new("ds-logn", "Positive Concentrations", TableArchetype::Column(col))?)?;
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let tg = TwoGroupSpec { method: TwoGroupMethod::LognormalUnpairedT, ..Default::default() };
+    let spec = AnalysisSpec::new("res-logn", "ds-logn", AnalysisKind::TwoGroupComparison(tg))?;
+    app.execute_command("analysis.run", json!({ "spec": spec }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-logn" }))?;
+
+    let mut driver = ShellFixture::driver_at(app, 1280.0, 860.0);
+    driver.run_settled();
+    driver.click_widget_id("result.sensitivity_check")?;
+    driver.run_settled();
+
+    let fail_badge = driver
+        .frame_meta()
+        .find_by_widget_id("dialog.sensitivity.branch.include_excluded.failed")
+        .ok_or("expected failed badge for include_excluded branch on zero value")?;
+    assert_eq!(fail_badge.label, "Branch failed", "failure badge must not expose raw error code like `(bad_input)`");
+    let reason = fail_badge.value.as_ref().and_then(|v| v.get("reason")).and_then(|v| v.as_str()).unwrap_or("");
+    assert!(!reason.contains('`'), "failure prose must not contain markdown backticks: {reason}");
+    assert!(!reason.contains("lognormal_x"), "failure prose must not expose internal parameter names: {reason}");
+    assert!(reason.to_ascii_lowercase().contains("strictly positive"), "expected clear scientist guidance: {reason}");
+
+    assert!(driver.frame_meta().find_by_widget_id("dialog.sensitivity.branch.rank_mann_whitney.estimand").is_some());
+    assert_accesskit_clean(&driver.state().app, 1280.0, 860.0)?;
+
+    if let Ok(shot_path) = std::env::var("CB_CAPTURE_SENSITIVITY_PARTIAL_SHOT")
+        && !shot_path.trim().is_empty()
+    {
+        let (png, _, _) = driver
+            .state_mut()
+            .app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1280, height_px: 860, dpi: 96 }, ScreenshotRegionTarget::FullWindow)?;
+        std::fs::write(shot_path, png)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn sensitivity_check_german_locale_localizes_branch_titles_and_notes_at_compact_viewport() -> BoxRes {
+    let mut app = build_welch_excluded_result_app()?;
+    app.locale = String::from("de");
+    let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
+    driver.run_settled();
+    driver.click_widget_id("result.sensitivity_check")?;
+    driver.run_settled();
+
+    let excl_badge = driver
+        .frame_meta()
+        .find_by_widget_id("dialog.sensitivity.branch.include_excluded.estimand")
+        .ok_or("missing include_excluded estimand badge in German locale")?;
+    assert_ne!(excl_badge.label, "Same estimand", "badge label must be localized in German");
+    let excl_title = excl_badge.value.as_ref().and_then(|v| v.get("branch_title")).and_then(|v| v.as_str()).unwrap_or("");
+    let excl_note = excl_badge.value.as_ref().and_then(|v| v.get("note")).and_then(|v| v.as_str()).unwrap_or("");
+    assert!(!excl_title.starts_with("All data"), "branch title must be localized in German: {excl_title}");
+    assert!(!excl_note.starts_with("Same target estimand"), "branch note must be localized in German: {excl_note}");
+
+    let rank_badge = driver
+        .frame_meta()
+        .find_by_widget_id("dialog.sensitivity.branch.rank_mann_whitney.estimand")
+        .ok_or("missing rank_mann_whitney estimand badge in German locale")?;
+    assert_ne!(rank_badge.label, "Different estimand", "different-estimand badge must be localized in German");
+    let rank_note = rank_badge.value.as_ref().and_then(|v| v.get("note")).and_then(|v| v.as_str()).unwrap_or("");
+    assert!(!rank_note.starts_with("Different target estimand"), "rank note must be localized in German: {rank_note}");
+
+    assert_accesskit_clean(&driver.state().app, 1024.0, 640.0)?;
+
+    if let Ok(shot_path) = std::env::var("CB_CAPTURE_SENSITIVITY_DE_SHOT")
+        && !shot_path.trim().is_empty()
+    {
+        let (png, _, _) = driver
+            .state_mut()
+            .app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1024, height_px: 640, dpi: 96 }, ScreenshotRegionTarget::FullWindow)?;
+        std::fs::write(shot_path, png)?;
+    }
     Ok(())
 }

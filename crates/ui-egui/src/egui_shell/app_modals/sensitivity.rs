@@ -7,14 +7,14 @@
 
 use curvebook_engine::{
     SensitivityBranch, SensitivityBranchStatus, SensitivityCi, SensitivityCiBound, SensitivityComparisonReport, SensitivityHeadlineSummary,
-    format_sensitivity_report_plain_text,
+    SensitivityPerturbationKind, format_sensitivity_report_plain_text,
 };
 use curvebook_math::format_exact_float;
-use egui::{FontId, RichText, Stroke, Ui, Vec2};
+use egui::{Color32, CornerRadius, FontId, Margin, RichText, Stroke, Ui};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_or_fallback};
 use crate::inspect::ZLayer;
 
 use super::super::ui_kit::{self, StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, status_badge};
@@ -91,6 +91,64 @@ fn format_opt_scalar(v: Option<f64>) -> String {
     v.map_or_else(|| String::from("\u{2014}"), format_scalar)
 }
 
+fn localized_branch_label(locale: &str, report: &SensitivityComparisonReport, branch: &SensitivityBranch) -> String {
+    if branch.id == "include_excluded" {
+        return tr(locale, "dialog.sensitivity.branch.include_excluded").replace("{n}", &report.excluded_count.to_string());
+    }
+    let key = format!("dialog.sensitivity.branch.{}", branch.id);
+    tr_or_fallback(locale, &key, &branch.label).to_owned()
+}
+
+fn localized_branch_note(locale: &str, report: &SensitivityComparisonReport, branch: &SensitivityBranch) -> String {
+    match branch.perturbation {
+        SensitivityPerturbationKind::IncludeExcludedPoints => {
+            tr(locale, "dialog.sensitivity.note.include_excluded").replace("{n}", &report.excluded_count.to_string())
+        }
+        SensitivityPerturbationKind::ParametricVsRankBased => {
+            if locale.starts_with("en") {
+                branch.estimand_note.clone()
+            } else {
+                tr(locale, "dialog.sensitivity.note.different_estimand").to_owned()
+            }
+        }
+        SensitivityPerturbationKind::NonlinearWeightingOrRobust => {
+            let key = format!("dialog.sensitivity.note.{}", branch.id);
+            tr_or_fallback(locale, &key, &branch.estimand_note).to_owned()
+        }
+    }
+}
+
+fn localized_footer_notes(locale: &str, report: &SensitivityComparisonReport) -> Vec<String> {
+    let mut out = Vec::with_capacity(report.notes.len());
+    let has_nonlinear = report.branches.iter().any(|b| b.perturbation == SensitivityPerturbationKind::NonlinearWeightingOrRobust);
+    if has_nonlinear {
+        out.push(tr(locale, "dialog.sensitivity.footer.aicc_withheld").to_owned());
+    }
+    out.push(tr(locale, "dialog.sensitivity.footer.readonly").to_owned());
+    out
+}
+
+/// Rewrite low-level engine/stats error messages into plain scientist-facing prose without
+/// exposing internal parameter names, snake_case codes, or markdown backticks (`I6.8`, `I7.3`).
+fn humanize_branch_failure_reason(locale: &str, raw_reason: &str) -> String {
+    let lower = raw_reason.to_ascii_lowercase();
+    if lower.contains("lognormal") || lower.contains("strictly positive") || lower.contains("positive") && lower.contains("<= 0") {
+        return tr(locale, "dialog.sensitivity.err.positive_required").to_owned();
+    }
+    if lower.contains("variance is zero") || lower.contains("zero variance") {
+        return tr(locale, "dialog.sensitivity.err.zero_variance").to_owned();
+    }
+    let cleaned = raw_reason.replace('`', "");
+    let trimmed = cleaned.trim();
+    if let Some(rest) = trimmed.strip_prefix("invalid parameter ") {
+        if rest.to_ascii_lowercase().contains("lognormal") {
+            return tr(locale, "dialog.sensitivity.err.positive_required").to_owned();
+        }
+        return format!("Invalid input value: {rest}.");
+    }
+    trimmed.to_owned()
+}
+
 fn render_badge_with_meta(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -127,24 +185,102 @@ fn render_badge_with_meta(
     );
 }
 
-fn render_left_cell(ui: &mut Ui, width: f32, text: RichText, selectable: bool) {
-    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_width(width);
-        let mut lbl = egui::Label::new(text).wrap();
-        if selectable {
-            lbl = lbl.selectable(true);
-        }
-        ui.add(lbl);
-    });
+/// Cell content for one column of a comparison row: either a single primary string or a muted
+/// label stacked cleanly above the bold numeric value (preventing long labels from colliding or
+/// truncating numeric values when comparing different estimands).
+struct TableCellContent {
+    caption: Option<String>,
+    value: String,
 }
 
-fn render_metric_row(ui: &mut Ui, tokens: &Tokens, metric: &str, base_val: &str, branch_val: &str, col_w: (f32, f32, f32)) {
-    let body_pt = tokens.metrics.font_ui_body_pt;
-    let body_lh = tokens.metrics.line_height_ui_body_pt;
-    render_left_cell(ui, col_w.0, RichText::new(metric).size(body_pt).line_height(Some(body_lh)).color(secondary_text_color(tokens)), false);
-    render_left_cell(ui, col_w.1, RichText::new(base_val).size(body_pt).line_height(Some(body_lh)).color(tokens.text_primary), true);
-    render_left_cell(ui, col_w.2, RichText::new(branch_val).size(body_pt).line_height(Some(body_lh)).color(tokens.text_strong), true);
-    ui.end_row();
+impl TableCellContent {
+    fn plain(value: impl Into<String>) -> Self {
+        Self { caption: None, value: value.into() }
+    }
+
+    fn labeled(caption: impl Into<String>, value: impl Into<String>) -> Self {
+        Self { caption: Some(caption.into()), value: value.into() }
+    }
+}
+
+struct ComparisonTableRow {
+    metric: String,
+    baseline: TableCellContent,
+    branch: TableCellContent,
+}
+
+/// Render a dynamic-height 3-column comparison table where each row owns its own padded `Frame`
+/// zebra band. Every wrapped cell expands its row height cleanly with zero overlap, zero baseline
+/// shift, and zero mid-string clipping.
+fn render_comparison_table(ui: &mut Ui, tokens: &Tokens, locale: &str, card_w: f32, rows: &[ComparisonTableRow]) {
+    const PAD_X_I8: i8 = 6;
+    let m = tokens.metrics;
+    let pad_x = f32::from(PAD_X_I8);
+    let col_gap = m.space_md;
+    let inner_w = (card_w - pad_x * 2.0 - col_gap * 2.0).max(180.0);
+    let col0 = (inner_w * 0.34).max(96.0);
+    let col1 = (inner_w * 0.33).max(96.0);
+    let col2 = (inner_w - col0 - col1).max(96.0);
+
+    let hdr_font = FontId::proportional(m.font_ui_small_pt);
+    let body_pt = m.font_ui_body_pt;
+    let body_lh = m.line_height_ui_body_pt;
+    let small_pt = m.font_ui_small_pt;
+    let small_lh = m.line_height_ui_small_pt;
+    let muted = secondary_text_color(tokens);
+
+    // Header row.
+    egui::Frame::new().inner_margin(Margin::symmetric(PAD_X_I8, 3)).show(ui, |ui| {
+        ui.set_width((card_w - pad_x * 2.0).max(180.0));
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = col_gap;
+            for (w, text) in [
+                (col0, tr(locale, "dialog.sensitivity.col_metric")),
+                (col1, tr(locale, "dialog.sensitivity.baseline")),
+                (col2, tr(locale, "dialog.sensitivity.col_branch")),
+            ] {
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    ui.add(egui::Label::new(RichText::new(text).font(hdr_font.clone()).strong().color(muted)).wrap());
+                });
+            }
+        });
+    });
+
+    ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(m.stroke_thin_pt, tokens.divider));
+    ui.add_space(2.0);
+
+    // Data rows: each row renders inside its own auto-sizing Frame so alternating zebra bands
+    // always align pixel-accurately to wrapped multi-line content.
+    for (idx, row) in rows.iter().enumerate() {
+        let fill = if idx % 2 == 0 { tokens.surface_recessed } else { Color32::TRANSPARENT };
+        egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(PAD_X_I8, 4)).show(ui, |ui| {
+            ui.set_width((card_w - pad_x * 2.0).max(180.0));
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
+                ui.vertical(|ui| {
+                    ui.set_width(col0);
+                    ui.add(egui::Label::new(RichText::new(&row.metric).size(body_pt).line_height(Some(body_lh)).color(muted)).wrap());
+                });
+                for (w, cell, value_color) in [(col1, &row.baseline, tokens.text_primary), (col2, &row.branch, tokens.text_strong)] {
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        if let Some(cap) = &cell.caption {
+                            ui.add(
+                                egui::Label::new(RichText::new(cap).size(small_pt).line_height(Some(small_lh)).color(muted)).wrap().selectable(true),
+                            );
+                        }
+                        ui.add(
+                            egui::Label::new(RichText::new(&cell.value).size(body_pt).line_height(Some(body_lh)).color(value_color))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                }
+            });
+        });
+    }
 }
 
 fn render_baseline_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, locale: &str, report: &SensitivityComparisonReport) {
@@ -171,19 +307,12 @@ fn render_baseline_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMet
             );
         });
         match &report.baseline.status {
-            SensitivityBranchStatus::Failed { code, reason } => {
+            SensitivityBranchStatus::Failed { reason, .. } => {
                 ui.add_space(m.space_xs);
-                let err_lbl = format!("{} ({code})", tr(locale, "results.status.failed"));
-                render_badge_with_meta(
-                    ui,
-                    tokens,
-                    meta,
-                    "dialog.sensitivity.baseline.failed",
-                    &err_lbl,
-                    StatusBadgeTone::Error,
-                    Some(json!({ "code": format!("{code}") })),
-                );
-                ui.add(egui::Label::new(RichText::new(reason).size(m.font_ui_small_pt).color(tokens.error)).wrap());
+                let err_lbl = tr(locale, "results.status.failed");
+                render_badge_with_meta(ui, tokens, meta, "dialog.sensitivity.baseline.failed", err_lbl, StatusBadgeTone::Error, None);
+                let human = humanize_branch_failure_reason(locale, reason);
+                ui.add(egui::Label::new(RichText::new(human).size(m.font_ui_small_pt).color(tokens.error)).wrap());
             }
             SensitivityBranchStatus::Ok => {
                 if let Some(hl) = &report.baseline.headline {
@@ -236,10 +365,12 @@ fn render_branch_card(
         let card_w = ui.available_width().max(240.0);
         ui.set_width(card_w);
 
-        // Card header: Branch label + explicit Same/Different Estimand badge (`SP5.4`, `R26.12`).
+        // Card header: Localized branch label + explicit Same/Different Estimand badge (`SP5.4`, `R26.12`).
+        let title_text = localized_branch_label(locale, report, branch);
+        let note_text = localized_branch_note(locale, report, branch);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_sm;
-            ui.label(RichText::new(&branch.label).size(m.font_ui_body_pt).strong().color(tokens.text_strong));
+            ui.label(RichText::new(&title_text).size(m.font_ui_body_pt).strong().color(tokens.text_strong));
             let (badge_lbl, badge_tone) = if branch.same_estimand {
                 (tr(locale, "dialog.sensitivity.same_estimand"), StatusBadgeTone::Provenance)
             } else {
@@ -253,38 +384,41 @@ fn render_branch_card(
                 &badge_wid,
                 badge_lbl,
                 badge_tone,
-                Some(json!({ "same_estimand": branch.same_estimand, "branch_id": branch.id })),
+                Some(json!({
+                    "same_estimand": branch.same_estimand,
+                    "branch_id": branch.id,
+                    "branch_title": title_text,
+                    "note": note_text,
+                })),
             );
         });
 
         ui.add_space(m.space_xs);
         ui.add(
             egui::Label::new(
-                RichText::new(&branch.estimand_note)
-                    .size(m.font_ui_small_pt)
-                    .line_height(Some(m.line_height_ui_small_pt))
-                    .color(secondary_text_color(tokens)),
+                RichText::new(&note_text).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(secondary_text_color(tokens)),
             )
             .wrap(),
         );
-        ui.add_space(m.space_sm);
+        ui.add_space(m.space_xs);
 
         match &branch.status {
-            SensitivityBranchStatus::Failed { code, reason } => {
+            SensitivityBranchStatus::Failed { reason, .. } => {
                 let fail_wid = format!("dialog.sensitivity.branch.{}.failed", branch.id);
-                let fail_lbl = format!("{} ({code})", tr(locale, "dialog.sensitivity.branch_failed"));
+                let fail_lbl = tr(locale, "dialog.sensitivity.branch_failed");
+                let human = humanize_branch_failure_reason(locale, reason);
                 render_badge_with_meta(
                     ui,
                     tokens,
                     meta,
                     &fail_wid,
-                    &fail_lbl,
+                    fail_lbl,
                     StatusBadgeTone::Error,
-                    Some(json!({ "code": format!("{code}"), "branch_id": branch.id })),
+                    Some(json!({ "branch_id": branch.id, "reason": human })),
                 );
                 ui.add_space(m.space_xs);
                 ui.add(
-                    egui::Label::new(RichText::new(reason).size(m.font_ui_body_pt).line_height(Some(m.line_height_ui_body_pt)).color(tokens.error))
+                    egui::Label::new(RichText::new(human).size(m.font_ui_body_pt).line_height(Some(m.line_height_ui_body_pt)).color(tokens.error))
                         .wrap()
                         .selectable(true),
                 );
@@ -292,75 +426,31 @@ fn render_branch_card(
             SensitivityBranchStatus::Ok => {
                 let base_hl = report.baseline.headline.as_ref();
                 let branch_hl = branch.headline.as_ref();
-                let spacing = m.space_md;
-                let usable_w = (card_w - spacing * 2.0 - 4.0).max(200.0);
-                let col0 = (usable_w * 0.36).max(120.0);
-                let col1 = (usable_w * 0.32).max(110.0);
-                let col2 = (usable_w - col0 - col1).max(110.0);
-                let col_w = (col0, col1, col2);
-
-                egui::Grid::new(egui::Id::unique(("dialog.sensitivity.grid", branch.id.as_str())))
-                    .num_columns(3)
-                    .spacing(Vec2::new(spacing, m.space_xs))
-                    .striped(true)
-                    .show(ui, |ui| {
-                        let hdr_font = FontId::proportional(m.font_ui_small_pt);
-                        render_left_cell(
-                            ui,
-                            col0,
-                            RichText::new(tr(locale, "dialog.sensitivity.col_metric"))
-                                .font(hdr_font.clone())
-                                .strong()
-                                .color(secondary_text_color(tokens)),
-                            false,
-                        );
-                        render_left_cell(
-                            ui,
-                            col1,
-                            RichText::new(tr(locale, "dialog.sensitivity.baseline"))
-                                .font(hdr_font.clone())
-                                .strong()
-                                .color(secondary_text_color(tokens)),
-                            false,
-                        );
-                        render_left_cell(
-                            ui,
-                            col2,
-                            RichText::new(tr(locale, "dialog.sensitivity.col_branch")).font(hdr_font).strong().color(secondary_text_color(tokens)),
-                            false,
-                        );
-                        ui.end_row();
-
-                        let is_fit = base_hl.is_some_and(|h| !h.fit_parameters.is_empty()) || branch_hl.is_some_and(|h| !h.fit_parameters.is_empty());
-
-                        if is_fit {
-                            render_fit_comparison_rows(ui, tokens, base_hl, branch_hl, &pct, col_w);
-                        } else {
-                            render_stat_comparison_rows(
-                                ui,
-                                tokens,
-                                StatComparisonView { locale, same_estimand: branch.same_estimand, base_hl, branch_hl, pct: &pct, col_w },
-                            );
-                        }
-                    });
+                let is_fit = base_hl.is_some_and(|h| !h.fit_parameters.is_empty()) || branch_hl.is_some_and(|h| !h.fit_parameters.is_empty());
+                let rows = if is_fit {
+                    build_fit_comparison_rows(locale, base_hl, branch_hl, &pct)
+                } else {
+                    build_stat_comparison_rows(locale, branch.same_estimand, base_hl, branch_hl, &pct)
+                };
+                render_comparison_table(ui, tokens, locale, card_w, &rows);
             }
         }
     });
 }
 
-fn format_fit_param_cell(param: Option<&curvebook_engine::SensitivityFitParam>, pct: &str) -> String {
+fn format_fit_param_cell(param: Option<&curvebook_engine::SensitivityFitParam>, pct: &str) -> TableCellContent {
     let Some(p) = param else {
-        return String::from("\u{2014}");
+        return TableCellContent::plain("\u{2014}");
     };
     match p.estimate {
         Some(est) => match p.ci {
-            Some(ci) => format_est_with_ci_compact(est, Some(ci), pct),
+            Some(ci) => TableCellContent::plain(format_est_with_ci_compact(est, Some(ci), pct)),
             None => match p.status_note.as_deref() {
-                Some(note) => format!("{} ({note})", format_scalar(est)),
-                None => format_scalar(est),
+                Some(note) => TableCellContent::plain(format!("{} ({note})", format_scalar(est))),
+                None => TableCellContent::plain(format_scalar(est)),
             },
         },
-        None => p.status_note.clone().unwrap_or_else(|| String::from("Unavailable")),
+        None => TableCellContent::plain(p.status_note.clone().unwrap_or_else(|| String::from("Unavailable"))),
     }
 }
 
@@ -377,14 +467,13 @@ fn format_aicc_cell(hl: Option<&SensitivityHeadlineSummary>) -> String {
     }
 }
 
-fn render_fit_comparison_rows(
-    ui: &mut Ui,
-    tokens: &Tokens,
+fn build_fit_comparison_rows(
+    locale: &str,
     base_hl: Option<&SensitivityHeadlineSummary>,
     branch_hl: Option<&SensitivityHeadlineSummary>,
     pct: &str,
-    col_w: (f32, f32, f32),
-) {
+) -> Vec<ComparisonTableRow> {
+    let mut rows = Vec::new();
     let mut param_names: Vec<String> = Vec::new();
     if let Some(h) = base_hl {
         for p in &h.fit_parameters {
@@ -400,52 +489,60 @@ fn render_fit_comparison_rows(
             }
         }
     }
-    for name in &param_names {
-        let base_p = base_hl.and_then(|h| h.fit_parameters.iter().find(|p| p.name == *name));
-        let branch_p = branch_hl.and_then(|h| h.fit_parameters.iter().find(|p| p.name == *name));
-        render_metric_row(ui, tokens, name, &format_fit_param_cell(base_p, pct), &format_fit_param_cell(branch_p, pct), col_w);
+    for name in param_names {
+        let base_p = base_hl.and_then(|h| h.fit_parameters.iter().find(|p| p.name == name));
+        let branch_p = branch_hl.and_then(|h| h.fit_parameters.iter().find(|p| p.name == name));
+        rows.push(ComparisonTableRow { metric: name, baseline: format_fit_param_cell(base_p, pct), branch: format_fit_param_cell(branch_p, pct) });
     }
 
     let base_aicc = format_aicc_cell(base_hl);
     let branch_aicc = format_aicc_cell(branch_hl);
     if base_aicc != "\u{2014}" || branch_aicc != "\u{2014}" {
-        render_metric_row(ui, tokens, "AICc", &base_aicc, &branch_aicc, col_w);
+        rows.push(ComparisonTableRow {
+            metric: String::from("AICc"),
+            baseline: TableCellContent::plain(base_aicc),
+            branch: TableCellContent::plain(branch_aicc),
+        });
     }
 
     let base_res = base_hl.and_then(|h| h.residual_scale.map(|v| (h.residual_scale_label.as_deref().unwrap_or("Sy.x"), v)));
     let branch_res = branch_hl.and_then(|h| h.residual_scale.map(|v| (h.residual_scale_label.as_deref().unwrap_or("Sy.x"), v)));
     if base_res.is_some() || branch_res.is_some() {
-        let b_str = base_res.map_or_else(|| String::from("\u{2014}"), |(l, v)| format!("{l}: {}", format_scalar(v)));
-        let br_str = branch_res.map_or_else(|| String::from("\u{2014}"), |(l, v)| format!("{l}: {}", format_scalar(v)));
-        render_metric_row(ui, tokens, "Residual scale", &b_str, &br_str, col_w);
+        let baseline = base_res.map_or_else(|| TableCellContent::plain("\u{2014}"), |(l, v)| TableCellContent::labeled(l, format_scalar(v)));
+        let branch = branch_res.map_or_else(|| TableCellContent::plain("\u{2014}"), |(l, v)| TableCellContent::labeled(l, format_scalar(v)));
+        rows.push(ComparisonTableRow { metric: tr(locale, "dialog.sensitivity.row_residual_scale").to_owned(), baseline, branch });
     }
 
     let base_r2 = base_hl.and_then(|h| h.r_squared);
     let branch_r2 = branch_hl.and_then(|h| h.r_squared);
     if base_r2.is_some() || branch_r2.is_some() {
-        render_metric_row(ui, tokens, "R\u{00b2} (unweighted)", &format_opt_scalar(base_r2), &format_opt_scalar(branch_r2), col_w);
+        rows.push(ComparisonTableRow {
+            metric: String::from("R\u{00b2}"),
+            baseline: TableCellContent::plain(format_opt_scalar(base_r2)),
+            branch: TableCellContent::plain(format_opt_scalar(branch_r2)),
+        });
     }
 
     let base_n = base_hl.and_then(|h| h.n_analyzed);
     let branch_n = branch_hl.and_then(|h| h.n_analyzed);
     if base_n != branch_n {
-        let b_n = base_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string());
-        let br_n = branch_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string());
-        render_metric_row(ui, tokens, "Points analyzed", &b_n, &br_n, col_w);
+        rows.push(ComparisonTableRow {
+            metric: tr(locale, "dialog.sensitivity.row_points_analyzed").to_owned(),
+            baseline: TableCellContent::plain(base_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string())),
+            branch: TableCellContent::plain(branch_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string())),
+        });
     }
+    rows
 }
 
-struct StatComparisonView<'a> {
-    locale: &'a str,
+fn build_stat_comparison_rows(
+    locale: &str,
     same_estimand: bool,
-    base_hl: Option<&'a SensitivityHeadlineSummary>,
-    branch_hl: Option<&'a SensitivityHeadlineSummary>,
-    pct: &'a str,
-    col_w: (f32, f32, f32),
-}
-
-fn render_stat_comparison_rows(ui: &mut Ui, tokens: &Tokens, view: StatComparisonView<'_>) {
-    let StatComparisonView { locale, same_estimand, base_hl, branch_hl, pct, col_w } = view;
+    base_hl: Option<&SensitivityHeadlineSummary>,
+    branch_hl: Option<&SensitivityHeadlineSummary>,
+    pct: &str,
+) -> Vec<ComparisonTableRow> {
+    let mut rows = Vec::new();
     let base_est = base_hl.and_then(|h| h.primary_estimate);
     let branch_est = branch_hl.and_then(|h| h.primary_estimate);
     if base_est.is_some() || branch_est.is_some() {
@@ -453,34 +550,45 @@ fn render_stat_comparison_rows(ui: &mut Ui, tokens: &Tokens, view: StatCompariso
             let metric = base_hl
                 .and_then(|h| h.primary_estimate_label.as_deref())
                 .or_else(|| branch_hl.and_then(|h| h.primary_estimate_label.as_deref()))
-                .unwrap_or("Primary estimate");
-            render_metric_row(ui, tokens, metric, &format_opt_scalar(base_est), &format_opt_scalar(branch_est), col_w);
+                .unwrap_or_else(|| tr(locale, "dialog.sensitivity.row_primary_estimate"));
+            rows.push(ComparisonTableRow {
+                metric: metric.to_owned(),
+                baseline: TableCellContent::plain(format_opt_scalar(base_est)),
+                branch: TableCellContent::plain(format_opt_scalar(branch_est)),
+            });
         } else {
-            let b_val = match (base_hl.and_then(|h| h.primary_estimate_label.as_deref()), base_est) {
-                (Some(lbl), Some(v)) => format!("{lbl}: {}", format_scalar(v)),
-                (None, Some(v)) => format_scalar(v),
-                _ => String::from("\u{2014}"),
+            let baseline = match (base_hl.and_then(|h| h.primary_estimate_label.as_deref()), base_est) {
+                (Some(lbl), Some(v)) => TableCellContent::labeled(lbl, format_scalar(v)),
+                (None, Some(v)) => TableCellContent::plain(format_scalar(v)),
+                _ => TableCellContent::plain("\u{2014}"),
             };
-            let br_val = match (branch_hl.and_then(|h| h.primary_estimate_label.as_deref()), branch_est) {
-                (Some(lbl), Some(v)) => format!("{lbl}: {}", format_scalar(v)),
-                (None, Some(v)) => format_scalar(v),
-                _ => String::from("\u{2014}"),
+            let branch = match (branch_hl.and_then(|h| h.primary_estimate_label.as_deref()), branch_est) {
+                (Some(lbl), Some(v)) => TableCellContent::labeled(lbl, format_scalar(v)),
+                (None, Some(v)) => TableCellContent::plain(format_scalar(v)),
+                _ => TableCellContent::plain("\u{2014}"),
             };
-            render_metric_row(ui, tokens, tr(locale, "dialog.sensitivity.row_primary_estimate"), &b_val, &br_val, col_w);
+            rows.push(ComparisonTableRow { metric: tr(locale, "dialog.sensitivity.row_primary_estimate").to_owned(), baseline, branch });
         }
     }
 
     let base_ci = base_hl.and_then(|h| h.primary_ci);
     let branch_ci = branch_hl.and_then(|h| h.primary_ci);
     if base_ci.is_some() || branch_ci.is_some() {
-        let ci_hdr = format!("{pct}% CI");
-        render_metric_row(ui, tokens, &ci_hdr, &format_ci(base_ci), &format_ci(branch_ci), col_w);
+        rows.push(ComparisonTableRow {
+            metric: format!("{pct}% CI"),
+            baseline: TableCellContent::plain(format_ci(base_ci)),
+            branch: TableCellContent::plain(format_ci(branch_ci)),
+        });
     }
 
     if base_hl.is_some_and(|h| h.p_value.is_some() || h.p_value_formatted.is_some())
         || branch_hl.is_some_and(|h| h.p_value.is_some() || h.p_value_formatted.is_some())
     {
-        render_metric_row(ui, tokens, "P value", &format_p(base_hl), &format_p(branch_hl), col_w);
+        rows.push(ComparisonTableRow {
+            metric: tr(locale, "dialog.sensitivity.row_p_value").to_owned(),
+            baseline: TableCellContent::plain(format_p(base_hl)),
+            branch: TableCellContent::plain(format_p(branch_hl)),
+        });
     }
 
     let base_es = base_hl.and_then(|h| h.effect_size.map(|v| (h.effect_size_label.as_deref().unwrap_or("Effect size"), v)));
@@ -488,29 +596,38 @@ fn render_stat_comparison_rows(ui: &mut Ui, tokens: &Tokens, view: StatCompariso
     if base_es.is_some() || branch_es.is_some() {
         let same_lbl = base_es.map(|(l, _)| l) == branch_es.map(|(l, _)| l);
         if same_lbl && let Some((lbl, _)) = base_es {
-            render_metric_row(ui, tokens, lbl, &format_opt_scalar(base_es.map(|(_, v)| v)), &format_opt_scalar(branch_es.map(|(_, v)| v)), col_w);
+            rows.push(ComparisonTableRow {
+                metric: lbl.to_owned(),
+                baseline: TableCellContent::plain(format_opt_scalar(base_es.map(|(_, v)| v))),
+                branch: TableCellContent::plain(format_opt_scalar(branch_es.map(|(_, v)| v))),
+            });
         } else {
-            let b_str = base_es.map_or_else(|| String::from("\u{2014}"), |(l, v)| format!("{l}: {}", format_scalar(v)));
-            let br_str = branch_es.map_or_else(|| String::from("\u{2014}"), |(l, v)| format!("{l}: {}", format_scalar(v)));
-            render_metric_row(ui, tokens, tr(locale, "dialog.sensitivity.row_effect_size"), &b_str, &br_str, col_w);
+            let baseline = base_es.map_or_else(|| TableCellContent::plain("\u{2014}"), |(l, v)| TableCellContent::labeled(l, format_scalar(v)));
+            let branch = branch_es.map_or_else(|| TableCellContent::plain("\u{2014}"), |(l, v)| TableCellContent::labeled(l, format_scalar(v)));
+            rows.push(ComparisonTableRow { metric: tr(locale, "dialog.sensitivity.row_effect_size").to_owned(), baseline, branch });
         }
     }
 
     let base_stat = base_hl.and_then(|h| h.test_statistic.map(|v| (h.test_statistic_label.as_deref().unwrap_or("Statistic"), v)));
     let branch_stat = branch_hl.and_then(|h| h.test_statistic.map(|v| (h.test_statistic_label.as_deref().unwrap_or("Statistic"), v)));
     if base_stat.is_some() || branch_stat.is_some() {
-        let b_str = base_stat.map_or_else(|| String::from("\u{2014}"), |(l, v)| format!("{l} = {}", format_scalar(v)));
-        let br_str = branch_stat.map_or_else(|| String::from("\u{2014}"), |(l, v)| format!("{l} = {}", format_scalar(v)));
-        render_metric_row(ui, tokens, tr(locale, "dialog.sensitivity.row_test_stat"), &b_str, &br_str, col_w);
+        let baseline =
+            base_stat.map_or_else(|| TableCellContent::plain("\u{2014}"), |(l, v)| TableCellContent::plain(format!("{l} = {}", format_scalar(v))));
+        let branch =
+            branch_stat.map_or_else(|| TableCellContent::plain("\u{2014}"), |(l, v)| TableCellContent::plain(format!("{l} = {}", format_scalar(v))));
+        rows.push(ComparisonTableRow { metric: tr(locale, "dialog.sensitivity.row_test_stat").to_owned(), baseline, branch });
     }
 
     let base_n = base_hl.and_then(|h| h.n_analyzed);
     let branch_n = branch_hl.and_then(|h| h.n_analyzed);
     if base_n != branch_n {
-        let b_n = base_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string());
-        let br_n = branch_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string());
-        render_metric_row(ui, tokens, tr(locale, "dialog.sensitivity.row_n_analyzed"), &b_n, &br_n, col_w);
+        rows.push(ComparisonTableRow {
+            metric: tr(locale, "dialog.sensitivity.row_n_analyzed").to_owned(),
+            baseline: TableCellContent::plain(base_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string())),
+            branch: TableCellContent::plain(branch_n.map_or_else(|| String::from("\u{2014}"), |n| n.to_string())),
+        });
     }
+    rows
 }
 
 /// Render the scrollable body of the Sensitivity Comparison modal.
@@ -554,11 +671,12 @@ pub(super) fn render_sensitivity_comparison_body(
         render_branch_card(ui, tokens, meta, locale, report, branch);
     }
 
-    if !report.notes.is_empty() {
+    let footer_notes = localized_footer_notes(locale, report);
+    if !footer_notes.is_empty() {
         ui.add_space(m.space_md);
         ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(m.stroke_thin_pt, tokens.divider));
         ui.add_space(m.space_sm);
-        for note in &report.notes {
+        for note in footer_notes {
             ui.add(
                 egui::Label::new(
                     RichText::new(note).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(secondary_text_color(tokens)),
@@ -568,9 +686,11 @@ pub(super) fn render_sensitivity_comparison_body(
             ui.add_space(m.space_xs);
         }
     }
+    ui.add_space(m.space_xs);
 }
 
 /// Render the read-only footer (`Copy Summary` + `Close`) for the Sensitivity Comparison modal.
+/// The hairline divider above the footer is painted by `ModalShellSpec::footer_separator`.
 pub(super) fn render_sensitivity_comparison_footer(
     ui: &mut Ui,
     app: &UiApp,
@@ -580,10 +700,10 @@ pub(super) fn render_sensitivity_comparison_footer(
     body_w: f32,
     state: &mut SensitivityComparisonModalState,
 ) -> bool {
+    let m = tokens.metrics;
     let copy_lbl = tr(locale, "dialog.sensitivity.copy_summary");
     let close_lbl = tr(locale, "btn.close");
     let mut close_clicked = false;
-    ui.add_space(tokens.metrics.space_sm);
     let leading: &[&str] = &[copy_lbl];
     let trailing: &[&str] = &[close_lbl];
     let mut footer_ctx = (state, &mut close_clicked);
@@ -616,7 +736,7 @@ pub(super) fn render_sensitivity_comparison_footer(
                 st.copied_summary = true;
             }
             if st.copied_summary {
-                ui.add_space(tokens.metrics.space_xs);
+                ui.add_space(m.space_xs);
                 ui_kit::status_badge(ui, tokens, StatusBadgeSpec::new(tr(locale, "dialog.sensitivity.copied"), StatusBadgeTone::Provenance));
             }
         },

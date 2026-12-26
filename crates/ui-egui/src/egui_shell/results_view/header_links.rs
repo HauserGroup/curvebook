@@ -500,26 +500,52 @@ pub(super) fn render_result_links_and_tab_bar(
         }
 
         let rem_for_sensitivity = (left_rect.right() - cursor_x).max(0.0);
-        let sensitivity_nat = if can_sensitivity { measure_ghost_w(ui.ctx(), sensitivity_lbl) } else { 0.0 };
+        let sensitivity_nat = if can_sensitivity { measure_ghost_w(ui.ctx(), sensitivity_lbl) + m.space_xs } else { 0.0 };
         if can_sensitivity && rem_for_sensitivity + 0.5 >= sensitivity_nat.min(min_elided_slot) {
-            let (_, clicked) = render_result_link_button(
-                ui,
-                rcx,
-                ResultLinkButtonSpec {
-                    widget_id: "result.sensitivity_check",
-                    label: sensitivity_lbl,
-                    command_id: Some("ui.result.sensitivityCompare"),
-                    tooltip_override: Some(sensitivity_tip),
-                    targets: &[],
-                    natural_w: sensitivity_nat,
-                    slot_cap_w: rem_for_sensitivity,
-                    cursor_x,
-                    left_rect,
-                    picker_open: false,
-                    enabled,
-                    locale,
-                },
-            );
+            let slot_w = sensitivity_nat.min(rem_for_sensitivity).max(m.min_hit_target_pt);
+            let btn_h = (left_rect.height() - 4.0).clamp_or_lo(22.0, m.min_hit_target_pt);
+            let slot_rect = Rect::from_min_size(pos2(cursor_x, left_rect.center().y - btn_h * 0.5), vec2(slot_w, btn_h));
+            let mut clicked = false;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(slot_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                ui.set_clip_rect(left_rect);
+                let btn = crate::egui_shell::ui_kit::egui_button(
+                    ui,
+                    RichText::new(sensitivity_lbl).size(m.font_ui_body_pt),
+                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                    false,
+                );
+                let resp = ui.add_enabled_ui(enabled, |ui| ui.add_sized([slot_w, btn_h], btn)).inner;
+                let a11y_lbl = sensitivity_lbl.to_owned();
+                resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, a11y_lbl.clone()));
+                let ellipsized = slot_w + 0.5 < sensitivity_nat;
+                let _ = show_tooltip(
+                    &resp,
+                    tokens,
+                    TooltipSpec {
+                        title: sensitivity_lbl,
+                        shortcut: None,
+                        summary: Some(sensitivity_tip),
+                        disabled_reason: (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")),
+                    },
+                );
+                rcx.meta.record_response(
+                    ui,
+                    &resp,
+                    FrameInspectEntryInput {
+                        widget_id: "result.sensitivity_check",
+                        role: "button",
+                        label: sensitivity_lbl,
+                        command_id: Some("ui.result.sensitivityCompare"),
+                        value: None,
+                        enabled,
+                        disabled_reason: (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")),
+                        z_layer: rcx.z_layer,
+                        ellipsized,
+                        full_label: ellipsized.then_some(sensitivity_lbl),
+                    },
+                );
+                clicked = enabled && resp.clicked();
+            });
             if clicked {
                 rcx.intents.push_ui("ui.result.sensitivityCompare", json!({ "result_sheet_id": rs.id.as_str() }));
             }
