@@ -495,3 +495,64 @@ fn dirty_frozen_stale_and_failed_sheets_are_reported_partial_and_never_counted_a
     }
     assert!(report.summary.contains("3 sheet(s) had partial coverage"), "summary must disclose all 3 partial sheets: {}", report.summary);
 }
+
+#[test]
+fn audit_12_is_not_suppressed_by_roc_sensitivity_tab_or_companion_roc_sheet() {
+    let mut s = Session::new();
+    s.execute(
+        "sheet.createData",
+        json!({ "sheet_id": "col-roc", "title": "Biomarker", "kind": "column", "cols": 2, "rows": 8, "auto_graph": false }),
+    )
+    .expect("create column sheet");
+    s.execute("table.setGroupTitles", json!({ "sheet_id": "col-roc", "titles": ["Control", "Disease"] })).expect("titles");
+    set_column_values(&mut s, "col-roc", &[&[1.2, 1.5, 1.8, 2.0, 2.1, 2.3, 1.7, 9.9], &[4.5, 5.1, 4.9, 5.6, 6.0, 5.3, 4.8, 0.2]]);
+    // Exclude 2 cells with documented reasons so AUDIT-11 is clear while AUDIT-12 must still fire.
+    s.execute(
+        "table.excludeCellsWithReason",
+        json!({
+            "sheet_id": "col-roc",
+            "coords": [{ "row": 7, "col": 0 }, { "row": 7, "col": 1 }],
+            "reason_tag": "qc",
+            "note": "assay failure"
+        }),
+    )
+    .expect("exclude 2 cells");
+
+    // Run BOTH a t test AND a ROC curve analysis (whose result tabs contain "Sensitivity") on the same table.
+    s.execute("stats.run", json!({ "sheet_id": "t-main", "source_sheet_id": "col-roc", "kind": "welch_t" })).expect("welch t");
+    s.execute("stats.run", json!({ "sheet_id": "roc-main", "source_sheet_id": "col-roc", "kind": "roc" })).expect("roc");
+
+    let report = audit_project(s.document());
+    assert!(
+        report.findings.iter().any(|f| f.rule_id == "AUDIT-12" && f.sheet_id == "t-main"),
+        "ROC Sensitivity tab on companion sheet must not suppress AUDIT-12 on t-main: {:?}",
+        report.findings
+    );
+    assert!(
+        report.findings.iter().any(|f| f.rule_id == "AUDIT-12" && f.sheet_id == "roc-main"),
+        "ROC Sensitivity tab must not suppress AUDIT-12 on roc-main itself: {:?}",
+        report.findings
+    );
+
+    // An explicit typed exclusion-sensitivity tab on `t-main` DOES clear AUDIT-12 for `t-main` (and only `t-main`).
+    let mut doc = s.document().clone();
+    let t_sheet = doc.result_sheet_mut(&SheetId::new("t-main")).expect("t-main");
+    t_sheet.tabs.push(ResultTab {
+        id: String::from("exclusion-sensitivity"),
+        title: String::from("Exclusion sensitivity comparison"),
+        kind: ResultTabKind::Diagnostics,
+        column_headers: vec![String::from("Estimate")],
+        row_labels: vec![String::from("All data")],
+        rows: vec![vec![ResultCell::Text(String::from("recorded"))]],
+        footnotes: Vec::new(),
+    });
+    let report_with_sens = audit_project(&doc);
+    assert!(
+        !report_with_sens.findings.iter().any(|f| f.rule_id == "AUDIT-12" && f.sheet_id == "t-main"),
+        "explicit exclusion-sensitivity tab should clear AUDIT-12 on t-main"
+    );
+    assert!(
+        report_with_sens.findings.iter().any(|f| f.rule_id == "AUDIT-12" && f.sheet_id == "roc-main"),
+        "exclusion-sensitivity tab on t-main must not suppress AUDIT-12 on unrelated roc-main"
+    );
+}

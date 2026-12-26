@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use curvebook_engine::ExternalPathPolicy;
-use curvebook_engine::preflight_audit::{ProjectAuditReport, audit_project, render_audit_report_markdown, render_audit_report_text};
+use curvebook_engine::preflight_audit::{
+    AuditFinding, PartialAuditSheet, ProjectAuditReport, audit_project, render_audit_report_markdown, render_audit_report_text,
+};
 use serde_json::{Value, json};
 
 use crate::FlagCursor;
@@ -51,13 +53,13 @@ pub fn run_audit(args: &[String]) -> Result<(), CliError> {
 
     let (loaded, _bytes) = load_project_from_path_with_policy(&policy, &parsed.file, false, None)?;
     let report = audit_project(&loaded.doc);
-    let rendered = format_audit_output(&parsed.file, &loaded, &report, parsed.format)?;
     match parsed.format {
         AuditOutputFormat::Json => {
             let payload = build_audit_json(&parsed.file, &loaded, &report)?;
             print_json_pretty(&payload)?;
         }
         AuditOutputFormat::Text | AuditOutputFormat::Markdown => {
+            let rendered = format_audit_output(&parsed.file, &loaded, &report, parsed.format)?;
             print!("{rendered}");
         }
     }
@@ -83,12 +85,53 @@ pub fn format_audit_output(
     format: AuditOutputFormat,
 ) -> Result<String, CliError> {
     match format {
-        AuditOutputFormat::Text => Ok(render_audit_report_text(report, Some(&sanitize_terminal_text(file_label)))),
-        AuditOutputFormat::Markdown => Ok(render_audit_report_markdown(report, Some(&sanitize_terminal_text(file_label)))),
+        AuditOutputFormat::Text => {
+            let safe_report = sanitize_audit_report_for_terminal(report);
+            Ok(render_audit_report_text(&safe_report, Some(&sanitize_terminal_text(file_label))))
+        }
+        AuditOutputFormat::Markdown => {
+            let safe_report = sanitize_audit_report_for_terminal(report);
+            Ok(render_audit_report_markdown(&safe_report, Some(&sanitize_terminal_text(file_label))))
+        }
         AuditOutputFormat::Json => {
             let payload = build_audit_json(file_label, loaded, report)?;
             serde_json::to_string_pretty(&payload).map_err(|err| CliError::Runtime(format!("failed to encode audit JSON: {err}")))
         }
+    }
+}
+
+fn sanitize_audit_report_for_terminal(report: &ProjectAuditReport) -> ProjectAuditReport {
+    ProjectAuditReport {
+        project_title: sanitize_terminal_text(&report.project_title),
+        schema_version: report.schema_version,
+        audited_result_sheets: report.audited_result_sheets,
+        partial_sheets: report
+            .partial_sheets
+            .iter()
+            .map(|p| PartialAuditSheet {
+                sheet_id: sanitize_terminal_text(&p.sheet_id),
+                sheet_title: sanitize_terminal_text(&p.sheet_title),
+                status: sanitize_terminal_text(&p.status),
+                source_format: p.source_format.as_deref().map(sanitize_terminal_text),
+                reason: sanitize_terminal_text(&p.reason),
+            })
+            .collect(),
+        findings: report
+            .findings
+            .iter()
+            .map(|f| AuditFinding {
+                rule_id: sanitize_terminal_text(&f.rule_id),
+                severity: f.severity,
+                sheet_id: sanitize_terminal_text(&f.sheet_id),
+                sheet_title: sanitize_terminal_text(&f.sheet_title),
+                summary: sanitize_terminal_text(&f.summary),
+                evidence: sanitize_terminal_text(&f.evidence),
+            })
+            .collect(),
+        warning_count: report.warning_count,
+        info_count: report.info_count,
+        rules_checked: report.rules_checked.iter().map(|r| sanitize_terminal_text(r)).collect(),
+        summary: sanitize_terminal_text(&report.summary),
     }
 }
 

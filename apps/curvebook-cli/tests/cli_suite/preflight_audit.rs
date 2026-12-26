@@ -129,3 +129,47 @@ fn cli_audit_supports_pzfx_prism_and_enforces_workdir() -> TestResult {
     assert_eq!(escaped.status.code(), Some(2), "outside path must be rejected with exit code 2");
     Ok(())
 }
+
+#[test]
+fn cli_audit_sanitizes_terminal_escape_sequences_in_text_and_markdown() -> TestResult {
+    let dir = TempDir::new("cli-audit-sanitize-esc")?;
+    let mut s = Session::new();
+    s.execute("project.new", json!({ "title": "Study \x1b[31mRED\x1b[0m \x1b]0;OSC-TITLE\x07" })).map_err(|e| e.to_string())?;
+    s.execute(
+        "sheet.createData",
+        json!({ "sheet_id": "zvar", "title": "Sheet \x1b[2J\u{009b}31mCLEAR", "kind": "column", "cols": 2, "rows": 4, "auto_graph": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    s.execute("table.setGroupTitles", json!({ "sheet_id": "zvar", "titles": ["Ctrl\x1b[31mZERO", "Treated\x07"] })).map_err(|e| e.to_string())?;
+    for (col, vals) in [(0, [5.0, 5.0, 5.0, 5.0]), (1, [10.0, 12.0, 14.0, 11.0])] {
+        for (row, val) in vals.into_iter().enumerate() {
+            s.execute("table.setCell", json!({ "sheet_id": "zvar", "row": row, "col": col, "value": val })).map_err(|e| e.to_string())?;
+        }
+    }
+    s.execute("stats.run", json!({ "sheet_id": "t-esc", "source_sheet_id": "zvar", "kind": "welch_t", "title": "Result \x1b]2;EVIL\x07" }))
+        .map_err(|e| e.to_string())?;
+
+    let mut doc = s.document().clone();
+    let imp_spec =
+        AnalysisSpec::new("imp-esc", "zvar", AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec::default())).map_err(|e| e.to_string())?;
+    let imp_res =
+        ResultSheet::new_imported(imp_spec, "external_archive", "ANOVA\x1b[1m", "reason \x1b]0;PWN\x07 \u{009b}2J").map_err(|e| e.to_string())?;
+    doc.add_result_sheet(imp_res).map_err(|e| e.to_string())?;
+
+    let proj_path = dir.child("escaped.curvebook");
+    fs::write(&proj_path, save_project_bytes(&doc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let path_str = CliHarness::path_str(&proj_path)?;
+
+    for fmt in ["text", "markdown"] {
+        let out = CliHarness::run(&["audit", path_str, "--format", fmt])?;
+        assert!(out.status.success(), "audit --format {fmt} failed: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8(out.stdout).map_err(|e| format!("non-utf8 stdout ({fmt}): {e}"))?;
+        assert!(stdout.contains("AUDIT-01"), "expected AUDIT-01 in {fmt} output:\n{stdout}");
+        assert!(stdout.contains("partial"), "expected partial sheet in {fmt} output:\n{stdout}");
+        for ch in stdout.chars() {
+            assert!(!ch.is_control() || ch == '\n', "raw control/escape char {ch:?} (U+{:04X}) leaked into `{fmt}` output:\n{stdout}", ch as u32);
+        }
+        assert!(stdout.contains("\\u{1b}"), "expected escaped ESC marker in `{fmt}` output:\n{stdout}");
+    }
+    Ok(())
+}

@@ -787,25 +787,24 @@ pub(super) fn check_undocumented_exclusions(ds: &DataSheet, findings: &mut Vec<A
 // AUDIT-12 (Info): Exclusions present without sensitivity check
 // ---------------------------------------------------------------------------
 
-fn has_sensitivity_check(doc: &ProjectDocument, res: &ResultSheet) -> bool {
-    let text_is_sensitivity = |s: &str| {
-        let lc = s.to_ascii_lowercase();
-        lc.contains("sensitivity") || lc.contains("all-data") || lc.contains("all data") || lc.contains("with and without excluded")
-    };
-    if res.tabs.iter().any(|t| text_is_sensitivity(&t.id) || text_is_sensitivity(&t.title)) {
+/// Canonical tab IDs explicitly produced by exclusion-sensitivity comparisons (never matching
+/// unrelated ROC or diagnostic-accuracy `"Sensitivity"` tabs).
+const EXCLUSION_SENSITIVITY_TAB_IDS: &[&str] = &[
+    "exclusion-sensitivity",
+    "exclusion_sensitivity",
+    "sensitivity-comparison",
+    "sensitivity_comparison",
+    "all-data-sensitivity",
+    "all_data_sensitivity",
+];
+
+fn has_exclusion_sensitivity_check(res: &ResultSheet) -> bool {
+    if res.tabs.iter().any(|t| EXCLUSION_SENSITIVITY_TAB_IDS.contains(&t.id.as_str())) {
         return true;
     }
-    if res.checklist.iter().any(|c| text_is_sensitivity(&c.assumption)) {
-        return true;
-    }
-    // Check companion computed result sheets targeting the same source or this result sheet.
-    doc.result_sheets.iter().any(|other| {
-        other.id != res.id
-            && !other.is_imported()
-            && (other.analysis.source_sheet_id == res.analysis.source_sheet_id || other.analysis.source_sheet_id.as_ref() == Some(&res.id))
-            && (text_is_sensitivity(other.title())
-                || other.tabs.iter().any(|t| text_is_sensitivity(&t.id) || text_is_sensitivity(&t.title))
-                || other.checklist.iter().any(|c| text_is_sensitivity(&c.assumption)))
+    res.checklist.iter().any(|c| {
+        matches!(c.diagnostic_metric.as_deref(), Some("ExclusionSensitivityChecked" | "AllDataSensitivityComparison"))
+            || matches!(c.assumption.as_str(), "Exclusion sensitivity comparison" | "All-data sensitivity comparison")
     })
 }
 
@@ -829,7 +828,7 @@ fn check_exclusions_without_sensitivity_check(
     };
     let rout_excluded = res.eliminated_outliers.len();
     let total_excluded = manual_excluded.saturating_add(rout_excluded);
-    if total_excluded == 0 || has_sensitivity_check(doc, res) {
+    if total_excluded == 0 || has_exclusion_sensitivity_check(res) {
         return;
     }
 
