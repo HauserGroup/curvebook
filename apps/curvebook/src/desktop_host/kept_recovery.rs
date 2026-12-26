@@ -1,28 +1,34 @@
 #![forbid(unsafe_code)]
 
 //! Discovery, liveness verification, and per-item restore/discard for unsaved work kept on disk
-//! when a separate CurveBook instance exits via forced exit (`issue #647`).
+//! when CurveBook exits without asking (Dock > Quit, logging out, a forced `app.quit`).
+//!
+//! Every recovery folder can hold such work: the recovery root (window 1), `win-N`, and
+//! `instance-*`.
 
 use std::path::{Path, PathBuf};
 
+use curvebook_doc::ProjectDocument;
 use curvebook_engine::Session;
-use curvebook_format::recovery::is_dead_same_host_owner;
-use curvebook_format::{DirectoryJournalBackend, JournalBackend, SNAPSHOT_FILE_NAME};
+use curvebook_format::recovery::{is_dead_same_host_owner, is_isolated_journal_dir_name};
+use curvebook_format::{DirectoryJournalBackend, FormatError, JournalBackend, SNAPSHOT_FILE_NAME};
 use curvebook_ui_egui::egui_shell::app_modals::LeftBehindRecoveryItem;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use serde::{Deserialize, Serialize};
 
 use super::DesktopHostError;
-use super::recovery::{current_epoch_ms, paths_contain_equivalent, session_has_document};
+use super::recovery::{current_epoch_ms, paths_contain_equivalent};
 use super::runtime::DesktopHostRuntime;
 use super::types::DesktopWindowId;
 
-/// Metadata filename written atomically alongside `snapshot.curvebook` when a separate instance
+/// Metadata filename written atomically alongside `snapshot.curvebook` when CurveBook
 /// exits with unsaved work kept on disk.
 pub(super) const KEPT_WORK_META_FILE_NAME: &str = "kept_work.json";
 const CURRENT_KEPT_WORK_META_VERSION: u32 = 1;
 const MAX_KEPT_WORK_META_BYTES: usize = 64 * 1024;
 const EVICTION_LOCK_FILE_NAME: &str = ".curvebook.lock.evict";
+/// Item identifier of work kept in the recovery root itself (window 1 of the normal app).
+const PRIMARY_ITEM_ID: &str = "primary";
 const SNAPSHOT_META_FILE_NAME: &str = "snapshot.meta.json";
 const SNAPSHOT_PENDING_META_FILE_NAME: &str = "snapshot.pending.meta.json";
 
@@ -51,12 +57,12 @@ struct EvictionLockProbe {
     host_id: Option<String>,
 }
 
-/// Discovered left-behind unsaved workspace kept by a genuinely closed separate instance.
+/// Discovered left-behind unsaved workspace whose owner has closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptRecoveryWorkEntry {
-    /// Stable identifier (the isolated directory's basename, e.g. `instance-12345-win-1`).
+    /// Stable identifier: `primary` for the recovery root, else the folder's name (e.g. `win-2`).
     pub id: String,
-    /// Full path to the isolated recovery directory.
+    /// Full path to the recovery directory.
     pub dir: PathBuf,
     /// Human-readable project title (empty when untitled).
     pub title: String,
@@ -68,6 +74,8 @@ pub struct KeptRecoveryWorkEntry {
     pub sheet_count: Option<usize>,
     /// `true` when `snapshot.curvebook` exists on disk but could not be parsed.
     pub unreadable: bool,
+    /// `true` when `unreadable` only because a newer CurveBook version wrote the snapshot.
+    pub newer_version: bool,
 }
 
 impl KeptRecoveryWorkEntry {
@@ -80,12 +88,9 @@ impl KeptRecoveryWorkEntry {
             source_file_name: self.source_file_name.clone(),
             sheet_count: self.sheet_count,
             unreadable: self.unreadable,
+            newer_version: self.newer_version,
         }
     }
-}
-
-fn is_isolated_instance_dir_name(name: &str) -> bool {
-    name.starts_with("instance-")
 }
 
 /// Parse the OS PID embedded in an `instance-<pid>-...` isolated recovery directory name.
@@ -108,11 +113,8 @@ fn is_regular_non_symlink_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
 }
 
-/// Atomically persist lightweight metadata for an unsaved `instance-*` snapshot kept on forced exit.
+/// Atomically persist lightweight metadata for an unsaved snapshot kept on forced exit.
 pub(super) fn write_kept_recovery_metadata_best_effort(dir: &Path, owner_id: &str, session: &Session) {
-    if !dir.file_name().and_then(|n| n.to_str()).is_some_and(is_isolated_instance_dir_name) {
-        return;
-    }
     let meta_path = dir.join(KEPT_WORK_META_FILE_NAME);
     if let Ok(meta) = std::fs::symlink_metadata(&meta_path)
         && (meta.file_type().is_symlink() || !meta.is_file())
@@ -176,36 +178,22 @@ fn has_live_eviction_lock(dir: &Path, now_epoch_ms: u64) -> bool {
     }
 }
 
-fn owner_instance_appears_alive(
-    dir_name: &str,
-    kept_meta: Option<&KeptRecoveryMetadata>,
-    current_pid: u32,
-    pid_alive: &dyn Fn(u32) -> Option<bool>,
-) -> bool {
-    let (owner_pid, owner_host_id) = match kept_meta {
-        Some(meta) if meta.pid > 0 => (Some(meta.pid), meta.host_id.as_deref()),
-        _ => (parse_instance_dir_pid(dir_name), None),
-    };
-    let Some(pid) = owner_pid else {
-        return false;
-    };
-    if pid == current_pid {
+/// Whether a lockless snapshot must be left alone because its owner may still be running.
+///
+/// The kept-work record is written while the owner still holds the folder's lock, so a record in a
+/// folder without a lock proves the owner let go of it. The process number is then ignored, because
+/// the system may since have given it to another program. Only an `instance-<pid>-*` folder without
+/// a record falls back to asking whether that process still runs.
+fn unrecorded_owner_appears_alive(dir: &Path, dir_name: &str, current_pid: u32, pid_alive: &dyn Fn(u32) -> Option<bool>) -> bool {
+    if is_regular_non_symlink_file(&dir.join(KEPT_WORK_META_FILE_NAME)) {
         return false;
     }
-    let same_host = match (owner_host_id.map(str::trim).filter(|h| !h.is_empty()), curvebook_platform::local_host_fingerprint()) {
-        (Some(recorded), Some(local)) => recorded == local,
-        (Some(_), None) => false,
-        (None, _) => true,
-    };
-    if !same_host {
-        return false;
-    }
-    pid_alive(pid) == Some(true)
+    parse_instance_dir_pid(dir_name).is_some_and(|pid| pid != current_pid && pid_alive(pid) == Some(true))
 }
 
-/// Verify that `dir` is an isolated `instance-*` directory holding a left-behind forced-exit
+/// Verify that `dir` (already known to be a recovery folder) holds a left-behind forced-exit
 /// snapshot whose owning instance is genuinely closed (no active lock, no pending WAL crash,
-/// not open in this runtime, and owning PID not alive).
+/// not open in this runtime, and no sign of a running owner).
 fn is_kept_recovery_dir_closed(
     dir: &Path,
     open_dirs: &[PathBuf],
@@ -219,9 +207,6 @@ fn is_kept_recovery_dir_closed(
     let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    if !is_isolated_instance_dir_name(dir_name) {
-        return false;
-    }
     if paths_contain_equivalent(open_dirs, dir) {
         return false;
     }
@@ -245,51 +230,55 @@ fn is_kept_recovery_dir_closed(
     if !is_regular_non_symlink_file(&dir.join(SNAPSHOT_FILE_NAME)) {
         return false;
     }
-    let kept_meta = read_kept_recovery_metadata(dir);
-    !owner_instance_appears_alive(dir_name, kept_meta.as_ref(), current_pid, pid_alive)
+    !unrecorded_owner_appears_alive(dir, dir_name, current_pid, pid_alive)
 }
 
-fn inspect_kept_recovery_dir(dir: &Path) -> Option<KeptRecoveryWorkEntry> {
-    let id = dir.file_name().and_then(|n| n.to_str())?.to_owned();
+/// Whether the snapshot in `dir` holds work that must not be overwritten: it has at least one
+/// sheet, or it cannot be read and so might have.
+pub(super) fn dir_snapshot_holds_work(dir: &Path) -> bool {
+    is_regular_non_symlink_file(&dir.join(SNAPSHOT_FILE_NAME)) && read_snapshot(dir).map_or(true, |doc| doc.total_sheet_count() > 0)
+}
+
+fn read_snapshot(dir: &Path) -> Result<ProjectDocument, SnapshotUnreadable> {
+    let bytes = curvebook_platform::fs::read_regular_file_bytes(&dir.join(SNAPSHOT_FILE_NAME), curvebook_format::MAX_ARCHIVE_FILE_BYTES)
+        .map_err(|_| SnapshotUnreadable { newer_version: false })?;
+    curvebook_format::open_project_bytes(&bytes).map_err(|err| SnapshotUnreadable {
+        newer_version: matches!(err, FormatError::UnsupportedSchemaVersion { version, max_supported } if version > max_supported),
+    })
+}
+
+struct SnapshotUnreadable {
+    newer_version: bool,
+}
+
+/// Describe the kept work in `dir`, or `None` when its snapshot has no sheets to restore.
+fn inspect_kept_recovery_dir(id: String, dir: &Path) -> Option<KeptRecoveryWorkEntry> {
     let kept_meta = read_kept_recovery_metadata(dir);
     let source_file_path = kept_meta.as_ref().and_then(|m| m.source_file_path.as_deref()).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from);
     let source_file_name = source_file_path.as_ref().and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned));
 
-    let snap_path = dir.join(SNAPSHOT_FILE_NAME);
-    let parsed_doc = curvebook_platform::fs::read_regular_file_bytes(&snap_path, curvebook_format::MAX_ARCHIVE_FILE_BYTES)
-        .ok()
-        .and_then(|bytes| curvebook_format::open_project_bytes(&bytes).ok());
-
-    match parsed_doc {
-        Some(doc) => {
-            let title = if !doc.title.trim().is_empty() {
-                doc.title.trim().to_owned()
-            } else {
-                kept_meta.as_ref().map(|m| m.title.trim().to_owned()).unwrap_or_default()
-            };
-            Some(KeptRecoveryWorkEntry {
-                id,
-                dir: dir.to_path_buf(),
-                title,
-                source_file_name,
-                source_file_path,
-                sheet_count: Some(doc.total_sheet_count()),
-                unreadable: false,
-            })
+    let recorded_title = kept_meta.as_ref().map(|m| m.title.trim().to_owned()).unwrap_or_default();
+    let (title, sheet_count, newer_version) = match read_snapshot(dir) {
+        Ok(doc) if doc.total_sheet_count() == 0 => return None,
+        Ok(doc) => {
+            let title = if doc.title.trim().is_empty() { recorded_title } else { doc.title.trim().to_owned() };
+            (title, Some(doc.total_sheet_count()), false)
         }
-        None => Some(KeptRecoveryWorkEntry {
-            id,
-            dir: dir.to_path_buf(),
-            title: kept_meta.as_ref().map(|m| m.title.trim().to_owned()).unwrap_or_default(),
-            source_file_name,
-            source_file_path,
-            sheet_count: None,
-            unreadable: true,
-        }),
-    }
+        Err(err) => (recorded_title, None, err.newer_version),
+    };
+    Some(KeptRecoveryWorkEntry {
+        id,
+        dir: dir.to_path_buf(),
+        title,
+        source_file_name,
+        source_file_path,
+        sheet_count,
+        unreadable: sheet_count.is_none(),
+        newer_version,
+    })
 }
 
-/// Scan `recovery_root` for left-behind unsaved workspaces kept by closed separate instances.
+/// Scan `recovery_root` and its window folders for left-behind unsaved workspaces.
 ///
 /// Never deletes or modifies any files on disk and skips any directory whose lock or PID
 /// indicates a still-running peer instance.
@@ -314,17 +303,27 @@ pub fn scan_kept_recovery_work_with(
     let Ok(entries) = std::fs::read_dir(recovery_root) else {
         return Vec::new();
     };
-    let mut dirs: Vec<PathBuf> = entries
+    let mut candidates: Vec<(String, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| is_kept_recovery_dir_closed(path, open_dirs, now_epoch_ms, current_pid, pid_alive))
+        .filter_map(|path| {
+            let name = path.file_name().and_then(|n| n.to_str()).filter(|name| is_isolated_journal_dir_name(name))?.to_owned();
+            Some((name, path))
+        })
         .collect();
-    dirs.sort();
-    dirs.into_iter().filter_map(|dir| inspect_kept_recovery_dir(&dir)).collect()
+    candidates.sort();
+    candidates.insert(0, (String::from(PRIMARY_ITEM_ID), recovery_root.to_path_buf()));
+    candidates
+        .into_iter()
+        .filter(|(_, dir)| is_kept_recovery_dir_closed(dir, open_dirs, now_epoch_ms, current_pid, pid_alive))
+        .filter_map(|(id, dir)| inspect_kept_recovery_dir(id, &dir))
+        .collect()
 }
 
 fn remove_known_kept_recovery_dir_safely(root: &Path, dir: &Path) -> Result<(), DesktopHostError> {
-    if dir.parent() != Some(root) || !dir.file_name().and_then(|n| n.to_str()).is_some_and(is_isolated_instance_dir_name) {
+    let is_root = dir == root;
+    let is_window_dir = dir.parent() == Some(root) && dir.file_name().and_then(|n| n.to_str()).is_some_and(is_isolated_journal_dir_name);
+    if !is_root && !is_window_dir {
         return Err(DesktopHostError::RecoveryJournal(format!(
             "refusing to discard recovery directory `{}` outside `{}`",
             dir.display(),
@@ -342,8 +341,10 @@ fn remove_known_kept_recovery_dir_safely(root: &Path, dir: &Path) -> Result<(), 
             std::fs::remove_file(&candidate).map_err(|err| DesktopHostError::io(format!("failed to remove `{}`", candidate.display()), err))?;
         }
     }
-    // Best-effort remove the now-empty isolated directory; leave intact if unexpected files remain.
-    let _ = std::fs::remove_dir(dir);
+    // Best-effort remove the now-empty window directory; leave intact if unexpected files remain.
+    if is_window_dir {
+        let _ = std::fs::remove_dir(dir);
+    }
     Ok(())
 }
 
@@ -354,8 +355,7 @@ impl DesktopHostRuntime {
         &self.kept_recovery_work
     }
 
-    /// Scan `config.recovery_root` for left-behind unsaved workspaces kept by closed separate
-    /// instances and, if any exist, open the recovery prompt modal on `target_window_id`.
+    /// Scan `config.recovery_root` for left-behind unsaved workspaces and, if any exist, open the recovery prompt modal on `target_window_id`.
     ///
     /// Never deletes anything automatically and skips every directory belonging to an active
     /// or still-running instance.
@@ -425,11 +425,6 @@ impl DesktopHostRuntime {
 
         let new_win_id = self.recover_window_from_dir(entry.dir.clone(), viewport, now_epoch_ms)?;
         remove_kept_recovery_metadata_best_effort(&entry.dir);
-        if let Ok(new_win) = self.window_mut(new_win_id)
-            && session_has_document(new_win.app().session())
-        {
-            new_win.recovered_unsaved_checkpoint = true;
-        }
         self.kept_recovery_work.retain(|item| item.id != item_id);
         if let Ok(prompt_win) = self.window_mut(prompt_window_id) {
             prompt_win.app_mut().egui_views.app_modals.remove_recovery_prompt_item(item_id);

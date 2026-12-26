@@ -611,6 +611,12 @@ impl Session {
         self.clean_epoch = self.clean_epoch.wrapping_add(1);
     }
 
+    /// Mark the project as holding unsaved work, for content restored from a recovery snapshot that
+    /// was never saved to a project file.
+    pub const fn mark_unsaved(&mut self) {
+        self.dirty = true;
+    }
+
     /// Whether the project has unsaved edits since creation or the last clean save/load.
     #[must_use]
     pub const fn is_dirty(&self) -> bool {

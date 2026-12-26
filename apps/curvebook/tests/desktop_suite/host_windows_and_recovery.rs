@@ -7,6 +7,7 @@ use std::sync::Arc;
 use curvebook::desktop_host::{
     CloseDisposition, DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, NativeFileDialogAdapter, StubNativeFileDialogAdapter,
     current_epoch_ms, default_recovery_ttl_ms, dir_has_unrecovered_crash, find_stale_recovery_dirs, open_document_from_files,
+    open_fresh_journal_for_seeded_session,
 };
 use curvebook::gui_window::CurveBookNativeApp;
 use curvebook::mac_menu::localized_app_submenu_labels;
@@ -734,13 +735,28 @@ fn issue_647_forced_exit_separate_instance_offered_at_next_launch() -> Result<()
     assert!(!corrupt_restore.enabled && corrupt_restore.disabled_reason.is_some(), "disabled Restore button must state why (I5.9)");
     assert!(corrupt_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "unreadable snapshot must never be auto-deleted");
 
+    // Discard asks first: a second click in the same place, Cancel, and Escape all keep the work.
+    h.click_widget(&format!("recovery_prompt.discard.{corrupt_idx}"))?;
+    h.settle(2);
+    h.click_widget(&format!("recovery_prompt.discard.{corrupt_idx}"))?;
+    h.settle(2);
+    assert!(corrupt_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file(), "Discard alone must not delete anything");
+    h.click_widget(&format!("recovery_prompt.discard_cancel.{corrupt_idx}"))?;
+    h.settle(2);
+    assert!(h.app.inspect_meta().find_by_widget_id(&format!("recovery_prompt.discard_confirm.{corrupt_idx}")).is_none());
+    assert!(corrupt_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file());
+
     // Discard unreadable item and Assay Beta individually; Alpha & Gamma remain untouched.
     h.click_widget(&format!("recovery_prompt.discard.{corrupt_idx}"))?;
+    h.settle(2);
+    h.click_widget(&format!("recovery_prompt.discard_confirm.{corrupt_idx}"))?;
     h.settle(2);
     assert!(!corrupt_dir.exists(), "explicit Discard must remove unreadable snapshot dir");
 
     let beta_idx = idx_of(h.ui_app(w1)?, &dir_b)?;
     h.click_widget(&format!("recovery_prompt.discard.{beta_idx}"))?;
+    h.settle(2);
+    h.click_widget(&format!("recovery_prompt.discard_confirm.{beta_idx}"))?;
     h.settle(2);
     assert!(!dir_b.exists(), "explicit Discard must remove Assay Beta dir");
     assert!(dir_a.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file() && dir_c.join(curvebook_format::SNAPSHOT_FILE_NAME).is_file());
@@ -770,5 +786,251 @@ fn issue_647_forced_exit_separate_instance_offered_at_next_launch() -> Result<()
     let relaunch_offered = relaunch_rt.scan_and_offer_kept_recovery_work(w_re, now_ms);
     assert!(relaunch_offered.iter().any(|e| e.dir == dir_c), "Decide Later item Gamma must still be offered on next launch");
     relaunch_rt.close_all_force()?;
+    Ok(())
+}
+
+/// Leave unsaved sheets `unsaved-1` (window 1, recovery root) and `unsaved-2` (window 2, `win-2`)
+/// behind the way Dock > Quit, logging out, or a forced `app.quit` does.
+fn force_exit_normal_app_with_two_unsaved_windows(root: &std::path::Path, vp: ViewportMetrics) -> Result<(), Box<dyn std::error::Error>> {
+    let mut rt = new_en_runtime(Some(root.to_path_buf()));
+    for id in ["unsaved-1", "unsaved-2"] {
+        let win = rt.open_window(None, vp)?;
+        rt.window_mut(win)?.execute_and_journal("sheet.createData", json!({ "sheet_id": id, "title": id }))?;
+    }
+    let _ = rt.request_app_quit(None, true)?;
+    assert!(snapshot_holds(root, "unsaved-1")? && snapshot_holds(&root.join("win-2"), "unsaved-2")?);
+    Ok(())
+}
+
+fn snapshot_holds(dir: &std::path::Path, sheet_id: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let path = dir.join(curvebook_format::SNAPSHOT_FILE_NAME);
+    if !path.exists() {
+        return Ok(false);
+    }
+    Ok(curvebook_format::open_project_bytes(&std::fs::read(path)?)?.data_sheet(&SheetId::new(sheet_id)).is_some())
+}
+
+fn window_holds(rt: &DesktopHostRuntime, win: curvebook::desktop_host::DesktopWindowId, sheet_id: &str) -> bool {
+    rt.window(win).is_ok_and(|w| w.app().document().data_sheet(&SheetId::new(sheet_id)).is_some())
+}
+
+fn offered_ids(rt: &mut DesktopHostRuntime, win: curvebook::desktop_host::DesktopWindowId) -> Vec<String> {
+    rt.scan_and_offer_kept_recovery_work(win, current_epoch_ms()).into_iter().map(|entry| entry.id).collect()
+}
+
+#[test]
+fn forced_exit_of_the_normal_app_shows_the_work_as_unsaved_at_next_launch() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-forced-exit-relaunch")?;
+    let root = dir.child("recovery");
+    let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    force_exit_normal_app_with_two_unsaved_windows(&root, vp)?;
+
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let w1 = rt.open_window(None, vp)?;
+    assert!(window_holds(&rt, w1, "unsaved-1"));
+    assert!(rt.window(w1)?.has_unsaved_changes(), "work kept by a forced exit is still unsaved");
+    assert!(rt.window(w1)?.app().session().is_dirty(), "commands that replace the project must ask first");
+    assert!(rt.recover_stale_journals(vp, current_epoch_ms())?.is_empty(), "a forced exit is not a crash");
+    assert_eq!(offered_ids(&mut rt, w1), ["win-2"]);
+    let close = rt.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: w1, force: false })?;
+    assert!(matches!(close.close_disposition, Some(CloseDisposition::PromptUnsaved { .. })), "{close:?}");
+
+    // A new empty window must not take over the folder that still holds window 2's work.
+    let blank = rt.open_window(None, vp)?;
+    assert_eq!(rt.window(blank)?.app().document().total_sheet_count(), 0);
+    assert!(snapshot_holds(&root.join("win-2"), "unsaved-2")?);
+
+    let restored = rt.restore_kept_recovery_work(w1, "win-2", vp, current_epoch_ms())?;
+    assert!(window_holds(&rt, restored, "unsaved-2") && rt.window(restored)?.has_unsaved_changes());
+
+    // Forced out again without touching anything: everything is still there and still unsaved.
+    rt.close_all_force()?;
+    let mut again = new_en_runtime(Some(root.clone()));
+    let w1 = again.open_window(None, vp)?;
+    assert!(window_holds(&again, w1, "unsaved-1") && again.window(w1)?.has_unsaved_changes());
+    assert_eq!(offered_ids(&mut again, w1), ["win-2"]);
+
+    // Don't Save is the user's decision to drop it.
+    let _ = again.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: w1, force: true })?;
+    assert!(!root.join(curvebook_format::SNAPSHOT_FILE_NAME).exists());
+    assert!(snapshot_holds(&root.join("win-2"), "unsaved-2")?);
+    Ok(())
+}
+
+#[test]
+fn opening_a_file_after_a_forced_exit_never_overwrites_the_kept_work() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-forced-exit-open-file")?;
+    let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    let file = dir.child("other.curvebook");
+    save_project_file(&file, &build_col_doc("other", "Other", &[("A", &[1.0, 2.0])])?)?;
+
+    // The file opens in window 1.
+    let root = dir.child("first-window");
+    force_exit_normal_app_with_two_unsaved_windows(&root, vp)?;
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let w1 = rt.open_window(Some(file.clone()), vp)?;
+    rt.window_mut(w1)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "edit", "title": "Edit" }))?;
+    assert!(window_holds(&rt, w1, "other") && !window_holds(&rt, w1, "unsaved-1"));
+    assert!(snapshot_holds(&root, "unsaved-1")? && snapshot_holds(&root.join("win-2"), "unsaved-2")?);
+    assert_eq!(offered_ids(&mut rt, w1), ["primary", "win-2"]);
+    let restored = rt.restore_kept_recovery_work(w1, "primary", vp, current_epoch_ms())?;
+    assert!(window_holds(&rt, restored, "unsaved-1") && rt.window(restored)?.has_unsaved_changes());
+    rt.discard_kept_recovery_work(w1, "win-2", current_epoch_ms())?;
+    assert!(!root.join("win-2").exists());
+    drop(rt);
+
+    // The file opens in window 2 while window 1 shows its own kept work.
+    let root = dir.child("second-window");
+    force_exit_normal_app_with_two_unsaved_windows(&root, vp)?;
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let _ = rt.open_window(None, vp)?;
+    let w2 = rt.open_window(Some(file.clone()), vp)?;
+    rt.window_mut(w2)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "edit", "title": "Edit" }))?;
+    assert!(snapshot_holds(&root.join("win-2"), "unsaved-2")?);
+    assert_eq!(offered_ids(&mut rt, w2), ["win-2"]);
+    drop(rt);
+
+    // The launch itself opens the file, before any window exists.
+    let root = dir.child("launch");
+    force_exit_normal_app_with_two_unsaved_windows(&root, vp)?;
+    let session = open_document_from_files(std::slice::from_ref(&file))?;
+    let now_ms = current_epoch_ms();
+    let (used, journal) =
+        open_fresh_journal_for_seeded_session(&root, &root, curvebook::desktop_host::DesktopWindowId(1), "launch", 300_000, now_ms, &session)?;
+    assert_ne!(used, root);
+    assert!(snapshot_holds(&root, "unsaved-1")? && !root.join(curvebook_format::LOCKFILE_NAME).exists());
+    drop(journal);
+
+    // Discarding the item in the recovery root removes only its own files.
+    let root = dir.child("discard-primary");
+    force_exit_normal_app_with_two_unsaved_windows(&root, vp)?;
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let w1 = rt.open_window(Some(file), vp)?;
+    assert_eq!(offered_ids(&mut rt, w1), ["primary", "win-2"]);
+    rt.discard_kept_recovery_work(w1, "primary", current_epoch_ms())?;
+    assert!(!root.join(curvebook_format::SNAPSHOT_FILE_NAME).exists() && snapshot_holds(&root.join("win-2"), "unsaved-2")?);
+    assert_eq!(offered_ids(&mut rt, w1), ["win-2"]);
+    Ok(())
+}
+
+#[test]
+fn kept_work_without_a_record_is_unsaved_and_clean_exits_leave_nothing_to_offer() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-forced-exit-no-record")?;
+    let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    let file = dir.child("saved.curvebook");
+    save_project_file(&file, &build_col_doc("saved", "Saved", &[("A", &[1.0, 2.0])])?)?;
+
+    // Version 0.3.0 left the same snapshots without a `kept_work.json` record.
+    let root = dir.child("older-version");
+    force_exit_normal_app_with_two_unsaved_windows(&root, vp)?;
+    for folder in [root.clone(), root.join("win-2")] {
+        let _ = std::fs::remove_file(folder.join("kept_work.json"));
+    }
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let w1 = rt.open_window(Some(file.clone()), vp)?;
+    assert_eq!(offered_ids(&mut rt, w1), ["primary", "win-2"]);
+    assert!(snapshot_holds(&root, "unsaved-1")?);
+    drop(rt);
+
+    // An empty snapshot holds no work, so its folder is reused.
+    let root = dir.child("older-version-empty");
+    std::fs::create_dir_all(&root)?;
+    let empty = curvebook_format::save_recovery_snapshot_bytes(Session::new().document())?;
+    std::fs::write(root.join(curvebook_format::SNAPSHOT_FILE_NAME), empty)?;
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let w1 = rt.open_window(None, vp)?;
+    assert!(!rt.window(w1)?.has_unsaved_changes());
+    assert!(offered_ids(&mut rt, w1).is_empty());
+    drop(rt);
+
+    // Leaving with only saved or empty windows keeps no copy that could later look unsaved.
+    let root = dir.child("clean");
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let _ = rt.open_window(Some(file), vp)?;
+    let _ = rt.open_window(None, vp)?;
+    rt.close_all_force()?;
+    let mut next = new_en_runtime(Some(root));
+    let w1 = next.open_window(None, vp)?;
+    assert_eq!(next.window(w1)?.app().document().total_sheet_count(), 0);
+    assert!(!next.window(w1)?.has_unsaved_changes());
+    assert!(offered_ids(&mut next, w1).is_empty());
+    Ok(())
+}
+
+#[test]
+fn kept_work_is_offered_while_another_program_has_the_old_process_number() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook::desktop_host::scan_kept_recovery_work_with;
+
+    let dir = TempDirGuard::new("cb-kept-work-reused-pid")?;
+    let root = dir.child("recovery");
+    let (dir_a, dir_b, dir_c) = seed_separate_instance_kept_work(&root, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
+    let other_pid = std::process::id().wrapping_add(1);
+    let mut found: Vec<_> =
+        scan_kept_recovery_work_with(&root, &[], current_epoch_ms(), other_pid, &|_| Some(true)).into_iter().map(|entry| entry.dir).collect();
+    let mut expected = vec![dir_a, dir_b, dir_c];
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected, "a released folder with a kept-work record does not depend on the old process number");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_root_is_private_to_the_user() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDirGuard::new("cb-recovery-root-mode")?;
+    let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    let mode = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.permissions().mode() & 0o777);
+    // (mode of an existing folder, expected mode): created privately, tightened when an older version
+    // left it readable, but still usable by a group (or everyone) that shares it for writing.
+    let cases = [(None, 0o700), (Some(0o755), 0o700), (Some(0o775), 0o770), (Some(0o777), 0o777)];
+    for (idx, (existing, expected)) in cases.into_iter().enumerate() {
+        for new_instance in [false, true] {
+            let root = dir.child(&format!("data-{idx}-{new_instance}")).join("recovery");
+            if let Some(bits) = existing {
+                std::fs::create_dir_all(&root)?;
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(bits))?;
+            }
+            let mut rt =
+                DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(root.clone()), new_instance, ..DesktopHostConfig::default() });
+            let _ = rt.open_window(None, vp)?;
+            assert_eq!(mode(&root)?, expected, "existing {existing:?}, new_instance {new_instance}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn kept_work_from_a_newer_version_is_named_as_such_and_not_as_damaged() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-kept-work-newer-version")?;
+    let root = dir.child("recovery");
+    let vp = ViewportMetrics::new(1120.0, 720.0, 1.0);
+    let newer = curvebook_doc::CURRENT_SCHEMA_VERSION + 1;
+    let mut archive = curvebook_format::ZipWriter::new();
+    archive.add_file("manifest.json", format!(r#"{{"schema_version":{newer}}}"#).into_bytes())?;
+    archive.add_file("document.json", format!(r#"{{"schema_version":{newer},"title":"Later"}}"#).into_bytes())?;
+    let newer_bytes = archive.finish()?;
+    for (folder, bytes) in [("win-2", newer_bytes.as_slice()), ("win-3", b"not a project".as_slice())] {
+        std::fs::create_dir_all(root.join(folder))?;
+        std::fs::write(root.join(folder).join(curvebook_format::SNAPSHOT_FILE_NAME), bytes)?;
+    }
+
+    let mut rt = new_en_runtime(Some(root.clone()));
+    let w1 = rt.open_window(None, vp)?;
+    let offered = rt.scan_and_offer_kept_recovery_work(w1, current_epoch_ms());
+    let flags: Vec<_> = offered.iter().map(|entry| (entry.id.as_str(), entry.unreadable, entry.newer_version)).collect();
+    assert_eq!(flags, [("win-2", true, true), ("win-3", true, false)]);
+
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, w1, None), egui::vec2(1120.0, 720.0));
+    h.settle(2);
+    let restore_reason = |h: &NativeHarness, idx: usize| {
+        h.app.inspect_meta().find_by_widget_id(&format!("recovery_prompt.restore.{idx}")).and_then(|w| w.disabled_reason.clone())
+    };
+    assert_eq!(restore_reason(&h, 0).as_deref(), Some("To restore this work, open CurveBook in the newer version that saved it."));
+    assert_eq!(restore_reason(&h, 1).as_deref(), Some("This recovery snapshot is damaged and cannot be restored."));
+    let detail = h.app.inspect_meta().find_by_widget_id("recovery_prompt.item_detail.0").ok_or("missing detail")?.label.clone();
+    assert_eq!(detail, "Saved by a newer version of CurveBook and left untouched.");
+    assert_eq!(std::fs::read(root.join("win-2").join(curvebook_format::SNAPSHOT_FILE_NAME))?, newer_bytes);
     Ok(())
 }

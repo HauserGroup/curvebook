@@ -96,15 +96,18 @@ Before CurveBook overwrites an existing `.curvebook`, `.cbtemplate`, `.curvebook
 
 ## WAL crash recovery and autosave {#crash-recovery}
 
-Desktop GUI sessions maintain a write-ahead crash recovery journal in the platform recovery directory (or `<portable>/curvebook-data/recovery/`). Setting `CURVEBOOK_NO_PREFS=1` disables the journal. The journal uses three files:
+Desktop GUI sessions maintain a write-ahead crash recovery journal in the platform recovery directory (or `<portable>/curvebook-data/recovery/`). Setting `CURVEBOOK_NO_PREFS=1` disables the journal. The journal uses these files:
 
 | Recovery file | Purpose | Limits and integrity |
 |---|---|---|
 | `curvebook.lock` | Lock lease preventing concurrent processes from corrupting the journal. | Reclaims expired leases and leases held by dead local PIDs; isolates parallel sessions. |
 | `snapshot.curvebook` | Periodic baseline archive written on open and at structural checkpoints. | Same CRC-32 checks and archive caps as a `.curvebook` file. |
 | `ops.journal` | Append-only NDJSON log of document-changing commands. | Capped at 32 MiB total, 16 MiB per line, and 65,536 records. |
+| `kept_work.json` | Marks a snapshot left by an exit that did not ask about unsaved changes, with the project title and source file path. | Removed when you save, restore, or discard the work. |
 
 If a crash truncates the end of `ops.journal` or a CRC-32 check fails, replay stops cleanly at the last valid record and reports recovery diagnostics.
+
+If CurveBook is closed without asking about unsaved changes (for example **Quit** in the macOS Dock menu, or logging out), the next launch shows the work of the first window as unsaved and lists the rest under **Recovered Unsaved Work**. The files stay in the recovery directory until you save or discard the work. On macOS and Linux, other accounts cannot read the recovery directory unless they already have permission to write to it.
 
 ---
 

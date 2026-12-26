@@ -16,8 +16,8 @@ use std::process::ExitCode;
 
 use curvebook::desktop_host::{
     DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId, StartupImportWarnings, allocate_fresh_isolated_journal_dir,
-    current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, format_recovery_failure_warning, open_document_from_files_with_warnings,
-    open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
+    current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, ensure_private_recovery_root, format_recovery_failure_warning,
+    open_document_from_files_with_warnings, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
 };
 use curvebook::gui_window::{NativeDesktopLaunchError, run_native_desktop_with_control_and_presentation};
 use curvebook_engine::{ExternalPathPolicy, Session};
@@ -207,10 +207,7 @@ fn run_with_process_env(
 }
 
 fn can_create_recovery_root(path: &Path) -> Result<bool, String> {
-    if path.exists() {
-        return Ok(true);
-    }
-    match std::fs::create_dir_all(path) {
+    match ensure_private_recovery_root(path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
         Err(err) => Err(format!("failed to create recovery directory `{}`: {err}", path.display())),
@@ -516,14 +513,10 @@ fn recovery_owner_id() -> String {
 }
 
 fn ensure_primary_recovery_dir(app_paths: &AppPaths) -> Result<bool, String> {
-    if app_paths.portable || app_paths.recovery_dir.exists() {
+    if app_paths.portable {
         return Ok(true);
     }
-    match std::fs::create_dir_all(&app_paths.recovery_dir) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
-        Err(err) => Err(format!("failed to create recovery directory `{}`: {err}", app_paths.recovery_dir.display())),
-    }
+    can_create_recovery_root(&app_paths.recovery_dir)
 }
 
 fn open_startup_session_with_recovery(

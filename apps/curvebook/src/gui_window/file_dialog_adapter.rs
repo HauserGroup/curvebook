@@ -332,6 +332,8 @@ impl CurveBookNativeApp {
                     self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
                 }
             },
+            // Answered inside the prompt; never handed to the host.
+            RecoveryPromptAction::AskDiscard { .. } | RecoveryPromptAction::CancelDiscard => {}
             RecoveryPromptAction::Close => {
                 self.runtime.dismiss_kept_recovery_prompt(window_id);
             }
