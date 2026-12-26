@@ -34,7 +34,7 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [Statistical philosophy](statistical-philosophy.md) | Statistical positions and requirements (`SP1`–`SP11`), recorded deviations, references, and practices CurveBook should make harder |
 | [Design language](design-language.md) | App-chrome visual rules: colour, surfaces, spacing, type, controls, icons, motion, figure colour (`V10.1`–`V10.4`), and visual gates |
 | [Figure design](figure-design.md) | Publication-figure visual rules: shared figure style (`F1`–`F6`), typography, honest defaults, integrity/data-ink, layout pages, and figure review checklist |
-| [Interface & usability design](interface-design.md) | Behaviour: platform conventions, keyboard, focus, dialogs, labels, messages, non-visual accessibility, and usability review (U1–U12) |
+| [Interface & usability design](interface-design.md) | Behaviour: platform conventions, keyboard, focus, dialogs, labels, messages, non-visual accessibility, and usability review (U1–U13) |
 | [Documentation design](documentation-design.md) | User manual: audiences and page types, writing rules, tutorial rules T1–T11, troubleshooting, label sync, and release notes |
 | [Extending CurveBook](extending.md) | Where and how to add commands, analyses, models, formats, cursors, locales, migrations, and assets |
 | [Command IDs](command-ids.md) and [command reference](commands.md) | Naming and replay stability; generated engine command catalog (`cargo xtask commands`) |

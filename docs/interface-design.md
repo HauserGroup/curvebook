@@ -6,7 +6,7 @@ The test for every rule here: can a bench scientist who has never opened CurveBo
 
 ## How to read this spec
 
-- **Rule IDs.** Interaction rules are `I<section>.<n>` (`I5.1`); usability guidelines are `U1`–`U12`. Cite IDs in reviews, code comments, and pull requests. IDs are never reused.
+- **Rule IDs.** Interaction rules are `I<section>.<n>` (`I5.1`); usability guidelines are `U1`–`U13`. Cite IDs in reviews, code comments, and pull requests. IDs are never reused.
 - **Strength.** **MUST** / **MUST NOT** are binding; **SHOULD** means "do this unless the pull request states a reason"; **MAY** is optional (RFC 2119 / RFC 8174).
 - **Rationale.** New or amended rules state their rationale in one line, distinguishing empirical evidence from CurveBook craft convention (see [`design-philosophy.md` §2](design-philosophy.md#2-taking-a-position-and-showing-our-work) and [`design-philosophy-sources.md`](design-philosophy-sources.md#curvebooks-own-choices)).
 - **Check.** Each rule ends with how it is checked: a named **gate**, a named **test**, or **review**.
@@ -201,9 +201,9 @@ These principles explain the rules above. They are rationale, not separate rules
 
 ---
 
-## 11. Usability guidelines (U1–U12)
+## 11. Usability guidelines
 
-Use these twelve guidelines when you design or review a dialog, menu, analysis flow, or message, and to rate the app as a whole.
+Use these guidelines when you design or review a dialog, menu, analysis flow, or message, and to rate the app as a whole.
 
 | ID | Guideline | Check by inspection | Basis |
 |---|---|---|---|
@@ -219,6 +219,7 @@ Use these twelve guidelines when you design or review a dialog, menu, analysis f
 | **U10** | **Show only what matters.** | Labels stay short (I6.4). Rare options sit behind progressive disclosure. **One home per action:** no two visible, enabled workspace controls perform the same user action on the same effective target (scoped per pane in split view) with the same outcome-affecting options. **Declared catalogue exemptions:** the menu bar, command palette, keyboard shortcuts, the **captioned-group toolbar band**, and the **footer navigation cluster** (Navigator/Inspector toggles, Back/Forward, Gallery toggle, five kind buttons, and permanent sheet selector) are excluded from this workspace duplicate guard as stable global command and navigation catalogues; however, the toolbar band MUST have zero internal duplicates across its own groups, and strict one-home remains enforced across all workspace surfaces (Project Navigator, Family pane, Trailing Studio, Center Stage, banners, and floating notes). Workspace inventory: [`evidence/user-interface.md`](evidence/user-interface.md#workspace-control-inventory--one-home-per-action-audit-u10-r271a). | Nielsen 8; Sweller et al. 1998; Cockburn et al. 2007 |
 | **U11** | **The scientist stays in control.** | Nothing changes the user's source data, chosen method, or files without an explicit action (derived results recompute per I8.3). Analyses never switch method silently. Every dialog can be cancelled. | Nielsen 3; Shneiderman 7; ISO controllability |
 | **U12** | **Help is findable and correct.** | Tooltips, in-app hints, and the manual use the interface's own labels (I6.1). The manual follows [`documentation-design.md`](documentation-design.md). | Nielsen 10; ISO learnability |
+| **U13** | **Keep familiar work easy as capabilities grow.** | Compare a task that uses the change with a familiar task that does not. Use the [complexity review](#114-complexity-review-u13) to identify and justify any extra decisions, interruptions or relearning. | CurveBook design convention ([DP2.5](design-philosophy.md#dp25-grow-capability-without-growing-complexity)) |
 
 ### 11.1 Rating
 
@@ -232,11 +233,11 @@ For each guideline record **Met**, **Partly met** (met on some surfaces or steps
 | 3 | Major; high priority, fix before the next release |
 | 4 | Catastrophic; blocks a key task, fix before merging |
 
-The ratings across U1–U12 form CurveBook's usability profile; do not collapse them into one score. Whole-app profiles are dated and recorded in [`evidence/user-interface.md`](evidence/user-interface.md).
+The ratings across U1–U13 form CurveBook's usability profile; do not collapse them into one score. Whole-app profiles are dated and recorded in [`evidence/user-interface.md`](evidence/user-interface.md).
 
 ### 11.2 Reviewing a change
 
-A pull request that adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message MUST fill in the **Usability** section of the [pull-request template](../.github/pull_request_template.md): which of U1–U12 and which `I` rules (including the §9.1 accessibility failure modes) it affects, how it meets them, and any Cognitive Dimensions (§12) or walkthrough (§13) risk for multi-step or linked-sheet workflows. *Check: review.*
+A pull request that adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message MUST fill in the **Usability** section of the [pull-request template](../.github/pull_request_template.md): which of U1–U13 and which `I` rules (including the §9.1 accessibility failure modes) it affects, how it meets them, and any Cognitive Dimensions (§12) or walkthrough (§13) risk for multi-step or linked-sheet workflows. *Check: review.*
 
 - **Wireframe / bounding-box "squint check" (layout before polish):** Before polishing colour or typography on any new or revised panel, inspector, or dialog, evaluate the surface as plain bounding boxes and verify three structural checks: (1) alignment stops snap cleanly to at most three vertical rails ([`design-language.md` V4.11](design-language.md#4-spacing-metrics-and-target-sizes)), (2) every group has explicit visual boundaries with outer gaps wider than inner gaps (`V4.3`, `V4.10`, `I5.8`), and (3) local density stays balanced with no tight clumps or multi-row wrapping pill clouds (`I5.7`). *Rationale (empirical):* alignment stops, explicit group boundaries, and local-density balance govern visual scanning before colour or typography is applied (Tullis, 1983; Parush, Nadir & Shtub, 1998; Ngo, Teo & Byrne, 2003; `DP3`).
 
@@ -254,11 +255,31 @@ Count every click, key press, and decision from an empty project to the result. 
 
 The recorded baseline lives in [`evidence/user-interface.md`](evidence/user-interface.md#usability-step-count-baseline-u9-r1060-post-overhaul-recount-r277-r2914--visual-review-12).
 
+### 11.4 Complexity review (U13)
+
+Walk through both tasks before and after the change. For example, when adding a fit equation, check how a scientist finds it and whether fitting a familiar curve now takes more searching or setup. Record any added effort and the reason for it in the existing **Usability** review (§11.2).
+
+| Question | What to check |
+|---|---|
+| **Necessity** | What scientific or workflow problem does this solve, and what happens if we leave it out? |
+| **Visibility** | Who needs to see it, when and how often? What warrants a permanent place on screen? |
+| **Defaults** | Can a defensible default remove a decision? Which facts must the scientist supply? |
+| **Integration** | Can an existing command, group or workflow accommodate the capability? |
+| **Impact** | What extra scanning, decisions or interruptions face someone who never uses it? |
+| **Simplification** | Which steps or controls can we consolidate or remove? |
+| **Discoverability** | How will a first-time user find it and recognise any modified settings? |
+| **Familiarity** | Would an experienced scientist find common commands where they first look? |
+| **Transfer** | Which familiar terms, action sequences and shortcuts still work as expected? |
+| **Disruption** | What benefit justifies any extra navigation or relearning? |
+| **Scientific integrity** | Can the scientist still see consequential assumptions, exclusions and warnings in time to act and reconstruct how the result was obtained? |
+
+*Rationale (CurveBook convention).* A smaller toolbar can force repeated searches. Judge the effort of completing each task, including the cost of relearning it. *Check by review.*
+
 ---
 
 ## 12. Cognitive Dimensions check (Green & Petre, 1996)
 
-U1–U12 catch problems on one screen. The Cognitive Dimensions catch structural friction across linked tables, analyses, graphs, and layouts. Check these five whenever a workflow spans several sheets or revises earlier choices:
+The §11 guidelines cover individual screens and the effort of completing familiar tasks. The Cognitive Dimensions catch structural friction across linked tables, analyses, graphs, and layouts. Check these five whenever a workflow spans several sheets or revises earlier choices:
 
 | Dimension | Question for CurveBook |
 |---|---|

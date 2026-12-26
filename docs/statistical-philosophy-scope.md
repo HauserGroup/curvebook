@@ -2,7 +2,7 @@
 
 > **Product scope.** What CurveBook will do for scientists so the shipped product matches [`statistical-philosophy.md`](statistical-philosophy.md), grouped into waves. The requirements live in the `SP*` rules. Claimable work, crate touchpoints, and verification live in the [`R33` track of `ROADMAP.md`](ROADMAP.md#statistical-philosophy-implementation-r33), one item per pull request.
 
-CurveBook already ships much of the foundation: numeric *P* values, opt-in significance stars, profile-likelihood CIs with open bounds, `Ambiguous` fit flags, REML with Kenward–Roger df on nested models (`SP3.7`), per-cell exclusion notes, global curve fitting, opt-in Kaplan–Meier RMST, prospective-only power tools, nested-graph unit summaries (`R24.8`), individual trajectories for XY replicates and paired data (`SP2.4`), and log-scale ratio methods (`SPD16`). This scope covers what changes or is added, without inflating the interface (`SP10`, [`interface-design.md`](interface-design.md) `U1`–`U12`).
+CurveBook already ships much of the foundation: numeric *P* values, opt-in significance stars, profile-likelihood CIs with open bounds, `Ambiguous` fit flags, REML with Kenward–Roger df on nested models (`SP3.7`), per-cell exclusion notes, global curve fitting, opt-in Kaplan–Meier RMST, prospective-only power tools, nested-graph unit summaries (`R24.8`), individual trajectories for XY replicates and paired data (`SP2.4`), and log-scale ratio methods (`SPD16`). This scope covers what changes or is added, without inflating the interface (`SP10`, [`interface-design.md`](interface-design.md) `U1`–`U13`).
 
 ```mermaid
 flowchart LR
