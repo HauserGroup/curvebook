@@ -21,6 +21,8 @@ const ALPHA3_COMPAT_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.3/pr
 const ALPHA3_UNTRIMMED_NOTE_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.3/untrimmed-note-id.curvebook");
 const ALPHA3_LONG_CP_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.3/long-checkpoint-id.curvebook");
 const ALPHA4_COMPAT_BYTES: &[u8] = include_bytes!("../fixtures/compat/alpha.4/project.curvebook");
+const V030_COMPAT_BYTES: &[u8] = include_bytes!("../fixtures/compat/v0.3.0/project.curvebook");
+const V030_TEMPLATE_BYTES: &[u8] = include_bytes!("../fixtures/compat/v0.3.0/project.cbtemplate");
 
 fn rewrite_archive_doc_json(bytes: &[u8], mutate: impl FnOnce(&str) -> String) -> Vec<u8> {
     let zip = ZipArchive::from_bytes(bytes).unwrap();
@@ -40,14 +42,15 @@ fn rewrite_archive_doc_json(bytes: &[u8], mutate: impl FnOnce(&str) -> String) -
 }
 
 #[test]
-fn alpha_release_compat_fixtures_open_save_and_reopen_identically() {
-    let fixtures: [(&str, &[u8], bool); 6] = [
+fn release_compat_fixtures_open_save_and_reopen_identically() {
+    let fixtures: [(&str, &[u8], bool); 7] = [
         ("alpha.1/project.curvebook", ALPHA1_COMPAT_BYTES, false),
         ("alpha.2/project.curvebook", ALPHA2_COMPAT_BYTES, false),
         ("alpha.3/project.curvebook", ALPHA3_COMPAT_BYTES, false),
         ("alpha.3/untrimmed-note-id.curvebook", ALPHA3_UNTRIMMED_NOTE_BYTES, true),
         ("alpha.3/long-checkpoint-id.curvebook", ALPHA3_LONG_CP_BYTES, true),
         ("alpha.4/project.curvebook", ALPHA4_COMPAT_BYTES, false),
+        ("v0.3.0/project.curvebook", V030_COMPAT_BYTES, false),
     ];
 
     for (label, bytes, expect_warnings) in fixtures {
@@ -64,6 +67,52 @@ fn alpha_release_compat_fixtures_open_save_and_reopen_identically() {
         let doc3 = open_project_bytes(&saved2).unwrap();
         assert_eq!(doc3, doc1, "{label}: second round-trip equality failed");
     }
+}
+
+/// The archive, folder and template that v0.3.0 wrote from one document must keep every value that file holds:
+/// nothing in the original JSON may be lost or changed except the schema version.
+#[test]
+fn v030_archive_folder_and_template_keep_every_stored_value() {
+    fn assert_contains(new: &Value, old: &Value, path: &str) {
+        match (new, old) {
+            (Value::Object(n), Value::Object(o)) => {
+                for (key, old_val) in o {
+                    let at = format!("{path}/{key}");
+                    match n.get(key) {
+                        Some(new_val) => assert_contains(new_val, old_val, &at),
+                        None => panic!("{at} was dropped (was {old_val})"),
+                    }
+                }
+            }
+            (Value::Array(n), Value::Array(o)) => {
+                assert_eq!(n.len(), o.len(), "{path} length");
+                for (idx, (new_val, old_val)) in n.iter().zip(o).enumerate() {
+                    assert_contains(new_val, old_val, &format!("{path}/{idx}"));
+                }
+            }
+            _ => assert_eq!(new, old, "{path}"),
+        }
+    }
+    let original = |bytes: &[u8]| -> Value {
+        let mut raw: Value = serde_json::from_slice(ZipArchive::from_bytes(bytes).unwrap().get("document.json").unwrap()).unwrap();
+        assert_eq!(raw["schema_version"], 14, "fixture must be a real v0.3.0 file");
+        raw["schema_version"] = json!(curvebook_doc::CURRENT_SCHEMA_VERSION);
+        raw
+    };
+
+    let (archive_doc, warnings) = open_project_bytes_with_warnings(V030_COMPAT_BYTES).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!((archive_doc.data_sheets.len(), archive_doc.result_sheets.len(), archive_doc.graph_sheets.len()), (3, 3, 3));
+    assert_contains(&serde_json::to_value(&archive_doc).unwrap(), &original(V030_COMPAT_BYTES), "");
+
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat/v0.3.0/project.curvebook.d");
+    let folder_doc = curvebook_format::open_project_unpacked_dir(&folder).unwrap();
+    assert_eq!(folder_doc.data_sheets, archive_doc.data_sheets);
+    assert_eq!(folder_doc.result_sheets, archive_doc.result_sheets);
+    assert_eq!(folder_doc.graph_sheets, archive_doc.graph_sheets);
+
+    let template = curvebook_format::archive::open_template_bytes(V030_TEMPLATE_BYTES).unwrap();
+    assert_contains(&serde_json::to_value(&template).unwrap(), &original(V030_TEMPLATE_BYTES), "");
 }
 
 #[test]

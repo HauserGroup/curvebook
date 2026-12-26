@@ -308,8 +308,8 @@ where
         return Err(err);
     }
 
-    prune_stale_unpacked_files(root, &prior_state.prior_tracked_paths, &expected_paths)?;
-    let mut warnings = sync_unpacked_target_dirs_warnings(root);
+    let mut warnings = prune_stale_unpacked_files(root, &prior_state.prior_tracked_paths, &expected_paths);
+    warnings.extend(sync_unpacked_target_dirs_warnings(root));
     let root_flush_already_warned = warnings.iter().any(|w| w.contains("the folder could not be flushed to disk"));
     if let Err(err) = tx_guard.finish() {
         warnings.push(format!("The project was saved, but temporary transaction files could not be removed: {err}"));

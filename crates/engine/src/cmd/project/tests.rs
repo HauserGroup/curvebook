@@ -267,6 +267,39 @@ fn restore_checkpoint_uses_normalize_streaming_decoder_and_save_writes_fs() {
     assert!((mean - 3.0).abs() < 1e-9);
 }
 
+/// The old CSV of a deleted sheet is removed after the new project is in place, so failing to remove it must not
+/// report the save as failed or make the next save see an external change.
+#[cfg(unix)]
+#[test]
+fn unpacked_save_succeeds_with_warning_when_a_deleted_sheets_csv_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = curvebook_testkit::harness::TempDirGuard::new("unpacked_stale_csv").unwrap();
+    let project = temp.path().join("study.curvebook.d");
+    let sheets = project.join("sheets");
+    let save = |session: &mut Session| exec_cmd(session, "project.save", Caller::Cli, json!({ "path": project.to_string_lossy(), "unpacked": true }));
+    let mut session = new_session("Stale CSV");
+    for id in ["keep", "gone"] {
+        exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": id, "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    }
+    save(&mut session).unwrap();
+    exec_cmd(&mut session, "sheet.delete", Caller::Ui, json!({ "sheet_id": "gone" })).unwrap();
+
+    // Removing a file needs write access to its folder; the unchanged CSV of `keep` is not rewritten.
+    std::fs::set_permissions(&sheets, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let outcome = save(&mut session);
+    std::fs::set_permissions(&sheets, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let outcome = outcome.expect("the project itself was saved");
+    assert!(outcome.warnings.iter().any(|w| w.contains("sheets/gone.csv") && w.contains("could not be removed")), "{:?}", outcome.warnings);
+    assert!(!session.is_dirty());
+    assert!(curvebook_format::open_project_unpacked_dir(&project).unwrap().data_sheet(&SheetId::new("gone")).is_none());
+
+    exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "keep", "row": 0, "col": 0, "value": 42.0 })).unwrap();
+    let next = save(&mut session).expect("the next save must not report an external change");
+    assert!(next.warnings.is_empty(), "{:?}", next.warnings);
+}
+
 #[test]
 fn issue_647_unpacked_project_save_surfaces_folder_flush_warning() {
     use curvebook_platform::fs::with_dir_sync_error_for_test;

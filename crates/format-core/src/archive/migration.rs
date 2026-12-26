@@ -60,6 +60,10 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 15, apply: migrate_v15_to_v16 },
 ];
 
+/// Oldest schema version whose migration steps only raise `schema_version`, so its files can be read directly as
+/// the current typed document. Raise this whenever a later step changes content.
+pub(super) const FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION: u32 = 14;
+
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
 
 /// Migrate a deserialized JSON [`curvebook_doc::ProjectDocument`] forward step-by-step from `from_version` to

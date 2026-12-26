@@ -261,3 +261,50 @@ fn cbtemplate_strips_external_csv_and_xlsx_links_while_preserving_internal_links
     let raw = serde_json::to_string(&tpl_doc).unwrap();
     assert!(!raw.contains("/lab/private"), "template leaked external host path: {raw}");
 }
+
+/// Schema v14 and v15 differ from the current schema by added optional fields only, so a project that an
+/// older release could write within its limits must open here, however large its results are.
+#[test]
+fn large_additive_schema_projects_open_like_current_ones() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, OneWayAnovaSpec, PairwiseComparisonRecord, ResultSheet};
+
+    let mut doc = ProjectDocument::new("Row-by-row screen").unwrap();
+    doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
+    let spec = AnalysisSpec::new("res-1", "ds-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.pairwise_comparisons = (0..120_000_usize)
+        .map(|row| PairwiseComparisonRecord {
+            group_a: row,
+            group_b: row + 1,
+            label_a: format!("gene-{row}"),
+            label_b: String::from("Control"),
+            estimate_diff: Some(0.5),
+            raw_p_or_q: 0.25,
+            is_fdr_q: false,
+            significant: false,
+        })
+        .collect();
+    doc.add_result_sheet(res).unwrap();
+    let current = open_project_bytes(&save_project_bytes(&doc).unwrap()).expect("current schema opens");
+
+    for version in [14_u32, 15] {
+        let mut raw = serde_json::to_value(&doc).unwrap();
+        raw["schema_version"] = json!(version);
+        let reopened = open_project_bytes(&build_archive_zip_from_doc_json(&raw, version)).unwrap_or_else(|err| panic!("open v{version}: {err}"));
+        assert_eq!(reopened, current, "v{version} must open with the same content as the current schema");
+    }
+}
+
+/// Fields that an older or hand-written v14 file leaves out are still filled in by the migration steps.
+#[test]
+fn additive_schema_projects_with_missing_optional_fields_still_open() {
+    let mut doc = ProjectDocument::new("Sparse").unwrap();
+    doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0])).unwrap();
+    let mut raw = serde_json::to_value(&doc).unwrap();
+    raw["schema_version"] = json!(14);
+    for key in ["info_sheets", "layout_sheets", "checkpoints"] {
+        raw.as_object_mut().unwrap().remove(key);
+    }
+    let reopened = open_project_bytes(&build_archive_zip_from_doc_json(&raw, 14)).expect("sparse v14 opens");
+    assert_eq!(reopened, doc);
+}

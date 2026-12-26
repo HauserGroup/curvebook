@@ -459,7 +459,8 @@ fn install_recovered_snapshot(
         let _ = root.write_atomic_guarded(Path::new(rel), bytes, &write_guard).map_err(|err| map_confined_err(err, rel))?;
     }
     let keep_set: HashSet<String> = keep_csv_paths.iter().cloned().collect();
-    prune_stale_unpacked_files(root, stale_candidates, &keep_set)?;
+    // A leftover file is not part of the project, so it must not keep the restored project from opening.
+    let _leftovers = prune_stale_unpacked_files(root, stale_candidates, &keep_set);
     sync_unpacked_target_dirs(root)
 }
 
