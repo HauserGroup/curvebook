@@ -21,10 +21,10 @@ CurveBook opens each project in one window with collapsible panes whose visibili
 | **Main viewport** | Always visible | Center of window (`F6` to focus) | Active data table, results tabs, graph canvas, layout canvas, or **Sheet Gallery**. |
 | **Formula Bar** | Shown on Multiple Variables tables | Click a variable header or choose **Insert › Calculated Variable** | Inline editor for live `=` Calculated Variables formulas. |
 | **Right Format Inspector** | Open on demand | **View › Inspector** (`Cmd/Ctrl+Shift+I`) or **Format** | Live formatting for graphs, results, and **Page Layout Composer**. |
-| **Family Strip** | Open below Navigator (when window height ≥ 420 pt) | **Family › Show Family Pane** (`Cmd/Ctrl+Shift+L`) | Upstream and downstream sheets linked to the active sheet. |
+| **Linked sheets** | Open below Navigator (when window height ≥ 420 pt) | **Linked Sheets › Show Linked Sheets** (`Cmd/Ctrl+Shift+L`) | Upstream sources and downstream sheets linked to the scoped sheet. |
 | **Status & Quick Statistics bar** | Always visible | Bottom edge of window | Live summary statistics for selected numeric cells and **Import Warnings** link. |
 
-To return pane visibility and widths to their defaults (Navigator open, Family open, Inspector collapsed to rail), choose **Window › Reset Workspace**, or pick a layout from **Window › Workspace Presets**.
+To return pane visibility and widths to their defaults (Navigator open, Linked sheets open, Inspector collapsed to rail), choose **Window › Reset Workspace**, or pick a layout from **Window › Workspace Presets**.
 
 ### Selection quick statistics {#quick-statistics}
 
@@ -44,10 +44,10 @@ Choose **Window › Split Comparison** (`Cmd/Ctrl+\`) to view a data table or re
 
 Every project organizes sheets into five folders in the **Project Navigator**: **Data**, **Info**, **Results**, **Graphs**, and **Layouts**. See [Concepts and recalculation](concepts.md) for how each sheet kind works and how reactive recalculation links them.
 
-### Managing sheets and linked families {#sheet-lifecycle}
+### Managing sheets and linked sheets {#sheet-lifecycle}
 
 - **Create sheets:** Use **Insert › New Data Table…**, **Insert › New Graph…** (including one graph per dataset with a shared Y-axis title), or **Insert › New Page Layout**. Toggle row labels on a data table with **View › Row Titles**.
-- **Duplicate, clone, or repeat pipelines:** Choose **Insert › Duplicate Sheet** for a single sheet, **Insert › Duplicate Family** to copy a sheet with its linked dependents, **Insert › Clone Analysis Pipeline…** to clone a pipeline into a new table for upcoming data, or **Analyze › Apply Pipeline From…** to apply an existing table's live analyses and styled graphs onto one or more populated tables.
+- **Duplicate, clone, or repeat pipelines:** Choose **Insert › Duplicate Sheet** for a single sheet, **Insert › Duplicate with Linked Sheets** to copy a sheet with its linked dependents, **Insert › Clone Analysis Pipeline…** to clone a pipeline into a new table for upcoming data, or **Analyze › Apply Pipeline From…** to apply an existing table's live analyses and styled graphs onto one or more populated tables.
 - **Extract results as data:** Choose **Insert › Extract Result Tab** to turn the active result tab into a standalone data table for further analysis.
 - **Freeze, unfreeze, or delete:** Use **Edit › Freeze Sheet** (which switches to **Unfreeze Sheet** when frozen) and **Edit › Delete Sheet** (undoable with `Cmd/Ctrl+Z`).
 - **Floating notes:** Add callout notes to a sheet with **Insert › Insert Object › Floating Note**.
@@ -68,11 +68,11 @@ Every project organizes sheets into five folders in the **Project Navigator**: *
 | **File** | Projects, templates, checkpoints, printing, and all import/export dialogs. |
 | **Edit** | Undo/redo, clipboard and **Paste Special**, find (`Cmd/Ctrl+F`), row sorting, cell exclusions, and sheet freeze/delete. |
 | **View** | Command Palette (`Cmd/Ctrl+K`), panes, **Gallery**, rulers, grid, row titles, zoom, theme, **Color Vision Preview**, and language. |
-| **Insert** | New sheets, sheet/family duplication, pipeline cloning, calculated variables, simulations, graph/layout objects, and pairwise comparisons. |
+| **Insert** | New sheets, sheet/linked-sheet duplication, pipeline cloning, calculated variables, simulations, graph/layout objects, and pairwise comparisons. |
 | **Analyze** | Analyses (`Cmd/Ctrl+Shift+A`), parameter edits (`Cmd/Ctrl+Shift+R`), data retargeting, recalculation, power planning, diagnostics, and methods reports. |
 | **Change** | Table conversion, randomization, row sampling, graph type (`Cmd/Ctrl+Shift+C`), formatting, point styling, style copying, and canvas presets. |
 | **Arrange** | **Page Layout Composer**, **Equalize Scaling**, **Align Plot Origins**, and distributing layout panels evenly. |
-| **Family** | **Show Family Pane** (`Cmd/Ctrl+Shift+L`), select family, and jump to source or downstream sheets. |
+| **Linked Sheets** | **Show Linked Sheets** (`Cmd/Ctrl+Shift+L`), select linked sheets in Navigator, and jump to source or downstream sheets. |
 | **Window** | **Split Comparison** (`Cmd/Ctrl+\`), **Workspace Presets**, **Reset Workspace**, and **Cycle Pane** (`F6`). |
 | **Help** | **Cite CurveBook** and **Send Feedback**. |
 
@@ -94,7 +94,7 @@ CurveBook supports keyboard-first operation, screen-reader navigation, high-cont
 
 - **Screen-reader support:** Every workspace pane, dialog, and control exposes a native platform accessibility tree with semantic roles (buttons, tabs, radio buttons, checkboxes, tree items, spin buttons, disclosure triangles, menu items, and tooltips), expanded and selected states, and full accessible labels—even when long localized text is ellipsized visually. Screen readers and assistive tools can focus and activate controls directly.
 - **Full keyboard navigation:**
-  - Press `F6` (or `Shift+F6` in reverse) to cycle focus between the **Project Navigator**, main viewport, **Family Strip**, and **Format Inspector**.
+  - Press `F6` (or `Shift+F6` in reverse) to cycle focus between the **Project Navigator**, **Linked sheets**, main viewport, and **Format Inspector**.
   - Use `Cmd/Ctrl+K` to run any menu or toolbar action by name, and `Cmd/Ctrl+F` to search inside the active sheet (`Enter` / `Shift+Enter` jumps between matches).
   - Navigate data grids with arrow keys, `Tab` / `Shift+Tab`, `Enter` to commit edits, and `Escape` to cancel.
   - Hold `Shift` while resizing an embedded image to unlock its aspect ratio, or while rotating it to snap to 15° increments.

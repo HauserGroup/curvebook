@@ -362,7 +362,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
     let mut warnings: Vec<String> = external_warnings;
     if !extracted_linked.is_empty() {
         warnings.push(format!(
-            "Donor family has extracted result table(s) ({}) linked via internal regions; extracted data tables are not automatically duplicated",
+            "Donor pipeline has extracted result table(s) ({}) linked via internal regions; extracted data tables are not automatically duplicated",
             extracted_linked.join(", ")
         ));
     }

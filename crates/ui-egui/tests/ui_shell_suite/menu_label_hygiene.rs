@@ -223,3 +223,166 @@ fn issue_390_catalog_tsv_field_labels_have_no_trailing_colons() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn linked_sheets_rename_locales_aliases_and_disambiguation() -> Result<(), String> {
+    use curvebook_ui_egui::egui_shell::command_palette::filter_palette_commands;
+    use curvebook_ui_egui::i18n::{LOCALES, tr};
+    use curvebook_ui_egui::menus::command_aliases;
+
+    // 1. Canonical English labels for the renamed Linked sheets surfaces.
+    assert_eq!(tr("en", "nav.family"), "Linked sheets");
+    assert_eq!(tr("en", "menu.family"), "Linked Sheets");
+    assert_eq!(tr("en", "menu.family.show_family_pane"), "Show Linked Sheets");
+    assert_eq!(tr("en", "menu.view.family_pane"), "Linked Sheets");
+    assert_eq!(tr("en", "cmd.ui.family.toggle"), "Linked Sheets");
+    assert_eq!(tr("en", "cmd.ui.family.selectInNavigator"), "Select Linked Sheets in Navigator");
+    assert_eq!(tr("en", "cmd.sheet.duplicateFamily"), "Duplicate with Linked Sheets");
+
+    // 2. Zero stale "Family" translations across all 17 locales for every renamed key.
+    const RENAMED_KEYS: &[&str] = &[
+        "nav.family",
+        "menu.family",
+        "menu.family.show_family_pane",
+        "menu.view.family_pane",
+        "cmd.ui.family.toggle",
+        "cmd.ui.family.selectInNavigator",
+        "cmd.sheet.duplicateFamily",
+        "cmd_desc.sheet.delete",
+        "cmd_desc.sheet.select",
+        "cmd_desc.ui.family.selectInNavigator",
+        "cmd_desc.ui.family.toggle",
+        "gallery.filter.current_family",
+    ];
+    const STALE_FAMILY_TOKENS: &[&str] = &[
+        "family",
+        "familie",
+        "famille",
+        "família",
+        "familia",
+        "famiglia",
+        "ファミリー",
+        "패밀리",
+        "关联族",
+        "關聯群組",
+        "关联家族",
+        "rodzin",
+        "семейств",
+        "aile",
+        "عائل",
+        "משפח",
+    ];
+    for &loc in LOCALES {
+        for &key in RENAMED_KEYS {
+            let val = tr(loc, key);
+            assert!(!val.trim().is_empty(), "empty translation for ({loc}, {key})");
+            let lower = val.to_lowercase();
+            for &stale in STALE_FAMILY_TOKENS {
+                assert!(!lower.contains(stale), "stale family token `{stale}` in ({loc}, {key}) = `{val}`");
+            }
+        }
+    }
+
+    // 3. Command IDs, shortcut, and "family" search aliases stay intact.
+    let app = ShellFixture::rich_workspace_app();
+    assert_eq!(app.shortcuts.active_combo("ui.family.toggle"), Some("Cmd+Shift+L"));
+    for cid in ["ui.family.toggle", "ui.family.selectInNavigator", "ui.family.goToSource", "ui.family.goToDownstream", "sheet.duplicateFamily"] {
+        assert!(command_aliases(cid).contains(&"family"), "`{cid}` must retain `family` search alias");
+    }
+    let family_hits: Vec<&str> = filter_palette_commands(&app, "family", 64).into_iter().map(|r| r.id).collect();
+    for expected in ["ui.family.toggle", "ui.family.selectInNavigator", "sheet.duplicateFamily"] {
+        assert!(family_hits.contains(&expected), "command palette query `family` missing `{expected}`; hits={family_hits:?}");
+    }
+
+    // 4. Linked-data disambiguation: tooltips and badges clearly say "linked data".
+    for key in [
+        "status.link.linked_sheet",
+        "status.link.linked_source",
+        "w5.grid_core.linked_badge",
+        "w5.grid_core.linked_read_only_prompt",
+        "linked_region.prompt.external",
+    ] {
+        let val = tr("en", key).to_lowercase();
+        assert!(val.contains("linked data"), "`{key}` should disambiguate as linked data, got `{val}`");
+    }
+    Ok(())
+}
+
+#[test]
+fn linked_sheets_narrow_menu_bar_fit_and_accesskit() -> Result<(), String> {
+    let app = ShellFixture::rich_workspace_app();
+    let shot_dir = std::env::var_os("CB_CAPTURE_LINKED_SHEETS_NAMES_DIR").map(std::path::PathBuf::from);
+    let cases = [
+        ("en", 1280.0_f64, 800.0_f64, "Linked Sheets", "Linked sheets", true),
+        ("en", 800.0_f64, 600.0_f64, "Linked Sheets", "Linked sheets", false),
+        ("de", 1280.0_f64, 800.0_f64, "Verknüpfte Blätter", "Verknüpfte Blätter", true),
+        ("de", 1024.0_f64, 700.0_f64, "Verknüpfte Blätter", "Verknüpfte Blätter", false),
+    ];
+    for (loc, w, h, expected_menu, expected_pane, capture_shot) in cases {
+        let mut case_app = app.clone();
+        case_app.host_draws_menu_bar = false;
+        case_app.family_open = true;
+        case_app.nav.navigator_open = true;
+        let driver = ShellFixture::driver_for_locale(case_app, loc, 1.0, w, h);
+        let meta = driver.frame_meta();
+        assert!(
+            meta.find_by_widget_id("menu.bar.overflow").is_none(),
+            "[{loc} {w}x{h}] in-window menu bar unexpectedly overflowed into `menu.bar.overflow`"
+        );
+        for menu_key in [
+            "menu.file",
+            "menu.edit",
+            "menu.view",
+            "menu.insert",
+            "menu.analyze",
+            "menu.change",
+            "menu.arrange",
+            "menu.family",
+            "menu.window",
+            "menu.help",
+        ] {
+            let entry = meta.find_by_widget_id(menu_key).ok_or_else(|| format!("[{loc} {w}x{h}] missing `{menu_key}`"))?;
+            assert!(!entry.ellipsized, "[{loc} {w}x{h}] top-level menu `{menu_key}` (`{}`) was clipped/ellipsized", entry.label);
+        }
+        let fam_menu = meta.find_by_widget_id("menu.family").ok_or("missing menu.family")?;
+        assert_eq!(fam_menu.label, expected_menu, "[{loc} {w}x{h}] menu.family title mismatch");
+
+        let pane_hdr = meta.find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
+        assert!(pane_hdr.label.contains(expected_pane), "[{loc} {w}x{h}] family.header.toggle label `{}` missing `{expected_pane}`", pane_hdr.label);
+        let splitter = meta.find_by_widget_id("nav.splitter").ok_or("missing nav.splitter")?;
+        assert_eq!(splitter.label, "Navigator / Linked sheets split", "[{loc} {w}x{h}] nav.splitter label mismatch");
+
+        if capture_shot {
+            let ak_tree = driver.accesskit_tree().ok_or_else(|| format!("[{loc}] missing AccessKit tree"))?;
+            let ak_labels: Vec<&str> = ak_tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+            assert!(ak_labels.contains(&expected_menu), "[{loc}] AccessKit tree missing menu label `{expected_menu}`");
+            assert!(ak_labels.iter().any(|l| l.contains(expected_pane)), "[{loc}] AccessKit tree missing pane header `{expected_pane}`");
+            assert!(
+                ak_labels.contains(&"Navigator / Linked sheets split"),
+                "[{loc}] AccessKit tree missing splitter label `Navigator / Linked sheets split`"
+            );
+
+            let mut cap_app = driver.state().app.clone();
+            cap_app.host_draws_menu_bar = false;
+            cap_app.family_open = true;
+            cap_app.nav.navigator_open = true;
+            cap_app.locale = loc.to_owned();
+            cap_app.sync_views();
+            let snap = inspect_ui_tree(&cap_app, None, true);
+            assert!(
+                snap.menus.as_ref().is_some_and(|ms| ms.iter().any(|m| m.menu_key == "menu.family" && m.title == expected_menu)),
+                "[{loc}] ui.inspect menus missing `menu.family` == `{expected_menu}`"
+            );
+            if let Some(ref out_dir) = shot_dir {
+                std::fs::create_dir_all(out_dir).map_err(|e| format!("create shot dir: {e}"))?;
+                let spec = RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 };
+                let (png, _, _) = cap_app
+                    .render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)
+                    .map_err(|e| format!("screenshot `{loc}` failed: {e}"))?;
+                std::fs::write(out_dir.join(format!("linked-sheets-names-{loc}-1280x800.png")), png)
+                    .map_err(|e| format!("write png `{loc}`: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}

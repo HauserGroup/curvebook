@@ -1210,7 +1210,7 @@ fn fa_sec14_12_menus_tooltips_complete_coverage_data_bucket_and_gating() {
         ("ui.table.convertArchetype.open", "Change/"),
         ("ui.table.randomizeGroups", "Change/"),
         ("ui.table.randomSampleRows", "Change/"),
-        ("ui.family.goToSource", "Family/"),
+        ("ui.family.goToSource", "Linked Sheets/"),
         ("ui.workspace.preset", "Window/"),
         ("ui.layout.equalizeScaling.open", "Arrange/"),
     ] {
