@@ -1050,7 +1050,7 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
         ok_cmd(&mut session, "analysis.run", json!({ "spec": spec }));
     }
 
-    for (id, expected_raw_title, expected_raw_id) in [
+    for (id, expected_raw_title, forbidden_raw_id) in [
         ("res-tg-norm", "Raw Assay", "col-raw-assay"),
         ("res-ow-norm", "Raw Assay", "col-raw-assay"),
         ("res-fac-norm", "Raw Grouped Assay", "grp-raw-assay"),
@@ -1059,11 +1059,11 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
         let note = sheet
             .checklist
             .iter()
-            .find(|c| c.status == ChecklistStatus::Warn && c.explanation.contains("Control variation was removed by upstream control normalisation"))
-            .unwrap_or_else(|| panic!("{id}: expected control-normalisation lineage warning; checklist={:?}", sheet.checklist));
+            .find(|c| c.status == ChecklistStatus::Warn && c.explanation.contains("Control variation was removed by upstream control normalization"))
+            .unwrap_or_else(|| panic!("{id}: expected control-normalization lineage warning; checklist={:?}", sheet.checklist));
         assert!(
-            note.explanation.contains(expected_raw_title) && note.explanation.contains(expected_raw_id),
-            "{id}: expected raw sheet pointer ({expected_raw_title} / {expected_raw_id}), got: {}",
+            note.explanation.contains(expected_raw_title) && !note.explanation.contains(forbidden_raw_id),
+            "{id}: expected raw sheet title ({expected_raw_title}) without leaking internal sheet ID ({forbidden_raw_id}), got: {}",
             note.explanation
         );
         assert!(note.explanation.contains("paired, blocked, or ratio"), "{id}: expected paired/blocked/ratio guidance, got: {}", note.explanation);
@@ -1072,14 +1072,20 @@ fn dag_control_normalisation_note_for_two_group_and_anova_and_contingency_decima
             "{id}: must never offer one-sample test against 1 or 100: {}",
             note.explanation
         );
+        assert!(
+            !note.assumption.contains("normalised") && !note.explanation.contains("normalis") && !note.explanation.contains("Analysing"),
+            "{id}: must use US English spelling: assumption={}, expl={}",
+            note.assumption,
+            note.explanation
+        );
     }
 
-    // Negative controls on raw data emit no control-normalisation warning.
+    // Negative controls on raw data emit no control-normalization warning.
     for id in ["res-tg-raw", "res-ow-raw"] {
         let sheet = rs(&session, id);
         assert!(
-            sheet.checklist.iter().all(|c| !c.explanation.contains("upstream control normalisation")),
-            "{id}: raw analysis must not emit control-normalisation warning"
+            sheet.checklist.iter().all(|c| !c.explanation.contains("upstream control normalization")),
+            "{id}: raw analysis must not emit control-normalization warning"
         );
     }
 

@@ -139,7 +139,7 @@ pub fn append_zero_variance_groups_warning(checklist: &mut Vec<ChecklistItem>, z
         ([(label, n, val)], true) => {
             let (val_str, _) = format_constant_value_tag(*val);
             format!(
-                "Group \"{label}\" has {n} identical observations equal to {val_str} (zero within-group variance). Constant 1 or 100 values commonly reflect control normalisation, which removes control variation from the comparison; analysing the unnormalised raw data (paired, blocked, or ratio analysis) preserves that variation."
+                "Group \"{label}\" has {n} identical observations equal to {val_str} (zero within-group variance). Constant 1 or 100 values can occur after control normalization, which removes control variation from variance estimates and standard errors."
             )
         }
         ([(label, n, val)], false) => {
@@ -150,7 +150,7 @@ pub fn append_zero_variance_groups_warning(checklist: &mut Vec<ChecklistItem>, z
         }
         (_, true) => {
             format!(
-                "Groups {} have identical observations within each group (zero within-group variance), including constant 1 or 100 values. Constant 1 or 100 values commonly reflect control normalisation, which removes control variation from the comparison; analysing the unnormalised raw data (paired, blocked, or ratio analysis) preserves that variation.",
+                "Groups {} have identical observations within each group (zero within-group variance), including constant 1 or 100 values. Constant 1 or 100 values can occur after control normalization, which removes control variation from variance estimates and standard errors.",
                 name_parts.join(", ")
             )
         }

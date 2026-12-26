@@ -59,18 +59,19 @@ pub(super) fn detect_percentages_as_counts_warning(r_sums: &[u64], c_sums: &[u64
     let active_cols: Vec<u64> = c_sums.iter().copied().filter(|&s| s > 0).collect();
     let rows_pct = active_rows.len() >= 2 && active_rows.iter().all(|&s| (99..=101).contains(&s));
     let cols_pct = active_cols.len() >= 2 && active_cols.iter().all(|&s| (99..=101).contains(&s));
+    let join_totals = |xs: &[u64]| xs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
     match (rows_pct, cols_pct) {
         (true, true) => Some((
-            format!("row totals = {active_rows:?}, column totals = {active_cols:?}"),
-            "Every row and column totals ~100 — are these raw counts rather than percentages? Fisher's exact and chi-square tests require raw counts.",
+            format!("row totals: {}; column totals: {}", join_totals(&active_rows), join_totals(&active_cols)),
+            "Every row and column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages.",
         )),
         (true, false) => Some((
-            format!("row totals = {active_rows:?}"),
-            "Every row totals ~100 — are these raw counts rather than percentages? Fisher's exact and chi-square tests require raw counts.",
+            format!("row totals: {}", join_totals(&active_rows)),
+            "Every row totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages.",
         )),
         (false, true) => Some((
-            format!("column totals = {active_cols:?}"),
-            "Every column totals ~100 — are these raw counts rather than percentages? Fisher's exact and chi-square tests require raw counts.",
+            format!("column totals: {}", join_totals(&active_cols)),
+            "Every column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages.",
         )),
         (false, false) => None,
     }

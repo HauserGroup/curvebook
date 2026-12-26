@@ -12,8 +12,44 @@ use super::{ContrastEstimate, FactorialPostHocContext, NamedSliceContrast, dot_s
 use crate::factorial::FactorialObservations;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::{
-    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab_with_spec, try_adjust_p_values, zero_se_stat_p,
+    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, PerSliceFamilyMeta, build_multiplicity_tab_with_slice_families,
+    try_adjust_p_values, zero_se_stat_p,
 };
+
+pub(crate) struct PairwiseTabOpts<'a> {
+    pub(crate) tab_id: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) p_fmt: PValueFormat,
+    pub(crate) confidence: ConfidenceLevel,
+    pub(crate) effective_method_override: Option<MultiplicityMethod>,
+    pub(crate) per_slice_meta: Option<PerSliceFamilyMeta>,
+    pub(crate) extra_footnote: Option<String>,
+}
+
+pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[PairwiseComparisonDetail], opts: PairwiseTabOpts<'_>) {
+    if details.is_empty() {
+        return;
+    }
+    let mut effective_spec = effective_multiplicity_spec_for_tab(&out.analysis.kind);
+    if let (Some(spec), Some(method_override)) = (effective_spec.as_mut(), opts.effective_method_override) {
+        spec.method = method_override;
+    }
+    let mut tab = build_multiplicity_tab_with_slice_families(
+        details,
+        opts.title,
+        opts.p_fmt,
+        opts.confidence,
+        out.analysis.show_significance_stars,
+        effective_spec.as_ref(),
+        opts.per_slice_meta,
+    );
+    tab.id = opts.tab_id.to_owned();
+    if let Some(note) = opts.extra_footnote {
+        tab.footnotes.push(note);
+    }
+    out.tabs.push(tab);
+    out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
+}
 
 pub(crate) fn push_pairwise_outputs_with_effective_method(
     out: &mut ResultSheet,
@@ -25,20 +61,11 @@ pub(crate) fn push_pairwise_outputs_with_effective_method(
     extra_footnote: Option<String>,
 ) {
     let (tab_id, title) = tab_meta;
-    if details.is_empty() {
-        return;
-    }
-    let mut effective_spec = effective_multiplicity_spec_for_tab(&out.analysis.kind);
-    if let (Some(spec), Some(method_override)) = (effective_spec.as_mut(), effective_method_override) {
-        spec.method = method_override;
-    }
-    let mut tab = build_multiplicity_tab_with_spec(details, title, p_fmt, confidence, out.analysis.show_significance_stars, effective_spec.as_ref());
-    tab.id = tab_id.to_owned();
-    if let Some(note) = extra_footnote {
-        tab.footnotes.push(note);
-    }
-    out.tabs.push(tab);
-    out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
+    push_pairwise_outputs_with_opts(
+        out,
+        details,
+        PairwiseTabOpts { tab_id, title, p_fmt, confidence, effective_method_override, per_slice_meta: None, extra_footnote },
+    );
 }
 
 pub(crate) fn push_pairwise_outputs_with_footnote(

@@ -1289,9 +1289,10 @@ fn contingency_percentages_as_counts_warning_and_decimal_rejection() {
     let warn_row =
         rs_row.checklist.iter().find(|c| c.assumption == "Possible percentages entered as counts").expect("expected row-percentage warning");
     assert_eq!(warn_row.status, ChecklistStatus::Warn);
+    assert_eq!(warn_row.diagnostic_metric.as_deref(), Some("row totals: 100, 100"));
     assert_eq!(
         warn_row.explanation,
-        "Every row totals ~100 — are these raw counts rather than percentages? Fisher's exact and chi-square tests require raw counts."
+        "Every row totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages."
     );
 
     // 2. Positive (rounded row totals in 99..=101): also triggers row warning.
@@ -1303,18 +1304,20 @@ fn contingency_percentages_as_counts_warning_and_decimal_rejection() {
     let sh_col = contingency_sheet("pct-cols", &[&[40, 65], &[60, 35]]);
     let rs_col = run_kind(&sh_col, AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
     let warn_col = rs_col.checklist.iter().find(|c| c.assumption == "Possible percentages entered as counts").expect("expected column warning");
+    assert_eq!(warn_col.diagnostic_metric.as_deref(), Some("column totals: 100, 100"));
     assert_eq!(
         warn_col.explanation,
-        "Every column totals ~100 — are these raw counts rather than percentages? Fisher's exact and chi-square tests require raw counts."
+        "Every column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages."
     );
 
     // 4. Positive (both rows and columns total 100): row-and-column variant.
     let sh_both = contingency_sheet("pct-both", &[&[40, 60], &[60, 40]]);
     let rs_both = run_kind(&sh_both, AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
     let warn_both = rs_both.checklist.iter().find(|c| c.assumption == "Possible percentages entered as counts").expect("expected both warning");
+    assert_eq!(warn_both.diagnostic_metric.as_deref(), Some("row totals: 100, 100; column totals: 100, 100"));
     assert_eq!(
         warn_both.explanation,
-        "Every row and column totals ~100 — are these raw counts rather than percentages? Fisher's exact and chi-square tests require raw counts."
+        "Every row and column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages."
     );
 
     // 5. Negative: ordinary raw counts and mixed totals (one row 100, another 50) emit NO warning.

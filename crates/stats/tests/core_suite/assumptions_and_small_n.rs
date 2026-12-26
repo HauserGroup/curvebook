@@ -158,7 +158,13 @@ fn zero_variance_group_detector_and_welch_error_context_in_two_group_tests() {
         let metric = zv.diagnostic_metric.as_deref().unwrap_or("");
         assert!(metric.contains("Control") && metric.contains("100"), "metric={metric}");
         assert!(zv.explanation.contains("Control") && zv.explanation.contains("100"), "expl={}", zv.explanation);
+        assert!(zv.explanation.contains("control normalization"), "US English expected: {}", zv.explanation);
         assert!(!zv.explanation.to_ascii_lowercase().contains("one-sample"), "must never offer one-sample test: {}", zv.explanation);
+        assert!(
+            !zv.explanation.contains("paired, blocked, or ratio"),
+            "data-only zero-variance check must not name replacement analyses (SP3.3): {}",
+            zv.explanation
+        );
     }
 
     // 2. Non-dyadic constant 0.1 and 1-ULP dust (0.3 - 0.2): detected cleanly without 1/100 note.

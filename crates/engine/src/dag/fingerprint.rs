@@ -604,27 +604,27 @@ pub(super) fn maybe_append_control_normalisation_notes(
     }
 
     let raw_ref = match origin_data {
-        Some((raw_id, raw_title)) => format!("the unnormalised raw source sheet \"{raw_title}\" (`{raw_id}`)"),
-        None => String::from("the unnormalised raw source sheet"),
+        Some((_, raw_title)) if !raw_title.trim().is_empty() => format!("the unnormalized raw source sheet \"{raw_title}\""),
+        _ => String::from("the unnormalized raw source sheet"),
     };
     let lineage_sentence = format!(
-        "Control variation was removed by upstream control normalisation. Analysing {raw_ref} directly with a paired, blocked, or ratio analysis preserves the control group's variation."
+        "Control variation was removed by upstream control normalization. Analyzing {raw_ref} directly with a paired, blocked, or ratio analysis preserves the control group's variation."
     );
     if let Some(zv_item) = rs.checklist.iter_mut().find(|c| c.assumption == curvebook_stats::common::ZERO_VARIANCE_GROUP_TITLE) {
-        if !zv_item.explanation.contains("Control variation was removed by upstream control normalisation") {
+        if !zv_item.explanation.contains("Control variation was removed by upstream control normalization") {
             zv_item.explanation.push(' ');
             zv_item.explanation.push_str(&lineage_sentence);
         }
         return;
     }
-    if rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedSource")) {
+    if rs.checklist.iter().any(|c| c.assumption == "Control-normalized source data") {
         return;
     }
     rs.checklist.push(ChecklistItem {
-        assumption: String::from("Control-normalised source data"),
+        assumption: String::from("Control-normalized source data"),
         status: ChecklistStatus::Warn,
         explanation: lineage_sentence,
-        diagnostic_metric: Some(String::from("ControlNormalisedSource")),
+        diagnostic_metric: Some(String::from("Upstream control normalization")),
         remediation: None,
     });
 }

@@ -723,9 +723,14 @@ fn two_way_simple_effects_interaction_note_covers_all_four_gelman_stern_cases() 
     assert_eq!(gs_items1.len(), 1, "Case 1 must emit exactly one Gelman & Stern checklist item");
     assert_eq!(gs_items1[0].status, ChecklistStatus::Info);
     assert!(
-        gs_items1[0].explanation.starts_with("One level is significant and another is not. The interaction test (P = ")
-            && gs_items1[0].explanation.ends_with(") addresses whether they differ (Gelman & Stern, 2006)."),
+        gs_items1[0].explanation.starts_with("One slice comparison crossed the P < 0.05 threshold while another did not; the interaction test (P = ")
+            && gs_items1[0].explanation.ends_with(") directly evaluates whether the effect differs across levels (Gelman & Stern, 2006)."),
         "unexpected wording: {}",
+        gs_items1[0].explanation
+    );
+    assert!(
+        !gs_items1[0].explanation.contains("is significant") && !gs_items1[0].explanation.contains("not significant"),
+        "SP4/SP7.2: generated prose must not declare a level significant/not significant: {}",
         gs_items1[0].explanation
     );
     let simple_b = tab_by_id(&rs1, "multiple-comparisons-simple-b-within-a");
@@ -804,41 +809,98 @@ fn per_slice_families_reports_global_fwer_upper_bound_while_two_factor_and_fdr_d
     }
     let sh = DataSheet::new("fwer-3x3", "fwer-3x3", TableArchetype::Grouped(gt)).unwrap();
 
-    // 1. Positive: PerSliceFamilies with FWER (TukeyHsd) and unadjusted (FisherLsd) emits S = 3,
-    // S * alpha = 0.1500, and table-wide FWER upper bound <= 0.1500.
-    for method in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::FisherLsd] {
-        let rs = run_kind(
-            &sh,
-            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-                comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
-                multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
-                ..FactorialAnovaSpec::default()
-            }),
-        )
-        .unwrap();
-        let bound_items: Vec<_> = rs.checklist.iter().filter(|c| c.assumption.starts_with("Per-slice family-wise error upper bound")).collect();
-        assert_eq!(bound_items.len(), 2, "{method:?}: expected one per-slice FWER bound item per factor");
-        for item in &bound_items {
-            assert_eq!(item.status, ChecklistStatus::Info);
-            let m = item.diagnostic_metric.as_deref().unwrap_or("");
-            assert!(m.contains("S = 3") && m.contains("0.1500") && m.contains("upper bound"), "{method:?}: metric={m}");
-            assert!(
-                item.explanation.contains("3 separate slice families")
-                    && item.explanation.contains("S * alpha = 0.1500")
-                    && item.explanation.contains("upper bound is <= 0.1500"),
-                "{method:?}: expl={}",
-                item.explanation
-            );
-        }
-        let slice_tab = tab_by_id(&rs, "multiple-comparisons-per-slice-factor-2");
+    // 1. Positive: PerSliceFamilies with FWER (TukeyHsd) on 3x3 emits S = 3,
+    // S * alpha = 0.1500, table-wide FWER upper bound <= 0.1500, and Per-Slice Simultaneous CI disclosure.
+    let rs_tukey = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let bound_items: Vec<_> = rs_tukey.checklist.iter().filter(|c| c.assumption.starts_with("Per-slice family-wise error upper bound")).collect();
+    assert_eq!(bound_items.len(), 2, "TukeyHsd: expected one per-slice FWER bound item per factor");
+    for item in &bound_items {
+        assert_eq!(item.status, ChecklistStatus::Info);
+        let m = item.diagnostic_metric.as_deref().unwrap_or("");
+        assert!(m.contains("S = 3") && m.contains("0.1500") && m.contains("upper bound"), "metric={m}");
         assert!(
-            slice_tab.footnotes.iter().any(|f| f.contains("S * alpha = 0.1500") && f.contains("upper bound is <= 0.1500")),
-            "{method:?}: footnotes={:?}",
-            slice_tab.footnotes
+            item.explanation.contains("3 separate slice families")
+                && item.explanation.contains("S * alpha = 0.1500")
+                && item.explanation.contains("upper bound is <= 0.1500"),
+            "expl={}",
+            item.explanation
         );
     }
+    let slice_tab = tab_by_id(&rs_tukey, "multiple-comparisons-per-slice-factor-2");
+    assert!(
+        slice_tab.column_headers.iter().any(|h| h == "95% Per-Slice Simultaneous CI of Diff."),
+        "3x3 PerSliceFamilies Tukey must qualify CI as Per-Slice Simultaneous: {:?}",
+        slice_tab.column_headers
+    );
+    let slice_notes = slice_tab.footnotes.join(" ");
+    assert!(
+        slice_notes.contains("3 separate per-slice families (3 comparison(s) per slice; all 9 comparisons reported)")
+            && slice_notes.contains("simultaneous within each slice family (per-slice 95% coverage, not table-wide across slices)")
+            && slice_notes.contains("S * alpha = 0.1500")
+            && slice_notes.contains("upper bound is <= 0.1500"),
+        "footnotes={slice_notes}"
+    );
 
-    // 2. Negative: TwoFactorFamilies adjusts across the factor family -> NO per-slice FWER upper bound.
+    // 1b. PerSliceFamilies on 2x2 (1 comparison per slice): CI header & footnote must say Marginal, not Simultaneous.
+    let mut gt2 = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    gt2.row_titles = vec![String::from("R1"), String::from("R2")];
+    gt2.data_sets[0].title = String::from("C1");
+    gt2.data_sets[1].title = String::from("C2");
+    for r in 0..2 {
+        for c in 0..2 {
+            for s in 0..3 {
+                gt2.data_sets[c].cells[r][s] = Cell::number(5.0 + (r as f64) + (c as f64) * 3.0 + (s as f64) * 0.2);
+            }
+        }
+    }
+    let sh2 = DataSheet::new("fwer-2x2", "fwer-2x2", TableArchetype::Grouped(gt2)).unwrap();
+    let rs_2x2 = run_kind(
+        &sh2,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Sidak, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab_2x2 = tab_by_id(&rs_2x2, "multiple-comparisons-per-slice-factor-2");
+    assert!(
+        tab_2x2.column_headers.iter().any(|h| h == "95% Marginal CI of Diff."),
+        "2x2 PerSliceFamilies (1 comparison/slice) must label CI as Marginal: {:?}",
+        tab_2x2.column_headers
+    );
+    let notes_2x2 = tab_2x2.footnotes.join(" ");
+    assert!(
+        notes_2x2.contains("2 separate per-slice families (1 comparison(s) per slice; all 2 comparisons reported)")
+            && notes_2x2.contains("Intervals are marginal")
+            && !notes_2x2.contains("family-wide 95% coverage"),
+        "2x2 PerSliceFamilies footnotes must not contradict per-slice semantics: {notes_2x2}"
+    );
+
+    // 2. Negative: FisherLsd (unadjusted) does NOT control within-slice FWER -> NO FWER upper bound.
+    let rs_lsd = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(
+        rs_lsd.checklist.iter().all(|c| !c.assumption.starts_with("Per-slice family-wise error upper bound")),
+        "FisherLsd PerSliceFamilies must not claim an FWER upper bound"
+    );
+
+    // 3. Negative: TwoFactorFamilies adjusts across the factor family -> NO per-slice FWER upper bound.
     let rs_two = run_kind(
         &sh,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {
@@ -853,7 +915,7 @@ fn per_slice_families_reports_global_fwer_upper_bound_while_two_factor_and_fdr_d
         "TwoFactorFamilies must not emit per-slice FWER upper bound"
     );
 
-    // 3. Negative: PerSliceFamilies with FDR (BenjaminiHochbergFdr) -> NO per-slice FWER upper bound.
+    // 4. Negative: PerSliceFamilies with FDR (BenjaminiHochbergFdr) -> NO per-slice FWER upper bound.
     let rs_fdr = run_kind(
         &sh,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {
