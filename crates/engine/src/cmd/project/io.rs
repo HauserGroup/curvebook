@@ -1007,6 +1007,17 @@ pub(crate) fn exec_project_inspect(ctx: &mut Ctx<'_>, parsed: InspectProjectPara
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct AuditProjectParams {}
+
+pub(crate) fn exec_project_audit(ctx: &mut Ctx<'_>, _parsed: AuditProjectParams) -> Result<CommandOutcome, EngineError> {
+    let report = crate::preflight_audit::audit_project(&ctx.session.doc);
+    let payload = serde_json::to_value(&report)
+        .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed to serialize project audit report: {err}")))?;
+    Ok(CommandOutcome::read_only("project.audit", "audited project", payload))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RecalculateParams {
     /// Refresh authorized external delimited-file links before recalculating downstream analyses (default true; unapproved persisted external links remain inert with a warning).
     #[serde(default, skip_serializing_if = "Option::is_none")]

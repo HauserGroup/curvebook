@@ -52,6 +52,7 @@ fn r73_stdio_progressive_toolsets_and_list_changed_notification() -> Result<(), 
     for core in [
         "create_project",
         "inspect_project",
+        "audit_project",
         "open_file",
         "save_file",
         "export_file",

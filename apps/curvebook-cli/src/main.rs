@@ -3,6 +3,7 @@
 #![deny(clippy::indexing_slicing)]
 
 mod cli_catalog;
+mod cmd_audit;
 mod cmd_bench_perf;
 mod cmd_commands;
 mod cmd_convert;
@@ -35,7 +36,19 @@ fn collect_utf8_args(args_os: &[std::ffi::OsString]) -> Result<Vec<String>, CliE
 }
 
 fn wants_json_output_os(args: &[std::ffi::OsString]) -> bool {
-    args.iter().take_while(|arg| arg.as_os_str() != "--").any(|arg| arg.as_os_str() == "--json")
+    let mut iter = args.iter().take_while(|arg| arg.as_os_str() != "--");
+    while let Some(arg) = iter.next() {
+        if arg.as_os_str() == "--json" || arg.as_os_str() == "--format=json" {
+            return true;
+        }
+        if arg.as_os_str() == "--format"
+            && let Some(val) = iter.next()
+            && val.to_str().is_some_and(|s| s.eq_ignore_ascii_case("json"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn main() -> ExitCode {
@@ -74,7 +87,19 @@ fn main() -> ExitCode {
 }
 
 fn wants_json_output(args: &[String]) -> bool {
-    args.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--json")
+    let mut iter = args.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = iter.next() {
+        if arg == "--json" || arg.eq_ignore_ascii_case("--format=json") {
+            return true;
+        }
+        if arg == "--format"
+            && let Some(val) = iter.next()
+            && val.eq_ignore_ascii_case("json")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn wants_subcommand_help(args: &[String]) -> bool {
@@ -103,7 +128,9 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 println!("curvebook-cli {}", env!("CARGO_PKG_VERSION"));
                 Ok(())
             }
-            Some(sub @ ("info" | "run" | "batch" | "convert" | "export" | "thumbnail" | "bench" | "perf" | "mcp")) if wants_subcommand_help(tail) => {
+            Some(sub @ ("info" | "audit" | "run" | "batch" | "convert" | "export" | "thumbnail" | "bench" | "perf" | "mcp"))
+                if wants_subcommand_help(tail) =>
+            {
                 if let Some(help) = cli_catalog::format_subcommand_help(sub) {
                     print!("{help}");
                 } else {
@@ -112,6 +139,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 Ok(())
             }
             Some("info") => cmd_info::run_info(tail),
+            Some("audit") => cmd_audit::run_audit(tail),
             Some("commands") => cmd_commands::run_commands(tail),
             Some("run") => cmd_run_batch::run_script(tail),
             Some("batch") => cmd_run_batch::run_batch(tail),

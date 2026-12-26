@@ -396,49 +396,7 @@ pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &She
 }
 
 pub(super) fn source_traces_to_control_normalisation(doc: &ProjectDocument, source_id: &SheetId) -> bool {
-    use curvebook_doc::{BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec};
-
-    let mut visited: HashSet<&SheetId> = HashSet::new();
-    let mut cursor = Some(source_id);
-    while let Some(sid) = cursor {
-        if !visited.insert(sid) {
-            break;
-        }
-        let Some(up) = doc.result_sheet(sid) else {
-            break;
-        };
-        match &up.analysis.kind {
-            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. })
-                if matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
-                    || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. }) =>
-            {
-                return true;
-            }
-            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
-                baseline_columns,
-                operation: BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange,
-                baseline_kind,
-                ..
-            }) => {
-                let uses_control_col = match baseline_kind {
-                    None => !baseline_columns.is_empty(),
-                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
-                    Some(
-                        BaselineKind::Constant(_)
-                        | BaselineKind::RowRangeMean { .. }
-                        | BaselineKind::FirstAndLastLinear { .. }
-                        | BaselineKind::OlsLinearWithX { .. },
-                    ) => false,
-                };
-                if uses_control_col {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-        cursor = up.analysis.source_sheet_id.as_ref();
-    }
-    false
+    super::normalisation::find_upstream_control_normalisation(doc, source_id).is_some()
 }
 
 fn maybe_append_control_normalised_one_sample_note(doc: &ProjectDocument, source_id: &SheetId, spec: &AnalysisSpec, rs: &mut ResultSheet) {

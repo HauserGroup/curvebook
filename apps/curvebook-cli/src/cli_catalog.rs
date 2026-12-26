@@ -240,6 +240,27 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
         ],
     },
     CliCommandSpec {
+        id: "audit",
+        usage_line: "audit <file> [--format text|json|markdown] [--workdir <dir>] [--json]",
+        summary: "run read-only pre-flight statistical and data-hygiene audit checks on a project file",
+        positionals: &[CliPositionalSpec {
+            syntax: "<file>",
+            required: true,
+            description: "Input `.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.pzfx`, or `.prism` project path.",
+        }],
+        flags: &[
+            CliFlagSpec {
+                long: "--format",
+                short: None,
+                value_placeholder: Some("<text|json|markdown>"),
+                default_value: "text",
+                description: "Output report format (`text`, `json`, or `markdown`).",
+            },
+            FLAG_WORKDIR,
+            FLAG_JSON,
+        ],
+    },
+    CliCommandSpec {
         id: "commands",
         usage_line: "commands [--group <group>] [--json]",
         summary: "list registered engine commands with schemas, effects and shortcuts",

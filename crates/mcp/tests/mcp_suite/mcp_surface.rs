@@ -33,7 +33,7 @@ fn snapshot_tool_names(tools: &[curvebook_mcp::ToolDefinition]) -> Vec<String> {
 fn progressive_toolsets_snapshot_per_command_group_and_list_changed_notification() {
     let mut state = McpServerState::new();
     let default_names = snapshot_tool_names(&list_tools_for_state(&state));
-    assert_eq!(default_names.len(), 11);
+    assert_eq!(default_names.len(), 12);
     assert!(default_names.contains(&String::from("list_toolsets")) && default_names.contains(&String::from("enable_toolset")));
 
     let reg = registry();
@@ -75,7 +75,7 @@ fn progressive_toolsets_snapshot_per_command_group_and_list_changed_notification
     assert_eq!(second_frames[0]["result"]["structuredContent"]["changed"], json!(false));
 
     let list_reply = rpc_roundtrip(&mut state, 12, "tools/list", json!({})).expect("tools/list");
-    assert_eq!(list_reply["result"]["tools"].as_array().expect("tools array").len(), 11 + reg.specs_by_group(CommandGroup::Sheet).len());
+    assert_eq!(list_reply["result"]["tools"].as_array().expect("tools array").len(), 12 + reg.specs_by_group(CommandGroup::Sheet).len());
 
     let call_reply = rpc_roundtrip(
         &mut state,
@@ -871,7 +871,7 @@ fn core_tools_expose_titles_output_schemas_and_full_parameter_descriptions() {
     let mut state = McpServerState::new();
     let core_reply = rpc_roundtrip(&mut state, 301, "tools/list", json!({})).expect("core tools/list");
     let core_tools = core_reply["result"]["tools"].as_array().expect("core tools array");
-    assert_eq!(core_tools.len(), 11);
+    assert_eq!(core_tools.len(), 12);
 
     let mut core_names = BTreeSet::new();
     for tool in core_tools {
@@ -886,7 +886,7 @@ fn core_tools_expose_titles_output_schemas_and_full_parameter_descriptions() {
     call_ok_json(&mut state, "enable_toolset", json!({ "groups": ["sheet", "gui"] })).expect("enable sheet + gui");
     let full_reply = rpc_roundtrip(&mut state, 302, "tools/list", json!({})).expect("full tools/list");
     let all_tools = full_reply["result"]["tools"].as_array().expect("all tools array");
-    assert_eq!(all_tools.len(), 11 + registry().specs_by_group(CommandGroup::Sheet).len() + 7);
+    assert_eq!(all_tools.len(), 12 + registry().specs_by_group(CommandGroup::Sheet).len() + 7);
 
     for tool in all_tools {
         let name = tool["name"].as_str().expect("tool name");

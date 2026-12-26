@@ -21,13 +21,14 @@ fn base64_matches_rfc4648_vectors() {
 }
 
 #[test]
-fn list_tools_exposes_all_eleven_default_verb_noun_tools() {
+fn list_tools_exposes_all_default_verb_noun_tools() {
     let names: Vec<String> = list_tools().into_iter().map(|t| t.name).collect();
     assert_eq!(
         names,
         vec![
             "create_project",
             "inspect_project",
+            "audit_project",
             "open_file",
             "save_file",
             "list_commands",

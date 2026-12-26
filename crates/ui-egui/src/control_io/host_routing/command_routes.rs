@@ -194,7 +194,7 @@ fn resolve_project_or_sheet_route(
     base_cmd: &str,
 ) -> Result<Option<HostCommandRoute>, String> {
     let route = match base_cmd {
-        "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.inspect" | "project.recalculate" | "layout.create" => {
+        "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.inspect" | "project.audit" | "project.recalculate" | "layout.create" => {
             HostCommandRoute::engine(base_cmd, json!({}))
         }
         "project.open" | "project.merge" | "file.open" | "file.open_unpacked_dir" => {

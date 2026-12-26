@@ -10,6 +10,7 @@ mod issue_59_pzfx_decimal_comma;
 mod live_attach_and_parity;
 mod mcp_e2e;
 mod mcp_surface;
+mod project_audit;
 mod protocol_and_usability;
 mod protocol_props;
 mod pzfx_and_archive_export;

@@ -79,6 +79,7 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
     match canonical_core_tool_name(name) {
         "create_project" => handle_create_project(state, args),
         "inspect_project" => handle_doc_inspect(state, args),
+        "audit_project" => handle_audit_project(state, args),
         "open_file" => formats::handle_open_file(state, args),
         "save_file" => formats::handle_save_file(state, args),
         "list_commands" => handle_command_list(state, args),
@@ -101,6 +102,38 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
             Err(ToolCallError::UnknownTool(name.to_owned()))
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditProjectArgs {}
+
+fn handle_audit_project(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
+    let _parsed: AuditProjectArgs = deserialize_args("audit_project", args)?;
+    if state.current_cancel_token().load(Ordering::Acquire) {
+        return Ok(errors::result_from_engine_error(&EngineError::with_code(ErrorCode::Cancelled, "audit_project cancelled").with_retryable(true)));
+    }
+    if state.control_port().is_some() {
+        return match execute_remote_command(state, "project.audit", json!({})) {
+            Ok(remote) => {
+                let report = remote.get("payload").cloned().unwrap_or(remote);
+                encode_bounded_command_result("project.audit", report)
+            }
+            Err(err) => Ok(errors::result_from_payload(&err)),
+        };
+    }
+    let report = curvebook_engine::audit_project(state.session().document());
+    let val = serde_json::to_value(&report).map_err(|err| ToolCallError::Execution(format!("failed to serialize audit_project report: {err}")))?;
+    if let Some(res) = ToolCallResult::ok_json_bounded(val, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+        return Ok(res);
+    }
+    let err = EngineError::with_code(
+        ErrorCode::ResourceLimit,
+        format!(
+            "audit_project report exceeds maximum MCP inline budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+        ),
+    );
+    Ok(errors::result_from_engine_error(&err))
 }
 
 #[derive(Deserialize)]

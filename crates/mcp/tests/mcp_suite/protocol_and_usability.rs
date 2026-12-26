@@ -887,6 +887,7 @@ fn fa_sec21_05_reject_unknown_args_on_all_18_builtin_tools() {
     for (idx, (name, args)) in [
         ("create_project", json!({ "unexpected": true })),
         ("inspect_project", json!({ "unexpected": true })),
+        ("audit_project", json!({ "unexpected": true })),
         ("open_file", json!({ "path": sample_csv.display().to_string(), "unexpected": 1 })),
         ("save_file", json!({ "path": "out.curvebook", "unexpected": 1 })),
         ("render_preview", json!({ "target": "document", "unexpected": 1 })),
