@@ -19,12 +19,15 @@ use crate::tr;
 use crate::workspace_nav::{ActiveWorkspacePane, NavigatorEntry, NavigatorNestingMode};
 
 use super::LeadingDockEguiState;
-use super::drag_drop::{NavRowDragPaintCtx, NavRowInteractionCtx, handle_navigator_row_interaction, paint_navigator_row_drag_drop};
+use super::drag_drop::{
+    NavRowDragPaintCtx, NavRowInteractionCtx, handle_navigator_row_interaction, ordered_selected_subset, paint_navigator_row_drag_drop,
+};
+use super::family_keyboard::consume_shift_f10;
 use super::family_pane::build_sheet_hover_summary;
 use super::section_headers::{draw_disclosure_triangle, render_folder_header};
 use super::state::{
-    FolderHeaderSpec, InlineRenameRowSpec, NavFrameSignals, NavigatorKindChip, NavigatorRowSpec, NavigatorTreeCtx, NavigatorTreeNode,
-    entry_matches_query, focus_nav_tree_item, sync_nav_row_keyboard_focus,
+    FamilyFocusTarget, FolderHeaderSpec, InlineRenameRowSpec, NavFrameSignals, NavigatorContextMenuState, NavigatorKindChip, NavigatorRowSpec,
+    NavigatorTreeCtx, NavigatorTreeNode, entry_matches_query, focus_nav_tree_item, sync_nav_row_keyboard_focus,
 };
 
 pub(super) fn render_folder_navigator_tree(
@@ -761,6 +764,29 @@ fn render_navigator_row(
     }
     sync_nav_row_keyboard_focus(ui, &resp, &entry.sheet_id, parent_node.as_ref(), enabled, state);
 
+    let nav_focused_this_row = enabled
+        && state.context_menu.is_none()
+        && state.renaming_sheet_id.is_none()
+        && (ctx_in.focused || resp.has_focus())
+        && state.focus_cursor.as_ref() == Some(&NavigatorTreeNode::Sheet(entry.sheet_id.clone()))
+        && (state.focus_cursor_parent.is_none() || state.focus_cursor_parent.as_ref() == parent_node.as_ref());
+    if nav_focused_this_row && consume_shift_f10(ui, true) {
+        let selected_ids = if state.selected_sheet_ids.contains(&entry.sheet_id) && state.selected_sheet_ids.len() > 1 {
+            ordered_selected_subset(visible_ids, &state.selected_sheet_ids)
+        } else {
+            vec![entry.sheet_id.clone()]
+        };
+        state.context_menu = Some(NavigatorContextMenuState {
+            sheet_id: entry.sheet_id.clone(),
+            selected_ids,
+            section: entry.section,
+            is_frozen: entry.is_frozen,
+            origin_source_label: entry.origin.as_ref().map(|o| o.source_label.clone()),
+            anchor: rect.center(),
+            from_linked_sheets: false,
+        });
+    }
+
     let wid = format!("nav.sheet.{}", entry.sheet_id.as_str());
     let a11y_lbl = title.to_owned();
     let is_selected = entry.is_active || state.selected_sheet_ids.contains(&entry.sheet_id);
@@ -802,6 +828,33 @@ fn render_navigator_row(
     );
 }
 
+fn finish_inline_rename(ui: &egui::Ui, sheet_id: &SheetId, state: &mut LeadingDockEguiState, intents: &mut PendingUiIntents) {
+    let return_pane = state.rename_return_pane.take();
+    let return_target = state.rename_return_family_target.take();
+    state.renaming_sheet_id = None;
+    state.rename_draft.clear();
+    state.rename_initial_title.clear();
+    state.rename_just_started = false;
+    state.rename_reveal_pending = false;
+
+    if let Some(pane) = return_pane {
+        intents.push(UiIntent::SetFocusPane { pane });
+        match pane {
+            ActiveWorkspacePane::FamilyStrip => {
+                state.family_focus_cursor = return_target.or_else(|| Some(FamilyFocusTarget::Row(sheet_id.clone())));
+                state.family_keyboard_focus_sync_pending = true;
+                state.family_scroll_to_sheet = Some(sheet_id.clone());
+            }
+            ActiveWorkspacePane::Navigator => {
+                state.focus_cursor = Some(NavigatorTreeNode::Sheet(sheet_id.clone()));
+                state.keyboard_focus_sync_pending = true;
+            }
+            _ => {}
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
 fn render_inline_rename_row(
     ui: &mut egui::Ui,
     spec: InlineRenameRowSpec<'_>,
@@ -810,6 +863,7 @@ fn render_inline_rename_row(
     intents: &mut PendingUiIntents,
 ) {
     let InlineRenameRowSpec { app, entry, rect, enabled } = spec;
+    state.rename_reveal_pending = false;
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 2.0))).layout(Layout::left_to_right(Align::Center)));
     let id = Id::unique(("nav_inline_rename", &entry.sheet_id));
     let edit_resp = crate::egui_shell::ui_kit::input_border_scope(&mut child_ui, &Tokens::get(ui.ctx()), |ui| {
@@ -830,17 +884,13 @@ fn render_inline_rename_row(
         let focus_away = edit_resp.lost_focus() && !enter && !esc;
 
         if esc {
-            state.renaming_sheet_id = None;
-            state.rename_draft.clear();
-            state.rename_initial_title.clear();
+            finish_inline_rename(ui, &entry.sheet_id, state, intents);
         } else if enter || focus_away {
             let trimmed = state.rename_draft.trim().to_owned();
             if !trimmed.is_empty() && trimmed != state.rename_initial_title {
                 intents.push_engine("sheet.rename", json!({ "sheet_id": entry.sheet_id.as_str(), "title": trimmed }));
             }
-            state.renaming_sheet_id = None;
-            state.rename_draft.clear();
-            state.rename_initial_title.clear();
+            finish_inline_rename(ui, &entry.sheet_id, state, intents);
         }
     }
 
@@ -862,49 +912,81 @@ fn render_inline_rename_row(
     );
 }
 
-pub(super) fn compute_badge_strip_width(entry: &NavigatorEntry) -> f32 {
+/// Status and provenance badge inputs shared between Navigator and Linked sheets rows (`§7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RowBadgesSpec {
+    pub(super) color_tag: Option<curvebook_palette::Rgba8>,
+    pub(super) has_origin: bool,
+    pub(super) is_dirty: bool,
+    pub(super) is_frozen: bool,
+    pub(super) has_link_colors: bool,
+}
+
+impl RowBadgesSpec {
+    #[must_use]
+    pub(super) fn from_navigator_entry(entry: &NavigatorEntry) -> Self {
+        Self {
+            color_tag: entry.color_tag,
+            has_origin: entry.origin.is_some(),
+            is_dirty: entry.is_dirty,
+            is_frozen: entry.is_frozen,
+            has_link_colors: !entry.link_colors.is_empty(),
+        }
+    }
+}
+
+#[must_use]
+pub(super) fn compute_badge_strip_width_for(spec: RowBadgesSpec) -> f32 {
     let mut w = 0.0;
-    if entry.color_tag.is_some() {
+    if spec.color_tag.is_some() {
         w += 8.0;
     }
-    if entry.origin.is_some() {
+    if spec.has_origin {
         w += 18.0;
     }
-    if entry.is_frozen {
+    if spec.is_frozen {
         w += 14.0;
     }
-    if entry.is_dirty {
+    if spec.is_dirty {
         w += 14.0;
     }
-    if !entry.link_colors.is_empty() {
+    if spec.has_link_colors {
         w += 10.0;
     }
     w
 }
 
-pub(super) fn paint_row_badges(painter: &egui::Painter, rect: Rect, center_y: f32, entry: &NavigatorEntry, tokens: &Tokens, _locale: &str) {
+pub(super) fn compute_badge_strip_width(entry: &NavigatorEntry) -> f32 {
+    compute_badge_strip_width_for(RowBadgesSpec::from_navigator_entry(entry))
+}
+
+pub(super) fn paint_row_badges_for(painter: &egui::Painter, rect: Rect, center_y: f32, spec: RowBadgesSpec, tokens: &Tokens) {
     let mut x_right = rect.right() - 4.0;
-    if let Some(tag) = entry.color_tag {
+    if let Some(tag) = spec.color_tag {
         let tag_h = tokens.metrics.space_md + tokens.metrics.space_xxs;
         let r = Rect::from_min_size(Pos2::new(x_right - 4.0, center_y - tag_h * 0.5), Vec2::new(tokens.metrics.space_xs, tag_h));
         painter.rect_filled(r, CornerRadius::same(1), crate::egui_shell::rgba8_to_color32(tag));
         x_right -= 7.0;
     }
-    if entry.origin.is_some() {
+    if spec.has_origin {
         paint_icon_at(painter, Pos2::new(x_right - 7.0, center_y), ICON_BADGE_PT, IconId::Link, IconWeight::Regular, tokens.link_blue);
         x_right -= 17.0;
     }
-    if entry.is_dirty {
+    if spec.is_dirty {
         painter.circle_filled(Pos2::new(x_right - 4.0, center_y), 3.0, tokens.link_red);
         x_right -= 11.0;
     }
-    if entry.is_frozen {
+    if spec.is_frozen {
         paint_icon_at(painter, Pos2::new(x_right - 6.0, center_y), ICON_BADGE_PT, IconId::Snowflake, IconWeight::Regular, tokens.text_muted);
         x_right -= 14.0;
     }
-    if !entry.link_colors.is_empty() {
+    if spec.has_link_colors {
         painter.circle_stroke(Pos2::new(x_right - 4.0, center_y), 3.0, Stroke::new(1.2, tokens.link_green));
     }
+}
+
+pub(super) fn paint_row_badges(painter: &egui::Painter, rect: Rect, center_y: f32, entry: &NavigatorEntry, tokens: &Tokens, _locale: &str) {
+    paint_row_badges_for(painter, rect, center_y, RowBadgesSpec::from_navigator_entry(entry), tokens);
 }
 
 pub(super) fn render_clipped_label(

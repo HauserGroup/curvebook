@@ -337,7 +337,20 @@ fn handle_menu_bar_keyboard_activation(ui: &egui::Ui, app: &UiApp, enabled: bool
         return;
     }
     let text_edit_focused = crate::egui_shell::ui_kit::is_text_edit_focused(ui.ctx());
-    let f10_pressed = !text_edit_focused && crate::egui_shell::ui_kit::consume_key_if(ui, enabled, egui::Modifiers::NONE, egui::Key::F10);
+    // Bare `F10` activates the menu bar; modified chords such as `Shift+F10` (context menu)
+    // must pass through untouched because egui's logical modifier match ignores Shift on `NONE`.
+    let bare_f10_event = ui.ctx().input(|i| {
+        !i.modifiers.shift
+            && i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. }
+                        if modifiers.matches_exact(egui::Modifiers::NONE)
+                )
+            })
+    });
+    let f10_pressed =
+        !text_edit_focused && bare_f10_event && crate::egui_shell::ui_kit::consume_key_if(ui, enabled, egui::Modifiers::NONE, egui::Key::F10);
 
     let (alt_held, other_mod_held, any_key_or_pointer) = ui.ctx().input(|i| {
         let m = i.modifiers;

@@ -70,7 +70,7 @@ impl NavigatorKindChip {
     }
 }
 
-/// Active right-click context menu target inside the Navigator tree (`R15-GUI-38`, `R20.12`).
+/// Active right-click context menu target inside the Navigator or Linked sheets tree (`R15-GUI-38`, `R20.12`, `§7`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavigatorContextMenuState {
     pub sheet_id: SheetId,
@@ -79,6 +79,19 @@ pub struct NavigatorContextMenuState {
     pub is_frozen: bool,
     pub origin_source_label: Option<String>,
     pub anchor: Pos2,
+    pub from_linked_sheets: bool,
+}
+
+/// Semantic keyboard focus target inside the Linked sheets pane (`§7`).
+///
+/// Tracked by semantic identity rather than raw index so opening a row while arrowing
+/// (which turns `Links for …` into a button and inserts `Use current sheet`) never shifts
+/// the cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FamilyFocusTarget {
+    ScopeTarget,
+    UseCurrent,
+    Row(SheetId),
 }
 
 /// Active cascade-delete confirmation modal target triggered from Navigator context menu (`R15-GUI-38`, `R20.12`).
@@ -185,6 +198,9 @@ pub(super) fn clear_inline_rename(state: &mut LeadingDockEguiState) {
     state.rename_draft.clear();
     state.rename_initial_title.clear();
     state.rename_just_started = false;
+    state.rename_reveal_pending = false;
+    state.rename_return_pane = None;
+    state.rename_return_family_target = None;
 }
 
 pub(super) fn sync_navigator_selection(app: &UiApp, state: &mut LeadingDockEguiState, intents: &mut PendingUiIntents) {
