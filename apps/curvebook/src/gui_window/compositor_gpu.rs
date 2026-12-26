@@ -37,7 +37,7 @@ pub(super) fn may_probe_from_env(wayland_display: Option<&OsStr>, wayland_socket
 }
 
 /// Whether the current process environment permits a short-lived Wayland dmabuf probe.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 #[must_use]
 pub(super) fn may_probe() -> bool {
     may_probe_from_env(std::env::var_os("WAYLAND_DISPLAY").as_deref(), std::env::var_os("WAYLAND_SOCKET").as_deref())

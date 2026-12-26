@@ -1004,7 +1004,8 @@ struct CrossFileDonorFixture {
 }
 
 fn setup_cross_file_donor_fixture(tag: &str) -> CrossFileDonorFixture {
-    let base = std::env::temp_dir().join(format!("cb-cross-file-{tag}-{}", std::process::id()));
+    // The engine reports resolved paths, and the macOS temp folder is reached through a symlink.
+    let base = std::env::temp_dir().canonicalize().unwrap().join(format!("cb-cross-file-{tag}-{}", std::process::id()));
     let workdir = base.join("workdir");
     let read_root = base.join("read_root");
     let write_root = base.join("write_root");
