@@ -246,6 +246,9 @@ pub enum UiIntent {
     SyncTrailingWidth {
         width_pt: f32,
     },
+    SyncNavSplitFraction {
+        fraction: f32,
+    },
     ToggleLeadingCollapsedRail,
     ToggleTrailingCollapsedRail,
     OpenInspector,
@@ -1065,6 +1068,7 @@ impl UiIntent {
             | Self::SetLauncherOpen { .. }
             | Self::SyncLeadingWidth { .. }
             | Self::SyncTrailingWidth { .. }
+            | Self::SyncNavSplitFraction { .. }
             | Self::ToggleLeadingCollapsedRail
             | Self::ToggleTrailingCollapsedRail
             | Self::OpenInspector

@@ -1107,6 +1107,7 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
             trailing_collapsed_rail: false,
             leading_width_pt: Some(312.5),
             trailing_width_pt: Some(356.0),
+            nav_split_fraction: Some(0.52),
         });
     }
     // Opening a second window inherits workspace layout from donor, and closing persists to disk.
@@ -1120,6 +1121,7 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
     assert_eq!(saved_json["workspace_layout"]["leading_collapsed_rail"], json!(true));
     assert_eq!(saved_json["workspace_layout"]["leading_width_pt"], json!(312.5));
     assert_eq!(saved_json["workspace_layout"]["trailing_width_pt"], json!(356.0));
+    assert!((saved_json["workspace_layout"]["nav_split_fraction"].as_f64().unwrap_or(0.0) - 0.52).abs() < 1e-3);
 
     let relaunched = load_fresh();
     assert_eq!(
@@ -1132,8 +1134,10 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
             trailing_collapsed_rail: false,
             leading_width_pt: Some(312.5),
             trailing_width_pt: Some(356.0),
+            nav_split_fraction: Some(0.52),
         }
     );
+    assert!((relaunched.egui_views.leading_dock.nav_split_fraction - 0.52).abs() < 1e-3);
 
     // 3. `ui.workspace.reset` restores defaults (Navigator open, Family open, default widths) and persists cleanly.
     let mut ctrl_rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });

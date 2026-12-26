@@ -79,7 +79,7 @@ impl Default for LeadingDockEguiState {
             search_draft: String::new(),
             last_synced_query: String::new(),
             kind_chip: NavigatorKindChip::All,
-            nav_split_fraction: 0.65,
+            nav_split_fraction: crate::workspace_prefs::DEFAULT_NAV_SPLIT_FRACTION,
             family_split_user_pinned: false,
             selected_sheet_ids: BTreeSet::new(),
             selection_anchor_sheet_id: None,
