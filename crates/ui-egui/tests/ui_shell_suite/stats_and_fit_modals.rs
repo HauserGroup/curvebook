@@ -1223,6 +1223,7 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     let mut acg = app_from_doc(doc_cg);
     open_edit_on(&mut acg, &SheetId::new("res-cont"));
     let mut dcg = make_commit_driver(acg);
+    dcg.click_widget_id("edit.cont.more_methods_toggle")?;
     assert_present(&dcg, &["edit.cont.g2", "edit.cont.barnard", "edit.cont.fleiss_kappa", "edit.cont.exact_binomial"], "contingency variants");
     click_seq(&mut dcg, &["edit.cont.kappa", "edit.cont.kappa.linear"])?;
     assert!(

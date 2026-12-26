@@ -699,7 +699,7 @@ pub fn render_stat_params_modal(
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
         state.experimental_unit_draft = effective_spec.experimental_unit.as_deref().unwrap_or("").to_owned();
         state.target_estimand_draft = effective_spec.target_estimand.as_deref().unwrap_or("").to_owned();
-        state.two_group_why_welch_open = false;
+        state.reset_disclosures();
         match &effective_spec.kind {
             AnalysisKind::TwoGroupComparison(tg) => {
                 state.two_group_more_methods_open = super::two_group::is_specialist_two_group_method(tg.method);
@@ -707,36 +707,17 @@ pub fn render_stat_params_modal(
                 state.stat_more_post_hoc_open =
                     tg.method.is_one_sample() && super::two_group_robust::is_secondary_one_sample_multiplicity_method(tg.multiplicity.method);
             }
-            AnalysisKind::Ancova(a) => {
-                state.two_group_more_methods_open = false;
-                state.two_group_advanced_open = false;
-                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(a.multiplicity.method);
+            AnalysisKind::Contingency(cg) => {
+                state.contingency_more_methods_open = super::contingency::is_specialist_contingency_method(cg.method);
             }
-            AnalysisKind::FactorialAnova(f) => {
-                state.two_group_more_methods_open = false;
-                state.two_group_advanced_open = false;
-                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(f.multiplicity.method);
-            }
-            AnalysisKind::NestedComparison(n) => {
-                state.two_group_more_methods_open = false;
-                state.two_group_advanced_open = false;
-                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(n.multiplicity.method);
-            }
-            AnalysisKind::MultipleRowTTests(m) => {
-                state.two_group_more_methods_open = false;
-                state.two_group_advanced_open = false;
-                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(m.multiplicity.method);
-            }
+            AnalysisKind::Ancova(a) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(a.multiplicity.method),
+            AnalysisKind::FactorialAnova(f) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(f.multiplicity.method),
+            AnalysisKind::NestedComparison(n) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(n.multiplicity.method),
+            AnalysisKind::MultipleRowTTests(m) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(m.multiplicity.method),
             AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
-                state.two_group_more_methods_open = false;
-                state.two_group_advanced_open = false;
                 state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(multiplicity.method);
             }
-            _ => {
-                state.two_group_more_methods_open = false;
-                state.two_group_advanced_open = false;
-                state.stat_more_post_hoc_open = false;
-            }
+            _ => {}
         }
     } else {
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
@@ -1071,7 +1052,14 @@ fn render_stat_design_tab(
             }
         }
         AnalysisKind::Survival(surv) => render_survival_design(ui, rcx, state, spec, surv),
-        AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, rcx.tokens, rcx.meta, rcx.intents),
+        AnalysisKind::Contingency(c) => render_contingency_design(
+            ui,
+            ContingencyDesignCtx { doc, ep, spec, c },
+            &mut state.contingency_more_methods_open,
+            rcx.tokens,
+            rcx.meta,
+            rcx.intents,
+        ),
         AnalysisKind::Multivariate(mv) => {
             render_multivariate_design_controls(
                 ui,

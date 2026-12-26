@@ -139,6 +139,19 @@ Resolves the last remaining unconfirmed `.pzfx` asymmetric error-bar wire-order 
 
 ---
 
+## Design Philosophy follow-ups (R36)
+
+### R36.13 Dialog method lists, active-choice disclosure headers, and redundant cycle-button cleanup
+Owner: method-lists · Status: in progress — claimed: method-lists, 2026-12-26, branch feature/R36.13-dialog-method-lists · Was: dialog hygiene follow-up 2026-12-26 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Tightens dialog scannability (`I5.6`–`I5.8`, `U10`) by removing redundant Cycle/Toggle buttons duplicating adjacent radio groups, naming the active specialist choice on collapsed single-select method disclosures across all 17 locales, and staging specialist contingency and Y-transform options behind bounded disclosures without mutating drafts on toggle (Pitfall #36).
+
+- [x] **Remove redundant Cycle/Toggle controls (`transform_modals/`):** Remove the 5 redundant `modal_secondary_btn` Cycle/Toggle buttons (`edit.transform.x_transform`, `edit.transform.y_transform`, `edit.transform.error_propagation`, `edit.transform.baseline_operation` + dead `next_baseline_operation`, `edit.transform.target_archetype`) while keeping `edit.transform.hook_k` (`Insert Constant`).
+- [x] **Active-choice disclosure headers (`form_ctx/choices.rs`, `catalog.tsv`):** Add `FormCtx::modal_method_disclosure_with_tooltip` displaying localized `form.disclosure.active_label` (`"{label}: {choice}"`) when collapsed with a specialist choice active across all 5 single-select method lists (Two-Group, Statistics post-hoc, One-Way ANOVA post-hoc, Contingency, Transform Y) while keeping `"(n modified)"` on multi-option settings sections (`Advanced`).
+- [x] **Stage specialist Contingency & Transform Y choices (`stats_modals/`, `transform_modals/`):** Consolidate `stat_params.rs` disclosure resets via `reset_disclosures`, collapse specialist Contingency methods (`Other tests` and `Agreement`) under `edit.cont.more_methods_toggle`, collapse specialist Transform Y presets under `edit.transform.y_more_toggle`, auto-open on reopen of saved specialist specs, and verify zero draft mutations on toggle plus German (`de`) fit at `640×420`.
+
+---
+
 ## Engine ergonomics & compiler-grade patterns (R37)
 
 Targeted workspace ergonomics, invariant-checking, and incremental-recalculation patterns inspired by `rust-lang/rust-analyzer` (MIT/Apache-2.0). `R37.1`–`R37.3` landed (`#496`); `R37.4`–`R37.6` are situational patterns deferred until a concrete workflow justifies them.

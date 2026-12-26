@@ -9,7 +9,7 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::super::UiIntent;
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem};
-use super::helpers::{TitleAtExt, TransformModalCtx, modal_checkbox, modal_secondary_btn, modal_text_field, toggle_col_nonempty};
+use super::helpers::{TitleAtExt, TransformModalCtx, modal_checkbox, modal_text_field, toggle_col_nonempty};
 use super::state::{BaselineSourceMode, RemoveBaselineDraft, TransformModalsEguiState};
 
 pub(super) fn sync_remove_baseline_from_spec(
@@ -290,10 +290,6 @@ pub(super) fn render_remove_baseline_body(form: &mut FormCtx<'_>, cx: &mut Trans
         state.baseline.op = op;
         changed = true;
     }
-    if modal_secondary_btn(form, "edit.transform.baseline_operation", "Cycle Operation", "Baseline Operation") {
-        state.baseline.op = next_baseline_operation(state.baseline.op);
-        changed = true;
-    }
 
     form.ui.add_space(tokens.metrics.space_xs);
     let retain_resp = modal_checkbox(
@@ -319,17 +315,5 @@ pub(super) fn render_remove_baseline_body(form: &mut FormCtx<'_>, cx: &mut Trans
         Err(err) => {
             state.validation_error = Some(err);
         }
-    }
-}
-
-/// Next operation in the "Cycle Operation" order (shared by edit and standalone modes).
-fn next_baseline_operation(op: BaselineOperation) -> BaselineOperation {
-    match op {
-        BaselineOperation::Difference => BaselineOperation::Ratio,
-        BaselineOperation::Ratio => BaselineOperation::PercentChange,
-        BaselineOperation::PercentChange => BaselineOperation::FractionalChange,
-        BaselineOperation::FractionalChange => BaselineOperation::Add,
-        BaselineOperation::Add => BaselineOperation::Multiply,
-        BaselineOperation::Multiply => BaselineOperation::Difference,
     }
 }

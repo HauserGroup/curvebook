@@ -74,12 +74,12 @@ pub(super) fn render_tab_multiple_comparisons(
         }
 
         card.ui.add_space(m.space_xs);
-        let secondary_modified = usize::from(is_non_default_secondary_post_hoc_method(mult.method));
-        if card.modal_disclosure_with_tooltip(
+        let active_secondary = is_non_default_secondary_post_hoc_method(mult.method).then(|| post_hoc_banner_name(rc.locale, mult.method));
+        if card.modal_method_disclosure_with_tooltip(
             "edit.post_hoc.more_toggle",
             tr(rc.locale, "stat_params.post_hoc.more_methods"),
             state.more_post_hoc_open,
-            secondary_modified,
+            active_secondary,
             "Show additional multiplicity correction methods (Bonferroni, Hochberg, Hommel, \u{0160}\u{00ed}d\u{00e1}k, Scheff\u{00e9}, Fisher LSD, uncorrected, and adaptive FDR).",
         ) {
             state.more_post_hoc_open = !state.more_post_hoc_open;

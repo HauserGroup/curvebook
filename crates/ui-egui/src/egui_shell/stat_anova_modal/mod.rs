@@ -31,10 +31,10 @@ use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_s
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub use helpers::multiplicity_hover_help;
-pub(super) use helpers::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
+pub(super) use helpers::{ClippedTextSpec, column_titles_for_draft, post_hoc_banner_name, render_clipped_text, render_selectable_status_text};
 
 use design_tab::{render_tab_experimental_design, render_tab_repeated_measures};
-use helpers::{localized_modal_title, post_hoc_banner_name, tab_label};
+use helpers::{localized_modal_title, tab_label};
 use multiple_comparisons::{is_non_default_secondary_post_hoc_method, render_tab_multiple_comparisons};
 use options_diagnostics::{render_tab_options, render_tab_residuals};
 

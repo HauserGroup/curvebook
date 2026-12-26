@@ -7,7 +7,7 @@ use egui::Ui;
 use crate::UiApp;
 use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::stat_anova_modal::{column_titles_for_draft, multiplicity_hover_help};
+use crate::egui_shell::stat_anova_modal::{column_titles_for_draft, multiplicity_hover_help, post_hoc_banner_name};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r1b_post_hoc_option_enabled, r4_two_group_diagnostics};
@@ -467,12 +467,12 @@ pub(super) fn render_stat_multiplicity_tab(
         }
 
         form.ui.add_space(m.space_xs);
-        let secondary_modified = usize::from(is_secondary_stat_post_hoc_method(cur));
-        if form.modal_disclosure_with_tooltip(
+        let active_secondary = is_secondary_stat_post_hoc_method(cur).then(|| post_hoc_banner_name(locale, cur));
+        if form.modal_method_disclosure_with_tooltip(
             "edit.post_hoc.more_toggle",
             tr(locale, "stat_params.post_hoc.more_methods"),
             state.stat_more_post_hoc_open,
-            secondary_modified,
+            active_secondary,
             "Show additional FWER, step-up, simultaneous contrast, and adaptive FDR multiplicity methods.",
         ) {
             state.stat_more_post_hoc_open = !state.stat_more_post_hoc_open;

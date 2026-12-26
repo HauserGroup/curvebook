@@ -56,6 +56,44 @@ pub(super) fn alternative_selector_labels(
     }
 }
 
+/// Return `true` when `method` is staged inside the collapsed "More methods" disclosure (`I5.6`).
+#[must_use]
+pub(super) const fn is_specialist_two_group_method(method: TwoGroupMethod) -> bool {
+    !matches!(
+        method,
+        TwoGroupMethod::WelchT
+            | TwoGroupMethod::UnpairedT
+            | TwoGroupMethod::PairedT
+            | TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::WilcoxonSignedRank
+            | TwoGroupMethod::OneSampleT { .. }
+    )
+}
+
+/// Return the display label of an active specialist two-group method for the collapsed
+/// `"More methods: <choice>"` disclosure header (`I5.6`, `R36.13`).
+pub(super) fn specialist_two_group_method_label(locale: &str, method: TwoGroupMethod) -> Option<&'static str> {
+    match method {
+        TwoGroupMethod::LognormalWelchT => Some(tr(locale, "two_group.method.lognormal_welch")),
+        TwoGroupMethod::LognormalUnpairedT => Some("Lognormal t"),
+        TwoGroupMethod::RatioPairedT => Some("Ratio paired t"),
+        TwoGroupMethod::OneSampleRatioT { .. } => Some(tr(locale, "two_group.method.one_sample_ratio_t")),
+        TwoGroupMethod::YuenT => Some("Yuen's trimmed t"),
+        TwoGroupMethod::PairedYuenT => Some("Paired Yuen trimmed t"),
+        TwoGroupMethod::ShiftFunction => Some("Doksum shift function (deciles)"),
+        TwoGroupMethod::BrunnerMunzel => Some(tr(locale, "two_group.method.brunner_munzel")),
+        TwoGroupMethod::OneSampleWilcoxon { .. } => Some("One-sample Wilcoxon"),
+        TwoGroupMethod::KolmogorovSmirnov => Some("Kolmogorov\u{2013}Smirnov"),
+        TwoGroupMethod::PairedSignTest => Some("Paired binomial sign"),
+        TwoGroupMethod::WelchT
+        | TwoGroupMethod::UnpairedT
+        | TwoGroupMethod::PairedT
+        | TwoGroupMethod::MannWhitneyU
+        | TwoGroupMethod::WilcoxonSignedRank
+        | TwoGroupMethod::OneSampleT { .. } => None,
+    }
+}
+
 /// Context for rendering a localized per-tail trimming percentage input (`[0%, 50%)`).
 pub(in crate::egui_shell) struct TrimPercentFieldCtx<'a> {
     pub(in crate::egui_shell) widget_id: &'a str,

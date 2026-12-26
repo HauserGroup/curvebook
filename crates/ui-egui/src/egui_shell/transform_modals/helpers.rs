@@ -265,8 +265,4 @@ pub(super) fn render_target_archetype_selector(form: &mut FormCtx<'_>, pcx: Targ
     if let Some(tk) = form.radio_grid(items, |&k| target_kind == k) {
         apply_target(tk, state, draft_spec, intents);
     }
-    if modal_secondary_btn(form, "edit.transform.target_archetype", "Cycle Target Format", "Target Table Format") {
-        let next_tk = if target_kind == TableKind::Xy { TableKind::Column } else { TableKind::Xy };
-        apply_target(next_tk, state, draft_spec, intents);
-    }
 }

@@ -418,28 +418,40 @@ fn render_x_transform_section(
     if interchange_resp.changed() {
         state.values.interchange_xy = interchange_checked;
         if from_edit {
-            apply_math_extra_patch(draft_spec.as_deref_mut(), None, Some(interchange_checked), intents);
+            apply_math_extra_patch(draft_spec, None, Some(interchange_checked), intents);
         }
     }
 
-    if modal_secondary_btn(form, "edit.transform.x_transform", "Cycle X Transform", "Transform X") {
-        let next = match effective_x {
-            None => Some(MathTransformPreset::Log10),
-            Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
-            Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Exp10),
-            _ => None,
-        };
-        effective_x = next;
-        if from_edit {
-            apply_math_patch(draft_spec.as_deref_mut(), Some(next), None, None, intents);
-            if !zero_x_field_shown(next, cur_pharm, None) {
-                apply_math_extra_patch(draft_spec, Some(None), None, intents);
-            }
-        } else {
-            state.values.standalone_x_preset = next.map(math_preset_to_slug);
-        }
-    }
     (effective_x, interchange_checked)
+}
+
+/// Return the display label of an active specialist Y transform for the collapsed
+/// `"More transforms: <choice>"` disclosure header (`I5.6`, `R36.13`).
+pub(super) fn specialist_y_transform_label(active_k_op: Option<ConstantKOp>, cur_y: Option<MathTransformPreset>) -> Option<&'static str> {
+    if let Some(k_op) = active_k_op {
+        return match k_op {
+            ConstantKOp::Add => Some("Y + K"),
+            ConstantKOp::Multiply | ConstantKOp::Divide => None,
+        };
+    }
+    match cur_y {
+        Some(MathTransformPreset::Exp10) => Some("10^Y"),
+        Some(MathTransformPreset::Reciprocal) => Some("1/Y"),
+        Some(MathTransformPreset::Sqrt) => Some("sqrt(Y)"),
+        Some(MathTransformPreset::Logit) => Some("logit(Y)"),
+        Some(MathTransformPreset::Exp) => Some("exp(Y)"),
+        Some(MathTransformPreset::Square) => Some("Y\u{00b2}"),
+        Some(MathTransformPreset::Probit) => Some("probit(Y)"),
+        Some(MathTransformPreset::ArcsinSqrt) => Some("arcsin(sqrt(Y))"),
+        Some(MathTransformPreset::LinearScale { slope, intercept }) if (slope - 1.0).abs() < 1e-12 && intercept.abs() >= 1e-12 => Some("Y + K"),
+        _ => None,
+    }
+}
+
+/// Return `true` when the active Y transform is staged inside `"More transforms"` (`I5.6`, `R36.13`).
+#[must_use]
+pub(super) fn is_specialist_y_transform(active_k_op: Option<ConstantKOp>, cur_y: Option<MathTransformPreset>) -> bool {
+    specialist_y_transform_label(active_k_op, cur_y).is_some()
 }
 
 fn render_y_transform_section(
@@ -456,23 +468,53 @@ fn render_y_transform_section(
     form.ui.add_space(tokens.metrics.space_md);
     // Transform Y choices (`edit.transform.y_transform`).
     form.section_title("Transform Y values");
-    let y_items = [
+    let is_y_selected = |&(slug, preset_opt): &(&str, Option<MathTransformPreset>)| match ConstantKOp::from_slug(slug) {
+        Some(k_op) => active_k_op == Some(k_op),
+        None => active_k_op.is_none() && cur_y == preset_opt,
+    };
+    let y_primary_items = [
         RadioItem::new("edit.transform.y_transform.none", "None", ("none", None)),
         RadioItem::new("edit.transform.y_transform.log10", "log10(Y)", ("log10", Some(MathTransformPreset::Log10))),
         RadioItem::new("edit.transform.y_transform.ln", "ln(Y)", ("ln", Some(MathTransformPreset::Ln))),
         RadioItem::new("edit.transform.y_transform.log2", "log2(Y)", ("log2", Some(MathTransformPreset::Log2))),
-        RadioItem::new("edit.transform.y_transform.exp10", "10^Y", ("exp10", Some(MathTransformPreset::Exp10))),
-        RadioItem::new("edit.transform.y_transform.reciprocal", "1/Y", ("reciprocal", Some(MathTransformPreset::Reciprocal))),
-        RadioItem::new("edit.transform.y_transform.sqrt", "sqrt(Y)", ("sqrt", Some(MathTransformPreset::Sqrt))),
-        RadioItem::new("edit.transform.y_transform.logit", "logit(Y)", ("logit", Some(MathTransformPreset::Logit))),
-        RadioItem::new("edit.transform.y_transform.affine_k", "Y + K", ("affine_k", None)),
         RadioItem::new("edit.transform.y_transform.multiply_k", "Y * K", ("multiply_k", None)),
         RadioItem::new("edit.transform.y_transform.divide_k", "Y / K", ("divide_k", None)),
     ];
-    if let Some((slug, preset_opt)) = form.radio_grid(y_items, |&(slug, preset_opt)| match ConstantKOp::from_slug(slug) {
-        Some(k_op) => active_k_op == Some(k_op),
-        None => active_k_op.is_none() && cur_y == preset_opt,
-    }) {
+    let mut picked_y = form.radio_grid(y_primary_items, is_y_selected);
+
+    if form.modal_method_disclosure_with_tooltip(
+        "edit.transform.y_more_toggle",
+        tr(tokens.locale, "transform.more_transforms"),
+        state.values.y_more_open,
+        specialist_y_transform_label(active_k_op, cur_y),
+        "Show antilog, reciprocal, square-root, logit, and additive shift transforms for Y.",
+    ) {
+        state.values.y_more_open = !state.values.y_more_open;
+    }
+    if state.values.y_more_open {
+        let card_tokens = form.tokens;
+        let card_meta = &mut *form.meta;
+        crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
+            let mut sub = FormCtx::modal(ui, card_tokens, card_meta);
+            sub.disclosure_subgroup_title(
+                "Additional Y Transforms",
+                Some("Power, reciprocal, square-root, logit, and additive constant transforms for Y."),
+                true,
+            );
+            let y_more_items = [
+                RadioItem::new("edit.transform.y_transform.exp10", "10^Y", ("exp10", Some(MathTransformPreset::Exp10))),
+                RadioItem::new("edit.transform.y_transform.reciprocal", "1/Y", ("reciprocal", Some(MathTransformPreset::Reciprocal))),
+                RadioItem::new("edit.transform.y_transform.sqrt", "sqrt(Y)", ("sqrt", Some(MathTransformPreset::Sqrt))),
+                RadioItem::new("edit.transform.y_transform.logit", "logit(Y)", ("logit", Some(MathTransformPreset::Logit))),
+                RadioItem::new("edit.transform.y_transform.affine_k", "Y + K", ("affine_k", None)),
+            ];
+            if let Some(choice) = sub.radio_two_col(y_more_items, is_y_selected) {
+                picked_y = Some(choice);
+            }
+        });
+    }
+
+    if let Some((slug, preset_opt)) = picked_y {
         if let Some(k_op) = ConstantKOp::from_slug(slug) {
             state.values.selected_k_op = Some(k_op);
             if from_edit {
@@ -489,20 +531,6 @@ fn render_y_transform_section(
             } else {
                 state.values.standalone_y_preset = (slug != "none").then(|| slug.to_owned());
             }
-        }
-    }
-    if modal_secondary_btn(form, "edit.transform.y_transform", "Cycle Y Transform", "Transform Y") {
-        let next = match cur_y {
-            Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
-            Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Sqrt),
-            Some(MathTransformPreset::Sqrt) => None,
-            _ => Some(MathTransformPreset::Log10),
-        };
-        state.values.selected_k_op = None;
-        if from_edit {
-            apply_math_patch(draft_spec.as_deref_mut(), None, Some(next), None, intents);
-        } else {
-            state.values.standalone_y_preset = next.map(math_preset_to_slug);
         }
     }
 
@@ -551,21 +579,9 @@ fn render_error_prop_and_preview(
     ];
     if let Some(mode) = form.radio_grid(ep_items, |&m| cur_ep == m) {
         if from_edit {
-            apply_math_patch(draft_spec.as_deref_mut(), None, None, Some(mode), intents);
+            apply_math_patch(draft_spec, None, None, Some(mode), intents);
         } else {
             state.values.standalone_error_propagation = mode;
-        }
-    }
-    if modal_secondary_btn(form, "edit.transform.error_propagation", "Toggle Error Prop", "Error Propagation") {
-        let next = if cur_ep == ErrorPropagationMode::ReplicateEndpoints {
-            ErrorPropagationMode::FirstOrderDeltaMethod
-        } else {
-            ErrorPropagationMode::ReplicateEndpoints
-        };
-        if from_edit {
-            apply_math_patch(draft_spec, None, None, Some(next), intents);
-        } else {
-            state.values.standalone_error_propagation = next;
         }
     }
 
