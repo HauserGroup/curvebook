@@ -11,7 +11,7 @@ use curvebook_doc::{
 };
 use curvebook_math::PValueFormat;
 
-use super::{UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell};
+use super::{UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell, collect_boundary_hits, format_percent_label, summarize_active_constraints};
 use crate::diagnostics::{HomoscedasticityResult, NormalityTestResult, RunsTestResult};
 use crate::solver::{FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, NonlinearFitResult, PoissonNonlinearGof};
 use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
@@ -286,13 +286,14 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
     let ident_mode = nl_spec.effective_identifiability_mode();
     let unstable_as_text = !matches!(ident_mode, Some(IdentifiabilityMode::IdentifyAmbiguousFits | IdentifiabilityMode::ReportAll));
     let sig_figs = nl_spec.output_significant_digits;
+    let ci_header = format!("{}% Confidence Interval", format_percent_label(result.analysis.confidence_level.percent()));
     let mut tab =
         if show_se {
             TabBuilder::new("nonlinear_parameters", "Best-Fit Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals)
-                .headers(["Best-fit value", "Std. Error", "Confidence Interval", "Dependency", "Hougaard |g1|"])
+                .headers(["Best-fit value", "Std. Error", ci_header.as_str(), "Dependency", "Hougaard |g1|"])
         } else {
             TabBuilder::new("nonlinear_parameters", "Best-Fit Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals)
-                .headers(["Best-fit value", "Confidence Interval", "Dependency", "Hougaard |g1|"])
+                .headers(["Best-fit value", ci_header.as_str(), "Dependency", "Hougaard |g1|"])
         };
     let mut emitted_scalars: HashSet<(String, Option<usize>)> = HashSet::new();
     let ds_names = dataset_display_names(fit);
@@ -359,6 +360,23 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
                     raw_value: p.se.is_finite().then_some(p.se),
                     detail: format_very_wide_ci_detail(p, sig_figs),
                 });
+            } else if p.notes.contains(&ParameterNote::HitLowerBound) || p.notes.contains(&ParameterNote::HitUpperBound) {
+                let bound_phrase = match (p.notes.contains(&ParameterNote::HitLowerBound), p.notes.contains(&ParameterNote::HitUpperBound)) {
+                    (true, true) => "configured lower and upper bounds",
+                    (true, false) => "configured lower bound",
+                    (false, true) => "configured upper bound",
+                    (false, false) => "configured bound",
+                };
+                result.cell_details.push(ResultCellDetail {
+                    tab_id: String::from("nonlinear_parameters"),
+                    row: row_idx,
+                    col: ci_col,
+                    raw_value: p.estimate.is_finite().then_some(p.estimate),
+                    detail: format!(
+                        "{} converged onto its {bound_phrase}; an open or one-sided confidence interval reflects the active constraint.",
+                        p.name
+                    ),
+                });
             }
             if show_se {
                 tab.push_row(
@@ -415,7 +433,21 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
     }
 
     let param_footnote = build_nonlinear_parameter_footnote(fit, nl_spec, is_robust, show_se, sig_figs);
-    result.tabs.push(tab.footnote(param_footnote).build());
+    let active_constraints = summarize_active_constraints(nl_spec);
+    let boundary_hits = collect_boundary_hits(fit);
+    let mut tab = tab.footnote(param_footnote);
+    if !active_constraints.is_empty() || !boundary_hits.is_empty() {
+        let mut parts = Vec::new();
+        if !active_constraints.is_empty() {
+            parts.push(format!("Active constraints: {}", active_constraints.clauses.join("; ")));
+        }
+        if !boundary_hits.is_empty() {
+            let hit_desc: Vec<String> = boundary_hits.iter().map(|h| format!("{} (at {})", h.display_label, h.bound_kind_phrase())).collect();
+            parts.push(format!("Boundary reached: {}", hit_desc.join(", ")));
+        }
+        tab = tab.footnote(format!("{}.", parts.join(". ")));
+    }
+    result.tabs.push(tab.build());
     append_nonlinear_derived_tab(result, fit, &ds_names, show_se, is_robust);
 }
 
@@ -459,7 +491,7 @@ fn build_nonlinear_parameter_footnote(
     }
     if !show_se && !is_robust {
         param_footnote.push_str(
-            "; asymptotic SEs omitted under profile-likelihood CIs (enable \"Show Std. Error column\" in analysis options or switch to Wald CIs to display)",
+            "; asymptotic SEs omitted under profile-likelihood CIs (enable \"Show Std. Error column\" under Output \u{203a} Advanced in Parameters or switch to Wald CIs to display)",
         );
     }
     param_footnote
@@ -477,17 +509,18 @@ pub(super) fn append_nonlinear_derived_tab(
     if !has_derived {
         return;
     }
+    let ci_header = format!("{}% Confidence Interval", format_percent_label(result.analysis.confidence_level.percent()));
     let mut dtab = if show_se {
         TabBuilder::new("nonlinear_derived", "Derived Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
             "Best-fit value",
             "Std. Error",
-            "Confidence Interval",
+            ci_header.as_str(),
             "Units",
         ])
     } else {
         TabBuilder::new("nonlinear_derived", "Derived Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
             "Best-fit value",
-            "Confidence Interval",
+            ci_header.as_str(),
             "Units",
         ])
     };

@@ -1354,3 +1354,84 @@ fn constant_response_leaves_r_squared_blank_and_says_why() {
         assert!(tab.footnotes.iter().any(|n| n == super::UNDEFINED_R_SQUARED_NOTE), "{:?}", tab.footnotes);
     }
 }
+
+#[test]
+fn nonlinear_ci_header_identifiability_path_and_constraint_disclosure() {
+    // Clean 9-point 4PL curve whose unconstrained Bottom ~ 3.56, Top ~ 98.4, LogEC50 ~ -8.0, HillSlope ~ 1.03.
+    let pairs = [(-11.0, 3.4), (-10.0, 4.1), (-9.0, 12.1), (-8.5, 26.8), (-8.0, 50.8), (-7.5, 75.2), (-7.0, 89.6), (-6.0, 97.1), (-5.0, 98.4)];
+    let xy = XyTable::new(SubcolumnMode::Single, 1, pairs.len()).unwrap();
+    let mut sheet = DataSheet::new("xy-4pl-disc", "XY", TableArchetype::Xy(xy)).unwrap();
+    for (r, (x, y)) in pairs.into_iter().enumerate() {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(y)).unwrap();
+    }
+
+    // 1. Routine unconstrained 4PL at 95% and 90% confidence levels.
+    for (pct, expected_hdr) in [(95.0, "95% Confidence Interval"), (90.0, "90% Confidence Interval")] {
+        let mut spec = AnalysisSpec::new(
+            "res-routine",
+            "xy-4pl-disc",
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        )
+        .unwrap();
+        spec.confidence_level = ConfidenceLevel::from_percent(pct).unwrap();
+        let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+        let ptab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+        assert!(ptab.column_headers.iter().any(|h| h == expected_hdr), "expected `{expected_hdr}` in {:?}", ptab.column_headers);
+        assert!(
+            ptab.footnotes.iter().any(|f| f.contains("Output \u{203a} Advanced in Parameters")),
+            "SE footnote must cite Output › Advanced: {:?}",
+            ptab.footnotes
+        );
+        assert!(
+            ptab.footnotes.iter().all(|f| !f.contains("Active constraints:")),
+            "routine unconstrained fit must not emit active-constraint footnote: {:?}",
+            ptab.footnotes
+        );
+        let ident = res.checklist.iter().find(|c| c.assumption == "Parameter identifiability").unwrap();
+        assert!(
+            ident.explanation.contains("Output \u{203a} Advanced in Parameters") && !ident.explanation.contains("Diagnostics \u{203a}"),
+            "identifiability card must cite Output › Advanced, got: {}",
+            ident.explanation
+        );
+        assert!(res.checklist.iter().all(|c| c.assumption != "Constraint boundary reached" && c.assumption != "Active parameter constraints"));
+    }
+
+    // 2. Specialist constrained 4PL hitting lower bound Bottom >= 5.
+    let mut nl_hit = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    nl_hit.parameter_rules.push(ParameterRule {
+        name: String::from("Bottom"),
+        scope: ParameterScope::Local,
+        initial_override: None,
+        lower_bound: Some(5.0),
+        upper_bound: None,
+    });
+    let hit_spec = AnalysisSpec::new("res-hit", "xy-4pl-disc", AnalysisKind::NonlinearRegression(Box::new(nl_hit))).unwrap();
+    let hit_res = execute_analysis(&hit_spec, &sheet, &HookContext::default()).unwrap();
+    let hit_ptab = hit_res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+    assert!(
+        hit_ptab.footnotes.iter().any(|f| f.contains("Active constraints: Bottom >= 5") && f.contains("Boundary reached: Bottom (at lower bound)")),
+        "constrained boundary-hit footnote must disclose Bottom >= 5 and boundary hit: {:?}",
+        hit_ptab.footnotes
+    );
+    let boundary_card = hit_res.checklist.iter().find(|c| c.assumption == "Constraint boundary reached").expect("boundary-hit checklist card");
+    assert_eq!(boundary_card.status, curvebook_doc::ChecklistStatus::Warn);
+    assert_eq!(boundary_card.diagnostic_metric.as_deref(), Some("Bottom"));
+    assert!(boundary_card.explanation.contains("Bottom >= 5"));
+
+    // 3. Interior constrained 4PL (Bottom >= 0, does not hit bound).
+    let mut nl_int = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    nl_int.parameter_rules.push(ParameterRule {
+        name: String::from("Bottom"),
+        scope: ParameterScope::Local,
+        initial_override: None,
+        lower_bound: Some(0.0),
+        upper_bound: None,
+    });
+    let int_spec = AnalysisSpec::new("res-int", "xy-4pl-disc", AnalysisKind::NonlinearRegression(Box::new(nl_int))).unwrap();
+    let int_res = execute_analysis(&int_spec, &sheet, &HookContext::default()).unwrap();
+    let int_ptab = int_res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+    assert!(int_ptab.footnotes.iter().any(|f| f.contains("Active constraints: Bottom >= 0") && !f.contains("Boundary reached:")));
+    assert!(int_res.checklist.iter().any(|c| c.assumption == "Active parameter constraints" && c.status == curvebook_doc::ChecklistStatus::Info));
+    assert!(int_res.checklist.iter().all(|c| c.assumption != "Constraint boundary reached"));
+}

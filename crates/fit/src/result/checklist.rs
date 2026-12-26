@@ -6,7 +6,7 @@ use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, NonlinearFitSpec,
 use curvebook_math::format_adaptive_scalar;
 
 use super::tabs::{dataset_display_names, dataset_failure_short_status};
-use super::{format_p_eq_or_lt, format_percent_label};
+use super::{collect_boundary_hits, format_p_eq_or_lt, format_percent_label, summarize_active_constraints};
 use crate::solver::{FittedDatasetResult, NonlinearFitResult};
 use curvebook_fit_models::error::{FitIdentifiability, FitStatus, ParameterNote};
 
@@ -242,7 +242,7 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             explanation: if fit.parameters.is_empty() {
                 "No free parameters were fitted; identifiability diagnostics are not applicable.".to_owned()
             } else {
-                "Parameter identifiability checks were not run for this fit (choose Unstable or Ambiguous under Diagnostics › Identifiability in Parameters to assess).".to_owned()
+                "Parameter identifiability checks were not run for this fit (choose Unstable or Ambiguous under Output \u{203a} Advanced in Parameters to assess).".to_owned()
             },
             remediation: None,
         }
@@ -255,6 +255,33 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         result.checklist.push(conv_item);
     }
     result.checklist.extend(parameter_identifiability_checklist_items(fit, is_robust));
+
+    let active_constraints = summarize_active_constraints(nl_spec);
+    let boundary_hits = collect_boundary_hits(fit);
+    if !boundary_hits.is_empty() {
+        let hit_labels: Vec<String> = boundary_hits.iter().map(|h| h.display_label.clone()).collect();
+        let hit_phrases: Vec<String> = boundary_hits.iter().map(|h| format!("{} ({})", h.display_label, h.bound_kind_phrase())).collect();
+        let constraint_clause =
+            if active_constraints.is_empty() { String::new() } else { format!(" Active constraints: {}.", active_constraints.clauses.join("; ")) };
+        result.checklist.push(ChecklistItem {
+            assumption: "Constraint boundary reached".to_owned(),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(hit_labels.join(", ")),
+            explanation: format!(
+                "{} converged onto its configured bound.{constraint_clause} One-sided or open profile-likelihood confidence bounds on boundary-pinned parameters reflect the active constraint rather than model unidentifiability.",
+                hit_phrases.join(", ")
+            ),
+            remediation: None,
+        });
+    } else if !active_constraints.is_empty() {
+        result.checklist.push(ChecklistItem {
+            assumption: "Active parameter constraints".to_owned(),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(format!("{} active", active_constraints.count)),
+            explanation: format!("Active parameter constraints applied: {}.", active_constraints.clauses.join("; ")),
+            remediation: None,
+        });
+    }
 
     if nl_spec.outlier_handling != OutlierHandling::None && nl_spec.effective_outlier_handling() == OutlierHandling::None {
         result.checklist.push(ChecklistItem {

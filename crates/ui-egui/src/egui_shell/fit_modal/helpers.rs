@@ -4,11 +4,11 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, FitMethod, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, TableArchetype,
     WeightingScheme, WeightingSource,
 };
-use curvebook_fit::{DataPoint, extract_datasets_from_sheet_multi};
+use curvebook_fit::{DataPoint, extract_datasets_from_sheet_multi, summarize_active_constraints};
 
 use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::grid_view::{format_localized_draft_f64, localize_decimal_str, parse_localized_number_input};
-use crate::i18n::LocalePreset;
+use crate::i18n::{LocalePreset, tr};
 
 use super::super::form_ctx::edit_analysis_draft;
 use super::super::{FitUserEquationIntent, PendingUiIntents, UiIntent};
@@ -562,6 +562,51 @@ pub(super) fn prune_fit_stale_parameter_refs(fit: &mut NonlinearFitSpec, cache: 
         fit.comparison = None;
         fit.comparison_method = None;
         fit.comparison_question = None;
+    }
+}
+
+pub(super) fn count_tab_modifications(tab: FitModalTab, spec: &AnalysisSpec, nl: &NonlinearFitSpec) -> usize {
+    match tab {
+        FitModalTab::Data | FitModalTab::Model => 0,
+        FitModalTab::Compare => {
+            usize::from(nl.effective_comparison().is_some()) + usize::from(nl.parameter_contrasts.is_some()) + usize::from(nl.prefer_well_defined_fit)
+        }
+        FitModalTab::Constrain => summarize_active_constraints(nl).count,
+        FitModalTab::InitialValues => nl.parameter_rules.iter().filter(|r| r.initial_override.is_some()).count(),
+        FitModalTab::Range => {
+            usize::from(nl.x_range_filter.is_some())
+                + usize::from(nl.y_range_filter.is_some())
+                + usize::from(nl.plot_function_only)
+                + usize::from(nl.max_iters != NonlinearFitSpec::DEFAULT_MAX_ITERS)
+        }
+        FitModalTab::Weight => {
+            usize::from(!matches!(nl.method, FitMethod::LeastSquares))
+                + usize::from(nl.weighting != WeightingScheme::None)
+                + super::range_weight::count_weight_advanced_modifications(nl)
+        }
+        FitModalTab::Output => {
+            usize::from(!nl.profile_likelihood_ci)
+                + usize::from((spec.confidence_level.percent() - 95.0).abs() > 0.05)
+                + usize::from(!nl.confidence_bands)
+                + usize::from(nl.prediction_bands)
+                + usize::from(nl.interpolate_unknowns)
+                + usize::from(nl.normality_of_residuals)
+                + usize::from(!nl.emit_residuals_tab)
+                + super::output::count_output_advanced_modifications(spec, nl)
+        }
+    }
+}
+
+pub(super) fn format_active_constraints_banner_clause(nl: &NonlinearFitSpec, locale: &str, preset: &LocalePreset) -> Option<String> {
+    let summary = summarize_active_constraints(nl);
+    if summary.is_empty() {
+        return None;
+    }
+    let compact = localize_decimal_str(summary.compact_clause_list(2), preset);
+    if summary.count == 1 {
+        Some(tr(locale, "fit.banner.constraints_one").replace("{summary}", &compact))
+    } else {
+        Some(tr(locale, "fit.banner.constraints_many").replace("{n}", &summary.count.to_string()).replace("{summary}", &compact))
     }
 }
 
