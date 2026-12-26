@@ -366,6 +366,19 @@ pub(in super::super) fn dunnett_control_options(
             let options = selected.iter().filter_map(|&c| xy.data_sets.get(c)).map(|d| d.title.clone()).enumerate().collect();
             return (String::from("Dunnett Control Group Column"), options);
         }
+        (AnalysisKind::FactorialAnova(fac), Some(TableArchetype::Grouped(_))) if fac.three_way => {
+            let factors = crate::egui_shell::stats_modals::factorial_question::factorial_factor_metadata(doc, spec, fac, locale);
+            let target = fac
+                .control_factor
+                .and_then(|tf| factors.iter().find(|(idx, _, _)| *idx == tf))
+                .or_else(|| factors.iter().find(|(_, _, lv)| lv.len() >= 2))
+                .or_else(|| factors.first());
+            if let Some((_, lbl, levels)) = target
+                && !levels.is_empty()
+            {
+                return (format!("Control Level ({lbl})"), levels.iter().cloned().enumerate().collect());
+            }
+        }
         (AnalysisKind::FactorialAnova(fac), Some(TableArchetype::Grouped(g))) if !fac.three_way && fac.control_factor == Some(0) => {
             let levels: Vec<(usize, String)> = (0..g.row_count())
                 .map(|r| {

@@ -147,6 +147,7 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             a.multifactor_columns.clone_from(&f.multifactor_columns);
             a.response_column = f.response_column;
             a.control_factor = f.control_factor;
+            a.all_pairs_factor = f.all_pairs_factor;
             a.preselected_pairs.clone_from(&f.preselected_pairs);
             a.formula.clone_from(&f.formula);
             a.three_way_rm_factors = f.three_way_rm_factors;

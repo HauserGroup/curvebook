@@ -1416,7 +1416,8 @@ fn factorial_anova_opt_in_single_family_holm_simple_effects() {
     spec_all.enable_simple_effects_holm(1);
     assert_eq!(spec_all.multiplicity.method, MultiplicityMethod::HolmBonferroni);
     assert_eq!(spec_all.comparison_family_mode, FactorialComparisonFamilyMode::TwoFactorFamilies);
-    assert_eq!(spec_all.control_factor, Some(1));
+    assert_eq!(spec_all.all_pairs_factor, Some(1));
+    assert_eq!(spec_all.control_factor, None);
     let res_all = run_kind(&ds, AnalysisKind::FactorialAnova(spec_all)).unwrap();
     assert_eq!(res_all.pairwise_comparisons.len(), 6, "2 row slices * C(3,2) = 6 pairs in one family");
     assert!(res_all.tabs.iter().any(|t| t.kind == ResultTabKind::MultipleComparisons));
@@ -1436,12 +1437,16 @@ fn factorial_anova_opt_in_single_family_holm_simple_effects() {
     // 3. Control-vs-all and selected-pairs on factor 1 preserve single-family Holm sizing (m=4 and m=2).
     let mut spec_ctrl = FactorialAnovaSpec::default();
     spec_ctrl.enable_simple_effects_holm(1);
+    spec_ctrl.control_factor = Some(1);
+    spec_ctrl.all_pairs_factor = None;
     spec_ctrl.multiplicity.control_column = Some(0);
     let res_ctrl = run_kind(&ds, AnalysisKind::FactorialAnova(spec_ctrl)).unwrap();
     assert_eq!(res_ctrl.pairwise_comparisons.len(), 4, "2 row slices * 2 non-control cols = 4 pairs");
 
     let mut spec_sel = FactorialAnovaSpec::default();
     spec_sel.enable_simple_effects_holm(1);
+    spec_sel.control_factor = Some(1);
+    spec_sel.all_pairs_factor = None;
     spec_sel.multiplicity.selected_pairs = Some(vec![(0, 2)]);
     let res_sel = run_kind(&ds, AnalysisKind::FactorialAnova(spec_sel)).unwrap();
     assert_eq!(res_sel.pairwise_comparisons.len(), 2, "2 row slices * 1 selected pair = 2 pairs");

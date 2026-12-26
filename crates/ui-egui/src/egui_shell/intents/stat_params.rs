@@ -111,9 +111,7 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         }
         StatParamsIntent::SetOneWayMethod { method } => set_one_way_method(app, &method)?,
         StatParamsIntent::SelectAllDatasets => {
-            if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
-                spec.selected_data_sets.clear();
-            }
+            select_all_datasets(app);
             app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
         }
         StatParamsIntent::ToggleDataset { idx } => toggle_dataset_index(app, idx),
@@ -190,15 +188,51 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
+fn select_all_datasets(app: &mut UiApp) {
+    let total = source_sheet_col_count(app);
+    let pending_create = app.canvas_dialogs.edit_params.pending_create;
+    let Some(spec) = &mut app.canvas_dialogs.edit_params.draft else {
+        return;
+    };
+    let is_one_sample = matches!(&spec.kind, AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample());
+    if is_one_sample {
+        let prev_explicit_len = spec.selected_data_sets.len();
+        spec.selected_data_sets = (0..total).collect();
+        let alpha = spec.confidence_level.alpha();
+        if pending_create
+            && prev_explicit_len < 2
+            && spec.selected_data_sets.len() >= 2
+            && let AnalysisKind::TwoGroupComparison(tg) = &mut spec.kind
+            && tg.multiplicity.method == MultiplicityMethod::None
+        {
+            tg.multiplicity = curvebook_doc::MultiplicitySpec::holm_default();
+            tg.multiplicity.threshold = alpha;
+        }
+    } else {
+        spec.selected_data_sets.clear();
+    }
+}
+
 fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
     let total = source_sheet_col_count(app).max(idx + 1);
     let pending_create = app.canvas_dialogs.edit_params.pending_create;
     let Some(spec) = &mut app.canvas_dialogs.edit_params.draft else {
         return;
     };
+    let is_one_sample = matches!(&spec.kind, AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample());
     let prev_explicit_len = spec.selected_data_sets.len();
     if spec.selected_data_sets.is_empty() {
-        spec.selected_data_sets = (0..total).filter(|&i| i != idx).collect();
+        if is_one_sample {
+            // Legacy/unselected one-sample drafts treat an empty selection as column 0 only (SP4.3).
+            if idx != 0 {
+                spec.selected_data_sets = vec![0, idx];
+                spec.selected_data_sets.sort_unstable();
+            } else {
+                spec.selected_data_sets = vec![0];
+            }
+        } else {
+            spec.selected_data_sets = (0..total).filter(|&i| i != idx).collect();
+        }
     } else if let Some(pos) = spec.selected_data_sets.iter().position(|&i| i == idx) {
         if spec.selected_data_sets.len() > 1 {
             spec.selected_data_sets.remove(pos);
@@ -206,7 +240,7 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
     } else {
         spec.selected_data_sets.push(idx);
         spec.selected_data_sets.sort_unstable();
-        if spec.selected_data_sets.len() == total {
+        if !is_one_sample && spec.selected_data_sets.len() == total {
             spec.selected_data_sets.clear();
         }
     }

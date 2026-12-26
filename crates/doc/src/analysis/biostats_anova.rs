@@ -324,13 +324,18 @@ pub struct FactorialAnovaSpec {
     pub compute_effect_sizes: bool,
     /// Post-hoc cell/simple-effect/main-effect multiple-comparisons configuration.
     pub multiplicity: MultiplicitySpec,
-    /// Optional zero-based factor axis targeted by post-hoc simple-effects, control-versus-all
-    /// (`MultiplicitySpec::control_column`), or selected-pairs (`MultiplicitySpec::selected_pairs`)
-    /// comparisons (`Some(0)` = row factor, `Some(1)` = column factor on a two-way `GroupedTable`).
-    /// When `None`, all-pairs modes evaluate all factors and legacy Dunnett/planned-pairs factor
-    /// resolution selects the first factor whose level count contains the requested indices.
+    /// Optional zero-based factor axis targeted by control-versus-all
+    /// (`MultiplicitySpec::control_column`) or selected-pairs (`MultiplicitySpec::selected_pairs`)
+    /// comparisons (`Some(0)` = row factor, `Some(1)` = column factor on a two-way `GroupedTable`;
+    /// `Some(0)`/`Some(1)` = column factors A/B and `Some(2)` = row factor on a three-way
+    /// `GroupedTable`). Ignored by all-pairs comparisons so saved analyses with a stale
+    /// `control_factor` retain full multi-factor behavior (`SP4.3`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_factor: Option<usize>,
+    /// Optional zero-based factor axis targeted by opt-in all-pairwise simple-effect or
+    /// marginal-mean comparisons (`#1.3b`). When `None`, all-pairs modes evaluate all factors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_pairs_factor: Option<usize>,
     /// Sphericity epsilon adjustment (`None`, `GreenhouseGeisser`, or `HuynhFeldt`) applied to RM factorial *F*-tests.
     #[serde(default, skip_serializing_if = "is_default")]
     pub sphericity_correction: RmSphericityCorrection,
@@ -549,7 +554,8 @@ impl FactorialAnovaSpec {
     /// factor's simple effects, without forcing `CellsDifferingByOneFactor`) so all-pairs,
     /// control-vs-all, and selected-pairs comparisons work uniformly across the targeted factor.
     pub fn enable_simple_effects_holm(&mut self, target_factor: usize) {
-        self.control_factor = Some(target_factor);
+        self.all_pairs_factor = Some(target_factor);
+        self.control_factor = None;
         self.comparison_family_mode = FactorialComparisonFamilyMode::TwoFactorFamilies;
         self.multiplicity.method = MultiplicityMethod::HolmBonferroni;
         self.multiplicity.control_column = None;
@@ -573,6 +579,7 @@ impl Default for FactorialAnovaSpec {
             compute_effect_sizes: true,
             multiplicity: MultiplicitySpec::default(),
             control_factor: None,
+            all_pairs_factor: None,
             sphericity_correction: RmSphericityCorrection::None,
             reml_zero_variance_policy: RemlZeroVariancePolicy::BoundAtZero,
             comparison_family_mode: FactorialComparisonFamilyMode::Standard,

@@ -130,15 +130,16 @@ fn resolve_factorial_family_target(
     obs: &FactorialObservations,
     mult_spec: &MultiplicitySpec,
     control_factor: Option<usize>,
+    all_pairs_factor: Option<usize>,
 ) -> Result<Option<FactorialFamilyTarget>, StatsError> {
     match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult_spec)? {
-        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => match control_factor {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => match all_pairs_factor {
             Some(f) => {
                 let Some(levels) = obs.factor_levels.get(f) else {
-                    return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                    return Err(StatsError::InvalidParameter { name: "all_pairs_factor", value: f as f64 });
                 };
                 if levels.len() < 2 {
-                    return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                    return Err(StatsError::InvalidParameter { name: "all_pairs_factor", value: f as f64 });
                 }
                 Ok(Some(FactorialFamilyTarget::AllPairs { factor: f }))
             }
@@ -416,6 +417,7 @@ fn swap_standard_multiplicity_outputs(out: &mut ResultSheet, start_tabs: usize, 
 pub(crate) struct FactorialMultiplicityOpts<'a> {
     pub(crate) mult_spec: &'a MultiplicitySpec,
     pub(crate) control_factor: Option<usize>,
+    pub(crate) all_pairs_factor: Option<usize>,
     pub(crate) family_mode: FactorialComparisonFamilyMode,
     pub(crate) preselected_pairs: &'a [(usize, usize)],
     pub(crate) swap_direction: bool,
@@ -908,6 +910,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
     let FactorialMultiplicityOpts {
         mult_spec,
         control_factor,
+        all_pairs_factor,
         family_mode,
         preselected_pairs,
         swap_direction,
@@ -933,7 +936,15 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             expected: "post-hoc procedure compatible with a mixed-effects REML factorial fit (None, TukeyHsd, NewmanKeuls, Dunnett, Bonferroni, Sidak, HolmSidak, FisherLsd, or FDR); Games-Howell, Tamhane's T2 and Dunnett's T3 need separate group variances",
         });
     }
-    let family_target = resolve_factorial_family_target(obs, mult_spec, control_factor)?;
+    let effective_all_pairs_factor = if matches!(
+        family_mode,
+        FactorialComparisonFamilyMode::Standard | FactorialComparisonFamilyMode::TwoFactorFamilies | FactorialComparisonFamilyMode::PerSliceFamilies
+    ) {
+        all_pairs_factor
+    } else {
+        None
+    };
+    let family_target = resolve_factorial_family_target(obs, mult_spec, control_factor, effective_all_pairs_factor)?;
     if let (FactorialPostHocContext::Reml(model), Some(target)) = (post_hoc, &family_target)
         && !model.subsets.iter().any(|subset| subset.contains(&target.factor()))
     {

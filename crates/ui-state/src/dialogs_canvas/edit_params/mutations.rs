@@ -238,8 +238,9 @@ impl EditAnalysisParametersState {
                         f.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
                     }
                     if f.control_factor.is_none() {
-                        f.control_factor = Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 });
+                        f.control_factor = f.all_pairs_factor.or(Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 }));
                     }
+                    f.all_pairs_factor = None;
                 } else {
                     f.multiplicity.control_column = None;
                     if matches!(f.multiplicity.method, MultiplicityMethod::Dunnett { .. }) {
@@ -328,8 +329,9 @@ impl EditAnalysisParametersState {
                     f.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
                 }
                 if f.control_factor.is_none() {
-                    f.control_factor = Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 });
+                    f.control_factor = f.all_pairs_factor.or(Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 }));
                 }
+                f.all_pairs_factor = None;
             }
             let Some(mult) = multiplicity_mut(updated) else {
                 return false;

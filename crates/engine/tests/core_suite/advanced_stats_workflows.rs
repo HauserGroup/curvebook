@@ -347,24 +347,161 @@ fn two_way_anova_opt_in_single_family_holm_workflow() {
         AnalysisKind::FactorialAnova(f) if f.multiplicity.method == MultiplicityMethod::None
     ));
 
-    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-fac-holm", "source_sheet_id": "grp-2w", "kind": "two_way_anova", "control_factor": 1 }));
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-fac-holm", "source_sheet_id": "grp-2w", "kind": "two_way_anova", "all_pairs_factor": 1 }));
     let r_fac_holm = s.document().result_sheet(&SheetId::new("r-fac-holm")).unwrap();
     assert!(matches!(
         &r_fac_holm.analysis.kind,
         AnalysisKind::FactorialAnova(f)
             if f.multiplicity.method == MultiplicityMethod::HolmBonferroni
                 && f.comparison_family_mode == FactorialComparisonFamilyMode::TwoFactorFamilies
-                && f.control_factor == Some(1)
+                && f.all_pairs_factor == Some(1)
+                && f.control_factor.is_none()
     ));
     assert_eq!(r_fac_holm.pairwise_comparisons.len(), 6);
 
     ok_cmd(
         &mut s,
         "analysis.run",
-        json!({ "sheet_id": "r-fac-tukey", "source_sheet_id": "grp-2w", "kind": "two_way_anova", "control_factor": 1, "multiplicity": "tukey_hsd" }),
+        json!({ "sheet_id": "r-fac-tukey", "source_sheet_id": "grp-2w", "kind": "two_way_anova", "all_pairs_factor": 1, "multiplicity": "tukey_hsd" }),
     );
     assert!(matches!(
         &s.document().result_sheet(&SheetId::new("r-fac-tukey")).unwrap().analysis.kind,
-        AnalysisKind::FactorialAnova(f) if f.multiplicity.method == MultiplicityMethod::TukeyHsd
+        AnalysisKind::FactorialAnova(f) if f.multiplicity.method == MultiplicityMethod::TukeyHsd && f.all_pairs_factor == Some(1)
     ));
+}
+
+#[test]
+fn one_sample_multiplicity_alpha_override_and_confidence_conflict() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, MultiplicityMethod};
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    for (c, vals) in [[12.0, 13.0, 11.5, 12.5], [10.8, 11.2, 10.4, 11.0], [10.0, 9.8, 10.2, 10.1]].into_iter().enumerate() {
+        col.data_sets[c].title = format!("Col{c}");
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("col-os-alpha"), "Assay", TableArchetype::Column(col)).unwrap();
+    let mut s = session_with("One-Sample Alpha", vec![ds]);
+
+    // Explicit `alpha: 0.01` with Holm adjusts both `multiplicity.threshold` and `confidence_level` to 99%.
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "r-os-alpha",
+            "source_sheet_id": "col-os-alpha",
+            "kind": "one_sample_t",
+            "selected_data_sets": [0, 1, 2],
+            "multiplicity": "holm_bonferroni",
+            "alpha": 0.01
+        }),
+    );
+    let r_alpha = s.document().result_sheet(&SheetId::new("r-os-alpha")).unwrap();
+    assert!((r_alpha.analysis.confidence_level.alpha() - 0.01).abs() < 1e-9);
+    assert!(matches!(
+        &r_alpha.analysis.kind,
+        AnalysisKind::TwoGroupComparison(tg)
+            if tg.multiplicity.method == MultiplicityMethod::HolmBonferroni && (tg.multiplicity.threshold - 0.01).abs() < 1e-9
+    ));
+
+    // Default multi-column Holm + `alpha: 0.01` (without explicit `multiplicity`) also synchronizes both.
+    ok_cmd(
+        &mut s,
+        "analysis.run",
+        json!({
+            "sheet_id": "r-os-alpha-default",
+            "source_sheet_id": "col-os-alpha",
+            "kind": "one_sample_t",
+            "selected_data_sets": [0, 1, 2],
+            "alpha": 0.01
+        }),
+    );
+    let r_def = s.document().result_sheet(&SheetId::new("r-os-alpha-default")).unwrap();
+    assert!((r_def.analysis.confidence_level.alpha() - 0.01).abs() < 1e-9);
+    assert!(matches!(
+        &r_def.analysis.kind,
+        AnalysisKind::TwoGroupComparison(tg)
+            if tg.multiplicity.method == MultiplicityMethod::HolmBonferroni && (tg.multiplicity.threshold - 0.01).abs() < 1e-9
+    ));
+
+    // Conflicting `alpha: 0.01` and `confidence_percent: 95.0` under FWER Holm must be rejected.
+    let err = s
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "col-os-alpha",
+                "kind": "one_sample_t",
+                "selected_data_sets": [0, 1, 2],
+                "multiplicity": "holm_bonferroni",
+                "alpha": 0.01,
+                "confidence_percent": 95.0
+            }),
+        )
+        .expect_err("conflicting alpha and confidence_percent on one-sample Holm must fail");
+    assert!(err.to_string().contains("alpha") && err.to_string().contains("confidence_percent"), "unexpected error: {err}");
+}
+
+#[test]
+fn factorial_anova_methods_report_matches_executed_family_target() {
+    use curvebook_doc::{FactorialAnovaSpec, FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, MultiplicitySpec, SubcolumnMode};
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
+    grp.row_titles = vec!["Low".into(), "High".into()];
+    for (c, title) in ["Vehicle", "DrugA", "DrugB"].into_iter().enumerate() {
+        grp.data_sets[c].title = title.into();
+        for r in 0..2 {
+            for s_idx in 0..3 {
+                grp.data_sets[c].cells[r][s_idx] = Cell::number(8.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s_idx as f64) * 0.4);
+            }
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("grp-mr"), "Factorial", TableArchetype::Grouped(grp)).unwrap();
+    let mut s = session_with("Factorial Methods Report", vec![ds]);
+
+    let run_and_report = |sess: &mut Session, sid: &str, fac: FactorialAnovaSpec| -> String {
+        ok_cmd(sess, "analysis.run", json!({ "sheet_id": sid, "source_sheet_id": "grp-mr", "kind": AnalysisKind::FactorialAnova(fac) }));
+        generate_methods_report(sess.document(), &SheetId::new(sid), ReportFormat::PlainText).unwrap()
+    };
+
+    // 1. TwoFactorFamilies + single targeted factor -> describes ONE single-factor family, NOT two-factor marginal families.
+    let mut single_holm = FactorialAnovaSpec::default();
+    single_holm.enable_simple_effects_holm(1);
+    let txt_single = run_and_report(&mut s, "r-mr-single", single_holm);
+    assert!(txt_single.contains("pooled simple-effect comparisons for the targeted factor into a single family"), "got: {txt_single}");
+    assert!(txt_single.contains("Simple-effect comparisons targeted the column factor (factor 2)."), "got: {txt_single}");
+    assert!(!txt_single.contains("two-factor marginal families"), "got: {txt_single}");
+
+    // 2. TwoFactorFamilies all-pairs with legacy leftover `control_factor: Some(1)` and `all_pairs_factor: None` -> both factors, no single-factor claim.
+    let legacy_both = FactorialAnovaSpec {
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        comparison_family_mode: FactorialComparisonFamilyMode::TwoFactorFamilies,
+        control_factor: Some(1),
+        all_pairs_factor: None,
+        ..FactorialAnovaSpec::default()
+    };
+    let txt_legacy = run_and_report(&mut s, "r-mr-legacy", legacy_both);
+    assert!(txt_legacy.contains("two-factor marginal families"), "got: {txt_legacy}");
+    assert!(!txt_legacy.contains("targeted the column factor") && !txt_legacy.contains("targeted the row factor"), "got: {txt_legacy}");
+
+    // 3. SingleGrandFamily, CellsDifferingByOneFactor, and PreselectedPairs never claim a factor was targeted.
+    for (sid, mode, preselected) in [
+        ("r-mr-grand", FactorialComparisonFamilyMode::SingleGrandFamily, Vec::new()),
+        ("r-mr-one-diff", FactorialComparisonFamilyMode::CellsDifferingByOneFactor, Vec::new()),
+        ("r-mr-presel", FactorialComparisonFamilyMode::PreselectedPairs, vec![(0, 1), (3, 4)]),
+    ] {
+        let spec = FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() },
+            comparison_family_mode: mode,
+            control_factor: Some(1),
+            all_pairs_factor: Some(1),
+            preselected_pairs: preselected,
+            ..FactorialAnovaSpec::default()
+        };
+        let txt = run_and_report(&mut s, sid, spec);
+        assert!(
+            !txt.contains("Simple-effect comparisons targeted") && !txt.contains("All-pairwise marginal-mean comparisons targeted"),
+            "{sid} must not claim a factor was targeted, got: {txt}"
+        );
+    }
 }

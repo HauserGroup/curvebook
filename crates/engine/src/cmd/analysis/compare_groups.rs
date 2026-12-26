@@ -557,7 +557,7 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             let has_explicit_family = norm.get("comparison_family_mode").is_some_and(|v| !v.is_null());
             let opted_into_question = norm.get("control_column").is_some_and(|v| !v.is_null())
                 || norm.get("selected_pairs").is_some_and(|v| !v.is_null())
-                || norm.get("control_factor").is_some_and(|v| !v.is_null());
+                || norm.get("all_pairs_factor").is_some_and(|v| !v.is_null());
             if is_new_shorthand && !has_explicit_mult && opted_into_question && spec.multiplicity.method == MultiplicityMethod::None {
                 spec.multiplicity.method = MultiplicityMethod::HolmBonferroni;
                 if !has_explicit_family {
@@ -818,10 +818,9 @@ pub(super) fn apply_new_one_sample_multiplicity_default(spec: &mut AnalysisSpec,
         _ => 0,
     };
     if selected_count >= 2 {
+        let prev_threshold = tg.multiplicity.threshold;
         tg.multiplicity = MultiplicitySpec::holm_default();
-        if params.get("alpha").is_none_or(Value::is_null) {
-            tg.multiplicity.threshold = spec.confidence_level.alpha();
-        }
+        tg.multiplicity.threshold = if params.get("alpha").is_some_and(|v| !v.is_null()) { prev_threshold } else { spec.confidence_level.alpha() };
     }
 }
 

@@ -245,6 +245,7 @@ pub(super) fn kind_object_has_multiplicity_threshold(val: &Value) -> bool {
 
 pub(super) fn kind_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
     match kind {
+        AnalysisKind::TwoGroupComparison(s) if s.method.is_one_sample() => Some(s.multiplicity.threshold),
         AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
         AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
         AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
@@ -257,6 +258,7 @@ pub(super) fn kind_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
 
 fn kind_multiplicity_mut(kind: &mut AnalysisKind) -> Option<&mut curvebook_doc::MultiplicitySpec> {
     match kind {
+        AnalysisKind::TwoGroupComparison(s) if s.method.is_one_sample() => Some(&mut s.multiplicity),
         AnalysisKind::OneWayAnova(s) => Some(&mut s.multiplicity),
         AnalysisKind::Ancova(s) => Some(&mut s.multiplicity),
         AnalysisKind::FactorialAnova(s) => Some(&mut s.multiplicity),
@@ -847,7 +849,10 @@ fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
             matches!(key, "mv_group_column" | "mv_response_column" | "permutation_count" | "permutation_seed")
         }
         AnalysisKind::FactorialAnova(_) => {
-            matches!(key, "mv_group_columns" | "mv_response_column" | "control_factor" | "permutation_count" | "permutation_seed")
+            matches!(
+                key,
+                "mv_group_columns" | "mv_response_column" | "control_factor" | "all_pairs_factor" | "permutation_count" | "permutation_seed"
+            )
         }
         AnalysisKind::Ancova(_) => {
             matches!(key, "mv_group_column" | "mv_response_column" | "covariate_columns" | "permutation_count" | "permutation_seed")

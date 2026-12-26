@@ -30,6 +30,7 @@ use curvebook_transform_core::{TransformError, bounded_suffixed_str};
 struct SubjectAucEntry {
     subject_idx: usize,
     subject_label: String,
+    raw_subject_title: Option<String>,
     outcome: Result<EvaluatedSubjectAuc, String>,
 }
 
@@ -144,13 +145,12 @@ struct DatasetEvalParts {
     summary: Result<DatasetPerSubjectSummary, String>,
 }
 
+fn raw_subject_title_for(ds: &curvebook_doc::DataSetColumn, sub_idx: usize) -> Option<String> {
+    ds.subcolumn_titles.get(sub_idx).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
 fn subject_label_for(ds: &curvebook_doc::DataSetColumn, sub_idx: usize) -> String {
-    ds.subcolumn_titles
-        .get(sub_idx)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| format!("Subject {}", sub_idx + 1), str::to_owned)
+    raw_subject_title_for(ds, sub_idx).unwrap_or_else(|| format!("Subject {}", sub_idx + 1))
 }
 
 fn collect_dataset_active_x_grid(xy: &XyTable, ds: &curvebook_doc::DataSetColumn, n_replicates: usize) -> Result<Vec<f64>, TransformError> {
@@ -258,6 +258,7 @@ fn evaluate_dataset_per_subject(
     let mut total_bridged = 0_usize;
 
     for s in 0..n_replicates {
+        let raw_subject_title = raw_subject_title_for(ds, s);
         let subject_label = subject_label_for(ds, s);
         let mut raw_pts = Vec::new();
         for row in 0..xy.row_count() {
@@ -299,7 +300,7 @@ fn evaluate_dataset_per_subject(
                 }
             }
         };
-        subjects.push(SubjectAucEntry { subject_idx: s, subject_label, outcome });
+        subjects.push(SubjectAucEntry { subject_idx: s, subject_label, raw_subject_title, outcome });
     }
 
     let n_subjects = net_aucs.len();
@@ -564,15 +565,35 @@ fn push_per_subject_scalars(scalars: &mut Vec<ResultScalarEntry>, outcomes: &[Da
     }
 }
 
+fn consensus_subject_row_title(outcomes: &[DatasetPerSubjectOutcome], row_idx: usize) -> String {
+    let mut agreed: Option<&str> = None;
+    for outcome in outcomes {
+        let Some(entry) = outcome.subjects.get(row_idx) else {
+            continue;
+        };
+        let has_subject = matches!(&entry.outcome, Ok(eval) if eval.result.auc.net_area.is_finite());
+        if !has_subject {
+            continue;
+        }
+        let Some(title) = entry.raw_subject_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return format!("Subject {}", row_idx + 1);
+        };
+        match agreed {
+            None => agreed = Some(title),
+            Some(prev) if prev != title => return format!("Subject {}", row_idx + 1),
+            Some(_) => {}
+        }
+    }
+    agreed.map_or_else(|| format!("Subject {}", row_idx + 1), str::to_owned)
+}
+
 fn build_per_subject_column_sheet(
     analysis: &AnalysisSpec,
     outcomes: &[DatasetPerSubjectOutcome],
     n_replicates: usize,
 ) -> Result<DataSheet, TransformError> {
     let mut col_table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, outcomes.len(), n_replicates)?;
-    col_table.row_titles = (0..n_replicates)
-        .map(|s| outcomes.first().and_then(|o| o.subjects.get(s)).map_or_else(|| format!("Subject {}", s + 1), |e| e.subject_label.clone()))
-        .collect();
+    col_table.row_titles = (0..n_replicates).map(|s| consensus_subject_row_title(outcomes, s)).collect();
 
     for (col_idx, entry) in outcomes.iter().enumerate() {
         if let Some(ds_col) = col_table.data_sets.get_mut(col_idx) {

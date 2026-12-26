@@ -400,6 +400,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
             "control_column",
             "selected_pairs",
             "control_factor",
+            "all_pairs_factor",
             "sphericity_correction",
             "reml_zero_variance_policy",
             "comparison_family_mode",

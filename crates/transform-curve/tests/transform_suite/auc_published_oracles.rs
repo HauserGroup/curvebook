@@ -193,3 +193,47 @@ fn d1_oracle_per_subject_auc_and_missing_timepoints() {
     assert_eq!(legacy_row.effective_replicate_mode(), AucReplicateMode::RowMeanOnly);
     assert_eq!(legacy_bailer.effective_replicate_mode(), AucReplicateMode::IndependentCohortsBailer);
 }
+
+#[test]
+fn per_subject_auc_column_sheet_row_titles_require_cross_dataset_consensus() {
+    let make_two_dataset_xy = |titles_a: [&str; 2], titles_b: [&str; 2]| {
+        let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
+        xy.data_sets[0].title = String::from("Group A");
+        xy.data_sets[1].title = String::from("Group B");
+        xy.data_sets[0].subcolumn_titles = titles_a.iter().map(|s| (*s).to_owned()).collect();
+        xy.data_sets[1].subcolumn_titles = titles_b.iter().map(|s| (*s).to_owned()).collect();
+        for r in 0..3 {
+            xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
+            for s in 0..2 {
+                xy.data_sets[0].cells[r][s] = Cell::number((r + s + 1) as f64);
+                xy.data_sets[1].cells[r][s] = Cell::number((r + s + 3) as f64);
+            }
+        }
+        DataSheet::new("xy-titles", "Titles", TableArchetype::Xy(xy)).unwrap()
+    };
+
+    let mut spec = AreaUnderCurveSpec::default();
+    spec.set_replicate_mode(AucReplicateMode::PerSubject);
+    let analysis = auc_spec("xy-titles", spec.clone()).unwrap();
+
+    // Distinct subject titles across datasets -> neutral labels ("Subject 1", "Subject 2").
+    let res_diff = execute_area_under_curve(&make_two_dataset_xy(["Mouse A", "Mouse B"], ["Rat 1", "Rat 2"]), &analysis, &spec).unwrap();
+    let TableArchetype::Column(col_diff) = &res_diff.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected Column analyzable_data");
+    };
+    assert_eq!(col_diff.row_titles, vec!["Subject 1", "Subject 2"]);
+
+    // Matching subject titles across all datasets -> preserved verbatim.
+    let res_same = execute_area_under_curve(&make_two_dataset_xy(["Donor 1", "Donor 2"], ["Donor 1", "Donor 2"]), &analysis, &spec).unwrap();
+    let TableArchetype::Column(col_same) = &res_same.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected Column analyzable_data");
+    };
+    assert_eq!(col_same.row_titles, vec!["Donor 1", "Donor 2"]);
+
+    // Partial agreement (row 0 matches, row 1 blank in dataset 1) -> row 0 keeps title, row 1 neutral.
+    let res_partial = execute_area_under_curve(&make_two_dataset_xy(["Mouse A", "Mouse B"], ["Mouse A", ""]), &analysis, &spec).unwrap();
+    let TableArchetype::Column(col_partial) = &res_partial.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected Column analyzable_data");
+    };
+    assert_eq!(col_partial.row_titles, vec!["Mouse A", "Subject 2"]);
+}

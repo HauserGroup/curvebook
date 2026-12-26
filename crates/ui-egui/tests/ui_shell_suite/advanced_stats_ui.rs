@@ -202,9 +202,9 @@ fn one_sample_multiplicity_modal_defaults_and_accesskit() {
     d1.click_widget_id("edit.tg.one_sample_t").unwrap();
     d1.run_settled();
     assert!(d1.frame_meta().find_by_widget_id("edit.tg.mult.holm_bonferroni").is_none(), "single-column one-sample must hide multiplicity radios");
-    d1.click_widget_id("edit.dataset.0").unwrap();
+    d1.click_widget_id("edit.dataset.1").unwrap();
     d1.run_settled();
-    assert_eq!(d1.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets, vec![1, 2]);
+    assert_eq!(d1.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets, vec![0, 1]);
     let holm_node = d1.frame_meta().find_by_widget_id("edit.tg.mult.holm_bonferroni").expect("multi-column one-sample must show multiplicity radios");
     assert!(!holm_node.label.is_empty(), "AccessKit label must be non-empty on edit.tg.mult.holm_bonferroni");
     assert!(d1.frame_meta().find_by_widget_id("edit.tg.mult.bonferroni").is_none(), "I5.6: secondary one-sample multiplicity must start collapsed");
@@ -322,7 +322,8 @@ fn two_way_anova_opt_in_holm_question_modal_ui() {
         AnalysisKind::FactorialAnova(f)
             if f.multiplicity.method == MultiplicityMethod::HolmBonferroni
                 && f.comparison_family_mode == FactorialComparisonFamilyMode::TwoFactorFamilies
-                && f.control_factor == Some(0)
+                && f.all_pairs_factor == Some(0)
+                && f.control_factor.is_none()
     ));
     let doc_after = d3.state().app.document().clone();
     assert!(d3.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_after, &fac_id));
@@ -330,4 +331,145 @@ fn two_way_anova_opt_in_holm_question_modal_ui() {
     d3.click_widget_id("modal.ok").unwrap();
     d3.run_settled();
     assert_eq!(d3.state().app.document().result_sheet(&fac_id).unwrap().analysis.kind, saved_kind);
+}
+
+#[test]
+fn one_sample_select_all_and_retick_keeps_explicit_columns_and_holm() {
+    let groups: [(&str, &[f64]); 3] = [("A", &[12.0, 13.0, 11.5, 12.5]), ("B", &[10.8, 11.2, 10.4, 11.0]), ("C", &[10.0, 9.8, 10.2, 10.1])];
+    let (col_doc, col_id) = seed_column_doc("OneSample SelectAll", "col-osa", "Assay", ColumnDesignHint::UnpairedReplicates, &groups).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(col_doc));
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, &col_id));
+    let mut d = make_shell_driver(app, ViewportMetrics::new(1200.0, 820.0, 1.0));
+    d.type_text("one-sample").unwrap();
+    d.click_widget_id("analyze.entry.stats.two_group").unwrap();
+    d.click_widget_id("modal.ok").unwrap();
+    d.run_settled();
+    d.click_widget_id("edit.tg.one_sample_t").unwrap();
+    d.run_settled();
+
+    // Select all 3 columns via "All Data Sets / Columns" -> explicit [0, 1, 2], Holm default active.
+    d.click_widget_id("edit.dataset.all").unwrap();
+    d.run_settled();
+    assert_eq!(d.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets, vec![0, 1, 2]);
+    assert!(d.frame_meta().find_by_widget_id("edit.tg.mult.holm_bonferroni").is_some(), "Holm controls must stay visible when all 3 cols selected");
+
+    // Untick C -> [0, 1], then re-tick C -> must stay [0, 1, 2] (never cleared to []) with Holm still visible.
+    d.click_widget_id("edit.dataset.2").unwrap();
+    d.run_settled();
+    assert_eq!(d.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets, vec![0, 1]);
+    d.click_widget_id("edit.dataset.2").unwrap();
+    d.run_settled();
+    assert_eq!(d.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets, vec![0, 1, 2]);
+    assert!(
+        d.frame_meta().find_by_widget_id("edit.tg.mult.holm_bonferroni").is_some(),
+        "re-ticking the 3rd column must keep multiplicity controls visible"
+    );
+
+    d.click_widget_id("modal.ok").unwrap();
+    d.run_settled();
+    let res_id = d.state().app.document().active_sheet_id.clone().expect("one-sample result sheet");
+    let rs = d.state().app.document().result_sheet(&res_id).unwrap();
+    assert_eq!(rs.analysis.selected_data_sets, vec![0, 1, 2]);
+    assert_eq!(rs.lookup_scalar("MultiplicityFamilySize", None), Some(3.0));
+}
+
+#[test]
+fn three_way_grouped_anova_modal_exposes_all_three_target_factors() {
+    use curvebook_doc::{GroupedTable, SubcolumnMode, ThreeWayColumnGrouping};
+
+    let mut doc = ProjectDocument::new("3-Way Grouped UI").unwrap();
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 4, 2).unwrap();
+    grp.row_factor_title = String::from("Timepoint");
+    grp.row_titles = vec!["Day 1".into(), "Day 7".into()];
+    grp.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: String::from("Sex"),
+        factor_1_levels: [String::from("Male"), String::from("Female")],
+        factor_2_name: String::from("Genotype"),
+        factor_2_levels: [String::from("WT"), String::from("KO")],
+    });
+    for c in 0..4 {
+        grp.data_sets[c].title = format!("Cell{c}");
+        for r in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (c * 2 + r) as f64 + 0.2 * (s as f64));
+            }
+        }
+    }
+    let grp_id = SheetId::new("grp-3w");
+    doc.add_data_sheet(DataSheet::new(grp_id.clone(), "ThreeWay", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, &grp_id));
+    let mut d = make_shell_driver(app, ViewportMetrics::new(1200.0, 820.0, 1.0));
+    d.type_text("three-way").unwrap();
+    d.click_widget_id("analyze.entry.stats.factorial_anova").unwrap();
+    d.click_widget_id("modal.ok").unwrap();
+    d.run_settled();
+    // Ensure three_way flag is enabled on the draft (or toggle it if the catalog starts 2-way).
+    if let Some(spec) = &mut d.state_mut().app.canvas_dialogs.edit_params.draft
+        && let AnalysisKind::FactorialAnova(f) = &mut spec.kind
+    {
+        f.three_way = true;
+    }
+    d.run_settled();
+    d.click_widget_id("edit.tab.multiple_comparisons").unwrap();
+    d.run_settled();
+    d.click_widget_id("edit.fac.question.all_pairs").unwrap();
+    d.run_settled();
+
+    for (idx, expected_lbl) in [(0, "Sex"), (1, "Genotype"), (2, "Timepoint")] {
+        let wid = format!("edit.fac.target_factor.{idx}");
+        let node = d.frame_meta().find_by_widget_id(&wid).unwrap_or_else(|| panic!("missing 3-way target radio `{wid}`"));
+        assert!(node.label.contains(expected_lbl), "radio `{wid}` label `{}` should contain `{expected_lbl}`", node.label);
+        d.click_widget_id(&wid).unwrap();
+        d.run_settled();
+        assert!(matches!(
+            &d.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+            AnalysisKind::FactorialAnova(f) if f.all_pairs_factor == Some(idx) && f.control_factor.is_none()
+        ));
+    }
+
+    d.click_widget_id("modal.ok").unwrap();
+    d.run_settled();
+    let res_id = d.state().app.document().active_sheet_id.clone().expect("3-way ANOVA result sheet");
+    let rs = d.state().app.document().result_sheet(&res_id).unwrap();
+    assert!(matches!(
+        &rs.analysis.kind,
+        AnalysisKind::FactorialAnova(f) if f.three_way && f.all_pairs_factor == Some(2)
+    ));
+    assert_eq!(rs.pairwise_comparisons.len(), 4, "4 (Sex x Genotype) slices * C(2,2) Timepoint pair = 4 pairs");
+
+    // Unknown factor metadata (e.g. MultipleVariables draft with no factor columns yet) leaves target unset (`None`).
+    let mut mv = MultipleVariablesTable::new(2, 4).unwrap();
+    mv.variables[0].title = String::from("Y");
+    mv.variables[1].title = String::from("X");
+    let mut doc_mv = ProjectDocument::new("MV Unknown Factors").unwrap();
+    let mv_id = SheetId::new("mv-unk");
+    doc_mv.add_data_sheet(DataSheet::new(mv_id.clone(), "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let mut app_mv = UiApp::from_session(Session::from_document(doc_mv));
+    app_mv.sync_views();
+    let snap_mv = app_mv.document().clone();
+    assert!(app_mv.canvas_dialogs.open_analyze_dialog(&snap_mv, &mv_id));
+    let mut d_mv = make_shell_driver(app_mv, ViewportMetrics::new(1200.0, 820.0, 1.0));
+    d_mv.type_text("two-way").unwrap();
+    d_mv.click_widget_id("analyze.entry.stats.factorial_anova").unwrap();
+    d_mv.click_widget_id("modal.ok").unwrap();
+    d_mv.run_settled();
+    if let Some(spec) = &mut d_mv.state_mut().app.canvas_dialogs.edit_params.draft
+        && let AnalysisKind::FactorialAnova(f) = &mut spec.kind
+    {
+        f.multifactor_columns.clear();
+    }
+    d_mv.run_settled();
+    d_mv.click_widget_id("edit.tab.multiple_comparisons").unwrap();
+    d_mv.run_settled();
+    d_mv.click_widget_id("edit.fac.question.all_pairs").unwrap();
+    d_mv.run_settled();
+    assert!(matches!(
+        &d_mv.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+        AnalysisKind::FactorialAnova(f) if f.all_pairs_factor.is_none() && f.control_factor.is_none()
+    ));
 }
