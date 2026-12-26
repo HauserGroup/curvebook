@@ -37,9 +37,11 @@ pub(super) use geometry::{
 
 pub(super) const ROW_NUM_WIDTH_PT: f32 = 48.0;
 pub(super) const ROW_TITLES_EXPANDED_WIDTH_PT: f32 = 112.0;
+pub(super) const NESTED_ROW_TITLES_EXPANDED_WIDTH_PT: f32 = 148.0;
 pub(super) const ROW_TITLES_COLLAPSED_WIDTH_PT: f32 = 34.0;
 pub(super) const DEFAULT_DATA_COL_WIDTH_PT: f32 = 96.0;
 pub(super) const LINK_STRIP_HEIGHT_PT: f32 = 26.0;
+pub(super) const NESTED_SUMMARY_STRIP_HEIGHT_PT: f32 = 28.0;
 pub(super) const CELL_PAD_X_PT: f32 = 4.0;
 
 pub(super) struct SelectionFastLookup<'a> {

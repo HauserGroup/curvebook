@@ -1255,6 +1255,28 @@ gallery.sort.type	Type	Typ	Tipo	Type	種類	유형	Tipo	类型	類型	Tipo	Type	
 grid.col_hdr.sort_asc	Sort Rows Ascending	Zeilen aufsteigend sortieren	Ordenar filas de forma ascendente	Trier les lignes par ordre croissant	行を昇順に並べ替え	행 오름차순 정렬	Ordenar linhas crescente	行升序排序	列遞增排序	Ordina righe crescente	Rijen oplopend sorteren	Sortuj wiersze rosnąco	Сортировать строки по возрастанию	Satırları Artan Sırala	Sortér rækker stigende	فرز الصفوف تصاعديًا	מיין שורות בסדר עולה
 grid.col_hdr.sort_desc	Sort Rows Descending	Zeilen absteigend sortieren	Ordenar filas de forma descendente	Trier les lignes par ordre décroissant	行を降順に並べ替え	행 내림차순 정렬	Ordenar linhas decrescente	行降序排序	列遞減排序	Ordina righe decrescente	Rijen aflopend sorteren	Sortuj wiersze malejąco	Сортировать строки по убыванию	Satırları Azalan Sırala	Sortér rækker faldende	فرز الصفوف تنازليًا	מיין שורות בסדר יורד
 grid.ctx.paste_transpose	Paste Transpose	Transponiert einfügen	Pegar traspuesto	Coller en transposant	行列を入れ替えて貼り付け	행/열 바꾸어 붙여넣기	Colar transposto	转置粘贴	轉置貼上	Incolla trasposto	Getransponeerd plakken	Wklej z transpozycją	Вставить с транспонированием	Devrik Yapıştır	Sæt ind transponeret	لصق مع التبديل	הדבק משוחלף
+grid.nested.bio_unit	Biological Unit	Biologische Einheit
+grid.nested.bio_unit_short	Bio. Unit	Bio. Einh.
+grid.nested.count_excluded_suffix	({excluded} excluded)	({excluded} ausgeschlossen)
+grid.nested.count_pill	n = {units} {unit_label} · {measurements} {meas_label}	n = {units} {unit_label} · {measurements} {meas_label}
+grid.nested.count_pill_tooltip	Active biological units with at least one finite observation ({units} of {total_units} subcolumns) and active technical measurements ({measurements}). Excluded cells are omitted.	Aktive biologische Einheiten mit mindestens einer endlichen Beobachtung ({units} von {total_units} Unterspalten) und aktive technische Messungen ({measurements}). Ausgeschlossene Zellen werden nicht gezählt.
+grid.nested.group	Group	Gruppe
+grid.nested.hierarchy_cue	Group › Biological Unit › Technical Replicates	Gruppe › Biologische Einheit › Technische Replikate
+grid.nested.meas_plural	technical measurements	technische Messungen
+grid.nested.meas_short_plural	meas.	Mess.
+grid.nested.meas_short_singular	meas.	Mess.
+grid.nested.meas_singular	technical measurement	technische Messung
+grid.nested.tech_replicates	Technical Replicates	Technische Replikate
+grid.nested.tech_replicates_short	Tech. Replicates	Tech. Replikate
+grid.nested.tooltip_bio_unit	Biological unit subcolumn ({unit}) in group {group}. Click to rename.	Unterspalte der biologischen Einheit ({unit}) in Gruppe {group}. Klicken zum Umbenennen.
+grid.nested.tooltip_group	Treatment group ({group}) with {units} biological unit subcolumns. Click to rename.	Behandlungsgruppe ({group}) mit {units} Unterspalten für biologische Einheiten. Klicken zum Umbenennen.
+grid.nested.tooltip_group_one	Treatment group ({group}) with 1 biological unit subcolumn. Click to rename.	Behandlungsgruppe ({group}) mit 1 Unterspalte für eine biologische Einheit. Klicken zum Umbenennen.
+grid.nested.tooltip_row_axis	Rows hold technical replicates measured within each biological unit.	Zeilen enthalten technische Replikate innerhalb jeder biologischen Einheit.
+grid.nested.tooltip_tier2_corner	Each subcolumn represents one independent biological unit within its treatment group.	Jede Unterspalte stellt eine unabhängige biologische Einheit innerhalb ihrer Behandlungsgruppe dar.
+grid.nested.unit_plural	biological units	biologische Einheiten
+grid.nested.unit_short_plural	units	Einh.
+grid.nested.unit_short_singular	unit	Einh.
+grid.nested.unit_singular	biological unit	biologische Einheit
 grid.tooltip.edit_row_factor_title	Double-click to edit row factor title
 grid.tooltip.source_well	Source well	Quell-Well	Pocillo de origen	Puits source	元のウェル	원본 웰	Poço de origem	来源孔位	來源孔位	Pozzetto di origine	Bronwell	Dołek źródłowy	Исходная лунка	Kaynak kuyucuk	Kildebrønd	البئر المصدر	באר מקור
 import.btn.back	< Back	< Zurück	< Volver	< Précédent	< 戻る	< 뒤로	< Voltar	< 上一步	< 上一步	< Indietro	< Terug	< Wstecz	< Назад	< Geri	< Tilbage	< رجوع	< חזרה

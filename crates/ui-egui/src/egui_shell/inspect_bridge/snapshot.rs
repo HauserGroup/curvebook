@@ -82,6 +82,7 @@ pub const fn accesskit_role_to_inspect_role(role: egui::accesskit::Role) -> &'st
         Role::Cell => "cell",
         Role::ColumnHeader => "columnheader",
         Role::RowHeader => "rowheader",
+        Role::Status => "status",
         Role::Canvas => "canvas",
         _ => "widget",
     }

@@ -16,6 +16,7 @@ use super::headers::{MultiColHeaderView, is_factor_title_editing, render_multi_c
 use super::inline_edit::{begin_inline_edit, render_multi_inline_editors};
 use super::linked_regions::{render_link_provenance_strip, render_linked_region_guard_popover};
 use super::mv_roles::{active_mv_formula_operands, render_mv_role_menu_popup};
+use super::nested_header::{NestedSummaryStripSpec, render_nested_summary_strip};
 use super::shared::{
     CellTextStyle, ContextMenuState, GridA11yAnchors, GridContextMenuKind, GridDragOutcome, MultiGridAuxState, MultiGridCtx, MultiGridFrameState,
     SelectionFastLookup, any_pointer_click_in, apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom, compute_multi_scrollbar_rects,
@@ -128,6 +129,17 @@ pub(super) fn render_multi_archetype_grid(
         tokens.elevation_card,
     );
 
+    if let Some(strip_rect) = geom.nested_summary_rect
+        && let Some(counts) = state.nested_counts_cache.counts_for_sheet(ds, app.mutation_seq())
+    {
+        render_nested_summary_strip(
+            ui,
+            NestedSummaryStripSpec { ds, strip_rect, tokens, locale: tokens.locale, counts, record_meta: state.record_inspect_meta },
+            meta,
+        );
+    }
+
+    let grid_a11y_rect = Rect::from_min_max(pos2(geom.grid_outer_rect.min.x, geom.corner_rect.min.y), geom.grid_outer_rect.max);
     let header_row_count = if geom.h_tier2 > 0.0 { 2 } else { 1 };
     let data_col_offset = 1 + usize::from(geom.row_title_w > 0.0);
     let total_a11y_rows = header_row_count + geom.row_count;
@@ -137,7 +149,7 @@ pub(super) fn render_multi_archetype_grid(
         .scope_builder(
             UiBuilder::new()
                 .id_salt(("data_grid_a11y", render_ctx.pane_salt, ds.id.as_str()))
-                .max_rect(geom.grid_outer_rect)
+                .max_rect(grid_a11y_rect)
                 .accessibility_role(egui::accesskit::Role::Grid)
                 .accessibility_label(&ds.title),
             |grid_ui| {

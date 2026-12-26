@@ -12,13 +12,17 @@ use crate::grid_view::data_set_subcolumn_count;
 
 use super::super::super::{LayoutMetrics, Tokens};
 use super::super::{ColumnGridEguiState, DataGridScrollTarget};
-use super::{DEFAULT_DATA_COL_WIDTH_PT, LINK_STRIP_HEIGHT_PT, ROW_NUM_WIDTH_PT, ROW_TITLES_COLLAPSED_WIDTH_PT, ROW_TITLES_EXPANDED_WIDTH_PT};
+use super::{
+    DEFAULT_DATA_COL_WIDTH_PT, LINK_STRIP_HEIGHT_PT, NESTED_ROW_TITLES_EXPANDED_WIDTH_PT, NESTED_SUMMARY_STRIP_HEIGHT_PT, ROW_NUM_WIDTH_PT,
+    ROW_TITLES_COLLAPSED_WIDTH_PT, ROW_TITLES_EXPANDED_WIDTH_PT,
+};
 
 #[derive(Debug, Clone)]
 pub(in crate::egui_shell::data_grid) struct MultiGridGeom {
     pub(in crate::egui_shell::data_grid) available_rect: Rect,
     pub(in crate::egui_shell::data_grid) grid_outer_rect: Rect,
     pub(in crate::egui_shell::data_grid) link_strip_rect: Option<Rect>,
+    pub(in crate::egui_shell::data_grid) nested_summary_rect: Option<Rect>,
     pub(in crate::egui_shell::data_grid) h_tier1: f32,
     pub(in crate::egui_shell::data_grid) h_tier2: f32,
     pub(in crate::egui_shell::data_grid) row_h: f32,
@@ -115,13 +119,25 @@ pub(in crate::egui_shell::data_grid) fn compute_multi_geom(
     let link_strip_rect = (link_h > 0.0).then(|| Rect::from_min_max(available.min, pos2(available.max.x, available.min.y + link_h)));
     let grid_outer_rect = Rect::from_min_max(pos2(available.min.x, available.min.y + link_h), available.max);
 
+    let is_nested = matches!(ds.archetype, TableArchetype::Nested(_));
+    let nested_summary_h = if is_nested && grid_outer_rect.height() > 110.0 { NESTED_SUMMARY_STRIP_HEIGHT_PT } else { 0.0 };
+    let nested_summary_rect = (nested_summary_h > 0.0)
+        .then(|| Rect::from_min_max(grid_outer_rect.min, pos2(grid_outer_rect.max.x, grid_outer_rect.min.y + nested_summary_h)));
+    let headers_top = grid_outer_rect.min.y + nested_summary_h;
+
     let row_titles_collapsed = app.grid.row_titles_collapsed_override.unwrap_or(state.row_titles_collapsed);
     let [h_tier1, full_tier2] = metrics.grid_header_tier_heights;
     let h_tier2 = if has_subcolumn_tier2(&ds.archetype) { full_tier2 } else { 0.0 };
     let header_h = h_tier1 + h_tier2;
     let row_h = metrics.grid_row_h.max(24.0);
     let row_num_w = ROW_NUM_WIDTH_PT.min((grid_outer_rect.width() * 0.25).floor()).max(24.0);
-    let desired_rt_w = if row_titles_collapsed { ROW_TITLES_COLLAPSED_WIDTH_PT } else { ROW_TITLES_EXPANDED_WIDTH_PT };
+    let desired_rt_w = if row_titles_collapsed {
+        ROW_TITLES_COLLAPSED_WIDTH_PT
+    } else if is_nested {
+        NESTED_ROW_TITLES_EXPANDED_WIDTH_PT
+    } else {
+        ROW_TITLES_EXPANDED_WIDTH_PT
+    };
     let max_rt_w = (grid_outer_rect.width() - row_num_w - 32.0).max(24.0);
     let row_title_w = desired_rt_w.min(max_rt_w);
     let gutter_w = row_num_w + row_title_w;
@@ -155,7 +171,7 @@ pub(in crate::egui_shell::data_grid) fn compute_multi_geom(
     let content_h = (row_count as f32) * row_h;
 
     let avail_cols0 = (grid_outer_rect.width() - gutter_w).max(0.0);
-    let avail_body0 = (grid_outer_rect.height() - header_h).max(0.0);
+    let avail_body0 = (grid_outer_rect.height() - nested_summary_h - header_h).max(0.0);
     let mut need_v = content_h > avail_body0 + 0.5;
     let mut need_h = content_w > avail_cols0 + 0.5;
     for _ in 0..2 {
@@ -168,9 +184,9 @@ pub(in crate::egui_shell::data_grid) fn compute_multi_geom(
     let h_reserve = if need_h { scroll_allocated_w } else { 0.0 };
 
     let body_x0 = (grid_outer_rect.min.x + gutter_w).min(grid_outer_rect.max.x);
-    let body_y0 = (grid_outer_rect.min.y + header_h).min(grid_outer_rect.max.y);
-    let corner_rect = Rect::from_min_max(grid_outer_rect.min, pos2(body_x0, body_y0));
-    let col_header_rect = Rect::from_min_max(pos2(body_x0, grid_outer_rect.min.y), pos2((grid_outer_rect.max.x - v_reserve).max(body_x0), body_y0));
+    let body_y0 = (headers_top + header_h).min(grid_outer_rect.max.y);
+    let corner_rect = Rect::from_min_max(pos2(grid_outer_rect.min.x, headers_top), pos2(body_x0, body_y0));
+    let col_header_rect = Rect::from_min_max(pos2(body_x0, headers_top), pos2((grid_outer_rect.max.x - v_reserve).max(body_x0), body_y0));
     let row_gutter_rect = Rect::from_min_max(pos2(grid_outer_rect.min.x, body_y0), pos2(body_x0, (grid_outer_rect.max.y - h_reserve).max(body_y0)));
     let body_rect = Rect::from_min_max(pos2(body_x0, body_y0), grid_outer_rect.max);
     let body_inner_clip = Rect::from_min_max(
@@ -182,6 +198,7 @@ pub(in crate::egui_shell::data_grid) fn compute_multi_geom(
         available_rect: available,
         grid_outer_rect,
         link_strip_rect,
+        nested_summary_rect,
         h_tier1,
         h_tier2,
         row_h,
