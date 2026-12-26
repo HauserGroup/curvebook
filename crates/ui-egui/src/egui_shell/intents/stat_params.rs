@@ -114,6 +114,7 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
             if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
                 spec.selected_data_sets.clear();
             }
+            app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
         }
         StatParamsIntent::ToggleDataset { idx } => toggle_dataset_index(app, idx),
         StatParamsIntent::ToggleSchematic => handle_schematic_toggle(app)?,
@@ -215,6 +216,7 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
     {
         f.set_three_way(false, false);
     }
+    app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
 }
 
 fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {

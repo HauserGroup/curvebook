@@ -441,3 +441,95 @@ fn gui_descriptive_default_omits_normality_and_km_defaults_holm_for_three_cohort
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::None
     ));
 }
+
+#[test]
+fn gui_mv_km_cohort_switch_updates_pending_default_and_preserves_explicit_or_saved() {
+    use curvebook_doc::{MultipleVariablesTable, MultiplicityMethod, SurvivalAnalysisSpec, VariableRole};
+
+    // MV table with Time, Status, Sex (2 levels -> None), and Arm (4 levels -> HolmBonferroni).
+    let mut mv = MultipleVariablesTable::new(4, 12).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[2].title = String::from("Sex");
+    mv.variables[3].title = String::from("Arm");
+    mv.variables[2].lock_role(VariableRole::Categorical);
+    mv.variables[3].lock_role(VariableRole::Categorical);
+    let sex_levels = ["F", "M"];
+    let arm_levels = ["A", "B", "C", "D"];
+    for r in 0..12 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64 * 2.0);
+        mv.variables[1].cells[r] = Cell::number(if r % 4 == 3 { 0.0 } else { 1.0 });
+        mv.variables[2].cells[r] = Cell::text(sex_levels[r % 2]);
+        mv.variables[3].cells[r] = Cell::text(arm_levels[r % 4]);
+    }
+    let mut doc = ProjectDocument::default();
+    let mv_id = SheetId::try_new("mv-km-cohort-switch").unwrap();
+    doc.add_data_sheet(DataSheet::new(mv_id.clone(), "MV Survival", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let draft_km_mult = |app: &UiApp| -> MultiplicityMethod {
+        match &app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method,
+            other => panic!("expected KM draft, got {other:?}"),
+        }
+    };
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, &mv_id));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
+
+    // 1. Open new KM dialog (`pending_create = true`): defaults to `None` for 2-level `Sex`.
+    driver.state_mut().app.canvas_dialogs.analyze.search_query = String::from("Kaplan");
+    driver.run_settled();
+    driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+
+    // 2. Switch Cohort to `Arm` (col 3, 4 levels) on Data tab -> updates to HolmBonferroni.
+    driver.click_widget_id("edit.tab.data").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.km.group.3").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::HolmBonferroni);
+
+    // 3. Switch Cohort back to `Sex` (col 2, 2 levels) -> drops back to None.
+    driver.click_widget_id("edit.km.group.2").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+
+    // 4. Explicit user choice `None` (even when already `None`) is preserved when switching to `Arm`.
+    driver.click_widget_id("edit.tab.multiple_comparisons").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.post_hoc.none").unwrap();
+    driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.km_multiplicity_explicit);
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+    driver.click_widget_id("edit.tab.data").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.km.group.3").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None, "explicit None must survive Cohort switch to 4-level Arm");
+
+    // 5. Commit saved KM analysis with `Sex` + `None` (explicitly choose Sex then OK).
+    driver.click_widget_id("edit.km.group.2").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    let saved_rs_id = driver.state().app.document().result_sheets.last().expect("saved km").id.clone();
+
+    // 6. Re-open existing saved KM analysis (`!pending_create`): switching Cohort to `Arm` MUST NOT shift multiplicity (SP4.3).
+    let snap_saved = driver.state().app.document().clone();
+    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap_saved, &saved_rs_id));
+    driver.run_settled();
+    assert!(!driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+    driver.click_widget_id("edit.tab.data").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.km.group.3").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None, "saved KM analysis must not shift multiplicity on Cohort edit (SP4.3)");
+}

@@ -241,12 +241,44 @@ pub(super) const fn is_secondary_stat_post_hoc_method(method: MultiplicityMethod
     )
 }
 
+fn km_multiplicity_slug(method: MultiplicityMethod) -> Option<&'static str> {
+    match method {
+        MultiplicityMethod::None => Some("none"),
+        MultiplicityMethod::TukeyHsd => Some("tukey"),
+        MultiplicityMethod::Sidak => Some("sidak"),
+        MultiplicityMethod::Bonferroni => Some("bonferroni"),
+        MultiplicityMethod::HolmBonferroni => Some("holm_bonferroni"),
+        MultiplicityMethod::Hochberg => Some("hochberg"),
+        MultiplicityMethod::Hommel => Some("hommel"),
+        MultiplicityMethod::HolmSidak => Some("holm_sidak"),
+        MultiplicityMethod::DunnettT3 => Some("dunnett_t3"),
+        MultiplicityMethod::GamesHowell => Some("games_howell"),
+        MultiplicityMethod::TamhaneT2 => Some("tamhane_t2"),
+        MultiplicityMethod::DunnRankSum => Some("dunn"),
+        MultiplicityMethod::LinearTrend => Some("linear_trend"),
+        MultiplicityMethod::BenjaminiHochbergFdr => Some("bh"),
+        MultiplicityMethod::BenjaminiYekutieliFdr => Some("by"),
+        MultiplicityMethod::TwoStageBkyFdr => Some("bky"),
+        MultiplicityMethod::NewmanKeuls => Some("newman_keuls"),
+        MultiplicityMethod::Duncan => Some("duncan"),
+        MultiplicityMethod::FisherLsd => Some("fisher_lsd"),
+        MultiplicityMethod::Scheffe => Some("scheffe"),
+        MultiplicityMethod::Dunnett { .. } => None,
+    }
+}
+
 fn apply_stat_multiplicity_method(
     spec: &curvebook_doc::AnalysisSpec,
     method: MultiplicityMethod,
     control_factor: Option<usize>,
     intents: &mut PendingUiIntents,
 ) {
+    if matches!(spec.kind, AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }))
+        && let Some(slug) = km_multiplicity_slug(method)
+    {
+        intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::SetMultiplicityMethod { slug: String::from(slug) }));
+        return;
+    }
     let clear_pairs = !curvebook_doc::MultiplicitySpec::supports_selected_pairs(method);
     let clear_ctrl = matches!(method, MultiplicityMethod::Dunnett { .. }) || !curvebook_doc::MultiplicitySpec::supports_control_column(method);
     edit_analysis_draft(spec, intents, |kind| {

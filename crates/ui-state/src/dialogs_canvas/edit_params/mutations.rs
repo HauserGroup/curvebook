@@ -388,7 +388,32 @@ impl EditAnalysisParametersState {
         self.apply_multiplicity_method(reml_active, method)
     }
 
+    /// Recompute the default Kaplan–Meier pairwise multiplicity method (`HolmBonferroni` for
+    /// `>= 3` cohorts, `None` for `<= 2` cohorts; `SP8.4`) on an uncommitted (`pending_create`)
+    /// KM draft when the user has not explicitly edited multiplicity.
+    pub fn sync_pending_km_default_multiplicity(&mut self, doc: &ProjectDocument) {
+        if !self.pending_create || self.km_multiplicity_explicit {
+            return;
+        }
+        let Some(spec) = &mut self.draft else {
+            return;
+        };
+        let Some(src_id) = spec.source_sheet_id.as_ref() else {
+            return;
+        };
+        let Some(ds) = doc.resolve_source_data_sheet(src_id) else {
+            return;
+        };
+        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = &mut spec.kind {
+            multiplicity.method =
+                super::super::analysis_catalog::default_km_multiplicity_for_sheet(ds, &spec.selected_data_sets, *mv_group_column, mv_group_columns);
+        }
+    }
+
     fn set_anova_multiplicity(&mut self, method: MultiplicityMethod) {
+        if matches!(self.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }))) {
+            self.km_multiplicity_explicit = true;
+        }
         self.update_draft_kind(|updated| {
             let Some(mult) = multiplicity_mut(updated) else {
                 return false;
