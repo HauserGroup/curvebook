@@ -707,3 +707,17 @@ fn stepping_one_volcano_cutoff_keeps_the_other_side_where_it_is_drawn() {
         assert_eq!((params["volcano"]["fc_lower"].as_f64(), params["volcano"]["fc_upper"].as_f64()), (Some(expected.0), Some(expected.1)), "{field}");
     }
 }
+
+#[test]
+fn switching_a_bar_series_to_points_uses_the_shape_of_its_slot() {
+    let ds = DataSheet::new(SheetId::new("ds-xy"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 4, 2).expect("xy"))).expect("ds");
+    let spec = GraphSpec::default_for_data_sheet(&ds);
+    let mut state = TrailingStudioEguiState::default();
+    let id = SheetId::new("gs");
+    for (idx, shape) in [MarkerShape::Circle, MarkerShape::Square, MarkerShape::TriangleUp, MarkerShape::TriangleDown].into_iter().enumerate() {
+        let mut series = spec.series[idx].clone();
+        series.gdo = graph_inspector::restore_or_build_display_gdo_for_test(&id, idx, &series, true, &mut TrailingStudioEguiState::default());
+        let points = graph_inspector::restore_or_build_display_gdo_for_test(&id, idx, &series, false, &mut state);
+        assert_eq!(points.marker_style().map(|m| m.shape), Some(shape), "series {idx}");
+    }
+}

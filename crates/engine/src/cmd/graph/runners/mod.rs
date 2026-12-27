@@ -925,9 +925,9 @@ pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesPar
                 |s: &SeriesSpec| matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::AlignedDotPlot { .. });
             let skip_unsummarized = spec.series.iter().any(has_summary);
             let without_summary = parsed_patch.without_summary();
-            for s in &mut spec.series {
+            for (position, s) in spec.series.iter_mut().enumerate() {
                 let patch = if skip_unsummarized && !has_summary(s) { &without_summary } else { &parsed_patch };
-                apply_parsed_series_patch(s, palette, patch)?;
+                apply_parsed_series_patch(s, position, palette, patch)?;
             }
         } else {
             let has_patch = !params.patch_fields.is_empty();
@@ -937,7 +937,7 @@ pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesPar
                 let target_idx = resolve_series_target_index(spec, params.series_index, params.data_set_index, None)?;
                 let palette = spec.palette;
                 if let Some(s) = spec.series.get_mut(target_idx) {
-                    apply_parsed_series_patch(s, palette, &parsed_patch)?;
+                    apply_parsed_series_patch(s, target_idx, palette, &parsed_patch)?;
                 }
             }
         }
@@ -1078,7 +1078,7 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
             }
             let src_idx = parse_item_usize_index(item, "series_index", pos)?.unwrap_or(pos);
             let mut base = spec.series.get(src_idx).cloned().unwrap_or_else(|| default_series_like(spec, src_idx));
-            apply_single_series_patch(&mut base, spec.palette, item, true)?;
+            apply_single_series_patch(&mut base, pos, spec.palette, item, true)?;
             updated_vec.push(base);
         }
         spec.series = updated_vec;
@@ -1111,7 +1111,7 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
     let palette = spec.palette;
     for (target_idx, item) in targets {
         if let Some(slot) = spec.series.get_mut(target_idx) {
-            apply_single_series_patch(slot, palette, item, true)?;
+            apply_single_series_patch(slot, target_idx, palette, item, true)?;
         }
     }
     Ok(())

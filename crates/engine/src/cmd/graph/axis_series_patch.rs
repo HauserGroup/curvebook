@@ -3,9 +3,9 @@
 use curvebook_doc::{
     AxisSegment, AxisSpec, ColorChannelMapping, ConnectingLineStyle, ErrorBarSpec, ErrorCode, GraphAxisScale, GraphSpec, GraphicalDataObject,
     LevelOrderSpec, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, ReplicateLineMode, SeriesSpec, SizeChannelMapping,
-    SmallNErrorBars, SummaryMeasure, SurvivalDisplayMetric,
+    SmallNErrorBars, SummaryMeasure, SurvivalDisplayMetric, default_marker_shape,
 };
-use curvebook_palette::{ColorRamp, ColormapId, FillPattern, LineDashStyle, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, ColormapId, FillPattern, LineDashStyle, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -251,14 +251,26 @@ pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<S
     Ok(patch)
 }
 
-pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, palette: PaletteId, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
+pub(super) fn apply_single_series_patch(
+    series: &mut SeriesSpec,
+    position: usize,
+    palette: PaletteId,
+    val: &Value,
+    allow_slot_keys: bool,
+) -> Result<(), EngineError> {
     let patch = parse_series_patch(val, allow_slot_keys)?;
-    apply_parsed_series_patch(series, palette, &patch)
+    apply_parsed_series_patch(series, position, palette, &patch)
 }
 
 /// Apply a parsed series patch; `palette` is the owning graph's palette, used to recolour a series
-/// bound to a new `palette_slot` when the patch carries no explicit `color`.
-pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, palette: PaletteId, patch: &SeriesPatch) -> Result<(), EngineError> {
+/// bound to a new `palette_slot` when the patch carries no explicit `color`. `position` is the series'
+/// place in the graph, which picks the shape of a marker shown again when no palette slot is bound.
+pub(super) fn apply_parsed_series_patch(
+    series: &mut SeriesSpec,
+    position: usize,
+    palette: PaletteId,
+    patch: &SeriesPatch,
+) -> Result<(), EngineError> {
     if let Some(ref src) = patch.source_sheet_id {
         series.source_sheet_id = parse_sheet_id(src)?;
     }
@@ -304,7 +316,8 @@ pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, palette: Palett
         series.fill_pattern = parse_serde_enum(pat_val, "`fill_pattern`")?;
     }
     if let Some(ref m_opt) = patch.marker {
-        apply_marker_to_gdo(&mut series.gdo, &mut series.style_overrides, m_opt.as_ref().unwrap_or(&Value::Null))?;
+        let default_shape = default_marker_shape(series.palette_slot.unwrap_or(position));
+        apply_marker_to_gdo(&mut series.gdo, &mut series.style_overrides, default_shape, m_opt.as_ref().unwrap_or(&Value::Null))?;
     }
     if let Some(ref l_opt) = patch.connecting_line {
         apply_line_to_gdo(&mut series.gdo, &mut series.style_overrides, l_opt.as_ref().unwrap_or(&Value::Null))?;
@@ -392,6 +405,7 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
 fn apply_marker_to_gdo(
     gdo: &mut GraphicalDataObject,
     overrides: &mut curvebook_doc::SeriesStyleOverrideFlags,
+    default_shape: MarkerShape,
     val: &Value,
 ) -> Result<(), EngineError> {
     if val.is_null() {
@@ -421,7 +435,7 @@ fn apply_marker_to_gdo(
                 apply_parsed_marker_patch(style, overrides, &patch)?;
             } else if creates_missing_marker {
                 let base = line.map_or(Rgba8::BLACK, |l| l.color);
-                let mut style = MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() };
+                let mut style = MarkerStyle { shape: default_shape, fill_color: base, stroke_color: base, ..MarkerStyle::default() };
                 apply_parsed_marker_patch(&mut style, overrides, &patch)?;
                 *marker = Some(style);
             } else {
@@ -434,7 +448,7 @@ fn apply_marker_to_gdo(
             if let Some(style) = marker.as_mut() {
                 apply_parsed_marker_patch(style, overrides, &patch)?;
             } else if creates_missing_marker {
-                let mut style = MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() };
+                let mut style = MarkerStyle { shape: default_shape, fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() };
                 apply_parsed_marker_patch(&mut style, overrides, &patch)?;
                 *marker = Some(style);
             } else {
@@ -447,7 +461,7 @@ fn apply_marker_to_gdo(
             if let Some(style) = marker.as_mut() {
                 apply_parsed_marker_patch(style, overrides, &patch)?;
             } else if creates_missing_marker {
-                let mut style = MarkerStyle { fill_color: *fill_color, stroke_color: *fill_color, ..MarkerStyle::default() };
+                let mut style = MarkerStyle { shape: default_shape, fill_color: *fill_color, stroke_color: *fill_color, ..MarkerStyle::default() };
                 apply_parsed_marker_patch(&mut style, overrides, &patch)?;
                 *marker = Some(style);
             } else {
@@ -667,7 +681,7 @@ pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> Se
         data_set_index,
         legend_label: None,
         bind_to_right_y2: false,
-        gdo: default_gdo_for_kind(spec.kind, spec.palette.color_at(data_set_index)),
+        gdo: default_gdo_for_kind(spec.kind, data_set_index, spec.palette.color_at(data_set_index)),
         y_error_bars: None,
         x_error_bars: None,
         regression_overlay: None,
