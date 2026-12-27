@@ -1040,3 +1040,86 @@ fn prism_mv_formula_column_values_storage_data_warns_only_when_csv_column_is_emp
     assert!(formula_warns[0].message.contains("imported empty"), "got: {}", formula_warns[0].message);
     assert!(!rep.warnings.iter().any(|w| w.message.contains("CachedDouble")), "cached formula column must not warn: {:?}", rep.warnings);
 }
+
+/// Export one column of summary rows and return the re-imported rows and the export warnings.
+fn export_summary_rows(mode: SubcolumnMode, rows: &[[Cell; 3]]) -> (Vec<Vec<CellValue>>, Vec<String>) {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 1, rows.len()).unwrap();
+    col.data_sets[0].title = String::from("Dose");
+    for (r, row) in rows.iter().enumerate() {
+        col.data_sets[0].cells[r] = row.to_vec();
+    }
+    let mut doc = ProjectDocument::new("Summary").unwrap();
+    doc.add_data_sheet(DataSheet::new("s", "S", TableArchetype::Column(col)).unwrap()).unwrap();
+    let exported = export_prism_bytes(&doc).unwrap();
+    let re = import_prism_bytes(&exported.bytes).unwrap();
+    let sets = match &re.document.data_sheets[0].archetype {
+        TableArchetype::Column(t) => &t.data_sets,
+        TableArchetype::Grouped(t) => &t.data_sets,
+        _ => panic!("expected Column or Grouped"),
+    };
+    let cells = (0..rows.len()).map(|r| sets[0].cells[r].iter().map(|c| c.value.clone()).collect()).collect();
+    (cells, exported.warnings.iter().map(|w| w.message.clone()).collect())
+}
+
+#[test]
+fn text_limits_and_text_centers_are_counted_when_limits_become_offsets() {
+    use CellValue::{Empty, Number};
+    let n = Cell::number;
+    for mode in [SubcolumnMode::UpperLowerLimits, SubcolumnMode::MedianIqr] {
+        let (cells, warnings) = export_summary_rows(
+            mode,
+            &[[n(10.0), n(8.0), n(13.0)], [n(10.0), Cell::text("ND"), Cell::text(">20")], [Cell::text("ND"), n(1.0), n(2.0)]],
+        );
+        assert_eq!(cells[0], vec![Number(10.0), Number(2.0), Number(3.0)]);
+        assert_eq!(cells[1], vec![Number(10.0), Empty, Empty]);
+        assert_eq!(cells[2], vec![CellValue::Text(String::from("ND")), Empty, Empty]);
+        assert!(warnings.iter().any(|m| m.contains("`Dose`") && m.contains("2 limit cell(s) with text")), "{warnings:?}");
+        assert!(warnings.iter().any(|m| m.contains("1 row(s)") && m.contains("no central value")), "{warnings:?}");
+    }
+}
+
+#[test]
+fn cv_percent_without_a_numeric_mean_is_never_written_as_sd() {
+    use CellValue::{Empty, Number};
+    let n = Cell::number;
+    let (cells, warnings) = export_summary_rows(
+        SubcolumnMode::MeanCvN,
+        &[[n(200.0), n(10.0), n(3.0)], [Cell::empty(), n(12.5), n(3.0)], [Cell::text("ND"), n(15.0), n(3.0)], [n(200.0), Cell::text("ND"), n(3.0)]],
+    );
+    assert_eq!(cells[0], vec![Number(200.0), Number(20.0), Number(3.0)]);
+    assert_eq!(cells[1], vec![Empty, Empty, Number(3.0)]);
+    assert_eq!(cells[2], vec![CellValue::Text(String::from("ND")), Empty, Number(3.0)]);
+    assert_eq!(cells[3], vec![Number(200.0), CellValue::Text(String::from("ND")), Number(3.0)]);
+    assert!(warnings.iter().any(|m| m.contains("`Dose`") && m.contains("2 row(s)") && m.contains("%CV")), "{warnings:?}");
+}
+
+#[test]
+fn x_errors_and_replicates_that_cannot_be_converted_are_counted() {
+    let export = |mode: SubcolumnMode, rows: &[Vec<Cell>]| {
+        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: mode }, SubcolumnMode::Single, 1, rows.len()).unwrap();
+        for (r, row) in rows.iter().enumerate() {
+            xy.x_cells[r] = row.clone();
+        }
+        let mut doc = ProjectDocument::new("Errors").unwrap();
+        doc.add_data_sheet(DataSheet::new("x", "X", TableArchetype::Xy(xy)).unwrap()).unwrap();
+        export_prism_bytes(&doc)
+            .unwrap()
+            .warnings
+            .into_iter()
+            .map(|w| w.message)
+            .filter(|m| m.contains("X error value") || m.contains("X replicate(s)"))
+            .collect::<Vec<_>>()
+    };
+    let n = Cell::number;
+    let good = vec![n(10.0), n(2.0), n(4.0)];
+    let messages = export(SubcolumnMode::MeanCvN, &[good.clone(), vec![Cell::empty(), n(5.0), n(4.0)]]);
+    assert!(messages.len() == 1 && messages[0].contains("1 X error value(s)"), "{messages:?}");
+    let messages = export(SubcolumnMode::MeanSemN, &[good.clone(), vec![n(10.0), n(2.0), Cell::empty()], vec![n(10.0), Cell::text("ND"), n(4.0)]]);
+    assert!(messages.len() == 1 && messages[0].contains("2 X error value(s)"), "{messages:?}");
+    let messages = export(SubcolumnMode::RawReplicates(3), &[good.clone(), vec![n(10.0), Cell::text("ND"), n(4.0)]]);
+    assert!(messages.len() == 1 && messages[0].contains("1 X replicate(s) with text"), "{messages:?}");
+    for mode in [SubcolumnMode::MeanCvN, SubcolumnMode::MeanSemN, SubcolumnMode::RawReplicates(3)] {
+        assert!(export(mode, std::slice::from_ref(&good)).is_empty());
+    }
+}

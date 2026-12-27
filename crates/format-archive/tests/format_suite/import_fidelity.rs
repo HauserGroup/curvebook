@@ -677,3 +677,176 @@ fn issue_644_prism_missing_dataset_info_constants_csv_padding_dates_and_export_f
         assert!(!rows.contains(','), "rows string must never contain comma list: {rows}");
     }
 }
+
+/// Import one table and return its sheet (`None` when it was skipped) and all warning messages.
+fn import_one_table(
+    (format, data_format): (&str, &str),
+    x: Option<(&str, usize)>,
+    y_reps: &[usize],
+    csv: &str,
+) -> (Option<curvebook_doc::DataSheet>, Vec<String>) {
+    let uids: Vec<String> = (0..y_reps.len()).map(|i| format!("ds-y{i}")).collect();
+    let ys: Vec<&str> = uids.iter().map(String::as_str).collect();
+    let extra = x.map_or_else(|| json!({}), |(x_format, _)| json!({ "xDataSet": "ds-x", "xDataSetFormat": x_format }));
+    let mut zip = ExternalArchiveZipBuilder::new("Layouts").typed_sheet(("d-1", "t-1"), format, data_format, extra, &ys, csv);
+    if let Some((_, reps)) = x {
+        zip = zip.dataset("ds-x", "X", &vec!["real"; reps]);
+    }
+    for (i, (uid, &reps)) in uids.iter().zip(y_reps).enumerate() {
+        zip = zip.dataset(uid, &format!("Y{i}"), &vec!["real"; reps]);
+    }
+    let mut report = import_prism_bytes(&zip.build()).unwrap();
+    let messages = report.warnings.iter().map(|w| w.message.clone()).collect();
+    (report.document.data_sheets.pop(), messages)
+}
+
+fn y_row(sheet: &curvebook_doc::DataSheet, row: usize) -> Vec<Vec<CellValue>> {
+    let sets = match &sheet.archetype {
+        TableArchetype::Xy(t) => &t.data_sets,
+        TableArchetype::Column(t) => &t.data_sets,
+        TableArchetype::Grouped(t) => &t.data_sets,
+        TableArchetype::Survival(t) => &t.cohorts,
+        _ => panic!("unexpected archetype"),
+    };
+    sets.iter().map(|d| d.cells[row].iter().map(|c| c.value.clone()).collect()).collect()
+}
+
+#[test]
+fn x_columns_never_shift_into_the_y_data_sets() {
+    use curvebook_doc::SubcolumnMode;
+    let num = CellValue::Number;
+    for (x_format, reps, csv, mode, x_row) in [
+        ("y_replicates", 3, "1,2,3,50\n", SubcolumnMode::RawReplicates(3), vec![1.0, 2.0, 3.0]),
+        ("y_sd", 2, "1,2,50\n", SubcolumnMode::MeanSd, vec![1.0, 2.0]),
+        ("y_se", 2, "1,2,50\n", SubcolumnMode::MeanSem, vec![1.0, 2.0]),
+        ("y_sd_n", 3, "1,2,3,50\n", SubcolumnMode::MeanSdN, vec![1.0, 2.0, 3.0]),
+        ("y_se_n", 3, "1,2,3,50\n", SubcolumnMode::MeanSemN, vec![1.0, 2.0, 3.0]),
+        ("y_errorBar", 2, "1,2,50\n", SubcolumnMode::MeanSd, vec![1.0, 2.0]),
+        ("y_single", 1, "1,50\n", SubcolumnMode::Single, vec![1.0]),
+        ("unheard_of", 1, "1,50\n", SubcolumnMode::Single, vec![1.0]),
+    ] {
+        let (sheet, warnings) = import_one_table(("xy", "y_single"), Some((x_format, reps)), &[1], csv);
+        let sheet = sheet.unwrap_or_else(|| panic!("{x_format} was skipped: {warnings:?}"));
+        assert_eq!(y_row(&sheet, 0), vec![vec![num(50.0)]], "{x_format}");
+        let TableArchetype::Xy(xy) = &sheet.archetype else { panic!("expected Xy") };
+        assert_eq!(xy.x_mode, XColumnMode::Numbers { subcolumn_mode: mode }, "{x_format}");
+        let got: Vec<CellValue> = xy.x_cells[0].iter().map(|c| c.value.clone()).collect();
+        assert_eq!(got, x_row.into_iter().map(num).collect::<Vec<_>>(), "{x_format}");
+    }
+    // The number of X columns is unknown or contradictory, so the Y columns cannot be located.
+    for (x_format, reps) in [("unheard_of", 2), ("unheard_of", 0), ("y_replicates", 0), ("y_single", 2), ("y_errorBar", 1), ("timeSpan", 2)] {
+        let (sheet, warnings) = import_one_table(("xy", "y_single"), Some((x_format, reps)), &[1], "1,2,50\n");
+        assert!(sheet.is_none(), "{x_format} with {reps} replicates");
+        assert!(warnings.iter().any(|m| m.contains(x_format) && m.contains("skipping table")), "{x_format}: {warnings:?}");
+    }
+}
+
+#[test]
+fn error_columns_never_read_the_next_data_set() {
+    use CellValue::{Empty, Number as N};
+    // (data format, columns per data set, CSV, expected cells, word the mismatch warning must hold)
+    type Case<'a> = (&'a str, &'a [usize], &'a str, Vec<Vec<CellValue>>, Option<&'a str>);
+    let cases: &[Case<'_>] = &[
+        ("y_high_low", &[3, 3], "10,3,2,20,5,4\n", vec![vec![N(10.0), N(2.0), N(3.0)], vec![N(20.0), N(4.0), N(5.0)]], None),
+        ("y_high_low", &[2, 2], "10,3,20,5\n", vec![vec![N(10.0), Empty, N(3.0)], vec![N(20.0), Empty, N(5.0)]], Some("fewer")),
+        ("y_high_low", &[1, 1], "10,20\n", vec![vec![N(10.0), Empty, Empty], vec![N(20.0), Empty, Empty]], Some("fewer")),
+        ("y_plus_minus", &[1, 1], "10,20\n", vec![vec![N(10.0), Empty, Empty], vec![N(20.0), Empty, Empty]], Some("fewer")),
+        ("y_plus_minus", &[2, 2], "10,3,20,5\n", vec![vec![N(10.0), N(3.0), N(3.0)], vec![N(20.0), N(5.0), N(5.0)]], None),
+        ("y_sd", &[3, 2], "10,3,4,20,5\n", vec![vec![N(10.0), N(3.0)], vec![N(20.0), N(5.0)]], Some("more")),
+        ("y_sd_n", &[2, 3], "10,3,20,5,6\n", vec![vec![N(10.0), N(3.0), Empty], vec![N(20.0), N(5.0), N(6.0)]], Some("fewer")),
+    ];
+    for (data_format, reps, csv, expected, mismatch) in cases {
+        let (sheet, warnings) = import_one_table(("grouped", data_format), None, reps, csv);
+        assert_eq!(&y_row(&sheet.unwrap(), 0), expected, "{data_format} {reps:?}");
+        let reported: Vec<&String> = warnings.iter().filter(|m| m.contains("columns than `")).collect();
+        match mismatch {
+            Some(word) => {
+                assert!(reported.len() == 1 && reported[0].contains(word) && reported[0].contains("`Y0`"), "{data_format} {reps:?}: {warnings:?}")
+            }
+            None => assert!(reported.is_empty(), "{data_format} {reps:?}: {warnings:?}"),
+        }
+    }
+    let (sheet, warnings) = import_one_table(("column", "y_single"), None, &[2, 1], "10,11,20\n");
+    assert_eq!(y_row(&sheet.unwrap(), 0), vec![vec![N(10.0)], vec![N(20.0)]]);
+    assert!(warnings.iter().any(|m| m.contains("1 data set(s)") && m.contains("more columns than `y_single`")), "{warnings:?}");
+}
+
+#[test]
+fn survival_start_and_end_dates_report_what_was_kept_and_left_out() {
+    let csv = "2024-01-01,2024-01-11,1\n2024-01-02,2024-02-02,0\n2024-01-03,,1\n";
+    let (sheet, warnings) = import_one_table(("survival", "y_single"), Some(("date_se", 2)), &[1], csv);
+    let TableArchetype::Survival(surv) = &sheet.unwrap().archetype else { panic!("expected Survival") };
+    assert_eq!(surv.times[0].value, CellValue::Text(String::from("2024-01-01")));
+    assert_eq!(surv.cohorts[0].cells[1][0].value, CellValue::Number(0.0));
+    assert!(warnings.iter().any(|m| m.contains("3 time value(s)") && m.contains("text")), "{warnings:?}");
+    assert!(warnings.iter().any(|m| m.contains("left out 2 end date(s)")), "{warnings:?}");
+
+    // Single text dates are no times either; numbers need no warning.
+    let (_, warnings) = import_one_table(("survival", "y_single"), Some(("date", 1)), &[1], "2024-01-01,1\n2024-01-02,0\n");
+    assert!(warnings.iter().any(|m| m.contains("2 time value(s)") && m.contains("text")), "{warnings:?}");
+    let (_, warnings) = import_one_table(("survival", "y_single"), Some(("y_single", 1)), &[1], "5,1\n7.5,0\n");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (_, warnings) = import_one_table(("survival", "y_single"), Some(("y_errorBar", 2)), &[1], "5,0.5,1\n7.5,,0\n");
+    assert!(warnings.iter().any(|m| m.contains("left out 1 X error value(s)")), "{warnings:?}");
+}
+
+#[test]
+fn x_values_on_tables_without_an_x_column_are_reported() {
+    for format in ["column", "grouped"] {
+        let (sheet, warnings) = import_one_table((format, "y_single"), Some(("y_single", 1)), &[1], "1,10\n2,20\n,30\n");
+        assert_eq!(y_row(&sheet.unwrap(), 1), vec![vec![CellValue::Number(20.0)]]);
+        assert!(warnings.iter().any(|m| m.contains("left out 2 X value(s)")), "{format}: {warnings:?}");
+        let (_, warnings) = import_one_table((format, "y_single"), Some(("y_single", 1)), &[1], ",10\n,20\n");
+        assert!(warnings.is_empty(), "{format}: {warnings:?}");
+    }
+}
+
+#[test]
+fn dotted_numbers_in_a_date_x_column_are_reported() {
+    let (sheet, warnings) = import_one_table(("xy", "y_single"), Some(("date", 1)), &[1], "9.10,1\n1.02,2\n12,3\n");
+    let TableArchetype::Xy(xy) = &sheet.unwrap().archetype else { panic!("expected Xy") };
+    assert_eq!(xy.x_cells[0][0].value, CellValue::Number(9.1));
+    assert!(warnings.iter().any(|m| m.contains("read 2 ") && m.contains("`9.10`") && m.contains("day.month")), "{warnings:?}");
+    let (_, warnings) = import_one_table(("xy", "y_single"), Some(("timeSpan", 1)), &[1], "9.10,1\n");
+    assert!(!warnings.iter().any(|m| m.contains("day.month")), "{warnings:?}");
+}
+
+#[test]
+fn missing_value_words_survive_prism_export_and_import_as_text() {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SubcolumnMode, VariableRole, XyTable,
+    };
+    const WORDS: [&str; 5] = ["NA", "NaN", "null", ".", "n/a"];
+    let mut doc = ProjectDocument::new("Words").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 6).unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    let mut mv = MultipleVariablesTable::new(2, 6).unwrap();
+    mv.variables[0].lock_role(VariableRole::Label);
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    for (r, word) in WORDS.iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::text(*word);
+        col.row_titles[r] = (*word).to_owned();
+        xy.x_cells[r][0] = Cell::text(*word);
+        xy.data_sets[0].cells[r][0] = Cell::text(*word);
+        mv.variables[0].cells[r] = Cell::text(*word);
+        mv.variables[1].cells[r] = Cell::text(*word);
+    }
+    col.data_sets[0].title = String::from("NA");
+    doc.add_data_sheet(DataSheet::new("c", "C", TableArchetype::Column(col)).unwrap()).unwrap();
+    doc.add_data_sheet(DataSheet::new("x", "X", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    doc.add_data_sheet(DataSheet::new("m", "M", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let re = import_prism_bytes(&export_prism_bytes(&doc).unwrap().bytes).unwrap().document;
+    let TableArchetype::Column(col) = &re.data_sheets[0].archetype else { panic!("expected Column") };
+    let TableArchetype::Xy(xy) = &re.data_sheets[1].archetype else { panic!("expected Xy") };
+    let TableArchetype::MultipleVariables(mv) = &re.data_sheets[2].archetype else { panic!("expected MultipleVariables") };
+    assert_eq!(col.data_sets[0].title, "NA");
+    for (r, word) in WORDS.iter().enumerate() {
+        let text = CellValue::Text((*word).to_owned());
+        assert_eq!(col.data_sets[0].cells[r][0].value, text);
+        assert_eq!(col.row_titles[r], *word);
+        assert_eq!((&xy.x_cells[r][0].value, &xy.data_sets[0].cells[r][0].value), (&text, &text));
+        assert_eq!((&mv.variables[0].cells[r].value, &mv.variables[1].cells[r].value), (&text, &text));
+    }
+    assert!(col.data_sets[0].cells[5][0].is_empty());
+}

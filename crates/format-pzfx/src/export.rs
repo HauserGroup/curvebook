@@ -48,7 +48,12 @@ const CURVEBOOK_CREATED_LABEL: &str = concat!("CurveBook ", env!("CARGO_PKG_VERS
 /// Whether a `<Created>` body was written by a CurveBook release that stored `upper-lower-limits` as
 /// `[Center, Lower, Upper]` and flattened `<SubColumnTitles OwnSet="1">` to one title per `<Subcolumn>`.
 pub(crate) fn is_legacy_curvebook_created_label(label: &str) -> bool {
-    label.trim().strip_prefix("CurveBook ").is_some_and(|rest| !rest.contains("(layout "))
+    is_curvebook_created_label(label) && !label.contains("(layout ")
+}
+
+/// Whether a `<Created>` body was written by any CurveBook release.
+pub(crate) fn is_curvebook_created_label(label: &str) -> bool {
+    label.trim().starts_with("CurveBook ")
 }
 
 /// Default column width attribute emitted on `<XColumn>`, `<YColumn>`, and `<RowTitlesColumn>`.

@@ -3,7 +3,7 @@
 //! Capabilities:
 //! - Automatic encoding detection (`UTF-8` with/without BOM, `UTF-16LE`/`UTF-16BE` with/without
 //!   BOM, and declared `ISO-8859-1`, `Windows-1252`, `MacRoman`) via [`curvebook_format_core::xml::parse_xml_bytes_with_options`].
-//! - Stop-after-root parsing and streaming opaque `<Template>` skipping up to 128 MiB raw input
+//! - Stop-after-root parsing and streaming opaque `<Template>` skipping up to 256 MiB raw input
 //!   (reporting skipped opaque and/or trailing bytes in a single [`ImportWarningKind::IgnoredSection`]
 //!   warning).
 //! - Unwrapping XSLT-wrapped `.pzfx` payloads (`<xsl:stylesheet>` direct child root) and local-name
@@ -27,7 +27,7 @@ use curvebook_doc::{
     XTimeDisplayFormat, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
 };
 
-use super::export::{PZFX_ROOT_ELEMENT, is_legacy_curvebook_created_label};
+use super::export::PZFX_ROOT_ELEMENT;
 use super::richtext::{
     attr_ci, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_has_nonempty_script, pzfx_element_to_markup,
     pzfx_element_to_plain_and_markup, pzfx_element_to_plain_text,
@@ -52,7 +52,7 @@ mod tests;
 pub use sheet_id::{UnnamedConstantNames, allocate_valid_unique_sheet_id, clamp_title};
 
 use cell_parse::{
-    CellParseOptions, DecimalEvidence, DocImportContext, EvFormatRole, LoneCommaReading, NumericParseScope, SubcolumnNumericStats,
+    CellParseOptions, DecimalEvidence, DocImportContext, EvFormatRole, LoneCommaReading, NumericParseScope, SeparatorGuess, SubcolumnNumericStats,
     TableDecimalEvidence, TableNumericStatsView, allowed_y_subcolumns_for_kind, classify_ev_format, collect_document_import_context,
     collect_info_decimal_evidence, element_is_excluded, emit_table_numeric_cell_warnings, extract_labeled_subcolumns, extract_raw_subcolumn_strings,
     parse_decimals_attr, parse_pzfx_scalar_f64,
@@ -165,8 +165,8 @@ fn import_parsed_pzfx(parsed: ParsedXml, used_cells: &mut usize) -> Result<Impor
     let mut doc = ProjectDocument::new(clamped_title)?;
     let mut used_ids = HashSet::new();
     let ordered_tables = collect_ordered_table_elements(root)?;
-    let legacy_curvebook_layout = root.first_child("Created").is_some_and(|el| is_legacy_curvebook_created_label(&el.plain_text()));
-    let doc_ctx = collect_document_import_context(root, &ordered_tables.entries, detect_decimal_separator_attr(root), legacy_curvebook_layout);
+    let created_label = root.first_child("Created").map(XmlElement::plain_text).unwrap_or_default();
+    let doc_ctx = collect_document_import_context(root, &ordered_tables.entries, detect_decimal_separator_attr(root), &created_label);
 
     let info_summary = import_info_sections(root, &ordered_tables.entries, &mut doc, &mut used_ids, &mut warnings, &doc_ctx)?;
     let table_summary = import_table_sections(&ordered_tables, &info_summary, &mut doc, &mut used_ids, &mut warnings, used_cells, &doc_ctx)?;
@@ -452,11 +452,7 @@ fn parse_info_element(
     let title = clamp_title(&raw_title, id.as_str(), warnings);
 
     let color_tag = extract_pzfx_table_color_tag(info_el);
-    let num_scope = NumericParseScope {
-        table_ev: collect_info_decimal_evidence(info_el),
-        doc_ev: doc_ctx.doc_evidence,
-        explicit_decimal_comma: detect_decimal_separator_attr(info_el).or(doc_ctx.root_decimal_comma),
-    };
+    let num_scope = doc_ctx.numeric_scope(info_el, collect_info_decimal_evidence(info_el));
     let mut constants: Vec<(String, ConstantValue, Option<String>)> = Vec::new();
     let raw_name = |c_el: &XmlElement| {
         c_el.first_child("Name")
@@ -516,12 +512,12 @@ fn parse_info_element(
         } else if !has_redundant_leading_zero(val_trimmed)
             && let Some(num) = parse_pzfx_scalar_f64(val_trimmed, num_scope, LoneCommaReading::Thousands)
         {
-            if num.separator_guessed {
+            if let Some(SeparatorGuess { pattern, reading }) = num.guess {
                 warnings.push(ImportWarning::new(
                     ImportWarningKind::CoercedValue,
                     id.as_str(),
                     format!(
-                        "read ambiguous `ddd,ddd` constant `{name}` = `{val_trimmed}` on info sheet `{id}` as the thousands-grouped number {}",
+                        "read ambiguous `{pattern}` constant `{name}` = `{val_trimmed}` on info sheet `{id}` as the {reading} number {}",
                         num.value
                     ),
                 ));
@@ -666,8 +662,7 @@ fn parse_table_element(
     let title = clamp_title(&raw_title, id.as_str(), warnings);
 
     let kind = resolve_table_kind(table_el.attr("TableType"), table_el.attr("ExtTableType"), is_huge, id.as_str(), warnings);
-    let explicit_decimal_comma = detect_decimal_separator_attr(table_el).or(doc_ctx.root_decimal_comma);
-    let num_ctx = NumericParseScope { table_ev: table_ev_plan.table_ev, doc_ev: doc_ctx.doc_evidence, explicit_decimal_comma };
+    let num_ctx = doc_ctx.numeric_scope(table_el, table_ev_plan.table_ev);
     let reps = parse_replicates_attr(table_el.attr("Replicates"));
     if let Some(raw_rep) = reps.malformed {
         warnings.push(ImportWarning::new(
@@ -709,7 +704,7 @@ fn parse_table_element(
 
     let y_resolution = resolve_subcolumn_mode(kind, y_format, reps, &parsed_y, id.as_str(), warnings)?;
     let subcolumn_mode = widen_y_subcolumn_mode(kind, y_resolution.mode, &parsed_y)?;
-    if matches!(subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits)
+    if matches!(subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr)
         && kind != TableKind::Nested
         // Older CurveBook releases flattened per-column titles, so those cannot be matched up yet.
         && let Some(spec) = subcol_titles_spec.as_ref().filter(|spec| !(doc_ctx.legacy_curvebook_layout && spec.is_per_column()))
@@ -752,7 +747,14 @@ fn parse_table_element(
     emit_table_numeric_cell_warnings(
         warnings,
         (id.as_str(), &title),
-        &TableNumericStatsView { kind, x_mode: &parsed_x.mode, subcolumn_mode, x_sub_stats: &parsed_x.sub_stats, parsed_y: &parsed_y },
+        &TableNumericStatsView {
+            kind,
+            x_mode: &parsed_x.mode,
+            x_title: &parsed_x.title,
+            subcolumn_mode,
+            x_sub_stats: &parsed_x.sub_stats,
+            parsed_y: &parsed_y,
+        },
     );
 
     let remaining_cells = MAX_IMPORT_CELLS.saturating_sub(used_cells);

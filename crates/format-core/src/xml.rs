@@ -8,8 +8,8 @@
 //! - Optional stop-after-root parsing that reports unparsed `trailing_bytes` without decoding the
 //!   tail.
 //! - Configurable opaque-element body skipping with exact skipped byte counts while still charging
-//!   against raw input limits (enabling caller-configured caps up to 128 MiB when opaque skipping
-//!   is active).
+//!   against raw input limits (enabling caller-configured caps up to [`MAX_XML_OPAQUE_BYTES`] when
+//!   opaque skipping is active).
 //! - Whitespace-only text nodes preserved in mixed content without counting against `max_nodes`
 //!   (while raw bytes still count against `max_bytes`).
 //! - Predefined XML 1.0 entities, full W3C HTML 4.01 named character entities, scientific aliases,
@@ -86,7 +86,8 @@ impl Default for XmlLimits {
 pub struct XmlParseOptions {
     pub limits: XmlLimits,
     /// Maximum estimated structural DOM heap allocation in bytes (must be in
-    /// `1..=MAX_XML_DOM_BYTES`; defaults to [`MAX_XML_DOM_BYTES`]).
+    /// `1..=MAX_XML_DOM_BYTES`, or `1..=MAX_XML_OPAQUE_DOM_BYTES` when at least one opaque element
+    /// name is configured; defaults to [`MAX_XML_DOM_BYTES`]).
     pub max_dom_bytes: usize,
     /// When `true`, stop parsing immediately after the root element closes and report any
     /// remaining non-whitespace bytes in [`ParsedXml::trailing_bytes`] without decoding them.
@@ -137,9 +138,9 @@ impl XmlParseOptions {
         self
     }
 
-    /// Validate that the configured byte cap respects the 64 MiB default ceiling (or up to
-    /// 128 MiB when at least one opaque element name is configured) and that `max_dom_bytes`
-    /// is within `1..=MAX_XML_DOM_BYTES`.
+    /// Validate that the configured byte cap is at most [`MAX_XML_BYTES`] and that `max_dom_bytes` is
+    /// within `1..=MAX_XML_DOM_BYTES`. When at least one opaque element name is configured, the
+    /// ceilings are [`MAX_XML_OPAQUE_BYTES`] and [`MAX_XML_OPAQUE_DOM_BYTES`].
     pub fn validate(&self) -> Result<(), FormatError> {
         let has_opaque = self.opaque_elements.iter().any(|name| !name.is_empty());
         let ceiling = if has_opaque { MAX_XML_OPAQUE_BYTES } else { MAX_XML_BYTES };

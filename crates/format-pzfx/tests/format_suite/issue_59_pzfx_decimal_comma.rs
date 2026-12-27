@@ -8,7 +8,7 @@ use super::common;
 
 use common::{PzfxTableBuilder as Tbl, PzfxXmlBuilder, pzfx_tables};
 use curvebook_doc::{Cell, CellValue, ConstantValue, SubcolumnMode, TableArchetype};
-use curvebook_format_core::{CsvOptions, ImportWarningKind, export_datasheet_to_csv};
+use curvebook_format_core::{CsvOptions, ImportReport, ImportWarningKind, export_datasheet_to_csv};
 use curvebook_format_pzfx::import_pzfx_str;
 
 #[test]
@@ -182,4 +182,163 @@ fn issue_59_pzfx_warns_when_numeric_looking_cells_kept_as_text() {
         "expected warning naming sheet and 4 text cells, got {:?}",
         report.warnings
     );
+}
+
+fn first_y_values(report: &ImportReport, table: usize, col: usize) -> Vec<CellValue> {
+    let TableArchetype::Column(t) = &report.document.data_sheets[table].archetype else { panic!("expected Column") };
+    t.data_sets[col].cells.iter().map(|row| row[0].value.clone()).collect()
+}
+
+fn numbers(values: &[f64]) -> Vec<CellValue> {
+    values.iter().copied().map(CellValue::Number).collect()
+}
+
+fn dot_group_messages(report: &ImportReport) -> Vec<&str> {
+    report.warnings.iter().map(|w| w.message.as_str()).filter(|m| m.contains("ddd.ddd")).collect()
+}
+
+#[test]
+fn lone_dot_groups_follow_the_decimal_comma_of_their_column_or_table() {
+    let xml = PzfxXmlBuilder::new()
+        .table(
+            Tbl::new("mixed", "OneWay")
+                .y_single(Some("Same column"), &["12,5", "1.234", "1.234.567", "1.234,56"])
+                .y_single(Some("Same table"), &["2.500", "-10.000", "0.125", "7"])
+                .y_single(Some("No other sign"), &["2.500", "-10.000", "", "7"]),
+        )
+        .build();
+    let report = import_pzfx_str(&xml).unwrap();
+    assert_eq!(first_y_values(&report, 0, 0), numbers(&[12.5, 1234.0, 1_234_567.0, 1234.56]));
+    // `0.125` cannot be a thousands group, so this column uses decimal points.
+    assert_eq!(first_y_values(&report, 0, 1), numbers(&[2.5, -10.0, 0.125, 7.0]));
+    // The table holds both kinds of number, so the column stays as written and is reported.
+    assert_eq!(first_y_values(&report, 0, 2), vec![CellValue::Number(2.5), CellValue::Number(-10.0), CellValue::Empty, CellValue::Number(7.0)]);
+    let messages = dot_group_messages(&report);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("read 1 ") && m.contains("in column `Same column` as thousands")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("read 2 ") && m.contains("in column `No other sign` as numbers with decimal points")), "{messages:?}");
+
+    let table_only = PzfxXmlBuilder::new()
+        .table(Tbl::new("t", "OneWay").y_single(Some("Comma"), &["12,5", "0,75"]).y_single(Some("Groups"), &["2.500", "10.000"]))
+        .table(Tbl::new("other", "OneWay").y_single(Some("Elsewhere"), &["2.500", "10.000"]))
+        .build();
+    let report = import_pzfx_str(&table_only).unwrap();
+    assert_eq!(first_y_values(&report, 0, 1), numbers(&[2500.0, 10_000.0]));
+    // Another table's numbers are weaker evidence: nothing is changed, but it is reported.
+    assert_eq!(first_y_values(&report, 1, 0), numbers(&[2.5, 10.0]));
+    assert_eq!(dot_group_messages(&report).len(), 2, "{:?}", report.warnings);
+}
+
+#[test]
+fn declared_decimal_separator_settles_lone_dot_groups() {
+    let table = |sep: &str| {
+        PzfxXmlBuilder::new().table(Tbl::new("t", "OneWay").attr("DecimalSeparator", sep).y_single(Some("Y"), &["1.234", "2.500", "-10.000"])).build()
+    };
+    let comma = import_pzfx_str(&table("comma")).unwrap();
+    assert_eq!(first_y_values(&comma, 0, 0), numbers(&[1234.0, 2500.0, -10_000.0]));
+    let dot = import_pzfx_str(&table("dot")).unwrap();
+    assert_eq!(first_y_values(&dot, 0, 0), numbers(&[1.234, 2.5, -10.0]));
+    assert!(dot.warnings.is_empty() && comma.warnings.is_empty(), "{:?} {:?}", dot.warnings, comma.warnings);
+
+    // A column of unmistakable decimal points contradicts the declaration.
+    let contradicting =
+        PzfxXmlBuilder::new().table(Tbl::new("t", "OneWay").attr("DecimalSeparator", "comma").y_single(Some("Y"), &["12.5", "1.234"])).build();
+    let report = import_pzfx_str(&contradicting).unwrap();
+    assert_eq!(first_y_values(&report, 0, 0), numbers(&[12.5, 1.234]));
+    assert_eq!(dot_group_messages(&report).len(), 1, "{:?}", report.warnings);
+
+    // Decimal points in another column only make the declared reading doubtful.
+    let doubtful = PzfxXmlBuilder::new()
+        .table(
+            Tbl::new("t", "OneWay")
+                .attr("DecimalSeparator", "comma")
+                .y_single(Some("Points"), &["12.5", "3"])
+                .y_single(Some("Groups"), &["1.234", "2.500"]),
+        )
+        .build();
+    let report = import_pzfx_str(&doubtful).unwrap();
+    assert_eq!(first_y_values(&report, 0, 1), numbers(&[1234.0, 2500.0]));
+    let messages = dot_group_messages(&report);
+    assert!(messages.len() == 1 && messages[0].contains("read 2 `ddd.ddd` cell(s) in column `Groups` as thousands"), "{messages:?}");
+}
+
+#[test]
+fn lone_dot_and_lone_comma_tokens_of_one_column_are_read_with_the_same_separator() {
+    let xml = PzfxXmlBuilder::new()
+        .table(Tbl::new("t", "OneWay").y_single(Some("Comma"), &["12,5", "0,75"]).y_single(Some("Both"), &["2.500", "1,234"]))
+        .build();
+    let report = import_pzfx_str(&xml).unwrap();
+    assert_eq!(first_y_values(&report, 0, 1), numbers(&[2500.0, 1.234]));
+}
+
+#[test]
+fn doubtful_dot_groups_name_every_column_up_to_a_limit() {
+    let mut table = Tbl::new("t", "OneWay").y_single(Some("Comma"), &["12,5"]);
+    for title in ["A", "B", "C", "D", "E", "F", "G"] {
+        table = table.y_single(Some(title), &["2.500"]);
+    }
+    let report = import_pzfx_str(&PzfxXmlBuilder::new().table(table).build()).unwrap();
+    let messages = dot_group_messages(&report);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains("read 7 `ddd.ddd` cell(s) in columns `A`, `B`, `C`, `D`, `E` and 2 more as thousands"), "{messages:?}");
+}
+
+#[test]
+fn lone_dot_series_attributes_stay_decimals_but_are_reported_in_decimal_comma_tables() {
+    let import = |values: &[&str]| {
+        let xml = PzfxXmlBuilder::new()
+            .table(Tbl::new("t", "XY").x_format("series").attr("StartAt", "1.500").attr("Interval", "2").y_single(Some("Y"), values))
+            .build();
+        let report = import_pzfx_str(&xml).unwrap();
+        let TableArchetype::Xy(xy) = &report.document.data_sheets[0].archetype else { panic!("expected XY") };
+        let curvebook_doc::XColumnMode::GeneratedSequence { start, .. } = xy.x_mode else { panic!("expected a sequence") };
+        assert_eq!(start, 1.5);
+        dot_group_messages(&report).len()
+    };
+    assert_eq!(import(&["12,5", "0,75"]), 1);
+    assert_eq!(import(&["12.5", "0.75"]), 0);
+}
+
+#[test]
+fn lone_dot_groups_in_decimal_point_files_stay_decimals_without_warnings() {
+    let xml = PzfxXmlBuilder::new()
+        .table(Tbl::new("a", "OneWay").y_single(Some("Y"), &["1.234", "2.500", "10.000"]).y_single(Some("Z"), &["12.5", "1.234", "3"]))
+        .table(Tbl::new("b", "OneWay").y_single(Some("Y"), &["1,234.5", "1.234", "1,234"]))
+        .build();
+    let report = import_pzfx_str(&xml).unwrap();
+    assert_eq!(first_y_values(&report, 0, 0), numbers(&[1.234, 2.5, 10.0]));
+    assert_eq!(first_y_values(&report, 0, 1), numbers(&[12.5, 1.234, 3.0]));
+    assert_eq!(first_y_values(&report, 1, 0), numbers(&[1234.5, 1.234, 1234.0]));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn lone_dot_groups_in_constants_and_elapsed_x_follow_the_decimal_comma() {
+    let xml = PzfxXmlBuilder::new()
+        .raw_child(
+            r#"<Info ID="i1"><Title>Info</Title><Constant><Name>Dose</Name><Value>12,5</Value></Constant><Constant><Name>Count</Name><Value>10.000</Value></Constant></Info>"#,
+        )
+        .table(Tbl::new("t", "XY").x_format("time").x_single(Some("Days"), &["1,5", "1.234"]).y_single(Some("Y"), &["1", "2"]))
+        .build();
+    let report = import_pzfx_str(&xml).unwrap();
+    let constants = &report.document.info_sheets[0].constants;
+    assert_eq!(constants[1].value, curvebook_doc::ConstantValue::Number(10_000.0));
+    let TableArchetype::Xy(xy) = &report.document.data_sheets[0].archetype else { panic!("expected XY") };
+    assert_eq!(xy.x_cells[1][0].value, CellValue::Number(1234.0));
+    let messages = dot_group_messages(&report);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("in column `Days` as thousands")), "{messages:?}");
+}
+
+#[test]
+fn numbers_exported_by_curvebook_are_not_regrouped_because_of_comma_text() {
+    let mut doc = curvebook_doc::ProjectDocument::new("Own export").unwrap();
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+    col.data_sets[0].cells[0][0] = curvebook_doc::Cell::number(1.234);
+    col.data_sets[0].cells[1][0] = curvebook_doc::Cell::text("12,5");
+    doc.add_data_sheet(curvebook_doc::DataSheet::new("d", "D", TableArchetype::Column(col)).unwrap()).unwrap();
+    let bytes = curvebook_format_pzfx::export_pzfx_bytes(&doc).unwrap().bytes;
+    let report = curvebook_format_pzfx::import_pzfx_bytes(&bytes).unwrap();
+    assert_eq!(first_y_values(&report, 0, 0)[0], CellValue::Number(1.234));
+    assert!(dot_group_messages(&report).is_empty(), "{:?}", report.warnings);
 }

@@ -87,6 +87,38 @@ pub(super) fn convert_xy_x_row(mode: SubcolumnMode, row: &[Cell]) -> ExportedXyX
     }
 }
 
+/// X values that [`convert_xy_x_row`] could not carry into the exported mean and SD.
+#[derive(Debug, Default)]
+pub(super) struct XConversionLosses {
+    unconverted_errors: usize,
+    text_replicates: usize,
+}
+
+impl XConversionLosses {
+    pub(super) fn record(&mut self, mode: SubcolumnMode, row: &[Cell], exported: &ExportedXyXRow) {
+        let ExportedXyXRow::MeanSd(mean, sd) = exported else { return };
+        if matches!(mode, SubcolumnMode::RawReplicates(_)) {
+            let texts = row.iter().filter(|c| matches!(c.value, CellValue::Text(_))).count();
+            let kept = usize::from(matches!(mean.value, CellValue::Text(_)));
+            self.text_replicates = self.text_replicates.saturating_add(texts.saturating_sub(kept));
+        } else if sd.is_empty() && row.get(1).is_some_and(|c| !c.is_empty()) {
+            self.unconverted_errors = self.unconverted_errors.saturating_add(1);
+        }
+    }
+
+    pub(super) fn messages(&self, sheet_id: &str) -> impl Iterator<Item = String> {
+        let errors = (self.unconverted_errors > 0).then(|| {
+            format!(
+                "{} X error value(s) on `{sheet_id}` could not be converted to an SD because the mean, error or N is missing or not a number; they were left empty",
+                self.unconverted_errors
+            )
+        });
+        let replicates = (self.text_replicates > 0)
+            .then(|| format!("{} X replicate(s) with text on `{sheet_id}` were left out of the exported mean and SD", self.text_replicates));
+        errors.into_iter().chain(replicates)
+    }
+}
+
 /// Compute `SD = (|Mean| / 100) * CV` so `Mean = 1e308, CV = 100` does not overflow (`CB-517`).
 pub(super) fn compute_cv_sd(mean: f64, cv: f64) -> f64 {
     (mean.abs() / 100.0) * cv

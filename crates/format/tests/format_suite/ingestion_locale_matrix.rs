@@ -304,32 +304,9 @@ fn format_pzfx_export_reimport_and_decimal_comma_locale_equivalence() {
     let rep_de = import_pzfx_str(&de_xml).expect("import de pzfx");
     assert_matches_canonical(&rep_us.document.data_sheets[0], "PZFX direct en-US");
 
-    // In `de-DE` `.pzfx` columns without a `Decimals` attribute, a single dot-grouped integer
-    // (`"10.000"` at row 1, col 1) is currently parsed as `10.0` despite `"1.234,56"` and `"-2.500,25"`
-    // in the same column. Guard that known divergence with an exact xfail (`CB-1956`) and verify
-    // every other cell, header, exclusion flag, blank row, and paired subject ID matches.
-    let de_sheet = &rep_de.document.data_sheets[0];
-    let TableArchetype::Column(de_col) = &de_sheet.archetype else { panic!("expected Column") };
-    let de_cell_1_1 = de_col.data_sets[1].cell(1, 0).cloned().unwrap_or_else(Cell::empty);
-    assert_eq!(
-        de_cell_1_1,
-        Cell::number(10.0),
-        "STRICT XFAIL [CB-1956] (PZFX direct de-DE `10.000` thousands parsing): expected current value `10.0`; \
-         if this now parses as `10_000.0`, promote to full `assert_matches_canonical`"
-    );
-
-    let de_headers: Vec<&str> = de_col.data_sets.iter().map(|d| d.title.as_str()).collect();
-    assert_eq!(de_headers, HOSTILE_HEADERS, "PZFX direct de-DE headers");
-    let mut de_subjects = de_col.row_titles.clone();
-    de_subjects.resize(de_col.row_count(), String::new());
-    assert_eq!(de_subjects, HOSTILE_SUBJECTS.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), "PZFX direct de-DE paired subject IDs");
-    for (r, exp_row) in canonical_cells().iter().enumerate() {
-        for (c, exp_cell) in exp_row.iter().enumerate() {
-            if (r, c) == (1, 1) {
-                continue;
-            }
-            let actual = de_col.data_sets[c].cell(r, 0).cloned().unwrap_or_else(Cell::empty);
-            assert!(cells_equal(&actual, exp_cell), "PZFX direct de-DE cell ({r}, {c}) mismatch: actual={actual:?}, expected={exp_cell:?}");
-        }
-    }
+    // `10.000` stands beside `1.234,56` and `-2.500,25`, so it is ten thousand; the reading is reported.
+    assert_matches_canonical(&rep_de.document.data_sheets[0], "PZFX direct de-DE");
+    let thousands: Vec<&str> = rep_de.warnings.iter().map(|w| w.message.as_str()).filter(|m| m.contains("as thousands")).collect();
+    assert_eq!(thousands.len(), 1, "{:?}", rep_de.warnings);
+    assert!(thousands[0].contains("read 1 `ddd.ddd` cell(s)"), "{thousands:?}");
 }

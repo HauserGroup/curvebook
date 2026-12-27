@@ -4,7 +4,10 @@ use curvebook_format_core::xml::XmlElement;
 
 use crate::richtext::{pzfx_element_to_markup, pzfx_element_to_plain_text};
 
-use super::cell_parse::{LoneCommaReading, NumericParseScope, ParsedScalar, parse_pzfx_scalar_f64};
+use super::cell_parse::{
+    LoneCommaReading, NumericParseScope, ParsedScalar, PzfxTokenClass, SeparatorGuess, classify_pzfx_numeric_token, extract_raw_subcolumn_strings,
+    parse_pzfx_scalar_f64,
+};
 use super::sheet_id::clamp_title;
 use super::{ParsedXColumn, ParsedYColumn};
 
@@ -236,6 +239,9 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
                 ),
             ));
         }
+        if !x_fmt.to_ascii_lowercase().contains("time") {
+            warn_dotted_date_numbers(table_el, x_fmt, table_id, warnings);
+        }
         return Ok(XModeResolution {
             mode: XColumnMode::DateOrElapsedTime { unit_label },
             is_plus_minus: false,
@@ -292,6 +298,30 @@ pub(super) fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWa
         is_no_n: false,
         is_start_end_date: false,
     })
+}
+
+/// Unless elapsed numbers stand beside their display dates, nothing tells `9.10` the date from 9.1 the number.
+fn warn_dotted_date_numbers(table_el: &XmlElement, x_fmt: &str, table_id: &str, warnings: &mut Vec<ImportWarning>) {
+    let filled_column = |name: &str| {
+        let first = extract_raw_subcolumn_strings(table_el.first_child(name)?).into_iter().next()?;
+        first.iter().any(|raw| !raw.trim().is_empty()).then_some(first)
+    };
+    let x_values = match (filled_column("XColumn"), filled_column("XAdvancedColumn")) {
+        (Some(_), Some(_)) | (None, None) => return,
+        (Some(only), None) | (None, Some(only)) => only,
+    };
+    let mut dotted = x_values.iter().map(|raw| raw.trim()).filter(|raw| {
+        raw.contains('.') && matches!(classify_pzfx_numeric_token(raw), PzfxTokenClass::DotNumber(_) | PzfxTokenClass::AmbiguousThreeDigitDot { .. })
+    });
+    let Some(example) = dotted.next() else { return };
+    let count = 1 + dotted.count();
+    warnings.push(ImportWarning::new(
+        ImportWarningKind::CoercedValue,
+        table_id,
+        format!(
+            "table `{table_id}` XFormat=\"{x_fmt}\" read {count} X value(s) such as `{example}` as numbers; if they are day.month dates, enter them again as text"
+        ),
+    ));
 }
 
 fn resolve_err_x_mode(
@@ -525,14 +555,12 @@ fn parse_sequence_param(
         return default;
     };
     match parse_pzfx_scalar_f64(text, scope, LoneCommaReading::Decimal) {
-        Some(ParsedScalar { value, separator_guessed }) => {
-            if separator_guessed {
+        Some(ParsedScalar { value, guess }) => {
+            if let Some(SeparatorGuess { pattern, reading }) = guess {
                 warnings.push(ImportWarning::new(
                     ImportWarningKind::CoercedValue,
                     table_id,
-                    format!(
-                        "read ambiguous `ddd,ddd` sequence attribute {label}=\"{text}\" in table `{table_id}` as the decimal-comma number {value}"
-                    ),
+                    format!("read ambiguous `{pattern}` sequence attribute {label}=\"{text}\" in table `{table_id}` as the {reading} number {value}"),
                 ));
             }
             value
@@ -595,6 +623,37 @@ fn classify_limit_sign_hint(title: Option<&str>) -> Option<bool> {
     }
 }
 
+/// Which side the titles of the two error subcolumns give, as `(second subcolumn, third subcolumn)`.
+///
+/// When only one title names a side, the other subcolumn holds the opposite one. That inference ignores
+/// hyphens inside names such as `Anti-X`.
+fn error_title_sides(titles: &[Option<String>], subcolumn_count: usize) -> (Option<bool>, Option<bool>) {
+    let title = |idx: usize| titles.get(idx).and_then(Option::as_deref);
+    let sides = (classify_limit_sign_hint(title(1)), classify_limit_sign_hint(title(2)));
+    if subcolumn_count < 3 {
+        return (sides.0, None);
+    }
+    let clear = |idx: usize| {
+        let text = title(idx)?;
+        let mut prev_alnum = false;
+        let without_inner_hyphens: String = text
+            .chars()
+            .filter(|&c| {
+                let keep = !(c == '-' && prev_alnum);
+                prev_alnum = c.is_alphanumeric();
+                keep
+            })
+            .collect();
+        classify_limit_sign_hint(Some(&without_inner_hyphens))
+    };
+    match sides {
+        (Some(_), Some(_)) => sides,
+        (Some(_), None) => clear(1).map_or(sides, |upper| (Some(upper), Some(!upper))),
+        (None, Some(_)) => clear(2).map_or(sides, |upper| (Some(!upper), Some(upper))),
+        (None, None) => sides,
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ErrorSubcolumnMeta {
     pub(super) mode: SubcolumnMode,
@@ -638,9 +697,8 @@ pub(super) fn normalize_error_subcolumns(
     if !meta.mode.is_pre_summarized() {
         return false;
     }
-    let s1 = sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref()));
-    let s2 = sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref()));
     let non_empty_count = subcolumns.len();
+    let (s1, s2) = error_title_sides(sub_titles, non_empty_count);
     // `.pzfx` `upper-lower-limits` natively stores `[Center, Upper, Lower]`, unless the titles say otherwise.
     let limits_upper_first = meta.mode == SubcolumnMode::UpperLowerLimits
         && !meta.limits_lower_first
@@ -655,23 +713,28 @@ pub(super) fn normalize_error_subcolumns(
         }
         return limits_upper_first;
     }
+    let lower_upper_names = match meta.mode {
+        SubcolumnMode::MeanLowHigh => Some(("lower error", "upper error")),
+        SubcolumnMode::UpperLowerLimits => Some(("lower limit", "upper limit")),
+        SubcolumnMode::MedianIqr => Some(("lower quartile", "upper quartile")),
+        _ => None,
+    };
+    let titled_upper_first = matches!(meta.mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::MedianIqr) && s1 == Some(true);
     if non_empty_count == 2 && meta.mode.subcolumn_count() == 3 {
+        let only_upper = limits_upper_first || titled_upper_first;
         if !meta.is_no_n {
-            let msg = format!(
-                "table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; {} left empty",
-                meta.mode,
-                if limits_upper_first { "lower limit" } else { "third subcolumn (N/limit)" }
-            );
+            let missing = lower_upper_names.map_or("third subcolumn (N)", |(lower, upper)| if only_upper { lower } else { upper });
+            let msg = format!("table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; {missing} left empty", meta.mode);
             warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, table_id, msg));
         }
-        if !limits_upper_first {
+        if !only_upper {
             return false;
         }
         let rows = subcolumns.get(1).map_or(0, Vec::len);
         subcolumns.push(vec![Cell::empty(); rows]);
         sub_titles.resize(sub_titles.len().max(3), None);
     }
-    let reorder_low_high = meta.mode == SubcolumnMode::MeanLowHigh && s1 == Some(true) && s2 == Some(false);
+    let reorder_low_high = titled_upper_first && (s2 == Some(false) || non_empty_count == 2);
     if !limits_upper_first && !reorder_low_high || subcolumns.len() < 3 {
         return limits_upper_first;
     }
@@ -679,7 +742,7 @@ pub(super) fn normalize_error_subcolumns(
     if sub_titles.len() >= 3 {
         sub_titles.swap(1, 2);
     }
-    if reorder_low_high {
+    if reorder_low_high && non_empty_count > 2 {
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             table_id,
