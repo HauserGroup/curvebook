@@ -6,11 +6,11 @@ This file records which passage of each source the Statistical Philosophy rests 
 
 ## Maintaining these files
 
-- **Two-file split:** [`statistical-philosophy.md`](statistical-philosophy.md) holds vision, foundations, positions and requirements, deviations (`SPD*`), references, and the practices lookup appendix (`SPA*`). This file holds maintenance rules, versions read, page-level claim locators (`stated`, `figure`, or `ours`), the decision log (decisions 1–17), CurveBook's own thresholds, and unplaced ideas reported during triage.
+- **Two-file split:** [`statistical-philosophy.md`](statistical-philosophy.md) holds vision, foundations, positions and requirements, deviations (`SPD*`), references, and the practices lookup appendix (`SPA*`). This file holds maintenance rules, versions read, page-level claim locators (`stated`, `figure`, or `ours`), the decision log (decisions 1–18), CurveBook's own thresholds, and unplaced ideas reported during triage.
 - **Strength:** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174, as in [`design-language.md`](design-language.md#how-to-read-this-spec).
 - **Sources first:** Record the passage here before writing the rule or decision it supports. Cite only sources listed as read; page/chapter locators and worked figures live here rather than cluttering the main file (keep main-text citations to at most ~3 key sources per rule).
 - **Triage each paper:** Start with a 2–3 sentence summary, then pick the lightest verdict: (0) adds nothing new (record only in `Versions read`); (1) strengthens an existing rule, decision, or `SPA` entry; (2) adds a rule or `SPA` entry; (3) belongs elsewhere (`figure-design.md`, `interface-design.md`, `ROADMAP.md`, or `docs/reference/`); or (4) adds a foundation. Note whether the paper sharpens, challenges, or extends a position, and wait for maintainer approval before editing.
-- **One idea per position; never reuse IDs:** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them; future open questions/decisions continue from 18.
+- **One idea per position; never reuse IDs:** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them; future open questions/decisions continue from 19.
 
 **How to read the claim tables.**
 - **Locator** is the page in the version read (journal pagination where there is one), plus the source's own section, figure, or table.
@@ -381,6 +381,7 @@ Monte Carlo study of all-pairs multiple comparisons under unequal *n* and hetero
 | §2.1, vision ("records choices neutrally") | §4.1, p. 11 | The problem implies no cheating, manipulation, or incompetence. | stated |
 | §2.1 | §2.1, p. 4; §4.4, p. 15 | Refining hypotheses in light of the data is reasonable, even good practice. | stated |
 | §2.1, SP8.6, SPA14 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
+| SP8.6, decision 18 | — | The paper concerns analysis. Allowing a figure to show a labelled subset of a fully reported family is CurveBook's own choice. | ours |
 | §2.1, decision 10 | §4.3, pp. 13–14; §4.4, p. 15 | Pre-registration; following exploration with a pre-registered replication; separating exploratory from confirmatory analysis. | stated |
 | §2.1, SP3.2, SP5.1, SPA12, SPA13, decisions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
 
@@ -959,9 +960,9 @@ Monte Carlo simulation (50,000–200,000 trials) comparing unconditional Student
 | SP4.2, SP3.4, decision 11 | p. 173; pp. 175–176, Table 1, Fig. 1; p. 179 | Unconditional Welch's *t* keeps Type I error near nominal α across unequal variances and unequal group sizes, whereas gating Student/Welch on a preliminary Levene test fails to protect α—worst when variance disparities are slight and sample sizes smaller—and spoils Welch's validity when run only after Levene rejects (Table 2, p. 178). | stated; figure |
 | SP4.2, decision 11 | p. 175, Table 1 | Even under normality and equal variances, Welch's approximate df shows mild small-sample inflation at extreme imbalance (`n = 5, 25`: 0.057–0.058 at α = 0.05; 0.016 at α = 0.01). | figure |
 
-## Decision log (decisions 1–17)
+## Decision log (decisions 1–18)
 
-Index of resolved design questions raised while drafting [`statistical-philosophy.md`](statistical-philosophy.md). The controlling wording always lives in the cited `SP*` rule; future questions continue from 18.
+Index of resolved design questions raised while drafting [`statistical-philosophy.md`](statistical-philosophy.md). The controlling wording always lives in the cited `SP*` rule; future questions continue from 19.
 
 | # | Question | Decision summary | Controlling rule |
 |---|---|---|---|
@@ -982,6 +983,7 @@ Index of resolved design questions raised while drafting [`statistical-philosoph
 | 15 | How far reproducibility reaches | Reopening a saved project keeps its stored results and executed method across versions; rerunning an unchanged analysis gives identical output on the same platform within a release and agrees within documented numerical tolerances across supported platforms. CurveBook records resampling seeds and notes algorithm changes across releases | `SP8.1`, `SP4.3` |
 | 16 | Headless defaults when parameters are omitted | CLI, MCP, and batch calls that omit `method`, `multiplicity`, or error-bar parameters follow the new defaults (one source of truth with the GUI), accompanied by release notes, regenerated `commands.md`, and explicit echoing of resolved settings | `SP4.3`, `SP8.1` |
 | 17 | Meaning of `Pass` on assumption checklists | Retire `ChecklistStatus::Pass` in favour of `Info` on all newly calculated results (retain `Pass` only for deserializing reopened legacy projects) | `SP7.3`, `SP8.3` |
+| 18 | May a figure leave out non-significant comparisons? | Yes, if the author chooses to and the figure states the count and the selection rule. Results always show the whole family. CurveBook generates the line on the figure, and authors may move it to the caption. A figure of many groups can become unreadable with every bracket drawn, and an unexplained missing bracket could mean not significant, not tested or left out. The count is of the tested family, so a planned set shown in full needs no note. Compact letters cover every pair, and a plot that draws every point but labels a few omits nothing. | `SP8.6`, `SPD19` |
 
 ## CurveBook's own choices
 
