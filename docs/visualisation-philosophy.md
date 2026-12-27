@@ -80,21 +80,99 @@ Finally, design choices and their verification live on four nested levels ([Munz
 
 ---
 
-## 3. Principles *(to be built from triaged sources)*
+## 3. Principles *(draft)*
 
-Principles use stable `VP*` IDs (`VP1`, `VP2`, …; sub-requirements `VP1.1`, `VP1.2`, …). IDs are never reused; a retired principle or requirement keeps its number and is marked retired.
+Principles use stable `VP*` IDs (`VP1`, `VP2`, …; sub-requirements `VP1.1`, `VP1.2`, …). IDs are never reused; a retired principle or requirement keeps its number and is marked retired. **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174. All principles below are an initial working draft grounded in the 14 sources triaged in [`visualisation-philosophy-sources.md`](visualisation-philosophy-sources.md); explicit *Open tensions* mark choices not yet settled.
 
-*Working topic map (non-binding placeholders until sources are triaged):*
+---
 
-- **Perceptual accuracy & visual encodings** *(position on a common scale, length, angle, area, slope, aspect ratio / banking, direct plotting of differences)*
-- **Showing the data & study structure** *(raw points at small n, paired/connected observations, nested/SuperPlot structure, distributions vs. dynamite bars)*
-- **Encoding uncertainty & inference** *(error bars, confidence/prediction intervals, distributional uncertainty, avoiding overlap fallacies, alignment with `SP1`)*
-- **Scales, axes & transformations** *(zero baselines for length encodings vs. position encodings, log scales, broken axes, dual axes, axis curtailment)*
-- **Colour, contrast & print craft on figure paper** *(CVD-safe palettes, perceptually uniform sequential/diverging colormaps, greyscale/print resilience, figure–ground ink hierarchy)*
-- **Annotation, direct labelling & multi-panel composition** *(legends vs. direct labels, significance/effect annotations, small multiples, shared scales across panels)*
-- **Accessible & non-visual figure equivalents** *(screen-reader structure, sonification/text summaries, high-contrast/print modes)*
+### VP1 Show the data and study structure *(draft)*
 
-*(No `VP*` rules are adopted yet. Add principles here only after triaging sources in [`visualisation-philosophy-sources.md`](visualisation-philosophy-sources.md) with maintainer approval.)*
+**Position.** Graphs show the underlying observations and experimental structure first; summaries and fitted models sit alongside or over the data, never in place of them.
+
+- **VP1.1 Default to disaggregated observations.** For continuous group data—especially small-*n* lab studies—CurveBook SHOULD default to showing every observation (jittered univariate scatterplots, strip, or sina plots) rather than bare mean-aggregated bar graphs, which conceal distribution shape, outliers, bimodality, and unequal *n* ([Weissgerber et al., 2015](visualisation-philosophy-sources.md#weissgerber-milic-winham--garovic-2015); [Hullman & Gelman, 2021](visualisation-philosophy-sources.md#hullman--gelman-2021); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP1.2 Make study structure visible.** Paired or matched designs SHOULD display individual pairings (connected scatterplots paired with difference plots, or `y = x` scatterplots at larger *n*), serial measurements SHOULD show individual trajectories, and nested designs SHOULD distinguish technical replicates from independent experimental units ([Weissgerber et al., 2015](visualisation-philosophy-sources.md#weissgerber-milic-winham--garovic-2015); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019); [`statistical-philosophy.md`](statistical-philosophy.md) `SP2.3`–`SP2.4`).
+- **VP1.3 Pair data with models and match summaries to the analysis.** Fitted model plots SHOULD display the underlying data alongside the fit, and plotted summary marks SHOULD match the statistical analysis that produced them—for example showing medians and median paired differences (not differences of medians or means) when nonparametric analyses are run ([Gelman & Unwin, 2013](visualisation-philosophy-sources.md#gelman--unwin-2013); [Weissgerber et al., 2015](visualisation-philosophy-sources.md#weissgerber-milic-winham--garovic-2015)).
+- **VP1.4 Prefer prose or a table when a chart adds no comparison.** Small, non-comparative, heavily labelled sets of numbers SHOULD be presented in prose or a clean publication-grade table rather than forced into a chart ([Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+
+*Trade-off:* Bar charts remain available for true counts/amounts or when a journal expects them, but are not the default for continuous group data.
+
+---
+
+### VP2 Encode primary comparisons on accurate channels *(draft)*
+
+**Position.** Place the primary scientific comparison on the most accurate perceptual channel for the task—usually position along a common scale—and plot key differences directly rather than asking the reader's eye to subtract.
+
+- **VP2.1 Prefer position on a common scale over unaligned length, angle, or area.** Default to dot charts, grouped dot charts, or grouped bars over pie charts, stacked bar charts, and stacked area/line charts when comparing magnitudes. When 2D marks encode quantity (e.g., bubble plots), scale strictly by area—never by radius or diameter, and never power-adjusted for Stevens' exponent ([Cleveland & McGill, 1984](visualisation-philosophy-sources.md#cleveland--mcgill-1984); [Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP2.2 Plot differences directly instead of relying on vertical subtraction between steep curves.** Because human vision judges shortest perpendicular distance rather than vertical distance between curves, pair or replace steep-curve comparisons with explicit difference ("delta") plots ([Cleveland & McGill, 1984](visualisation-philosophy-sources.md#cleveland--mcgill-1984); [Cleveland, 1993](visualisation-philosophy-sources.md#cleveland-1993); [Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021)).
+- **VP2.3 Align visual grouping and category ordering with the intended comparison.** Use grouping cues (`connecting lines > proximity > hue > shape`) deliberately to steer which subsets readers compare, and order unordered categories by data value rather than alphabetically while preserving natural order for ordered factors ([Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021); [Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP2.4 Split overloaded views and avoid 3D distortion.** Do not use gratuitous 3D perspective or static 3D position scales. When a single panel encodes more than three variables or mixes different kinds of quantities, split it into aligned panels and use distinct graphical forms (e.g., lines for rates, bars for counts) when adjacent panels show different types of quantities ([Gelman & Unwin, 2013](visualisation-philosophy-sources.md#gelman--unwin-2013); [Wickham, 2010](visualisation-philosophy-sources.md#wickham-2010); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+
+*Trade-off:* Pie charts and 2-part stacked bars remain available for narrow part-of-a-whole displays (such as simple fractions in a single small dataset), never as general comparison defaults.
+
+---
+
+### VP3 Proportional ink, honest scales and orientation *(draft)*
+
+**Position.** Visual magnitudes must remain proportional to numerical magnitudes, scales must match the mathematical structure of the data, and aspect ratios must serve rate-of-change perception rather than arbitrary frame proportions.
+
+- **VP3.1 Enforce proportional ink on length and area encodings.** Bars and shaded areas under curves on a linear scale MUST start at `0` (a broken-axis symbol does not prevent length distortion). Bars on a logarithmic scale represent ratios and MUST start at `1`, whereas log-scale amounts spanning orders of magnitude SHOULD use dots rather than bars ([Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021); [Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP3.2 Match scales and grid geometry to physical units.** Ratios SHOULD be plotted on logarithmic scales labelled in original units rather than linear axes of log-transformed numbers (always state the base when transformed values are plotted). Cartesian axes sharing the same physical units MUST use 1:1 grid spacing ([Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019); [Wickham, 2010](visualisation-philosophy-sources.md#wickham-2010)).
+- **VP3.3 Keep transformation stage transparent.** The rendered figure MUST make clear whether a transformation was applied at the scale stage (before statistical summaries, preserving original-unit axis labels) or at the coordinate stage (after summaries, warping curves and geoms) ([Wickham, 2010](visualisation-philosophy-sources.md#wickham-2010)).
+- **VP3.4 Let data geometry and banking to 45° guide aspect ratio.** For rate-of-change curves and time series, CurveBook SHOULD offer **banking to 45°** (length-weighted mean absolute orientation), recognising that multi-frequency series may require more than one aspect ratio; otherwise let data structure dictate aspect ratio (e.g. 1:1 for identity/calibration plots), defaulting to a horizontal frame roughly 1.5:1 ([Cleveland, 1993](visualisation-philosophy-sources.md#cleveland-1993); [Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001)).
+
+*Open tension:* **Y-axis truncation on non-bar (position-encoded) plots.** Forcing zero on interval variables with no natural zero (e.g. temperature, pH) can hide practically important variation, whereas truncated axes can still exaggerate trivial differences ([Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021)); exact policy to be settled in the decision log.
+
+---
+
+### VP4 Honest uncertainty and graphical model checks *(draft)*
+
+**Position.** Uncertainty is a first-class visual quantity. Every interval must state what it encodes, sit alongside distributional or raw-data context rather than standing alone, and connect directly to graphical model checks.
+
+- **VP4.1 Always label what uncertainty marks encode.** Every error bar, band, or interval MUST state whether it represents SD, SEM, IQR, CI level, or prediction interval—never a bare "±" or unlabelled bar ([Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019); [`statistical-philosophy.md`](statistical-philosophy.md) `SP1.2`).
+- **VP4.2 Pair intervals with distributional or disaggregated views.** Avoid bare error bars or mean-aggregated bars alone, which trigger within-the-bar bias, deterministic construal error, and overestimation of effect sizes. Pair intervals with disaggregated observations, density/violin/gradient displays, graded intervals, or discrete frequency framings (quantile dotplots, countable-grid icon arrays with explicit denominators) where appropriate ([Padilla, Kay & Hullman, 2022](visualisation-philosophy-sources.md#padilla-kay--hullman-2022); [Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP4.3 Show direct difference intervals instead of overlap rules.** Never rely on visual error-bar overlap heuristics to judge whether groups differ; plot confidence intervals of differences directly ([Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019); [Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021); [`statistical-philosophy.md`](statistical-philosophy.md) `SP1.4`).
+- **VP4.4 Default confirmatory analyses to graphical model checks with optional null calibration.** Pair confirmatory analyses with diagnostic plots (residuals, Q–Q, fitted curves with underlying data density visible at boundaries) and offer optional, reversible null-reference / lineup or predictive-draw overlays so scientists can calibrate whether an apparent pattern exceeds random noise ([Buja et al., 2009](visualisation-philosophy-sources.md#buja-cook-hofmann-lawrence-lee-swayne--wickham-2009); [Hullman & Gelman, 2021](visualisation-philosophy-sources.md#hullman--gelman-2021)).
+
+*Trade-off:* Combining raw points or density layers with intervals adds ink compared with bare error bars, requiring scalable overplotting controls (transparency, bounded seeded jitter, sina/2D binning) as *n* grows.
+
+---
+
+### VP5 Perceptually uniform colour and visual hierarchy *(draft)*
+
+**Position.** Pre-attentive visual channels belong to the data. Palettes are constructed in perceptual HCL space by data role, verified under colour-vision deficiency and greyscale printing, and paired with disciplined line-weight hierarchy.
+
+- **VP5.1 Construct palettes in perceptual HCL space by data role.**
+  - **Qualitative:** equal luminance and chroma across hues so no category dominates visually; cap at ~3–5 categories (at most ~8 before switching to direct labels).
+  - **Sequential:** monotonic luminance gradient (strong luminance span for heatmaps and continuous fields) so ordering survives greyscale printing and CVD.
+  - **Diverging:** two symmetric luminance-balanced paths around a neutral light-grey midpoint, favouring yellow/blue hues over red/green for CVD resilience ([Zeileis, Hornik & Murrell, 2009](visualisation-philosophy-sources.md#zeileis-hornik--murrell-2009); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP5.2 Verify CVD and greyscale resilience on the rendered figure.** Never rely on palette names alone—small marks and thin lines fail even with CVD-safe palettes—and ban rainbow/non-monotonic multi-hue colormaps that introduce spurious category boundaries ([Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019); [Zeileis, Hornik & Murrell, 2009](visualisation-philosophy-sources.md#zeileis-hornik--murrell-2009); [Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021)).
+- **VP5.3 Reserve visual weight for data, never ornament.** Contrast in line weight signals contrast in meaning: data marks and curves MUST carry greater visual weight than axes, frames, and reference or connecting lines. Ban vibrating moiré cross-hatching and heavy dark grids in favour of calm tints and muted recessive grids ([Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001); [Buja et al., 2009](visualisation-philosophy-sources.md#buja-cook-hofmann-lawrence-lee-swayne--wickham-2009); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+
+*Open tensions:* (1) **Open *corecue* vs. solid scatter markers** under overplotting and **redundant colour + shape encoding** (typical-vision confusion vs. CVD/greyscale resilience: [Cleveland, 1993](visualisation-philosophy-sources.md#cleveland-1993) and [Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021) vs. [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019) Ch. 20 & Ch. 25); (2) **Lightly tinted fills vs. minimalist outlines** for boxplots, histograms, and densities ([Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019) Ch. 25 vs. [Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001)).
+
+---
+
+### VP6 Multi-panel coherence and annotation restraint *(draft)*
+
+**Position.** Small multiples and compound figures hold scales and visual language constant so every visual difference reflects the data; labels integrate directly with marks and explain *how* to read without editorialising conclusions.
+
+- **VP6.1 Share scales and visual language across panels.** Train scales globally across facets by default (explicitly warning if per-panel scales are freed), and keep group colours, left-to-right category order, aligned axes, and unobtrusive font-matched panel labels (`a`, `b`, `c`) consistent across compound figures ([Wickham, 2010](visualisation-philosophy-sources.md#wickham-2010); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019); [Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001)).
+- **VP6.2 Provide recessive reference anchors where they aid comparison.** Keep equal-interval light visual reference grids available on juxtaposed small multiples, offer a `y = x` diagonal without a competing full grid on paired scatterplots, and prefer vertical single-column alignment for multiway dotplots sharing a horizontal scale ([Cleveland, 1993](visualisation-philosophy-sources.md#cleveland-1993); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP6.3 Favour direct labels, horizontal text, and print-size legibility.** Prefer direct labels over separate legends where unambiguous (matching legend order to visual data order when a legend is needed, and using darker text/outlines than fills for coloured labels). Use horizontal bars rather than rotated tick labels for long category names, spell out words in clear mixed case, and verify typography at final printed size rather than zoomed full-screen ([Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021); [Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001); [Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019)).
+- **VP6.4 Annotate *how* to read, not *what* to conclude.** Auto-generated and exploratory annotations SHOULD state units, scale, estimand, and *n* clearly, and MUST NOT prescribe or editorialise scientific conclusions ([Tufte, 2001](visualisation-philosophy-sources.md#tufte-2001); [Lundgard & Satyanarayan, 2022](visualisation-philosophy-sources.md#lundgard--satyanarayan-2022)).
+
+---
+
+### VP7 Reproducible, composable and accessible figures *(draft)*
+
+**Position.** Figures are structured, reproducible scientific artifacts whose visual rendering and non-visual descriptions are coequal outputs of the same specification and backing data.
+
+- **VP7.1 Separate content from design with pixel-repeatable vector export.** Separate figure content (data, transformations, aesthetic mappings, scales) from design (themes, typography, palettes) so scientists never need manual post-processing in an external editor. Use deterministic seeded jitter so regenerated figures are pixel-repeatable as well as reproducible, and export vector-first (PDF/SVG with embedded fonts) alongside lossless raster (PNG/TIFF) rather than lossy JPEG ([Wilke, 2019](visualisation-philosophy-sources.md#wilke-2019); [Wickham, 2010](visualisation-philosophy-sources.md#wickham-2010)).
+- **VP7.2 Pair inspectable defaults with non-blocking graphical linting.** Make defaults inspectable and explain *why* they were chosen (e.g. parameterising histograms by interpretable bin width in data units and encouraging bin-width checks), and surface gentle, non-blocking warnings for predictable pitfalls such as > 3 encoded variables in one panel, severe overplotting, alphabetical category ordering, or polar coordinates ([Wickham, 2010](visualisation-philosophy-sources.md#wickham-2010); [Hullman & Gelman, 2021](visualisation-philosophy-sources.md#hullman--gelman-2021)).
+- **VP7.3 Provide coequal accessible non-visual equivalents.** Auto-generate structured non-visual descriptions (AccessKit / SVG alt-text) that combine **Level 1** encoding structure (chart type, axes, scales, ranges) with **Level 2** backing-dataset statistics (extrema, spreads, comparisons)—never Level 1 alone—support optional author-written **Level 3** perceptual trends, allow readers to choose or combine semantic levels, MUST NOT auto-editorialise **Level 4** domain conclusions, and keep accessible table equivalents alongside figures ([Lundgard & Satyanarayan, 2022](visualisation-philosophy-sources.md#lundgard--satyanarayan-2022); [Hullman & Gelman, 2021](visualisation-philosophy-sources.md#hullman--gelman-2021)).
+
+*Trade-off:* Authoring Level 3 perceptual trend summaries stays optional so CurveBook never forces busy scientists to write captions before exploring, while automatic Level 1 + Level 2 output ensures no figure is ever an opaque image or encoding-only stub.
 
 ---
 
