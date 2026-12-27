@@ -122,7 +122,7 @@ fn nested_graph_summary_adapts_to_varying_units_single_unit_and_default_labels()
     gs1.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
     assert_eq!(
         nested_graph_unit_summary(&gs1, &single).as_deref(),
-        Some("n = 1 donor; bars show unit means (inferential error bars omitted for n = 1)")
+        Some("n = 1 donor; bars show mean of unit means (inferential error bars omitted for n = 1)")
     );
 
     // 3. Empty nested table -> None
@@ -178,7 +178,7 @@ fn nested_graph_unit_summary_omits_small_n_default_bar_and_95ci() -> TestResult 
     }
     let summary = nested_graph_unit_summary(&gs, &nested).expect("non-empty nested summary");
     assert!(
-        summary.contains("bars show unit means") && !summary.contains("95% CI"),
+        summary.contains("bars show mean of unit means") && !summary.contains("95% CI"),
         "UnifiedV1 small-n explicit bar graph must disclose bars while omitting 95% CI error bars: `{summary}`"
     );
     assert!(summary.contains("points are unit means"), "expected point unit-mean note: `{summary}`");
@@ -235,7 +235,7 @@ fn nested_single_unit_bar_with_replicates_and_low_n_box_whisker_disclosures_are_
     gs1.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
     let summary1 = nested_graph_unit_summary(&gs1, &nested1).expect("n=1 summary");
     assert!(
-        summary1.contains("bars show unit means") && summary1.contains("inferential error bars omitted for n = 1"),
+        summary1.contains("bars show mean of unit means") && summary1.contains("inferential error bars omitted for n = 1"),
         "n = 1 bar with replicate overlay must honestly disclose drawn bar: `{summary1}`"
     );
 
