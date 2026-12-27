@@ -172,3 +172,12 @@ debug = true
 lto = "thin"
 # Give LLVM room to compile in parallel without dropping ThinLTO.
 codegen-units = 16
+
+# Release-optimized profile for performance budget gates: keeps `-O3`,
+# `debug_assertions = false`, and thin-local LTO (`lto = false`) while
+# disabling cross-crate ThinLTO so building 8+ perf test binaries on 4-core
+# CI runners finishes in minutes instead of 35-45 minutes. Shipped binaries
+# still use `[profile.release]`.
+[profile.release-perf]
+inherits = "release"
+lto = false
