@@ -58,6 +58,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 13, apply: migrate_v13_to_v14 },
     VersionStep { from_version: 14, apply: migrate_v14_to_v15 },
     VersionStep { from_version: 15, apply: migrate_v15_to_v16 },
+    VersionStep { from_version: 16, apply: migrate_v16_to_v17 },
 ];
 
 /// Oldest schema version whose migration steps only raise `schema_version`, so its files can be read directly as
@@ -142,6 +143,16 @@ fn migrate_v14_to_v15(value: &mut serde_json::Value) -> Result<(), FormatError> 
 fn migrate_v15_to_v16(value: &mut serde_json::Value) -> Result<(), FormatError> {
     if let Some(obj) = value.as_object_mut() {
         obj.insert(String::from("schema_version"), serde_json::Value::from(16_u32));
+        backfill_top_level_fields(obj);
+    }
+    Ok(())
+}
+
+/// v17 adds the `Curvebook` and `CurvebookBright` palettes. Saved graphs always name their palette,
+/// so they keep it.
+fn migrate_v16_to_v17(value: &mut serde_json::Value) -> Result<(), FormatError> {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(String::from("schema_version"), serde_json::Value::from(17_u32));
         backfill_top_level_fields(obj);
     }
     Ok(())

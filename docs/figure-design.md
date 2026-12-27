@@ -132,6 +132,11 @@ These rules follow the layered grammar of graphics (Wilkinson, 2005; Wickham, 20
   - **Saved projects** keep their current leaf order until updated (`F2.11`).
 
   *Check: planned (`FD22`): a stats-suite oracle against SciPy's `optimal_leaf_ordering` on committed cases, with edge cases (`0`, `1`, and `2` leaves, tied distances, non-finite distances); a chart test that heatmap rows and the dendrogram share one order; a chart test for gaps at a cut height.*
+- **F4.15 Curvebook colours carry an ink edge.** Filled marks whose fill and outline are the same Curvebook or Curvebook bright colour MUST be outlined in ink (`#17192A`), because the light colours in those palettes fall below `3:1` contrast on white paper. Solid lines in those light colours MUST have a `0.5 pt` ink edge on each side.
+  - **Exceptions.** An outline width of `0` turns a mark's outline off. Dashed and translucent lines have no edge, and neither do shapes the user draws. On dark paper, where ink itself would be faint, neither rule applies.
+  - **Saved projects.** Other palettes are drawn as before.
+
+  *Check: chart-core tests (`mark_ink.rs`).*
 
 ---
 

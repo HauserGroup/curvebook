@@ -2543,7 +2543,7 @@ fn graph_apply_style_from_batch_toggles_four_groups_inheritance_and_overrides() 
             let fs = &sp.figure_style;
             assert_eq!(
                 (sp.palette, sp.frame_preset, sp.x_axis.break_ornament, sp.legend.bordered, sp.legend.visible),
-                (PaletteId::OkabeIto, FramePreset::PlainBoxed, BreakOrnament::Zigzag, false, true),
+                (PaletteId::Curvebook, FramePreset::PlainBoxed, BreakOrnament::Zigzag, false, true),
                 "case `{n}`"
             );
             assert_eq!(
@@ -2564,7 +2564,7 @@ fn graph_apply_style_from_batch_toggles_four_groups_inheritance_and_overrides() 
             let fs = &sp.figure_style;
             assert_eq!(
                 (sp.palette, fs.type_roles.title_pt, fs.type_roles.legend_pt, fs.marker_role.diameter_pt),
-                (PaletteId::OkabeIto, None, None, Some(6.5)),
+                (PaletteId::Curvebook, None, None, Some(6.5)),
                 "case `{n}`"
             );
             assert_eq!(

@@ -50,7 +50,7 @@ The built-in project pairs two tables in one file:
 
 <!-- Verified GUI path (step 2): human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes, human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style, human_wf_59_65::r29_13_human_graph_type_and_palette_galleries -->
 
-1. Click **Palette** on the toolbar (or open the **Format Inspector** on the **Data** tab) and choose **Okabe-Ito** or **Tol Bright**.
+1. Click **Palette** on the toolbar (or open the **Format Inspector** on the **Data** tab) and choose **Curvebook** (the default for new graphs), **Curvebook bright**, or **Okabe-Ito**.
 2. Check readability with **View › Color Vision Preview** (**Deuteranopia**, **Protanopia**, **Tritanopia**, and **Grayscale Print**). Choose **Normal Vision** when done. The preview never alters your saved colors.
 3. Open **Dose-Response 4PL Inhibition** and choose **Change › Apply Style From…**. Pick the efficacy graph as the source and click **OK**.
 
@@ -84,7 +84,7 @@ The built-in project pairs two tables in one file:
 ## Reading the results & exporting {#reading-results}
 
 - **Error-bar choice:** Use **SD** for biological variation, **95% CI** for precision of the mean, and **median with IQR** for skewed data.
-- **Color accessibility:** Pair Okabe–Ito or Paul Tol palettes with distinct marker shapes or line dashes so panels stay clear in grayscale print.
+- **Color accessibility:** Pair Curvebook, Okabe–Ito, or Paul Tol palettes with distinct marker shapes or line dashes so panels stay clear in grayscale print.
 - **Export formats {#exporting}:**
 
 | Format | Best for |

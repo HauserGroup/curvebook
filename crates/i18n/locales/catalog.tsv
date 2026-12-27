@@ -1536,6 +1536,7 @@ inspector.canvas.preset.width_180mm	180 mm	180 mm	180 mm	180 mm	180 mm	180 mm	18
 inspector.canvas.preset.width_88mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 mm	88 мм	88 mm	88 mm	88 مم	88 מ"מ
 inspector.color.black	Black	Schwarz	Negro	Noir	黒	검정	Preto	黑色	黑色	Nero	Zwart	Czarny	Чёрный	Siyah	Sort	أسود	שחור
 inspector.color.gray	Gray	Grau	Gris	Gris	グレー	회색	Cinza	灰色	灰色	Grigio	Grijs	Szary	Серый	Gri	Grå	رمادي	אפור
+inspector.color.indigo	Indigo	Indigo	Índigo	Indigo	藍	남색	Índigo	靛蓝	靛藍	Indaco	Indigo	Indygo	Индиго	Çivit	Indigo	نيلي	אינדיגו
 inspector.colormap.bands_suffix	bands	Bänder	bandas	bandes	バンド	단계	faixas	阶	階	bande	banden	pasm	полос	bant	bånd	نطاقات	פסים
 inspector.colormap.berlin_dark_center	Berlin (Dark Center)	Berlin (dunkles Zentrum)	Berlin (centro oscuro)	Berlin (centre sombre)	Berlin (暗中心)	Berlin (어두운 중심)	Berlin (centro escuro)	Berlin（暗中心）	Berlin（暗中心）	Berlin (centro scuro)	Berlin (donker midden)	Berlin (ciemny środek)	Berlin (тёмный центр)	Berlin (Koyu Merkez)	Berlin (mørkt centrum)	Berlin (مركز داكن)	Berlin (מרכז כהה)
 inspector.colormap.bins	Color Bands	Farbbänder	Bandas de color	Bandes de couleur	カラーバンド	색상 단계	Faixas de cor	颜色阶数	顏色階數	Bande colore	Kleurbanden	Pasma kolorów	Полосы цвета	Renk bantları	Farvebånd	نطاقات الألوان	פסי צבע

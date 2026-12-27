@@ -3622,7 +3622,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 16,
+      "maximum": 17,
       "minimum": 1,
       "type": "integer"
     },

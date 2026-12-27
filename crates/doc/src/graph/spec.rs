@@ -641,7 +641,7 @@ impl GraphSpec {
     /// `docs/implementation/graphing-and-layouts.md` §2).
     #[must_use]
     pub fn default_for_data_sheet(sheet: &DataSheet) -> Self {
-        let palette = PaletteId::OkabeIto;
+        let palette = PaletteId::default();
         let kind = match &sheet.archetype {
             TableArchetype::Xy(_) => GraphKind::Xy,
             TableArchetype::Column(_) | TableArchetype::Nested(_) => GraphKind::Column,

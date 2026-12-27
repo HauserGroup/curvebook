@@ -20,6 +20,7 @@ pub mod hatching;
 pub mod histogram;
 pub mod image_decode;
 mod linked_cache;
+mod mark_ink;
 pub mod markers;
 pub mod raster_layer;
 pub mod scales;
@@ -575,6 +576,7 @@ where
         scene.primitives.push(ScenePrimitive::Text(positioned));
     }
     scales::dispersion::emit_dispersion_subtitle(&graph.spec, doc, &style, typography, &mut scene);
+    mark_ink::apply_mark_ink(&mut scene);
 
     Ok(scene)
 }

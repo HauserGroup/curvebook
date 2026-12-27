@@ -244,6 +244,7 @@ fn is_scientific_or_brand_token(token: &str) -> bool {
     matches!(
         clean,
         "CurveBook"
+            | "Curvebook"
             | "Okabe-Ito"
             | "Aa"
             | "IC50"
@@ -423,8 +424,6 @@ fn negative_audit_catches_injected_untranslated_english_label() {
 /// `crates/i18n/locales/catalog.tsv`. Entries may only be removed as those views are localized,
 /// never expanded for new UI copy.
 const KNOWN_UNTRANSLATED_UI_DEBT: &[&str] = &[
-    // `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/palette.rs:130`
-    "Blue",
     // `crates/ui-egui/src/egui_shell/welcome_hub/gallery/preview.rs:77`
     "Data + Info + Graph",
     // `crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs:480,574,646,654`

@@ -90,7 +90,7 @@ Data series and fitted curves clip cleanly per segment without drawing spurious 
 
 ## 5. Consistent Styling ("Apply Graph Style / Clone Style") & Palettes
 
-- **Perceptual, accessible palettes (`crates/palette`):** Ships original, license-clean scientific schemes (Okabe–Ito colorblind-safe, Paul Tol Bright/Muted/High-Contrast, Viridis, Cividis, Plasma, Monochrome journal print grays) plus live Deuteranopia / Protanopia / Tritanopia preview matrices (`AGENTS.md`: zero vendor colour schemes copied).
+- **Perceptual, accessible palettes (`crates/palette`):** Ships original, license-clean scientific schemes (Curvebook default and Curvebook bright, Okabe–Ito colorblind-safe, Paul Tol Bright/Muted/High-Contrast, Viridis, Cividis, Plasma, Monochrome journal print grays) plus live Deuteranopia / Protanopia / Tritanopia preview matrices (`AGENTS.md`: zero vendor colour schemes copied).
 - **Batch creation & style cloning (`graph.create`, `graph.applyStyleFrom`):** `graph.create` supports `one_per_data_set` batch creation (checking `MAX_SHEETS_PER_PROJECT` upfront); `graph.applyStyleFrom` copies palette and paper fill, canvas size, frame preset, axis stroke widths, tick direction and tick-label visibility, break ornaments, error-bar dash/stroke/cap width, and legend visibility and border from a reference graph onto one or multiple target graphs (`target_sheet_ids`) in a single undoable command without altering target data bindings. It does not yet copy type sizes or marker shapes ([`figure-design.md`](../figure-design.md) `FD2`).
 
 ---
