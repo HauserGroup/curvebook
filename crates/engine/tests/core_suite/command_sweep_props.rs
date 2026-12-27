@@ -354,6 +354,7 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
             ("graph.exportEmf", json!({ "sheet_id": "gr-col", "path": dir.child("g2.emf") })),
             ("layout.exportEmf", json!({ "sheet_id": "lay-1", "path": dir.child("l1.emf") })),
             ("project.inspect", json!({})),
+            ("project.audit", json!({})),
             ("project.recalculate", json!({})),
             ("project.createCheckpoint", json!({ "name": "cp-sweep", "note": "sweep baseline" })),
             ("project.listCheckpoints", json!({})),

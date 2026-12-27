@@ -51,7 +51,7 @@ fn content_length_initialize_notification_ping_and_tools_list() {
     assert_eq!(replies[1]["id"], json!(2));
     assert_eq!(replies[1]["result"], json!({}));
     assert_eq!(replies[2]["id"], json!(3));
-    assert_eq!(replies[2]["result"]["tools"].as_array().expect("tools").len(), 11);
+    assert_eq!(replies[2]["result"]["tools"].as_array().expect("tools").len(), 12);
 }
 
 #[test]

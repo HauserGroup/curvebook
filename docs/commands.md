@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 142
+Registered commands: 143
 
 ## Project & Files (`project`)
 
@@ -12,6 +12,13 @@ Registered commands: 142
 - **Summary:** Create a fresh empty CurveBook project.
 - **Beginner note:** Replaces the active workspace with an empty project document (preserving undo history in this session).
 - **Parameters:** `discard_unsaved` (boolean|null), `title` (string|null)
+
+### `project.audit` — Audit Project
+
+- **Effects:** `IDEMPOTENT`
+- **Summary:** Run read-only pre-flight statistical and data-hygiene audit checks across the project.
+- **Beginner note:** Reports structured pre-flight findings across 14 rules (`AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`), partial coverage for uncomputed, stale, failed, or imported sheets, and checked rule IDs without modifying the document.
+- **Parameters:** (none)
 
 ### `project.createCheckpoint` — Create Checkpoint
 

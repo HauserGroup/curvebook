@@ -112,6 +112,49 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
+            name: String::from("audit_project"),
+            title: Some(String::from("Pre-Flight Project Audit")),
+            description: String::from(concat!(
+                "Run read-only pre-flight statistical and data-hygiene audit checks across 14 rules (`AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`) on the active project; never mutates project or dirty state. Reuses stored diagnostic checklists, DAG transform ancestry, analysis specs, and cell exclusion records, records uncomputed, stale, failed, or imported sheets as `partial` in `partial_sheets`, and returns `{ project_title, schema_version, audited_result_sheets, partial_sheets, findings, warning_count, info_count, rules_checked, summary }`. Docs: https://curvebook.org/manual/v",
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                ".",
+                env!("CARGO_PKG_VERSION_MINOR"),
+                "/registry/mcp-tools.html#mcp-tool-audit_project.",
+            )),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: Some(json!({
+                "type": "object",
+                "required": [
+                    "project_title",
+                    "schema_version",
+                    "audited_result_sheets",
+                    "partial_sheets",
+                    "findings",
+                    "warning_count",
+                    "info_count",
+                    "rules_checked",
+                    "summary"
+                ],
+                "properties": {
+                    "project_title": { "type": "string" },
+                    "schema_version": { "type": "integer" },
+                    "audited_result_sheets": { "type": "integer" },
+                    "partial_sheets": { "type": "array", "items": { "type": "object" } },
+                    "findings": { "type": "array", "items": { "type": "object" } },
+                    "warning_count": { "type": "integer" },
+                    "info_count": { "type": "integer" },
+                    "rules_checked": { "type": "array", "items": { "type": "string" } },
+                    "summary": { "type": "string" }
+                },
+                "additionalProperties": true
+            })),
+            annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
+        },
+        ToolDefinition {
             name: String::from("open_file"),
             title: Some(String::from("Open or Import File")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.

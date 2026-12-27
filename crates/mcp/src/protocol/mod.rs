@@ -843,8 +843,8 @@ fn spec_params_may_rename_sheet(cmd_id: &str, params: Option<&Value>) -> bool {
 
 fn tool_may_change_sheet_inventory(name: &str, arguments: &Value) -> bool {
     match crate::tools::canonical_core_tool_name(name) {
-        "inspect_project" | "list_commands" | "list_toolsets" | "enable_toolset" | "render_preview" | "export_file" | "save_file" | "ui_inspect"
-        | "ui_screenshot" | "ui_switch_tab" => false,
+        "inspect_project" | "audit_project" | "list_commands" | "list_toolsets" | "enable_toolset" | "render_preview" | "export_file"
+        | "save_file" | "ui_inspect" | "ui_screenshot" | "ui_switch_tab" => false,
         "create_project" | "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
         "run_command" => arguments
             .get("command_id")

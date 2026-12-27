@@ -33,6 +33,7 @@ mod monte_carlo_user_equations_and_diagnostics;
 mod observation_accounting;
 mod parity_wave3_workflows;
 mod path_policy_regression;
+mod project_audit;
 mod project_merge_and_origins;
 mod pzfx_and_archive_export;
 mod randomization_seeds;

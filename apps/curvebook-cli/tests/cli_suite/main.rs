@@ -12,6 +12,7 @@ mod input_hardening;
 mod mcp_live_attach_parity;
 mod mcp_stdio_and_headless;
 mod path_policy_and_mcp_workdir;
+mod preflight_audit;
 mod pzfx_and_archive_export;
 mod release_compatibility;
 mod slice0_vertical_gate;

@@ -8,6 +8,11 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
+pub mod preflight_audit;
+pub use preflight_audit::{
+    ALL_AUDIT_RULES, AuditFinding, AuditSeverity, PartialAuditSheet, ProjectAuditReport, audit_project, render_audit_report_markdown,
+    render_audit_report_text,
+};
 pub mod cmd;
 pub use cmd::graph_presets::{
     GRAPH_PRESETS, GraphPreset, GraphPresetErrorBars, GraphPresetGdo, GraphPresetOptions, HistogramPresetDefaults, apply_graph_preset,
